@@ -1,3 +1,4 @@
+import { devPath } from './lib/dev-files.cjs';
 import fs from 'fs';
 import readline from 'readline';
 import dotenv from 'dotenv';
@@ -34,7 +35,7 @@ async function main() {
   const chapterToSubject = new Map(chapRes.rows.map(r => [r.id, r.subject_id]));
 
   const rl = readline.createInterface({
-    input: fs.createReadStream('scripts/out/classified-questions.jsonl'),
+    input: fs.createReadStream(devPath('out', 'classified-questions.jsonl')),
     crlfDelay: Infinity
   });
 

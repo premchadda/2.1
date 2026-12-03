@@ -1,9 +1,7 @@
+import { devPath } from "./lib/dev-files.cjs";
 import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const auditData = JSON.parse(fs.readFileSync(path.join(__dirname, "audit-results.json"), "utf-8"));
+const auditData = JSON.parse(fs.readFileSync(devPath("audits", "audit-results.json"), "utf-8"));
 
 console.log("=== AUDIT SUMMARY ===");
 console.log(auditData.counts);

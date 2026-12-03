@@ -3,13 +3,13 @@
  * Audits questions for a specific subject partition down to Chapter, Topic, and Subtopic.
  */
 
+import { devPath } from './dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
-import { fileURLToPath } from 'url';
 import {
   SUBJECT_NAMES,
   buildQuestionText,
@@ -19,13 +19,11 @@ import {
 import { RULE_TAXONOMY_MAP, resolveRuleTaxonomy } from './ruleTaxonomyMap.mjs';
 import { classifyBatch } from '../../apps/backend/src/services/taxonomyClassifier.service.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 // CLI Args
 const args = process.argv.slice(2);
 let agentId = '1';
 let subjectIds = [1];
-let outputFile = path.join(__dirname, '../out/audit-agent-1.jsonl');
+let outputFile = devPath('out', 'audit-agent-1.jsonl');
 let limit = 0;
 let resume = true;
 let batchSize = 100;

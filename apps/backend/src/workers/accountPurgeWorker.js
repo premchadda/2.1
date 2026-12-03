@@ -243,8 +243,8 @@ export async function purgeExpiredAccounts(options = {}) {
     };
   } catch (error) {
     logger.error(
-      "[DPDP Purge] Unhandled exception during account purge run:",
-      error.message,
+      { err: error },
+      "[DPDP Purge] Unhandled exception during account purge run",
     );
     return {
       success: false,

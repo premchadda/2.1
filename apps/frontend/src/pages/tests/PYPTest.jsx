@@ -5,7 +5,8 @@ import { useParams, useNavigate } from "react-router-dom";
 import {
   apiClient,
   getTestById,
-  getQuestionsByTestId,
+  getAttemptQuestions,
+  isCancel,
 } from "../../shared/lib/dataService";
 import { getLocalizedField } from "../../shared/lib/language";
 import { sanitizeHtml } from "../../shared/lib/htmlSanitizer.js";
@@ -50,56 +51,55 @@ const PYPTest = () => {
           return;
         }
 
-        setTest(testData);
-        setTimeLeft((testData.duration || 180) * 60); // duration in minutes -> seconds
-
-        // Fetch questions separately (same pattern as TestInterface.jsx)
-        const questionsData = await getQuestionsByTestId(
-          testData._id || testData.id || pypId,
+        const requestTestId = testData._id || testData.id || pypId;
+        const { data } = await apiClient.post(
+          `/api/tests/${requestTestId}/start`,
+          null,
+          { signal: controller.signal },
         );
-        const finalQuestions = Array.isArray(questionsData)
-          ? questionsData
-          : [];
-        setQuestions(finalQuestions);
-
-        // Start an attempt via the standard test flow
-        try {
-          const attemptResponse = await apiClient.post(
-            `/api/tests/${testData._id || testData.id || pypId}/start`,
-            null,
-            { signal: controller.signal },
-          );
-          const attemptData = attemptResponse.data?.data;
-          if (attemptData?.attemptId) {
-            setAttemptId(attemptData.attemptId);
-
-            // Resume previous progress from autosave
-            if (attemptData.timeSpent > 0) {
-              setTimeLeft(
-                Math.max(
-                  1,
-                  (testData.duration || 180) * 60 - attemptData.timeSpent,
-                ),
-              );
-            }
-            if (attemptData.answers && attemptData.answers.length > 0) {
-              const restoredAnswers = {};
-              attemptData.answers.forEach((a) => {
-                restoredAnswers[a.questionIndex] = a.selectedOption;
-              });
-              setAnswers(restoredAnswers);
-            }
-          }
-        } catch (startErr) {
-          // Non-fatal: test can still be displayed without a tracked attempt
-          if (import.meta.env.DEV)
-            logger.warn("Could not start PYP attempt:", startErr.message);
+        const attemptData = data?.data;
+        if (!attemptData?.attemptId) {
+          throw new Error("Could not start the test attempt");
         }
+
+        const { questions: frozenQuestions } = await getAttemptQuestions(
+          requestTestId,
+          attemptData.attemptId,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        if (!frozenQuestions.length) {
+          throw new Error("No questions found for this attempt");
+        }
+        setTest(testData);
+        setQuestions(frozenQuestions);
+        setAttemptId(attemptData.attemptId);
+
+        const duration = (testData.duration || 180) * 60;
+        const endTime = Date.parse(attemptData.serverEndTime);
+        const remaining = Number.isFinite(endTime)
+          ? Math.ceil((endTime - Date.now()) / 1000)
+          : duration - (Number(attemptData.timeSpent) || 0);
+        setTimeLeft(Math.max(0, remaining));
+
+        const restoredAnswers = {};
+        for (const answer of attemptData.answers ?? []) {
+          const index = Number(answer.questionIndex);
+          if (
+            Number.isInteger(index) &&
+            index >= 0 &&
+            index < frozenQuestions.length
+          ) {
+            restoredAnswers[index] = answer.selectedOption;
+          }
+        }
+        setAnswers(restoredAnswers);
       } catch (error) {
+        if (controller.signal.aborted || isCancel(error)) return;
         logger.error("Error loading PYP test:", error?.message ?? error);
         toast.error("Failed to load test");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     fetchPypTest();

@@ -518,6 +518,7 @@ function TestResult() {
             const normalizedQuestions = normalizeTestQuestions(
               mappedQuestions,
               resultData,
+              { preserveOrder: resultData.questionsPinned === true },
             );
             resultData.questions = normalizedQuestions.map((q, idx) => ({
               ...q,

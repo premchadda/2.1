@@ -68,10 +68,25 @@ export default function TopicsManager() {
     }
   };
 
+  const getChapterId = (chapter) =>
+    chapter?._id ?? chapter?.id ?? chapter?.public_id ?? "";
+
+  const chapterMatchesId = (chapter, targetId) => {
+    if (
+      !chapter ||
+      targetId === null ||
+      targetId === undefined ||
+      targetId === ""
+    )
+      return false;
+    const targetStr = String(targetId);
+    return [chapter._id, chapter.id, chapter.public_id]
+      .filter((v) => v !== null && v !== undefined && v !== "")
+      .some((v) => String(v) === targetStr);
+  };
+
   const getChapterName = (chapterId) => {
-    const chapter = chapters.find(
-      (c) => String(c.id || c._id) === String(chapterId),
-    );
+    const chapter = chapters.find((c) => chapterMatchesId(c, chapterId));
     return (
       chapter?.title ||
       chapter?.name ||
@@ -166,7 +181,14 @@ export default function TopicsManager() {
       .includes(searchQuery.toLowerCase());
     const matchesChapter =
       selectedChapter === "All" ||
-      String(topic.chapterId) === String(selectedChapter);
+      String(topic.chapterId ?? topic.chapter_id ?? "") ===
+        String(selectedChapter) ||
+      (() => {
+        const ch = chapters.find((c) => chapterMatchesId(c, selectedChapter));
+        return ch
+          ? chapterMatchesId(ch, topic.chapterId ?? topic.chapter_id)
+          : false;
+      })();
     return matchesSearch && matchesChapter;
   });
 
@@ -225,7 +247,7 @@ export default function TopicsManager() {
           >
             <option value="All">All Chapters</option>
             {chapters.map((chapter) => {
-              const id = chapter.id || chapter._id;
+              const id = getChapterId(chapter);
               return (
                 <option key={id} value={id}>
                   {chapter.title || chapter.name}
@@ -454,7 +476,7 @@ export default function TopicsManager() {
                     >
                       <option value="">Select chapter...</option>
                       {chapters.map((chapter) => {
-                        const id = chapter.id || chapter._id;
+                        const id = getChapterId(chapter);
                         return (
                           <option key={id} value={id}>
                             {chapter.title || chapter.name}

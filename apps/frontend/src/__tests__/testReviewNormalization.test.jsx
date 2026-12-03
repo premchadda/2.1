@@ -7,6 +7,33 @@ import { mapQuestionToFrontend } from "../shared/types/index";
 
 describe("Test Review Normalization and Answer Mapping", () => {
   describe("normalizeTestQuestions", () => {
+    it("preserves pinned question and option order across section normalization", () => {
+      const rows = [
+        mapQuestionToFrontend({
+          id: 9,
+          section: "English Comprehension",
+          questionNumber: 2,
+          options: ["Second", "First"],
+          optionIds: ["second-option", "first-option"],
+        }),
+        mapQuestionToFrontend({
+          id: 8,
+          section: "General Awareness",
+          questionNumber: 1,
+          options: ["One", "Two"],
+          optionIds: ["one-option", "two-option"],
+        }),
+      ];
+
+      const pinned = normalizeTestQuestions(rows, {}, { preserveOrder: true });
+      expect(pinned.map((question) => question.id)).toEqual(["9", "8"]);
+      expect(pinned[0].options.en).toEqual(["Second", "First"]);
+      expect(pinned[0].optionIds).toEqual(["second-option", "first-option"]);
+      expect(
+        normalizeTestQuestions(rows, {}).map((question) => question.id),
+      ).toEqual(["8", "9"]);
+    });
+
     it("assigns 100 questions into standard 4 sections and sorts them in proper order", () => {
       // 100 raw questions without explicit sections
       const rawQuestions = Array.from({ length: 100 }, (_, i) => ({

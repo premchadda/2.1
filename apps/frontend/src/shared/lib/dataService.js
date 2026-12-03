@@ -598,6 +598,14 @@ export const getTestSeriesById = (...args) =>
 export const getTestsBySeriesId = (...args) =>
   dataService.getTestsBySeriesId(...args);
 export const getTestById = (...args) => dataService.getTestById(...args);
+export async function getAttemptQuestions(testId, attemptId, { signal } = {}) {
+  if (!attemptId) throw new ValidationError("Attempt ID is required");
+  const { data } = await testsAPI.getQuestions(testId, { attemptId, signal });
+  return {
+    questions: (data?.data ?? []).map(mapQuestionToFrontend),
+    questionsPinned: data?.questionsPinned === true,
+  };
+}
 export const getQuestionsByTestId = (...args) =>
   dataService.getQuestionsByTestId(...args);
 export const getStudyMaterialById = (...args) =>

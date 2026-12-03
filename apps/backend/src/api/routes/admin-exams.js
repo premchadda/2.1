@@ -1,9 +1,140 @@
 import express from "express";
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
+
+const invalidateExamCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("exam-info"),
+    invalidateResponseCache("exam-categories"),
+    invalidateResponseCache("admin-sections-batch"),
+  ]);
+};
+
+const parseSeriesId = async (raw) => {
+  if (raw === undefined) return { provided: false, value: undefined };
+  if (raw === null || raw === "") return { provided: true, value: null };
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw > 0
+      ? { provided: true, value: raw }
+      : { provided: true, error: "seriesId must be a positive integer" };
+  }
+  const str = String(raw).trim();
+  if (!str) return { provided: true, value: null };
+  if (/^\d+$/.test(str)) {
+    const parsed = parseInt(str, 10);
+    return parsed > 0
+      ? { provided: true, value: parsed }
+      : { provided: true, error: "seriesId must be a positive integer" };
+  }
+  const { rows } = await pool.query(
+    "SELECT id FROM test_series WHERE public_id = $1 OR slug = $1 LIMIT 1",
+    [str],
+  );
+  if (rows[0]?.id) {
+    return { provided: true, value: rows[0].id };
+  }
+  return {
+    provided: true,
+    error: "Invalid seriesId: must be a numeric ID or existing series slug",
+  };
+};
+
+const formatImportantDatesForClient = (val) => {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (typeof parsed.text === "string") return parsed.text;
+          if (Object.keys(parsed).length === 0) return "";
+        }
+      } catch {
+        /* plain string */
+      }
+    }
+    return val;
+  }
+  if (typeof val === "object") {
+    if (typeof val.text === "string") return val.text;
+    if (Object.keys(val).length === 0) return "";
+    return JSON.stringify(val);
+  }
+  return String(val);
+};
+
+const applyImportantDatesToExamData = async (
+  examData,
+  rawVal,
+  existingExam = null,
+) => {
+  if (rawVal === undefined) return;
+  const normalizedStr =
+    rawVal === null
+      ? ""
+      : typeof rawVal === "string"
+        ? rawVal
+        : JSON.stringify(rawVal);
+  const trimmed = normalizedStr.trim();
+
+  const hasImportantDatesCol =
+    typeof dbHelpers?.columnExists === "function"
+      ? await dbHelpers
+          .columnExists("exams", "important_dates")
+          .catch(() => false)
+      : true;
+
+  if (hasImportantDatesCol) {
+    const colType =
+      typeof dbHelpers?.getColumnDataType === "function"
+        ? await dbHelpers
+            .getColumnDataType("exams", "important_dates")
+            .catch(() => null)
+        : null;
+    if (colType === "jsonb" || colType === "json") {
+      if (!trimmed) {
+        examData.important_dates = null;
+      } else {
+        let jsonPayload = { text: normalizedStr };
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === "object") jsonPayload = parsed;
+          } catch {
+            /* keep wrapped { text } for plain text */
+          }
+        }
+        examData.important_dates = JSON.stringify(jsonPayload);
+      }
+    } else {
+      examData.important_dates = trimmed ? normalizedStr : null;
+    }
+    return;
+  }
+
+  const hasMetadataCol =
+    typeof dbHelpers?.columnExists === "function"
+      ? await dbHelpers.columnExists("exams", "metadata").catch(() => false)
+      : false;
+  if (hasMetadataCol) {
+    const existingMeta =
+      existingExam?.metadata && typeof existingExam.metadata === "object"
+        ? existingExam.metadata
+        : {};
+    examData.metadata = {
+      ...existingMeta,
+      importantDates: trimmed ? normalizedStr : null,
+    };
+  }
+};
 
 router.use(protect);
 router.use(admin);
@@ -54,13 +185,15 @@ router.post(
     });
 
     const categories = await dbHelpers.find("examCategories", {
-      isActive: true,
+      includeInactive: true,
     });
     const category = categories.find(
       (cat) =>
         String(cat.id) === String(parentCategoryId) ||
         String(cat.categoryId) === String(parentCategoryId),
     );
+
+    await invalidateExamCaches();
 
     res.json({
       success: true,
@@ -129,13 +262,15 @@ router.put(
       id: existingExam.id,
     });
     const categories = await dbHelpers.find("examCategories", {
-      isActive: true,
+      includeInactive: true,
     });
     const category = categories.find(
       (cat) =>
         String(cat.id) === String(updatedExam.categoryId) ||
         String(cat.categoryId) === String(updatedExam.categoryId),
     );
+
+    await invalidateExamCaches();
 
     res.json({
       success: true,
@@ -179,6 +314,7 @@ router.delete(
     }
 
     await dbHelpers.updateById("exams", existingExam.id, { isActive: false });
+    await invalidateExamCaches();
 
     res.json({
       success: true,
@@ -191,42 +327,66 @@ router.delete(
 router.get(
   "/exam-info",
   asyncHandler(async (req, res) => {
-    const exams = await dbHelpers.find("exams", { isActive: true });
-    const categories = await dbHelpers.find("examCategories", {
-      isActive: true,
-    });
+    const includeInactive = req.query.includeInactive !== "false";
+    const rawExams = await dbHelpers.find(
+      "exams",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const rawCategories = await dbHelpers.find(
+      "examCategories",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const exams = rawExams.filter((e) => !e.isDeleted && !e.is_deleted);
+    const categories = rawCategories.filter(
+      (c) => !c.isDeleted && !c.is_deleted,
+    );
 
     const examInfoWithCategories = exams
       .sort(
         (a, b) =>
-          (a.display_order ?? a.displayOrder ?? 0) -
-          (b.display_order ?? b.displayOrder ?? 0),
+          (a.displayOrder ?? a.display_order ?? 0) -
+          (b.displayOrder ?? b.display_order ?? 0),
       )
       .map((exam) => {
+        const catId = exam.categoryId ?? exam.category_id;
         const category = categories.find(
           (cat) =>
-            String(cat.id) === String(exam.category_id) ||
-            String(cat.categoryId) === String(exam.category_id),
+            String(cat.id) === String(catId) ||
+            String(cat.categoryId ?? cat.category_id) === String(catId) ||
+            (cat.slug && String(cat.slug) === String(catId)),
+        );
+        const examSlug =
+          exam.slug ?? exam.examId ?? exam.exam_id ?? String(exam.id ?? "");
+        const activeFlag = exam.isActive ?? exam.is_active;
+        const importantDates = formatImportantDatesForClient(
+          exam.importantDates ??
+            exam.important_dates ??
+            exam.metadata?.importantDates ??
+            exam.metadata?.important_dates,
         );
         return {
           _id: exam._id || exam.id,
           id: exam.id,
-          examId: exam.exam_id || exam.examId || exam.id,
+          examId: exam.examId ?? exam.exam_id ?? exam.id,
+          slug: examSlug,
           title: exam.title,
-          fullName: exam.full_name || exam.fullName,
+          fullName: exam.fullName ?? exam.full_name,
           description: exam.description,
-          categoryId: exam.category_id || exam.categoryId,
+          categoryId: catId,
           notification: exam.notification,
-          seriesId: exam.series_id || exam.seriesId,
+          importantDates,
+          seriesId: exam.seriesId ?? exam.series_id,
           eligibility: exam.eligibility,
-          ageLimit: exam.age_limit || exam.ageLimit,
+          ageLimit: exam.ageLimit ?? exam.age_limit,
           syllabus: exam.syllabus,
-          isActive: exam.is_active !== false,
-          displayOrder: exam.display_order ?? exam.displayOrder ?? 0,
+          year: exam.year ?? null,
+          icon: exam.icon ?? null,
+          isActive: activeFlag !== false,
+          displayOrder: exam.displayOrder ?? exam.display_order ?? 0,
           categoryLabel: category
-            ? category.label
-            : exam.category_id || "Uncategorized",
-          categoryIcon: category ? category.icon : "📋",
+            ? category.label || category.name
+            : catId || "Uncategorized",
+          categoryIcon: category ? category.icon || "📋" : "📋",
         };
       });
 
@@ -249,6 +409,17 @@ router.post(
       categoryId = rawCategory;
     }
 
+    const rawSeries =
+      body.seriesId !== undefined ? body.seriesId : body.series_id;
+    const seriesParsed = await parseSeriesId(rawSeries);
+    if (seriesParsed.error) {
+      return res.status(400).json({
+        success: false,
+        message: seriesParsed.error,
+      });
+    }
+
+    const parsedYear = parseInt(body.year, 10);
     const examData = {
       title: (body.title || body.fullName || "Untitled Exam").trim(),
       full_name: (body.fullName || body.full_name || body.title || "").trim(),
@@ -263,24 +434,40 @@ router.post(
       exam_id: (body.examId || body.exam_id || body.slug || "").trim(),
       description: body.description || null,
       notification: body.notification || null,
-      series_id: body.seriesId
-        ? parseInt(body.seriesId, 10)
-        : body.series_id
-          ? parseInt(body.series_id, 10)
-          : null,
+      series_id: seriesParsed.provided ? seriesParsed.value : null,
       eligibility: body.eligibility || null,
       age_limit: body.ageLimit ?? body.age_limit ?? null,
       syllabus: body.syllabus || null,
       display_order: Number(body.displayOrder ?? body.display_order) || 0,
-      year: parseInt(body.year, 10) || new Date().getFullYear(),
+      year: !Number.isNaN(parsedYear) ? parsedYear : new Date().getFullYear(),
       icon: body.icon || null,
       category_id: categoryId,
       is_active: body.isActive !== false && body.is_active !== false,
       created_at: new Date().toISOString(),
     };
 
+    const rawImportantDates =
+      body.importantDates !== undefined
+        ? body.importantDates
+        : body.important_dates;
+    await applyImportantDatesToExamData(examData, rawImportantDates);
+
     const newExam = await dbHelpers.insertOne("exams", examData);
-    res.status(201).json({ success: true, data: newExam });
+    await invalidateExamCaches();
+    res.status(201).json({
+      success: true,
+      data: newExam
+        ? {
+            ...newExam,
+            importantDates: formatImportantDatesForClient(
+              newExam.importantDates ??
+                newExam.important_dates ??
+                newExam.metadata?.importantDates ??
+                rawImportantDates,
+            ),
+          }
+        : newExam,
+    });
   }),
 );
 
@@ -319,8 +506,16 @@ router.put(
     if (body.notification !== undefined)
       examData.notification = body.notification;
     if (body.seriesId !== undefined || body.series_id !== undefined) {
-      const rawSer = body.seriesId ?? body.series_id;
-      examData.series_id = rawSer ? parseInt(rawSer, 10) : null;
+      const rawSer =
+        body.seriesId !== undefined ? body.seriesId : body.series_id;
+      const seriesParsed = await parseSeriesId(rawSer);
+      if (seriesParsed.error) {
+        return res.status(400).json({
+          success: false,
+          message: seriesParsed.error,
+        });
+      }
+      examData.series_id = seriesParsed.value;
     }
     if (body.eligibility !== undefined) examData.eligibility = body.eligibility;
     if (body.ageLimit !== undefined || body.age_limit !== undefined) {
@@ -332,12 +527,29 @@ router.put(
         Number(body.displayOrder ?? body.display_order) || 0;
     }
     if (body.year !== undefined) {
-      examData.year = parseInt(body.year, 10) || null;
+      const parsedYear = parseInt(body.year, 10);
+      examData.year = !Number.isNaN(parsedYear) ? parsedYear : null;
     }
     if (body.icon !== undefined) examData.icon = body.icon;
     if (categoryId !== undefined) examData.category_id = categoryId;
     if (body.isActive !== undefined || body.is_active !== undefined) {
       examData.is_active = Boolean(body.isActive ?? body.is_active);
+    }
+
+    const rawImportantDates =
+      body.importantDates !== undefined
+        ? body.importantDates
+        : body.important_dates;
+    if (rawImportantDates !== undefined) {
+      const existingExam =
+        typeof dbHelpers.findById === "function"
+          ? await dbHelpers.findById("exams", req.params.id)
+          : null;
+      await applyImportantDatesToExamData(
+        examData,
+        rawImportantDates,
+        existingExam,
+      );
     }
     examData.updated_at = new Date().toISOString();
 
@@ -352,7 +564,19 @@ router.put(
         .status(404)
         .json({ success: false, message: "Exam not found" });
     }
-    res.json({ success: true, data: updated });
+    await invalidateExamCaches();
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        importantDates: formatImportantDatesForClient(
+          updated.importantDates ??
+            updated.important_dates ??
+            updated.metadata?.importantDates ??
+            rawImportantDates,
+        ),
+      },
+    });
   }),
 );
 
@@ -369,6 +593,7 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Exam info not found" });
     }
+    await invalidateExamCaches();
     res.json({ success: true, message: "Exam info moved to trash" });
   }),
 );

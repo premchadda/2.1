@@ -16,6 +16,7 @@ const mockInsertOne = jest.fn();
 const mockUpdateById = jest.fn();
 const mockSoftDelete = jest.fn();
 const mockInvalidateCache = jest.fn();
+const mockColumnExists = jest.fn();
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -27,7 +28,11 @@ jest.unstable_mockModule(
       insertOne: (...args) => mockInsertOne(...args),
       updateById: (...args) => mockUpdateById(...args),
       softDelete: (...args) => mockSoftDelete(...args),
+      withTransaction: jest.fn(async (cb) =>
+        cb({ query: (...args) => mockPoolQuery(...args) }),
+      ),
       getTableName: () => "test_categories",
+      columnExists: (...args) => mockColumnExists(...args),
     },
   }),
 );
@@ -74,6 +79,7 @@ describe("Admin Categories Contract & Normalization Tests", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPoolQuery.mockResolvedValue({ rows: [] });
+    mockColumnExists.mockResolvedValue(true);
     mockFind.mockResolvedValue([]);
     mockFindById.mockResolvedValue(null);
     mockInsertOne.mockImplementation((collection, data) =>
@@ -88,6 +94,48 @@ describe("Admin Categories Contract & Normalization Tests", () => {
 
   afterEach(async () => {
     await stopServer();
+  });
+
+  it("stores normalized exact series and stage pairs on create", async () => {
+    const base = await startServer();
+    const response = await fetch(`${base}/test-categories`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Exact scope",
+        seriesStageScopes: [
+          { seriesId: "3", stageId: 2 },
+          { seriesId: 3, stageId: 2 },
+        ],
+      }),
+    });
+    expect(response.status).toBe(201);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("LEFT JOIN stages"),
+      ['[{"seriesId":3,"stageId":2}]'],
+    );
+    expect(mockInsertOne).toHaveBeenCalledWith(
+      "testCategories",
+      expect.objectContaining({
+        seriesStageScopes: '[{"seriesId":3,"stageId":2}]',
+      }),
+    );
+  });
+
+  it("validates exact IDs and returns a conflict if the schema has not been migrated", async () => {
+    const base = await startServer();
+    const request = (seriesStageScopes) =>
+      fetch(`${base}/test-categories/7`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seriesStageScopes }),
+      });
+    expect((await request([{ seriesId: true, stageId: 2 }])).status).toBe(400);
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ missing: 1 }] });
+    expect((await request([{ seriesId: 3, stageId: 2 }])).status).toBe(400);
+    mockColumnExists.mockResolvedValueOnce(false);
+    expect((await request([])).status).toBe(409);
+    expect(mockUpdateById).not.toHaveBeenCalled();
   });
 
   it("POST /test-categories preserves all camelCase fields through normalizeFields", async () => {
@@ -285,5 +333,63 @@ describe("Admin Categories Contract & Normalization Tests", () => {
       }),
     );
     expect(mockInvalidateCache).toHaveBeenCalledWith("exam-categories");
+  });
+
+  it("PUT /test-categories/:id recalculates descendant levels when reparented", async () => {
+    const base = await startServer();
+
+    mockFind.mockResolvedValue([
+      { id: 1, name: "New Parent", level: 1, parentId: null },
+      { id: 5, name: "Moved Node", level: 0, parentId: null },
+      { id: 6, name: "Child", level: 1, parentId: 5 },
+      { id: 7, name: "Grandchild", level: 2, parentId: 6 },
+    ]);
+
+    const res = await fetch(`${base}/test-categories/5`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parentId: 1 }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "testCategories",
+      "5",
+      expect.objectContaining({ parentId: 1, level: 2 }),
+    );
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "testCategories",
+      6,
+      expect.objectContaining({ level: 3 }),
+    );
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "testCategories",
+      7,
+      expect.objectContaining({ level: 4 }),
+    );
+  });
+
+  it("DELETE /exam-categories/:id runs inside transaction and invalidates admin-test-series-list", async () => {
+    const base = await startServer();
+    mockFindById.mockResolvedValueOnce({
+      id: 4,
+      slug: "ssc",
+      categoryId: "ssc",
+    });
+
+    const res = await fetch(`${base}/exam-categories/4`, { method: "DELETE" });
+    expect(res.status).toBe(200);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE test_series SET _orphaned = true"),
+      [4, "ssc", "4"],
+    );
+    expect(mockSoftDelete).toHaveBeenCalledWith(
+      "examCategories",
+      "4",
+      1,
+      expect.any(Object),
+    );
+    expect(mockInvalidateCache).toHaveBeenCalledWith("exam-categories");
+    expect(mockInvalidateCache).toHaveBeenCalledWith("admin-test-series-list");
   });
 });

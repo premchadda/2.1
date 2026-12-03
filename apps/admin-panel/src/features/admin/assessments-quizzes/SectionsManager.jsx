@@ -355,6 +355,7 @@ function SectionsManager({ testId: propTestId } = {}) {
     : "all sections";
   const [activeTab, setActiveTab] = useState(initialTab);
   const [sections, setSections] = useState([]);
+  const [templateSections, setTemplateSections] = useState([]);
   const [categories, setCategories] = useState([]);
   const [tests, setTests] = useState([]);
   const [seriesList, setSeriesList] = useState([]);
@@ -413,10 +414,13 @@ function SectionsManager({ testId: propTestId } = {}) {
         if (linkingStageId) sectionParams.stageId = linkingStageId;
       }
 
-      // Batch metadata + sections into 2 requests instead of 7
-      const [batchRes, sectionsRes] = await Promise.allSettled([
+      // Batch metadata + sections (+ templates for Linking picker)
+      const [batchRes, sectionsRes, templatesRes] = await Promise.allSettled([
         apiClient.get("/admin/sections/batch"),
         adminAPI.getSections(sectionParams),
+        activeTab === "linking"
+          ? adminAPI.getSections({ scope: "templates" })
+          : Promise.resolve(null),
       ]);
 
       if (batchRes.status === "fulfilled" && batchRes.value.data?.data) {
@@ -430,9 +434,20 @@ function SectionsManager({ testId: propTestId } = {}) {
       }
 
       if (sectionsRes.status === "fulfilled" && sectionsRes.value.data?.data) {
-        setSections(sectionsRes.value.data.data);
+        const list = sectionsRes.value.data.data;
+        setSections(list);
+        if (activeTab === "all sections") {
+          setTemplateSections(list);
+        }
       } else {
         setErrors((prev) => ({ ...prev, sections: "Failed to load sections" }));
+      }
+
+      if (
+        templatesRes.status === "fulfilled" &&
+        templatesRes.value?.data?.data
+      ) {
+        setTemplateSections(templatesRes.value.data.data);
       }
     } catch (error) {
       logger.error("Fetch error:", error);
@@ -657,13 +672,38 @@ function SectionsManager({ testId: propTestId } = {}) {
   const linkedExams = useMemo(() => {
     if (!linkingExamCategoryId) return exams;
     return exams.filter((e) => {
-      const cat = e.examCategoryId || e.exam_category_id || e.category || "";
+      const cat =
+        e.categoryId ??
+        e.category_id ??
+        e.examCategoryId ??
+        e.exam_category_id ??
+        e.category ??
+        "";
       return (
         String(cat).toLowerCase() ===
         String(linkingExamCategoryId).toLowerCase()
       );
     });
   }, [exams, linkingExamCategoryId]);
+
+  // Filter stages for form modal based on formData.test_series_id
+  const formStagesList = useMemo(() => {
+    if (!formData.test_series_id) return stages;
+    const selectedSeries = seriesList.find(
+      (s) =>
+        String(s.id || s._id || s.public_id) ===
+        String(formData.test_series_id),
+    );
+    if (!selectedSeries) return stages;
+    const stageIds = selectedSeries.stages || selectedSeries.stage_ids || [];
+    if (!Array.isArray(stageIds) || stageIds.length === 0) return stages;
+    return stages.filter(
+      (s) =>
+        stageIds.includes(s.id) ||
+        stageIds.includes(Number(s.id)) ||
+        stageIds.includes(String(s.id)),
+    );
+  }, [formData.test_series_id, seriesList, stages]);
 
   // Filter series for form modal by form's exam_category_id
   const formSeriesList = useMemo(() => {
@@ -1383,14 +1423,14 @@ function SectionsManager({ testId: propTestId } = {}) {
                       </button>
                       {linkSectionPickerOpen && (
                         <div className="absolute z-50 mt-1 w-72 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg max-h-60 overflow-y-auto">
-                          {sections.filter(
+                          {templateSections.filter(
                             (s) => !s.test_series_id && !s.stage_id,
                           ).length === 0 ? (
                             <div className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">
                               No template sections available
                             </div>
                           ) : (
-                            sections
+                            templateSections
                               .filter((s) => !s.test_series_id && !s.stage_id)
                               .map((s) => {
                                 const canonical = resolveCanonical(s.name);
@@ -1996,10 +2036,10 @@ function SectionsManager({ testId: propTestId } = {}) {
                                 )}
                               </td>
                               <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
-                                {Math.floor((section.time_limit || 900) / 60)}m
+                                {Math.floor((section.time_limit ?? 900) / 60)}m
                               </td>
                               <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
-                                {section.marks_per_question || 2}
+                                {section.marks_per_question ?? 2}
                               </td>
                               <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
                                 {section.negative_marks || 0}
@@ -2712,7 +2752,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                           disabled={!formData.test_series_id}
                         >
                           <option value="">All stages</option>
-                          {linkedStages.map((s) => (
+                          {formStagesList.map((s) => (
                             <option key={s.id || s._id} value={s.id || s._id}>
                               {s.name || s.title}
                             </option>

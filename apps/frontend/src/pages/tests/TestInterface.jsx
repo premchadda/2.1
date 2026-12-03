@@ -16,7 +16,7 @@ import {
   apiClient,
   isCancel,
   getTestById,
-  getQuestionsByTestId,
+  getAttemptQuestions,
   bookmarksAPI,
   dataService,
 } from "../../shared/lib/dataService";
@@ -266,17 +266,31 @@ function TestInterface() {
   const preloadedQuestions = location.state?.preloadedQuestions;
   const preloadedTest = location.state?.preloadedTest;
   const preloadedAttemptData = location.state?.preloadedAttemptData;
+  const preloadedQuestionAttemptId = location.state?.preloadedQuestionAttemptId;
+  const preloadedQuestionsPinned = location.state?.preloadedQuestionsPinned;
 
   const initialQuestions = useMemo(() => {
     if (
       !reviewMode &&
+      preloadedQuestionAttemptId &&
+      String(preloadedQuestionAttemptId) ===
+        String(preloadedAttemptData?.attemptId) &&
       Array.isArray(preloadedQuestions) &&
       preloadedQuestions.length > 0
     ) {
-      return normalizeTestQuestions(preloadedQuestions, preloadedTest);
+      return normalizeTestQuestions(preloadedQuestions, preloadedTest, {
+        preserveOrder: preloadedQuestionsPinned,
+      });
     }
     return [];
-  }, [reviewMode, preloadedQuestions, preloadedTest]);
+  }, [
+    reviewMode,
+    preloadedQuestions,
+    preloadedTest,
+    preloadedAttemptData?.attemptId,
+    preloadedQuestionAttemptId,
+    preloadedQuestionsPinned,
+  ]);
 
   // State
   const [test, setTest] = useState(() => {
@@ -719,6 +733,7 @@ function TestInterface() {
             const finalQuestions = normalizeTestQuestions(
               mappedQuestions,
               rawResultData,
+              { preserveOrder: rawResultData.questionsPinned === true },
             );
 
             setTest({
@@ -769,220 +784,234 @@ function TestInterface() {
           }
         }
 
-        let testData = test;
-        let finalQuestions = questions;
+        const testData = preloadedTest || (await getTestById(testId));
+        if (!testData) throw new Error("Test not found");
 
-        if (!testData || finalQuestions.length === 0) {
-          testData = await getTestById(testId);
+        const isReattempt = Boolean(
+          location.state?.isReattempt ||
+          new URLSearchParams(location.search).get("attempt"),
+        );
+        let attemptData = preloadedAttemptData;
+        const requestTestId = testData._id || testData.id || testId;
+        if (!attemptData?.attemptId) {
+          const response = await apiClient.post(
+            `/api/tests/${requestTestId}/start`,
+            { isReattempt },
+            { signal: controller.signal },
+          );
+          attemptData = response.data?.data;
+        }
+        if (!attemptData?.attemptId) {
+          throw new Error("Could not start the test attempt");
+        }
+        if (controller.signal.aborted) return;
 
-          if (testData) {
-            setTimeLeft((testData.duration || 60) * 60);
+        let finalQuestions = initialQuestions;
+        let questionsPinned = preloadedQuestionsPinned === true;
+        if (finalQuestions.length === 0) {
+          const questionSet = await getAttemptQuestions(
+            requestTestId,
+            attemptData.attemptId,
+            { signal: controller.signal },
+          );
+          if (controller.signal.aborted) return;
+          questionsPinned = questionSet.questionsPinned;
+          finalQuestions = normalizeTestQuestions(
+            questionSet.questions,
+            testData,
+            { preserveOrder: questionsPinned },
+          );
+          if (finalQuestions.length === 0) {
+            throw new Error("No questions found for this attempt");
+          }
+          setTimeLeft((testData.duration || 60) * 60);
 
-            const questionsData = await getQuestionsByTestId(
-              testData._id || testId,
+          const useSectionalTimer =
+            sectionalTimerParam === "on" ||
+            (sectionalTimerParam !== "off" &&
+              Boolean(
+                testData.hasSectionalTiming ||
+                testData.has_sectional_timing ||
+                testData.sectionalTiming ||
+                testData.enableSectionalTiming,
+              ));
+          const configuredSections = Array.isArray(testData.sections)
+            ? testData.sections
+            : [];
+          const questionSectionNames = [
+            ...new Set(finalQuestions.map((q) => q.section || "General")),
+          ];
+          const sectionTimeLimits = {};
+          if (useSectionalTimer) {
+            const fallbackMinutes =
+              (Number(testData.duration) || 60) /
+              Math.max(questionSectionNames.length, 1);
+            questionSectionNames.forEach((sectionName) => {
+              const config = configuredSections.find(
+                (section) =>
+                  String(
+                    section.name || section.title || section.subject || "",
+                  ).toLowerCase() === String(sectionName).toLowerCase(),
+              );
+              const testTotalMinutes = Number(testData.duration) || 60;
+              const rawDuration = Number(
+                config?.duration ?? config?.durationMinutes,
+              );
+              const rawLimit = Number(config?.timeLimit ?? config?.time_limit);
+              let secMinutes = null;
+              if (rawDuration > 0 && rawDuration <= testTotalMinutes) {
+                secMinutes = rawDuration;
+              } else if (rawDuration >= 60) {
+                secMinutes = Math.round(rawDuration / 60);
+              } else if (rawLimit > 0) {
+                secMinutes =
+                  rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
+              }
+              const finalMinutes =
+                secMinutes && secMinutes > 0 ? secMinutes : fallbackMinutes;
+              // See note above: round to whole seconds, else the countdown
+              // renders a raw float.
+              sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
+            });
+          }
+          setTest({
+            ...testData,
+            sectionTimeLimits,
+            sectionalTimerEnabled: useSectionalTimer,
+          });
+          setQuestions(finalQuestions);
+          setCurrentSection(finalQuestions[0].section);
+        }
+
+        if (isReattempt) clearLocalAnswers(testId);
+        setAttemptId(attemptData.attemptId);
+        questionStartTimeRef.current = Date.now();
+
+        // Resume previous progress from autosave only if NOT a reattempt
+        if (!isReattempt) {
+          if (attemptData.serverEndTime) {
+            const endMs = new Date(attemptData.serverEndTime).getTime();
+            const remainingFromEnd = Math.max(
+              0,
+              Math.ceil((endMs - Date.now()) / 1000),
             );
-            finalQuestions = normalizeTestQuestions(questionsData, testData);
+            setTimeLeft(remainingFromEnd);
+            endTimeRef.current = endMs;
+          } else if (attemptData.timeSpent > 0) {
+            const calculatedLeft = Math.max(
+              1,
+              (testData.duration || 60) * 60 - attemptData.timeSpent,
+            );
+            setTimeLeft(calculatedLeft);
+            endTimeRef.current = Date.now() + calculatedLeft * 1000;
+          }
+          if (attemptData.answers && attemptData.answers.length > 0) {
+            const restoredAnswers = {};
+            const visited = new Set([0]);
+            attemptData.answers.forEach((a) => {
+              // Only indices that still exist in the loaded question set
+              // count as visited. A stale attempt (or a question set
+              // reordered by a re-import) can return indices past the end;
+              // admitting them inflated visitedQuestions.size beyond
+              // questions.length and rendered a negative "not visited".
+              const idx = Number(a.questionIndex);
+              if (
+                Number.isInteger(idx) &&
+                idx >= 0 &&
+                idx < finalQuestions.length
+              ) {
+                restoredAnswers[idx] = a.selectedOption;
+                visited.add(idx);
+              }
+            });
+            setAnswers(restoredAnswers);
+            setVisitedQuestions(visited);
+          }
+          if (
+            attemptData.markedForReview &&
+            attemptData.markedForReview.length > 0
+          ) {
+            setMarkedForReview(new Set(attemptData.markedForReview));
+          }
+          if (attemptData.currentSection) {
+            setCurrentSection(attemptData.currentSection);
+          }
 
-            const useSectionalTimer =
-              sectionalTimerParam === "on" ||
-              (sectionalTimerParam !== "off" &&
-                Boolean(
-                  testData.hasSectionalTiming ||
-                  testData.has_sectional_timing ||
-                  testData.sectionalTiming ||
-                  testData.enableSectionalTiming,
-                ));
-            const configuredSections = Array.isArray(testData.sections)
-              ? testData.sections
-              : [];
-            const questionSectionNames = [
-              ...new Set(finalQuestions.map((q) => q.section || "General")),
-            ];
-            const sectionTimeLimits = {};
-            if (useSectionalTimer) {
-              const fallbackMinutes =
-                (Number(testData.duration) || 60) /
-                Math.max(questionSectionNames.length, 1);
-              questionSectionNames.forEach((sectionName) => {
-                const config = configuredSections.find(
-                  (section) =>
-                    String(
-                      section.name || section.title || section.subject || "",
-                    ).toLowerCase() === String(sectionName).toLowerCase(),
-                );
-                const testTotalMinutes = Number(testData.duration) || 60;
-                const rawDuration = Number(
-                  config?.duration ?? config?.durationMinutes,
-                );
-                const rawLimit = Number(
-                  config?.timeLimit ?? config?.time_limit,
-                );
-                let secMinutes = null;
-                if (rawDuration > 0 && rawDuration <= testTotalMinutes) {
-                  secMinutes = rawDuration;
-                } else if (rawDuration >= 60) {
-                  secMinutes = Math.round(rawDuration / 60);
-                } else if (rawLimit > 0) {
-                  secMinutes =
-                    rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
-                }
-                const finalMinutes =
-                  secMinutes && secMinutes > 0 ? secMinutes : fallbackMinutes;
-                // See note above: round to whole seconds, else the countdown
-                // renders a raw float.
-                sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
-              });
+          // Offline fallback: hydrate from a local buffer when it is newer
+          // than the server's last autosave, or when the server has no
+          // answers at all. We compare `savedAt` timestamps so answers typed
+          // after the last server autosave are never lost. If the server
+          // exposes no timestamp, the original behaviour is preserved
+          // (server wins only when it actually has answers).
+          const localBuffer = readLocalAnswers(testId);
+          if (
+            localBuffer &&
+            (String(localBuffer.attemptId) === String(attemptData.attemptId) ||
+              (!localBuffer.attemptId && !questionsPinned))
+          ) {
+            const serverHasAnswers =
+              attemptData.answers && attemptData.answers.length > 0;
+            const serverHasReview =
+              attemptData.markedForReview &&
+              attemptData.markedForReview.length > 0;
+            const serverSavedAt =
+              attemptData.savedAt ||
+              attemptData.updatedAt ||
+              attemptData.lastSavedAt ||
+              null;
+            const localSavedAt = localBuffer.savedAt || null;
+            let localIsNewer;
+            if (serverSavedAt !== null && localSavedAt !== null) {
+              localIsNewer = localSavedAt >= serverSavedAt;
+            } else {
+              // No server timestamp to compare against: only treat the local
+              // buffer as authoritative when the server has nothing saved.
+              localIsNewer = !serverHasAnswers && localSavedAt !== null;
             }
-            testData.sectionTimeLimits = sectionTimeLimits;
-            testData.sectionalTimerEnabled = useSectionalTimer;
-            setTest(testData);
 
-            setQuestions(finalQuestions);
-            if (finalQuestions.length > 0) {
-              setCurrentSection(finalQuestions[0].section);
+            if (
+              localBuffer.answers &&
+              Object.keys(localBuffer.answers).length > 0 &&
+              (!serverHasAnswers || localIsNewer)
+            ) {
+              const restoredAnswers = {};
+              const visited = new Set([0]);
+              Object.entries(localBuffer.answers).forEach(
+                ([idx, selectedOption]) => {
+                  const index = Number(idx);
+                  if (
+                    Number.isInteger(index) &&
+                    index >= 0 &&
+                    index < finalQuestions.length
+                  ) {
+                    restoredAnswers[index] = selectedOption;
+                    visited.add(index);
+                  }
+                },
+              );
+              setAnswers(restoredAnswers);
+              setVisitedQuestions(visited);
+            }
+            if (
+              Array.isArray(localBuffer.markedForReview) &&
+              localBuffer.markedForReview.length > 0 &&
+              (!serverHasReview || localIsNewer)
+            ) {
+              setMarkedForReview(new Set(localBuffer.markedForReview));
+            }
+            if (
+              localBuffer.currentSection &&
+              (!attemptData.currentSection || localIsNewer)
+            ) {
+              setCurrentSection(localBuffer.currentSection);
             }
           }
         }
-
-        if (testData && finalQuestions.length > 0) {
-          const isReattempt = Boolean(
-            location.state?.isReattempt ||
-            new URLSearchParams(location.search).get("attempt"),
-          );
-          if (isReattempt) {
-            clearLocalAnswers(testId);
-          }
-
-          let attemptData = preloadedAttemptData;
-          if (!attemptData?.attemptId && !attemptId) {
-            const attemptResponse = await apiClient.post(
-              `/api/tests/${testData._id || testData.id || testId}/start`,
-              { isReattempt },
-              { signal: controller.signal },
-            );
-            attemptData = attemptResponse.data?.data;
-          }
-
-          if (attemptData?.attemptId) {
-            setAttemptId(attemptData.attemptId);
-            questionStartTimeRef.current = Date.now();
-
-            // Resume previous progress from autosave only if NOT a reattempt
-            if (!isReattempt) {
-              if (attemptData.serverEndTime) {
-                const endMs = new Date(attemptData.serverEndTime).getTime();
-                const remainingFromEnd = Math.max(
-                  0,
-                  Math.ceil((endMs - Date.now()) / 1000),
-                );
-                setTimeLeft(remainingFromEnd);
-                endTimeRef.current = endMs;
-              } else if (attemptData.timeSpent > 0) {
-                const calculatedLeft = Math.max(
-                  1,
-                  (testData.duration || 60) * 60 - attemptData.timeSpent,
-                );
-                setTimeLeft(calculatedLeft);
-                endTimeRef.current = Date.now() + calculatedLeft * 1000;
-              }
-              if (attemptData.answers && attemptData.answers.length > 0) {
-                const restoredAnswers = {};
-                const visited = new Set([0]);
-                attemptData.answers.forEach((a) => {
-                  restoredAnswers[a.questionIndex] = a.selectedOption;
-                  // Only indices that still exist in the loaded question set
-                  // count as visited. A stale attempt (or a question set
-                  // reordered by a re-import) can return indices past the end;
-                  // admitting them inflated visitedQuestions.size beyond
-                  // questions.length and rendered a negative "not visited".
-                  const idx = Number(a.questionIndex);
-                  if (
-                    Number.isInteger(idx) &&
-                    idx >= 0 &&
-                    idx < questions.length
-                  ) {
-                    visited.add(idx);
-                  }
-                });
-                setAnswers(restoredAnswers);
-                setVisitedQuestions(visited);
-              }
-              if (
-                attemptData.markedForReview &&
-                attemptData.markedForReview.length > 0
-              ) {
-                setMarkedForReview(new Set(attemptData.markedForReview));
-              }
-              if (attemptData.currentSection) {
-                setCurrentSection(attemptData.currentSection);
-              }
-
-              // Offline fallback: hydrate from a local buffer when it is newer
-              // than the server's last autosave, or when the server has no
-              // answers at all. We compare `savedAt` timestamps so answers typed
-              // after the last server autosave are never lost. If the server
-              // exposes no timestamp, the original behaviour is preserved
-              // (server wins only when it actually has answers).
-              const localBuffer = readLocalAnswers(testId);
-              if (localBuffer) {
-                const serverHasAnswers =
-                  attemptData.answers && attemptData.answers.length > 0;
-                const serverHasReview =
-                  attemptData.markedForReview &&
-                  attemptData.markedForReview.length > 0;
-                const serverSavedAt =
-                  attemptData.savedAt ||
-                  attemptData.updatedAt ||
-                  attemptData.lastSavedAt ||
-                  null;
-                const localSavedAt = localBuffer.savedAt || null;
-                let localIsNewer;
-                if (serverSavedAt !== null && localSavedAt !== null) {
-                  localIsNewer = localSavedAt >= serverSavedAt;
-                } else {
-                  // No server timestamp to compare against: only treat the local
-                  // buffer as authoritative when the server has nothing saved.
-                  localIsNewer = !serverHasAnswers && localSavedAt !== null;
-                }
-
-                if (
-                  localBuffer.answers &&
-                  Object.keys(localBuffer.answers).length > 0 &&
-                  (!serverHasAnswers || localIsNewer)
-                ) {
-                  const restoredAnswers = {};
-                  const visited = new Set([0]);
-                  Object.entries(localBuffer.answers).forEach(
-                    ([idx, selectedOption]) => {
-                      restoredAnswers[idx] = selectedOption;
-                      visited.add(Number(idx));
-                    },
-                  );
-                  setAnswers(restoredAnswers);
-                  setVisitedQuestions(visited);
-                }
-                if (
-                  Array.isArray(localBuffer.markedForReview) &&
-                  localBuffer.markedForReview.length > 0 &&
-                  (!serverHasReview || localIsNewer)
-                ) {
-                  setMarkedForReview(new Set(localBuffer.markedForReview));
-                }
-                if (
-                  localBuffer.currentSection &&
-                  (!attemptData.currentSection || localIsNewer)
-                ) {
-                  setCurrentSection(localBuffer.currentSection);
-                }
-              }
-            }
-            if (
-              attemptData.sectionTimers &&
-              typeof attemptData.sectionTimers === "object"
-            ) {
-              setSectionTimers(attemptData.sectionTimers);
-            }
-          }
+        if (
+          attemptData.sectionTimers &&
+          typeof attemptData.sectionTimers === "object"
+        ) {
+          setSectionTimers(attemptData.sectionTimers);
         }
       } catch (error) {
         if (isCancel(error)) return;
@@ -1270,6 +1299,7 @@ function TestInterface() {
           }
         });
         persistLocalAnswers(s.testId, {
+          attemptId: s.attemptId,
           answers: localAnswersMap,
           markedForReview: Array.from(s.markedForReview),
           currentSection: s.currentSection,
@@ -1331,6 +1361,7 @@ function TestInterface() {
           }
         });
         persistLocalAnswers(s.testId, {
+          attemptId: s.attemptId,
           answers: localAnswersMap,
           markedForReview: Array.from(s.markedForReview),
           currentSection: s.currentSection,
@@ -1388,7 +1419,7 @@ function TestInterface() {
   // recoverable local copy. The timeout is cleared on each change so we never
   // leak timers or trigger per-second re-renders.
   useEffect(() => {
-    if (reviewMode || !testId) return;
+    if (reviewMode || !testId || !attemptId || loading) return;
     const t = setTimeout(() => {
       try {
         const localAnswersMap = {};
@@ -1398,6 +1429,7 @@ function TestInterface() {
           }
         });
         persistLocalAnswers(testId, {
+          attemptId,
           answers: localAnswersMap,
           markedForReview: Array.from(markedForReview),
           currentSection,
@@ -1407,7 +1439,15 @@ function TestInterface() {
       }
     }, 1000);
     return () => clearTimeout(t);
-  }, [answers, markedForReview, currentSection, testId, reviewMode]);
+  }, [
+    answers,
+    markedForReview,
+    currentSection,
+    testId,
+    reviewMode,
+    attemptId,
+    loading,
+  ]);
 
   // Question status
   const getQuestionStatus = (index) => {

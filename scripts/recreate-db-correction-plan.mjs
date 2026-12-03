@@ -1,13 +1,11 @@
+import { devPath, devOutputPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
-import path from 'path';
 import readline from 'readline';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsonlPath = path.join(__dirname, 'out', 'classified-questions.jsonl');
+const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
 async function main() {
   console.log('[DB-Correction-Planner] Connecting to database to verify taxonomy nodes...');
@@ -143,7 +141,7 @@ async function main() {
 
   // Write summary
   fs.writeFileSync(
-    path.join(__dirname, 'out', 'db-correction-summary.json'),
+    devOutputPath('out', 'db-correction-summary.json'),
     JSON.stringify(summary, null, 2)
   );
 
@@ -173,9 +171,9 @@ BEGIN;
 
   sql += `\nCOMMIT;\n`;
 
-  fs.writeFileSync(path.join(__dirname, 'out', 'db-correction-sample.sql'), sql);
-  console.log('✓ Saved summary to scripts/out/db-correction-summary.json');
-  console.log('✓ Saved SQL preview to scripts/out/db-correction-sample.sql');
+  fs.writeFileSync(devOutputPath('out', 'db-correction-sample.sql'), sql);
+  console.log('✓ Saved summary to Dev Files/out/db-correction-summary.json');
+  console.log('✓ Saved SQL preview to Dev Files/out/db-correction-sample.sql');
 }
 
 main();

@@ -237,10 +237,15 @@ const questionBuilderService = {
   /**
    * Create a version snapshot of a question.
    */
-  async createVersion(questionId, questionData, userId = null) {
+  async createVersion(
+    questionId,
+    questionData,
+    userId = null,
+    transactionClient = null,
+  ) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    const client = transactionClient ?? (await pool.connect());
 
     try {
       // Get the next version number
@@ -251,15 +256,43 @@ const questionBuilderService = {
       );
       const nextVersion = versionResult.rows[0].next_version;
 
+      const answer =
+        questionData.correctOption ??
+        questionData.correct_option ??
+        questionData.correctAnswer ??
+        questionData.correct_answer ??
+        questionData.correct_option_id ??
+        questionData.correctOptionId ??
+        questionData.correct ??
+        questionData.answer ??
+        null;
+      const integerAnswer =
+        typeof answer === "number" ||
+        (typeof answer === "string" && /^-?\d+$/.test(answer))
+          ? Number(answer)
+          : NaN;
+      const versionMetadata = {
+        ...(typeof questionData.metadata === "object" &&
+        questionData.metadata !== null
+          ? questionData.metadata
+          : {}),
+        correct_answer_value: answer,
+        question_text_hi:
+          questionData.questionTextHi ?? questionData.question_text_hi ?? null,
+        options_hi: questionData.optionsHi ?? questionData.options_hi ?? null,
+        explanation_hi:
+          questionData.explanationHi ?? questionData.explanation_hi ?? null,
+      };
+
       await client.query(
         `INSERT INTO question_versions (
           question_id, version_number, text, options, correct_answer,
           explanation, marks, negative_marks, difficulty, question_type,
-          is_current, snapshot_type, changed_by, created_at
+          is_current, snapshot_type, changed_by, metadata, created_at
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $7, $8, $9, $10,
-          true, 'admin_edit', $11, NOW()
+          true, 'admin_edit', $11, $12, NOW()
         )`,
         [
           questionId,
@@ -268,21 +301,22 @@ const questionBuilderService = {
             questionData.question_text ||
             questionData.text,
           JSON.stringify(questionData.options || []),
-          questionData.correctOption ??
-            questionData.correct_option ??
-            questionData.correctAnswer ??
-            questionData.correct_answer ??
-            questionData.correct_option_id ??
-            questionData.correctOptionId ??
-            questionData.correct ??
-            questionData.answer ??
-            0,
+          // The legacy version column requires a PostgreSQL integer.
+          Number.isInteger(integerAnswer) &&
+          integerAnswer >= -2147483648 &&
+          integerAnswer <= 2147483647
+            ? integerAnswer
+            : 0,
           questionData.explanation,
           questionData.marks || 1,
           questionData.negativeMarks ?? questionData.negative_marks ?? 0.5,
           questionData.difficulty || "medium",
-          questionData.questionType || questionData.question_type || "mcq",
+          questionData.questionType ||
+            questionData.question_type ||
+            questionData.type ||
+            "mcq",
           userId,
+          JSON.stringify(versionMetadata),
         ],
       );
 
@@ -296,7 +330,7 @@ const questionBuilderService = {
 
       return nextVersion;
     } finally {
-      client.release();
+      if (!transactionClient) client.release();
     }
   },
 
@@ -477,6 +511,40 @@ const questionBuilderService = {
       // Snapshot current state before overwriting (reversible restore).
       await this.createVersion(questionId, current, userId);
 
+      const parseJsonField = (val) => {
+        if (!val) return {};
+        if (typeof val === "object") return val;
+        try {
+          return JSON.parse(val);
+        } catch {
+          return {};
+        }
+      };
+      const versionMeta = parseJsonField(version.metadata);
+      const versionSnap = parseJsonField(version.snapshot);
+
+      const restoredTextHi =
+        version.question_text_hi ??
+        versionMeta.question_text_hi ??
+        versionMeta.questionTextHi ??
+        versionSnap.question_text_hi ??
+        versionSnap.questionTextHi ??
+        null;
+
+      const rawOptionsHi =
+        version.options_hi ??
+        versionMeta.options_hi ??
+        versionMeta.optionsHi ??
+        versionSnap.options_hi ??
+        versionSnap.optionsHi ??
+        null;
+      const restoredOptionsHi =
+        rawOptionsHi === null || rawOptionsHi === undefined
+          ? null
+          : typeof rawOptionsHi === "string"
+            ? rawOptionsHi
+            : JSON.stringify(rawOptionsHi);
+
       const restored = await client.query(
         `UPDATE questions SET
            question_text = $1,
@@ -494,10 +562,14 @@ const questionBuilderService = {
          RETURNING *`,
         [
           version.text,
-          version.options_hi || null,
-          version.options,
-          version.options_hi || null,
-          version.correct_answer,
+          restoredTextHi,
+          typeof version.options === "string"
+            ? version.options
+            : JSON.stringify(version.options || []),
+          restoredOptionsHi,
+          Object.hasOwn(versionMeta, "correct_answer_value")
+            ? versionMeta.correct_answer_value
+            : version.correct_answer,
           version.explanation,
           version.marks,
           version.negative_marks,

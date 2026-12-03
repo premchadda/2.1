@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import path from 'path';
 import fs from 'fs';
@@ -92,8 +93,8 @@ if (fs.existsSync(envPath)) {
       };
     }
 
-    fs.writeFileSync(path.join(rootDir, 'scripts', 'tests_by_name_order.json'), JSON.stringify(summary, null, 2));
-    console.log('Saved to scripts/tests_by_name_order.json');
+    fs.writeFileSync(devOutputPath('audits', 'tests_by_name_order.json'), JSON.stringify(summary, null, 2));
+    console.log('Saved to Dev Files/audits/tests_by_name_order.json');
     console.log(`Total tests: ${result.rows.length} across ${Object.keys(bySeries).length} series categories.`);
     
     // Print each series with its test names and count

@@ -11,6 +11,7 @@ import { findEntityByIdentifier } from "../../shared/utils/identifier-utils.js";
 import { getPublicResponseId } from "../../shared/utils/public-id-response.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { fetchTestQuestions } from "../../modules/tests/test.helpers.js";
 
 const router = express.Router();
 
@@ -87,20 +88,7 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
       }
     }
 
-    // Find questions by test_id - handle both numeric and string IDs
-    const internalTestId = test.id || test._id;
-
-    const result = await dbHelpers.pool.query(
-      `SELECT id, test_id, question_number, question_text, question_text_hi, options, options_hi, correct_option, marks, negative_marks, section, explanation, difficulty, image, is_active, created_at, updated_at, subject, chapter_id, topic, image_asset_id, series_id, category_id, sub_category_id, study_material_id, topic_id, quiz_id, public_id_uuid, public_id, category, type, status, tags, passage_id, chapter, is_practice, is_deleted, deleted_by, deleted_at, _orphaned, orphaned_at, _deleted_test_id, moderation_status, reviewed_by, reviewed_at, review_notes, submitted_for_review_at, submitted_by, external_question_id, language, solution_image_url, source, imported_from, section_id, subtopic_id, subject_id, estimated_time, explanation_hi, source_config, exam_category_ids, exam_ids, question_stage_ids, concept_ids, skill_ids, ai_generated, _deleted_series_id, created_by, correct_answer, question_type FROM questions WHERE test_id = $1 AND is_active = true`,
-      [internalTestId],
-    );
-
-    const filteredQuestions = result.rows.map((row) => dbHelpers.toCamel(row));
-
-    // Sort by question number
-    const sortedQuestions = filteredQuestions.sort(
-      (a, b) => (a.questionNumber || 0) - (b.questionNumber || 0),
-    );
+    const placedQuestions = await fetchTestQuestions(test);
 
     const sanitizeOptions = (options) => {
       if (!Array.isArray(options)) return options;
@@ -112,12 +100,12 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
     };
 
     const assetMap = await buildAssetMap(
-      sortedQuestions.map((question) => question.imageAssetId),
+      placedQuestions.map((question) => question.imageAssetId),
     );
 
     // SECURITY: Remove correct answers from public response
     // Only send what the frontend needs to display questions
-    const sanitizedQuestions = sortedQuestions.map((q) => ({
+    const sanitizedQuestions = placedQuestions.map((q) => ({
       imageAssetId: parseAssetId(q.imageAssetId),
       imageUrl: parseAssetId(q.imageAssetId)
         ? assetMap.get(parseAssetId(q.imageAssetId)) || null

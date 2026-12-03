@@ -1,5 +1,10 @@
 import express from "express";
 import {
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+  testQuestionDisplayOrder,
+} from "../../modules/tests/questionPlacements.js";
+import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
@@ -19,7 +24,10 @@ import logger from "../../infrastructure/logger/logger.js";
 import { emitBroadcastEvent } from "../../infrastructure/events/eventBus.js";
 
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { reviewSubmissionLimiter } from "../../middleware/reviewLimiter.js";
 import { moderationService } from "../../services/core/moderationService.js";
 import { predictQuestionDifficulty } from "../../modules/questions/questionDifficulty.service.js";
@@ -30,20 +38,70 @@ const router = express.Router();
 router.use(protect);
 router.use(admin);
 
+const invalidateQuestionCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-questions-stats"),
+    invalidateResponseCache("admin-tests-list"),
+    invalidateResponseCache("tests-list-v2"),
+  ]);
+};
+
+const runInTransaction = async (fn) => {
+  if (typeof dbHelpers.withTransaction === "function") {
+    return dbHelpers.withTransaction(fn);
+  }
+  return fn(pool);
+};
+
+const getQuestionTaxonomyError = async (payload, existing = {}) => {
+  const idFields = [
+    ["chapter_id", "chapterId"],
+    ["topic_id", "topicId"],
+    ["subtopic_id", "subtopicId"],
+  ];
+  if (!idFields.flat().some((key) => Object.hasOwn(payload, key))) return null;
+  const [chapterId, topicId, subtopicId] = idFields.map(([snake, camel]) => {
+    if (Object.hasOwn(payload, snake)) return payload[snake];
+    if (Object.hasOwn(payload, camel)) return payload[camel];
+    return existing[snake] ?? existing[camel] ?? null;
+  });
+  if (subtopicId && !topicId)
+    return "Select a topic before selecting a subtopic";
+  if (!topicId || (!chapterId && !subtopicId)) return null;
+
+  const { rows } = await pool.query(
+    `SELECT t.chapter_id, s.topic_id AS subtopic_parent_id
+     FROM subject_topics t
+     LEFT JOIN subject_subtopics s ON s.id = $2
+     WHERE t.id = $1`,
+    [topicId, subtopicId],
+  );
+  const path = rows[0];
+  if (chapterId && String(path?.chapter_id) !== String(chapterId)) {
+    return "The selected topic does not belong to the selected chapter";
+  }
+  if (subtopicId && String(path?.subtopic_parent_id) !== String(topicId)) {
+    return "The selected subtopic does not belong to the selected topic";
+  }
+  return null;
+};
+
 // Helper: Synchronize test statistics (total_questions, total_marks)
-const syncTestStats = async (testId) => {
+const syncTestStats = async (testId, client = null) => {
   if (!testId) return;
+  const db = client || pool;
   try {
-    const statsResult = await pool.query(
-      `SELECT COUNT(*) as q_count, SUM(COALESCE(marks, 0)) as total_marks 
-       FROM questions 
-       WHERE test_id = $1 AND is_active = true`,
+    const statsResult = await db.query(
+      `SELECT COUNT(*) as q_count, SUM(COALESCE(tq.marks, q.marks, 0)) as total_marks
+       FROM questions q
+       ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter}`,
       [testId],
     );
 
     if (statsResult.rows.length > 0) {
       const { q_count, total_marks } = statsResult.rows[0];
-      await pool.query(
+      await db.query(
         `UPDATE tests 
          SET total_questions = $1, total_marks = $2 
          WHERE id = $3`,
@@ -53,54 +111,77 @@ const syncTestStats = async (testId) => {
         `[Stats Sync] Test ${testId} updated: ${q_count} questions, ${total_marks} marks`,
       );
     } else {
-      await pool.query(
+      await db.query(
         "UPDATE tests SET total_questions = 0, total_marks = 0 WHERE id = $1",
         [testId],
       );
     }
   } catch (error) {
+    if (client) throw error;
     logger.error(`[Stats Sync] Error updating test ${testId}:`, error.message);
   }
 };
 
-// Helper: Synchronize test_questions junction table
-const syncTestQuestionsJunction = async (testId, questionId, payload = {}) => {
+// Helper: Synchronize test_questions junction table (propagates DB errors so callers/transactions roll back)
+const syncTestQuestionsJunction = async (
+  testId,
+  questionId,
+  payload = {},
+  client = null,
+) => {
   if (!testId || !questionId) return;
-  try {
-    const existing = await pool.query(
-      "SELECT id FROM test_questions WHERE test_id = $1 AND question_id = $2",
-      [testId, questionId],
-    );
-    if (existing.rows.length === 0) {
-      const maxOrder = await pool.query(
-        "SELECT COALESCE(MAX(order_index), COALESCE(MAX(question_number), 0)) as max_idx FROM test_questions WHERE test_id = $1",
-        [testId],
-      );
-      const nextIdx = parseInt(maxOrder.rows[0]?.max_idx || 0, 10) + 1;
-      await pool.query(
-        `INSERT INTO test_questions (
-          test_id, question_id, order_index, question_number, marks, negative_marks, section_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          testId,
-          questionId,
-          nextIdx,
-          nextIdx,
-          payload.marks ?? payload.points ?? 2,
-          payload.negative_marks ?? payload.negativeMarks ?? 0.5,
-          payload.section_id ?? payload.sectionId ?? null,
-        ],
+  const db = client || pool;
+  const marks = payload.marks ?? payload.points ?? null;
+  const negativeMarks = payload.negative_marks ?? payload.negativeMarks ?? null;
+  const sectionSpecified =
+    Object.hasOwn(payload, "section_id") || Object.hasOwn(payload, "sectionId");
+  const sectionId = payload.section_id ?? payload.sectionId ?? null;
+  const existing = await db.query(
+    "SELECT id FROM test_questions WHERE test_id = $1 AND question_id = $2",
+    [testId, questionId],
+  );
+  if (existing.rows.length > 0) {
+    if (marks !== null || negativeMarks !== null || sectionSpecified) {
+      await db.query(
+        `UPDATE test_questions
+         SET marks = COALESCE($3, marks),
+             negative_marks = COALESCE($4, negative_marks),
+             section_id = CASE WHEN $5 THEN $6 ELSE section_id END
+         WHERE test_id = $1 AND question_id = $2`,
+        [testId, questionId, marks, negativeMarks, sectionSpecified, sectionId],
       );
     }
-  } catch (err) {
-    logger.warn(
-      `[Questions] Error syncing test_questions junction for test ${testId} question ${questionId}: ${err.message}`,
+  } else {
+    const maxOrder = await db.query(
+      `SELECT COALESCE(MAX(${testQuestionDisplayOrder}), 0) AS max_idx
+       FROM questions q ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter} AND q.id <> $2`,
+      [testId, questionId],
+    );
+    const nextIdx = parseInt(maxOrder.rows[0]?.max_idx || 0, 10) + 1;
+    await db.query(
+      `INSERT INTO test_questions (
+        test_id, question_id, order_index, question_number, marks, negative_marks, section_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        testId,
+        questionId,
+        nextIdx,
+        nextIdx,
+        marks ?? 2,
+        negativeMarks ?? 0.5,
+        sectionId,
+      ],
     );
   }
 };
 
 // Valid fields for question updates
 const VALID_QUESTION_FIELDS = new Set([
+  "subtopicId",
+  "subtopic_id",
+  "sectionId",
+  "section_id",
   "questionText",
   "question_text",
   "questionTextHi",
@@ -167,6 +248,10 @@ const VALID_QUESTION_FIELDS = new Set([
 ]);
 
 const INTEGER_FIELDS = new Set([
+  "subtopicId",
+  "subtopic_id",
+  "sectionId",
+  "section_id",
   "testId",
   "test_id",
   "testid",
@@ -613,6 +698,7 @@ const handleBulkDeleteQuestions = async (req, res) => {
       }
     }
 
+    await invalidateQuestionCaches();
     res.json({ success: true, deleted: deletedIds.length, ids: deletedIds });
   } catch (error) {
     res
@@ -664,9 +750,20 @@ router.get("/questions/practice", async (req, res) => {
 router.get("/questions/count-by-test", async (req, res) => {
   try {
     const result = await pool.query(`
+      WITH effective_placements AS (
+        SELECT j.test_id, j.question_id FROM test_questions j
+        WHERE COALESCE(j.is_active, true) AND COALESCE(j.is_deleted, false) = false
+        UNION ALL
+        SELECT q.test_id, q.id FROM questions q
+        WHERE q.test_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM test_questions j WHERE j.question_id = q.id
+        )
+      )
       SELECT t.id as test_id, t.title as test_title, COUNT(q.id) as question_count
       FROM tests t
-      LEFT JOIN questions q ON q.test_id = t.id AND q.is_active = true
+      LEFT JOIN effective_placements ep ON ep.test_id = t.id
+      LEFT JOIN questions q ON q.id = ep.question_id AND q.is_active = true
+        AND COALESCE(q.is_deleted, false) = false
       WHERE t.is_active = true
       GROUP BY t.id, t.title
       ORDER BY t.title
@@ -825,6 +922,7 @@ router.put("/questions/:id/review", async (req, res) => {
     );
     if (result.error)
       return res.status(400).json({ success: false, message: result.error });
+    await invalidateQuestionCaches();
     res.json({ success: true, data: result });
   } catch (error) {
     res
@@ -856,6 +954,7 @@ router.post("/questions/:id/predict-difficulty", async (req, res, next) => {
         difficulty: prediction.level,
       });
       prediction.applied = true;
+      await invalidateQuestionCaches();
     }
     res.json({ success: true, data: prediction });
   } catch (error) {
@@ -897,6 +996,7 @@ router.post("/questions/bulk/predict-difficulty", async (req, res) => {
         results.push({ id, error: e.message });
       }
     }
+    if (apply) await invalidateQuestionCaches();
     res.json({ success: true, data: results });
   } catch (error) {
     res
@@ -1116,18 +1216,28 @@ router.post("/questions", async (req, res) => {
       payload.is_practice = false;
     }
 
-    const newQuestion = await dbHelpers.insertOne(
-      "questions",
-      normalizeQuestionPayloadForDb(payload),
-    );
-    if (testId) {
-      await syncTestQuestionsJunction(
-        testId,
-        newQuestion.id || newQuestion._id,
-        payload,
-      );
-      await syncTestStats(testId);
+    const taxonomyError = await getQuestionTaxonomyError(payload);
+    if (taxonomyError) {
+      return res.status(400).json({ success: false, message: taxonomyError });
     }
+    const newQuestion = await runInTransaction(async (client) => {
+      const created = await dbHelpers.insertOne(
+        "questions",
+        normalizeQuestionPayloadForDb(payload),
+        client,
+      );
+      if (testId && created) {
+        await syncTestQuestionsJunction(
+          testId,
+          created.id || created._id,
+          payload,
+          client,
+        );
+        await syncTestStats(testId, client);
+      }
+      return created;
+    });
+    await invalidateQuestionCaches();
     try {
       emitBroadcastEvent("content:updated", {
         type: "question",
@@ -1176,19 +1286,29 @@ router.post("/questions/practice", async (req, res) => {
       payload.questionNumber = parseInt(maxResult.rows[0].max_num, 10) + 1;
     }
 
-    const newQuestion = await dbHelpers.insertOne(
-      "questions",
-      normalizeQuestionPayloadForDb(payload),
-    );
-    const testId = newQuestion.testId || newQuestion.test_id;
-    if (testId) {
-      await syncTestQuestionsJunction(
-        testId,
-        newQuestion.id || newQuestion._id,
-        payload,
-      );
-      await syncTestStats(testId);
+    const taxonomyError = await getQuestionTaxonomyError(payload);
+    if (taxonomyError) {
+      return res.status(400).json({ success: false, message: taxonomyError });
     }
+    const newQuestion = await runInTransaction(async (client) => {
+      const created = await dbHelpers.insertOne(
+        "questions",
+        normalizeQuestionPayloadForDb(payload),
+        client,
+      );
+      const testId = created?.testId || created?.test_id;
+      if (testId) {
+        await syncTestQuestionsJunction(
+          testId,
+          created.id || created._id,
+          payload,
+          client,
+        );
+        await syncTestStats(testId, client);
+      }
+      return created;
+    });
+    await invalidateQuestionCaches();
     res.status(201).json({ success: true, data: newQuestion });
   } catch (error) {
     logger.error(
@@ -1213,49 +1333,77 @@ router.put("/questions/reorder", async (req, res) => {
         .json({ success: false, message: "Missing required fields" });
     }
 
-    const testResult = await pool.query(
-      "SELECT test_id FROM questions WHERE id = $1 OR _id = $1",
-      [questionId],
-    );
-    if (testResult.rows.length === 0) {
+    const from = Number(fromPosition);
+    const to = Number(toPosition);
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(to) ||
+      from < 0 ||
+      to < 0
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid positions" });
+    }
+    const question = await dbHelpers.findById("questions", questionId);
+    if (!question) {
       return res
         .status(404)
         .json({ success: false, message: "Question not found" });
     }
-
-    const testId = testResult.rows[0].test_id;
-    if (testId) {
-      const questionsResult = await pool.query(
-        "SELECT id, question_number FROM questions WHERE test_id = $1 AND is_active = true ORDER BY question_number ASC",
-        [testId],
-      );
-      const questions = questionsResult.rows;
-      if (
-        fromPosition < 0 ||
-        fromPosition >= questions.length ||
-        toPosition < 0 ||
-        toPosition >= questions.length
-      ) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Invalid positions" });
-      }
-
-      const reordered = [...questions];
-      const [moved] = reordered.splice(fromPosition, 1);
-      reordered.splice(toPosition, 0, moved);
-
-      await Promise.all(
-        reordered.map((q, i) =>
-          dbHelpers.updateById("questions", q.id, {
-            question_number: i + 1,
-            questionNumber: i + 1,
-          }),
-        ),
-      );
-      await syncTestStats(testId);
+    const testId =
+      req.body.testId ??
+      req.body.test_id ??
+      question.testId ??
+      question.test_id;
+    if (!testId) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Test ID is required for reordering",
+        });
     }
 
+    const reordered = await runInTransaction(async (client) => {
+      await client.query("SELECT id FROM tests WHERE id = $1 FOR UPDATE", [
+        testId,
+      ]);
+      const { rows } = await client.query(
+        `SELECT q.id FROM questions q ${testQuestionPlacementJoin}
+         WHERE ${testQuestionPlacementFilter}
+         ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
+        [testId],
+      );
+      if (
+        from >= rows.length ||
+        to >= rows.length ||
+        String(rows[from].id) !== String(question.id)
+      ) {
+        return false;
+      }
+      const order = rows.map(({ id }) => id);
+      const [moved] = order.splice(from, 1);
+      order.splice(to, 0, moved);
+      await client.query(
+        `UPDATE test_questions tq SET order_index = ordering.position, question_number = ordering.position
+         FROM unnest($2::int[]) WITH ORDINALITY AS ordering(question_id, position)
+         WHERE tq.test_id = $1 AND tq.question_id = ordering.question_id`,
+        [testId, order],
+      );
+      await client.query(
+        `UPDATE questions q SET question_number = ordering.position
+         FROM unnest($2::int[]) WITH ORDINALITY AS ordering(question_id, position)
+         WHERE q.test_id = $1 AND q.id = ordering.question_id`,
+        [testId, order],
+      );
+      return true;
+    });
+    if (!reordered)
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid positions" });
+    await invalidateQuestionCaches();
     res.json({ success: true, message: "Questions reordered successfully" });
   } catch (error) {
     logger.error("[Questions] Error reordering questions:", error.message);
@@ -1288,6 +1436,10 @@ router.put("/questions/:id", async (req, res) => {
     };
 
     const FK_FIELDS = [
+      "subtopicId",
+      "subtopic_id",
+      "sectionId",
+      "section_id",
       "testId",
       "test_id",
       "categoryId",
@@ -1305,38 +1457,69 @@ router.put("/questions/:id", async (req, res) => {
         delete payload[key];
     });
 
-    const updated = await dbHelpers.updateById(
+    const existingQuestion = await dbHelpers.findById(
       "questions",
       req.params.id,
-      normalizeQuestionPayloadForDb(payload),
     );
+    if (!existingQuestion) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Question not found" });
+    }
+    const taxonomyError = await getQuestionTaxonomyError(
+      payload,
+      existingQuestion,
+    );
+    if (taxonomyError) {
+      return res.status(400).json({ success: false, message: taxonomyError });
+    }
+    const oldTestId =
+      existingQuestion.testId ?? existingQuestion.test_id ?? null;
+
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "questions",
+        req.params.id,
+        normalizeQuestionPayloadForDb(payload),
+        client,
+      );
+      if (!updatedRow) return null;
+
+      const qId = updatedRow.id || req.params.id;
+      const newTestId = updatedRow.testId ?? updatedRow.test_id ?? null;
+
+      if (
+        oldTestId !== null &&
+        oldTestId !== undefined &&
+        String(oldTestId) !== String(newTestId ?? "")
+      ) {
+        await client.query(
+          "DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2",
+          [oldTestId, qId],
+        );
+        await syncTestStats(oldTestId, client);
+      }
+
+      if (newTestId) {
+        await syncTestQuestionsJunction(newTestId, qId, payload, client);
+        await syncTestStats(newTestId, client);
+      }
+      await questionBuilderService.createVersion(
+        qId,
+        updatedRow,
+        req.user?.id,
+        client,
+      );
+      return updatedRow;
+    });
+
     if (!updated) {
       return res
         .status(404)
         .json({ success: false, message: "Question not found" });
     }
 
-    try {
-      await questionBuilderService.createVersion(
-        req.params.id,
-        updated,
-        req.user?.id,
-      );
-    } catch (vErr) {
-      logger.warn(
-        `[Questions] Could not snapshot question version for ${req.params.id}: ${vErr.message}`,
-      );
-    }
-
-    const testId = updated.testId || updated.test_id;
-    if (testId) {
-      await syncTestQuestionsJunction(
-        testId,
-        updated.id || req.params.id,
-        payload,
-      );
-      await syncTestStats(testId);
-    }
+    await invalidateQuestionCaches();
     try {
       emitBroadcastEvent("content:updated", {
         type: "question",
@@ -1381,6 +1564,7 @@ router.delete("/questions/:id", async (req, res) => {
       }
       await syncTestStats(testId);
     }
+    await invalidateQuestionCaches();
     try {
       emitBroadcastEvent("content:updated", {
         type: "question",
@@ -1426,6 +1610,7 @@ router.post("/questions/:id/duplicate", async (req, res) => {
     delete clone.updated_at;
 
     const newQuestion = await dbHelpers.insertOne("questions", clone);
+    await invalidateQuestionCaches();
     res.status(201).json({ success: true, data: newQuestion });
   } catch (error) {
     logger.error("[Questions] Error duplicating question:", error.message);
@@ -1444,6 +1629,7 @@ router.put("/questions/:id/restore", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Question not found in trash" });
     }
+    await invalidateQuestionCaches();
     res.json({
       success: true,
       message: "Question restored successfully",
@@ -1554,6 +1740,8 @@ router.post(
           req.body.isPractice === true ||
           req.body.category === "practice",
         section: req.body.section || req.body.section_name || "",
+        subject:
+          req.body.subject ?? req.body.subjectId ?? req.body.subject_id ?? null,
         testSeriesId: getTestSeriesId(req.body) || null,
         seriesId: req.body.seriesId || req.body.series_id || null,
         studyMaterialId:
@@ -1646,7 +1834,7 @@ router.post(
 
       const CHUNK_SIZE = 500;
       let allInserted = [];
-      await pool.withTransaction(async (client) => {
+      await runInTransaction(async (client) => {
         for (let i = 0; i < mapped.length; i += CHUNK_SIZE) {
           const chunk = mapped.slice(i, i + CHUNK_SIZE);
           const inserted = await dbHelpers.insertMany(
@@ -1667,6 +1855,7 @@ router.post(
       for (const tid of affectedTestIds) {
         await syncTestStats(tid);
       }
+      await invalidateQuestionCaches();
 
       try {
         await dbHelpers.insertOne("import_logs", {

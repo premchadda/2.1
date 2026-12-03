@@ -1,3 +1,4 @@
+import { devOutputPath } from "./lib/dev-files.cjs";
 import dotenv from "dotenv";
 import pg from "pg";
 import path from "path";
@@ -51,7 +52,7 @@ async function run() {
       explanation: cleanText(r.explanation).slice(0, 160),
     }));
   }
-  const dest = path.join(__dirname, "recon-ga-samples.json");
+  const dest = devOutputPath("audits", "recon-ga-samples.json");
   fs.writeFileSync(dest, JSON.stringify(out, null, 1));
   console.log("Wrote", dest);
   for (const sid of subIds) console.log(`subject ${sid}: ${out[sid].length} samples`);

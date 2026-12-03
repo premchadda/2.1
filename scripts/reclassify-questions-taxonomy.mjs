@@ -1,3 +1,4 @@
+import { devPath, devOutputPath } from "./lib/dev-files.cjs";
 import dotenv from "dotenv";
 import pg from "pg";
 import path from "path";
@@ -19,7 +20,7 @@ const pool = new pg.Pool({
 
 // Load taxonomy cache
 const taxonomy = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "taxonomy-cache.json"), "utf-8")
+  fs.readFileSync(devPath("audits", "taxonomy-cache.json"), "utf-8")
 );
 
 // Pre-index chapters and topics by subject and title keywords
@@ -961,14 +962,14 @@ async function run() {
 
   // Save report
   fs.writeFileSync(
-    path.join(__dirname, "reclassification-report.json"),
+    devOutputPath("audits", "reclassification-report.json"),
     JSON.stringify({
       totalProcessed,
       changeStats,
       plannedChanges: plannedChanges.slice(0, 200),
     }, null, 2)
   );
-  console.log("Detailed report saved to scripts/reclassification-report.json");
+  console.log("Detailed report saved to Dev Files/audits/reclassification-report.json");
 
   // If apply mode, execute changes inside a transaction
   if (isApply && plannedChanges.length > 0) {

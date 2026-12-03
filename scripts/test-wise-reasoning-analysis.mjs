@@ -1,13 +1,11 @@
+import { devPath, devOutputPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
 import readline from 'readline';
-import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsonlPath = path.join(__dirname, 'out', 'classified-questions.jsonl');
+const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
 async function main() {
   console.log('Connecting to PostgreSQL to fetch DB-wise test and question stats...');
@@ -158,7 +156,7 @@ async function main() {
 
   // Write full report
   fs.writeFileSync(
-    path.join(__dirname, 'out', 'test-wise-reasoning-report.json'),
+    devOutputPath('out', 'test-wise-reasoning-report.json'),
     JSON.stringify({
       summary: {
         total_db_reasoning: dbTotalRes.rows[0].total_db_reasoning,
@@ -172,7 +170,7 @@ async function main() {
     }, null, 2)
   );
 
-  console.log('✓ Full test-wise report saved to scripts/out/test-wise-reasoning-report.json');
+  console.log('✓ Full test-wise report saved to Dev Files/out/test-wise-reasoning-report.json');
 }
 
 main();

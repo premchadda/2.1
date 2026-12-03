@@ -14,7 +14,7 @@ export default function TestPreviewDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] overflow-hidden"
+      className="fixed inset-0 z-[9985] overflow-hidden"
       aria-labelledby="test-slide-title"
       role="dialog"
       aria-modal="true"

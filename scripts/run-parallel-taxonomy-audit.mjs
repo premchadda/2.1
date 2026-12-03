@@ -4,6 +4,7 @@
  * adhering to .agents/rules/MULTI_AGENT_DEPLOYMENT_RULE.md.
  */
 
+import { devPath } from './lib/dev-files.cjs';
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -16,12 +17,12 @@ const limitVal = limitArg ? (limitArg.includes('=') ? limitArg.split('=')[1] : a
 const noResume = args.includes('--no-resume');
 
 const AGENT_CONFIGS = [
-  { id: '1', name: 'Reasoning', subjects: '1', out: 'scripts/out/audit-agent-1-reasoning.jsonl' },
-  { id: '2', name: 'Quant', subjects: '2', out: 'scripts/out/audit-agent-2-quant.jsonl' },
-  { id: '3', name: 'English', subjects: '3', out: 'scripts/out/audit-agent-3-english.jsonl' },
-  { id: '4', name: 'GK & CA', subjects: '11,12', out: 'scripts/out/audit-agent-4-gk-ca.jsonl' },
-  { id: '5', name: 'Polity & History', subjects: '4,5', out: 'scripts/out/audit-agent-5-polity-history.jsonl' },
-  { id: '6', name: 'Sciences & Tech', subjects: '6,7,8,9,10,13', out: 'scripts/out/audit-agent-6-sciences-tech.jsonl' },
+  { id: '1', name: 'Reasoning', subjects: '1', out: 'audit-agent-1-reasoning.jsonl' },
+  { id: '2', name: 'Quant', subjects: '2', out: 'audit-agent-2-quant.jsonl' },
+  { id: '3', name: 'English', subjects: '3', out: 'audit-agent-3-english.jsonl' },
+  { id: '4', name: 'GK & CA', subjects: '11,12', out: 'audit-agent-4-gk-ca.jsonl' },
+  { id: '5', name: 'Polity & History', subjects: '4,5', out: 'audit-agent-5-polity-history.jsonl' },
+  { id: '6', name: 'Sciences & Tech', subjects: '6,7,8,9,10,13', out: 'audit-agent-6-sciences-tech.jsonl' },
 ];
 
 console.log('========================================================================');
@@ -40,7 +41,7 @@ function runAgent(cfg) {
       workerScript,
       '--agent-id', cfg.id,
       '--subjects', cfg.subjects,
-      '--out', cfg.out,
+      '--out', devPath('out', cfg.out),
     ];
     if (limitVal) workerArgs.push('--limit', limitVal);
     if (noResume) workerArgs.push('--no-resume');

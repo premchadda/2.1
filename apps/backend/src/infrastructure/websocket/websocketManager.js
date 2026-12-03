@@ -11,6 +11,7 @@
  */
 
 import { Server } from "socket.io";
+import { runWithRequestIdentity } from "../../../config/database-replicas.js";
 import { eventBus } from "../events/eventBus.js";
 import jwt from "jsonwebtoken";
 import { getRedisClient } from "../cache/redisClient.js";
@@ -215,6 +216,9 @@ export const initWebSocket = async (server) => {
       const decoded = jwt.verify(token, process.env.JWT_SECRET, {
         algorithms: ["HS256"],
       });
+      if (decoded.type && !["session", "web", "phone"].includes(decoded.type)) {
+        return next(new Error("Invalid authentication token type"));
+      }
       socket.isAuthenticated = true;
       socket.userId = decoded.id;
       socket.userRole = decoded.role;
@@ -242,9 +246,13 @@ export const initWebSocket = async (server) => {
     if (socket.sessionId) {
       try {
         const { pool } = await import("../database/postgres-helpers.js");
-        const sessionResult = await pool.query(
-          "SELECT is_active FROM user_sessions WHERE session_id = $1",
-          [socket.sessionId],
+        const sessionResult = await runWithRequestIdentity(
+          { userId: socket.userId },
+          () =>
+            pool.query(
+              "SELECT is_active FROM user_sessions WHERE session_id = $1",
+              [socket.sessionId],
+            ),
         );
         if (
           sessionResult.rows.length === 0 ||

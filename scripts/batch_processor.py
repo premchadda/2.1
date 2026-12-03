@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 import sys
 import json
@@ -200,7 +201,8 @@ def process_single_shift(shift_info, doc, output_dir):
 
 def run_batch(start_shift_idx, end_shift_idx, output_dir):
     os.makedirs(output_dir, exist_ok=True)
-    with open("scratch/shifts_manifest.json", "r", encoding="utf-8") as f:
+    manifest_path = Path(__file__).resolve().parents[1] / "Dev Files" / "scratch" / "shifts_manifest.json"
+    with manifest_path.open(encoding="utf-8") as f:
         manifest = json.load(f)
         
     shifts_to_process = [s for s in manifest if start_shift_idx <= s["shift_index"] <= end_shift_idx]

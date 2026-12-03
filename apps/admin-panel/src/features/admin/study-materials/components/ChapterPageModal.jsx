@@ -386,6 +386,7 @@ export default function ChapterPageModal({
                                           item.htmlContent ||
                                           item.description,
                                         category:
+                                          selectedChapterTopic?.name ||
                                           selectedChapterTopic?.title ||
                                           "Notes",
                                         date: createdAt,

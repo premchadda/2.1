@@ -1,3 +1,4 @@
+const { devOutputPath } = require('./lib/dev-files.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -56,4 +57,4 @@ for (const file of files) {
 }
 
 console.log('Total suspicious items found:', suspicious.length);
-fs.writeFileSync('scratch_suspicious.json', JSON.stringify(suspicious, null, 2));
+fs.writeFileSync(devOutputPath('scratch', 'scratch_suspicious.json'), JSON.stringify(suspicious, null, 2));

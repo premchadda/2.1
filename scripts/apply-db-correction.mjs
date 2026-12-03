@@ -9,16 +9,14 @@
  *   node --dns-result-order=ipv4first scripts/apply-db-correction.mjs --apply --phase all
  */
 
+import { devPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
-import path from 'path';
 import readline from 'readline';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsonlPath = path.join(__dirname, 'out', 'classified-questions.jsonl');
+const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
 const args = process.argv.slice(2);
 const isApply = args.includes('--apply');

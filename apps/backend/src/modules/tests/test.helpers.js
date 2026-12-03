@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
 import { resolveAssetAccessUrl } from "../../infrastructure/storage/storageProvider.js";
@@ -10,6 +11,13 @@ import {
 } from "../../shared/utils/identifier-utils.js";
 import { getPublicResponseId } from "../../shared/utils/public-id-response.js";
 import { readTestContentByPath } from "../../services/import/testContentStorage.js";
+import { normalizeScorerOption } from "../../shared/utils/scoreAttempt.js";
+import {
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+  testQuestionNumber,
+  testQuestionDisplayOrder,
+} from "./questionPlacements.js";
 
 // Per-section timer validation (anti-tampering)
 // Allowed slack (seconds) on top of a section's allotted time to absorb latency/rounding.
@@ -68,33 +76,37 @@ export const fetchTestSectionLimits = async (testId) => {
 };
 
 // Fetch questions for a specific test from DB directly (avoids full-table scan)
-export const fetchQuestionsByTestId = async (testId) => {
-  let result = await dbHelpers.pool.query(
-    `SELECT q.*, ts.name as section_name, ts.display_order as section_order
+export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
+  const sectionId = `COALESCE(tq.section_id,
+    CASE WHEN q.test_id = $1 THEN q.section_id END)`;
+  const result = await db.query(
+    `SELECT q.*,
+            ${testQuestionNumber} AS question_number,
+            ${testQuestionDisplayOrder} AS order_index,
+            ${sectionId} AS section_id,
+            COALESCE(tq.marks, q.marks) AS marks,
+            COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+            ts.name AS section_name,
+            ts.display_order AS section_order,
+            version.id AS question_version_id
      FROM questions q
-     LEFT JOIN test_sections ts ON ts.id = q.section_id
-     WHERE q.test_id = $1 AND q.is_active = true
-     ORDER BY q.question_number, q.id`,
+     ${testQuestionPlacementJoin}
+     LEFT JOIN test_sections ts
+       ON ts.id = ${sectionId} AND (ts.test_id IS NULL OR ts.test_id = $1)
+     LEFT JOIN LATERAL (
+       SELECT id FROM question_versions
+       WHERE question_id = q.id AND is_current = true
+       ORDER BY version_number DESC LIMIT 1
+     ) version ON true
+     WHERE ${testQuestionPlacementFilter}
+     ORDER BY ${testQuestionDisplayOrder} NULLS LAST, ${testQuestionNumber} NULLS LAST, q.id`,
     [testId],
   );
-  if (!result.rows || result.rows.length === 0) {
-    result = await dbHelpers.pool.query(
-      `SELECT q.*, tq.marks as junction_marks, tq.negative_marks as junction_neg_marks,
-              tq.order_index, tq.section_id as junction_section_id,
-              ts.name as section_name, ts.display_order as section_order
-       FROM questions q
-       JOIN test_questions tq ON q.id = tq.question_id
-       LEFT JOIN test_sections ts ON (ts.id = tq.section_id OR ts.id = q.section_id)
-       WHERE tq.test_id = $1 AND q.is_active = true
-       ORDER BY tq.order_index, q.id`,
-      [testId],
-    );
-  }
+
   return result.rows.map((row) => {
     const camel = dbHelpers.toCamel(row);
-    if (row.section_name && (!camel.section || camel.section === "General")) {
-      camel.section = row.section_name;
-    }
+    if (row.section_name) camel.section = row.section_name;
+    else if (String(row.test_id) !== String(testId)) camel.section = null;
     return camel;
   });
 };
@@ -128,7 +140,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
           q.correctOptionId ??
           q.correctAnswer ??
           q.correct_answer ??
-          0,
+          null,
         correct_option:
           q.correctOption ??
           q.correct_option ??
@@ -136,7 +148,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
           q.correctOptionId ??
           q.correctAnswer ??
           q.correct_answer ??
-          0,
+          null,
         correctAnswer:
           q.correctOption ??
           q.correct_option ??
@@ -144,7 +156,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
           q.correctOptionId ??
           q.correctAnswer ??
           q.correct_answer ??
-          0,
+          null,
         explanation: q.explanation,
         explanationHi: q.explanationHi,
         explanation_hi: q.explanationHi,
@@ -169,6 +181,9 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         question_number: q.questionNumber,
         testId: content.testId,
         test_id: content.testId,
+        sourceConfig: q.sourceConfig ?? q.source,
+        imageAssetId: q.imageAssetId ?? q.image_asset_id,
+        imageUrl: q.imageUrl ?? q.image_url ?? q.image,
         isActive: true,
         is_active: true,
       });
@@ -178,19 +193,24 @@ export const fetchQuestionsFromJsonFile = async (test) => {
 };
 
 // Unified question fetcher — picks DB or JSON based on test.content_source
-export const fetchTestQuestions = async (test) => {
+export const fetchTestQuestions = async (test, db) => {
   const source = test.contentSource || test.content_source;
   if (source === "json-file") {
     return fetchQuestionsFromJsonFile(test);
   }
-  return fetchQuestionsByTestId(getInternalId(test));
+  return fetchQuestionsByTestId(getInternalId(test), db);
 };
 
-export const fetchAttemptSnapshotQuestions = async (attemptId) => {
+export const fetchAttemptSnapshotQuestions = async (
+  attemptId,
+  db = dbHelpers.pool,
+) => {
   if (!attemptId) return [];
   try {
-    const { rows } = await dbHelpers.pool.query(
+    const { rows } = await db.query(
       `SELECT aqs.*,
+              q.public_id,
+              q.public_id_uuid,
               q.question_text_hi,
               q.options_hi,
               q.explanation_hi
@@ -213,15 +233,23 @@ export const fetchAttemptSnapshotQuestions = async (attemptId) => {
               })()
             : r.metadata || {};
 
-        const rawTextHi =
-          r.question_text_hi ||
-          meta.questionTextHi ||
-          meta.question_text_hi ||
-          null;
-        const rawOptionsHi =
-          r.options_hi || meta.optionsHi || meta.options_hi || null;
-        const rawExplanationHi =
-          r.explanation_hi || meta.explanationHi || meta.explanation_hi || null;
+        // New snapshots explicitly capture empty translations as well.
+        const pinned = meta.snapshotFormat === 2;
+        const rawTextHi = pinned
+          ? meta.questionTextHi
+          : (meta.questionTextHi ??
+            meta.question_text_hi ??
+            r.question_text_hi ??
+            null);
+        const rawOptionsHi = pinned
+          ? meta.optionsHi
+          : (meta.optionsHi ?? meta.options_hi ?? r.options_hi ?? null);
+        const rawExplanationHi = pinned
+          ? meta.explanationHi
+          : (meta.explanationHi ??
+            meta.explanation_hi ??
+            r.explanation_hi ??
+            null);
 
         let parsedOptions = [];
         try {
@@ -249,9 +277,12 @@ export const fetchAttemptSnapshotQuestions = async (attemptId) => {
           }
         }
 
+        const answerKey = pinned ? meta.answerKey : r.correct_answer;
         return {
-          id: r.question_id || r.id,
-          _id: r.question_id || r.id,
+          id: r.question_id || meta.sourceQuestionId || r.id,
+          publicId: meta.publicQuestionId ?? r.public_id,
+          publicIdUuid: meta.publicQuestionIdUuid ?? r.public_id_uuid,
+          _id: r.question_id || meta.sourceQuestionId || r.id,
           question_id: r.question_id,
           questionText: r.text,
           question_text: r.text,
@@ -261,13 +292,20 @@ export const fetchAttemptSnapshotQuestions = async (attemptId) => {
           options: parsedOptions,
           optionsHi: parsedOptionsHi,
           options_hi: parsedOptionsHi,
-          correctAnswer: r.correct_answer,
-          correct_answer: r.correct_answer,
-          correct_option: r.correct_answer,
+          correctAnswer: answerKey,
+          correct_answer: answerKey,
+          correct_option: answerKey,
+          optionIds: meta.optionIds,
+          questionVersionId: r.question_version_id,
+          questionRevisionId: meta.questionRevisionId,
+          answerKeyRevisionId: meta.answerKeyRevisionId,
+          questionNumber: r.question_number,
+          imageAssetId: meta.imageAssetId,
+          imageUrl: meta.imageUrl,
           explanation: r.explanation,
           explanationHi: rawExplanationHi,
           explanation_hi: rawExplanationHi,
-          marks: Number(r.marks || 1),
+          marks: Number(r.marks ?? 1),
           negativeMarks: Number(r.negative_marks || 0),
           negative_marks: Number(r.negative_marks || 0),
           difficulty: r.difficulty,
@@ -282,83 +320,271 @@ export const fetchAttemptSnapshotQuestions = async (attemptId) => {
       });
     }
   } catch (err) {
-    console.warn("[attempt-snapshot] Snapshot lookup skipped:", err.message);
+    throw new Error("The attempt questions could not be loaded", {
+      cause: err,
+    });
   }
   return [];
+};
+
+export const areAttemptQuestionsPinned = (questions) =>
+  questions.length > 0 &&
+  questions.every((question) => question.metadata?.snapshotFormat === 2);
+
+export const fetchPinnedAttemptQuestions = async (attempt, db) => {
+  const questions = await fetchAttemptSnapshotQuestions(
+    getInternalId(attempt),
+    db,
+  );
+  const expectedCount = Number(attempt?.metadata?.questionSnapshotCount);
+  if (
+    expectedCount > 0 &&
+    (questions.length !== expectedCount ||
+      !areAttemptQuestionsPinned(questions))
+  ) {
+    throw new Error("The pinned questions for this attempt are unavailable");
+  }
+  return questions;
+};
+
+const hashSnapshotValue = (value) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+const getQuestionSourceIdentity = (question) => {
+  const source = question.sourceConfig ?? question.source_config;
+  return source?.officialPaperId && source?.officialQuestionId
+    ? [source.officialPaperId, source.officialQuestionId]
+    : [question.publicId ?? question.public_id ?? getQuestionId(question)];
+};
+
+// IDs refer to option content within a question. Reordering options preserves their IDs.
+export const getQuestionOptionIds = (question) => {
+  if (Array.isArray(question.optionIds)) return question.optionIds;
+  const questionIdentity = getQuestionSourceIdentity(question);
+  const repeated = new Map();
+  const options = getQuestionOptions(question);
+  const displayed = options.length
+    ? options
+    : (question.optionsHi ?? question.options_hi ?? []);
+  return (Array.isArray(displayed) ? sanitizeOptions(displayed) : []).map(
+    (option) => {
+      const content = JSON.stringify(option);
+      const occurrence = repeated.get(content) ?? 0;
+      repeated.set(content, occurrence + 1);
+      return hashSnapshotValue([questionIdentity, content, occurrence]);
+    },
+  );
+};
+
+const getQuestionRevisionIds = (question) => {
+  const identity = getQuestionSourceIdentity(question);
+  const optionIds = getQuestionOptionIds(question);
+  const en = getQuestionOptions(question);
+  const hi = question.optionsHi ?? question.options_hi;
+  const options = optionIds.map((id, index) => [id, en[index], hi?.[index]]);
+  options.sort(([left], [right]) => left.localeCompare(right));
+
+  const answer = getCorrectOption(question);
+  const normalized = normalizeScorerOption(answer);
+  const positions = Array.isArray(normalized) ? normalized : [normalized];
+  const type = String(
+    question.questionType ?? question.question_type ?? question.type ?? "",
+  ).toLowerCase();
+  const isChoice = !["numeric", "numerical", "descriptive", "integer"].includes(
+    type,
+  );
+  const key =
+    isChoice &&
+    positions.every((index) => Number.isInteger(index) && optionIds[index])
+      ? positions.map((index) => optionIds[index]).sort()
+      : answer;
+  return {
+    questionRevisionId: hashSnapshotValue([
+      identity,
+      getQuestionText(question),
+      question.questionTextHi ?? question.question_text_hi,
+      options,
+      type,
+      question.imageAssetId ?? question.image_asset_id,
+      question.imageUrl ?? question.image_url ?? question.image,
+      question.explanation,
+      question.explanationHi ?? question.explanation_hi,
+    ]),
+    answerKeyRevisionId: hashSnapshotValue([identity, key]),
+  };
+};
+
+const orderedIndices = (count, seed) =>
+  Array.from({ length: count }, (_, index) => ({
+    index,
+    key: createHash("sha256")
+      .update(JSON.stringify([seed, index]))
+      .digest("hex"),
+  }))
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ index }) => index);
+
+export const prepareAttemptQuestions = (questions, test, attemptId) => {
+  const revisions = questions.map((question) => ({
+    ...question,
+    ...getQuestionRevisionIds(question),
+  }));
+  let ordered = revisions;
+  if (test.shuffleQuestions ?? test.shuffle_questions) {
+    const sections = new Map();
+    for (const question of revisions) {
+      const key =
+        question.sectionId ?? question.section_id ?? question.section ?? null;
+      if (!sections.has(key)) sections.set(key, []);
+      sections.get(key).push(question);
+    }
+    ordered = [...sections.entries()].flatMap(([key, group]) =>
+      orderedIndices(group.length, [attemptId, "questions", key]).map(
+        (index) => group[index],
+      ),
+    );
+  }
+
+  if (!(test.shuffleOptions ?? test.shuffle_options)) return ordered;
+  return ordered.map((question) => {
+    const type = String(
+      question.questionType ?? question.question_type ?? question.type ?? "",
+    ).toLowerCase();
+    if (["numeric", "numerical", "descriptive", "integer"].includes(type))
+      return question;
+    const en = getQuestionOptions(question);
+    const hi = question.optionsHi ?? question.options_hi;
+    const optionCount = en.length || hi?.length || 0;
+    const normalized = normalizeScorerOption(getCorrectOption(question));
+    const answerPositions = Array.isArray(normalized)
+      ? normalized
+      : [normalized];
+    if (
+      optionCount < 2 ||
+      (hi?.length && hi.length !== optionCount) ||
+      answerPositions.some(
+        (index) =>
+          !Number.isInteger(index) || index < 0 || index >= optionCount,
+      )
+    )
+      return question;
+
+    const order = orderedIndices(optionCount, [
+      attemptId,
+      "options",
+      getQuestionId(question),
+    ]);
+    const answerKey = answerPositions.map((index) => order.indexOf(index));
+    const correctOption = Array.isArray(normalized) ? answerKey : answerKey[0];
+    const optionsHi = hi?.length ? order.map((index) => hi[index]) : hi;
+    const optionIds = getQuestionOptionIds(question);
+    return {
+      ...question,
+      options: en.length ? order.map((index) => en[index]) : en,
+      optionsHi,
+      options_hi: optionsHi,
+      correctOption,
+      optionIds: order.map((index) => optionIds[index]),
+    };
+  });
 };
 
 export const saveAttemptQuestionSnapshots = async (
   client,
   attemptId,
   questions,
+  { jsonContent = false } = {},
 ) => {
   if (!attemptId || !Array.isArray(questions) || questions.length === 0) return;
-  try {
-    const existing = await client.query(
-      `SELECT 1 FROM attempt_question_snapshots WHERE attempt_id = $1 LIMIT 1`,
-      [attemptId],
-    );
-    if (existing.rows && existing.rows.length > 0) return;
+  const existing = await client.query(
+    `SELECT 1 FROM attempt_question_snapshots WHERE attempt_id = $1 LIMIT 1`,
+    [attemptId],
+  );
+  if (existing.rows?.length) return;
 
-    for (let i = 0; i < questions.length; i++) {
-      const q = questions[i];
-      const qId = typeof q.id === "number" ? q.id : parseInt(q.id, 10) || null;
-      const text =
-        q.questionText || q.question_text || q.text || q.question || "";
-      const options = q.options || q.options_json || [];
-      const correctOption = getCorrectOption(q);
-      const resolvedCorrectOption =
-        correctOption !== null && correctOption !== undefined
-          ? normalizeOptionIndex(correctOption)
-          : null;
-      const explanation = q.explanation || "";
-      const marks = q.marks ?? q.positiveMarks ?? q.positive_marks ?? 1;
-      const negativeMarks =
-        q.negativeMarks ?? q.negative_marks ?? q.negativeMarking ?? 0;
-      const difficulty = q.difficulty || "medium";
-      const questionType =
-        q.questionType || q.question_type || "single_correct";
-      const section = q.section || q.subject || q.section_name || null;
-      const sectionId =
-        typeof q.sectionId === "number"
-          ? q.sectionId
-          : typeof q.section_id === "number"
-            ? q.section_id
-            : null;
-      const orderIndex = q.orderIndex ?? q.order_index ?? i;
+  // Keep one statement as well as one transaction, even for multi-question papers.
+  const snapshotRows = questions.map((q, index) => {
+    const id = getQuestionId(q);
+    const numberId = Number(id);
+    const questionId =
+      !jsonContent && Number.isSafeInteger(numberId) && numberId > 0
+        ? numberId
+        : null;
+    const answerKey = getCorrectOption(q);
+    const revisions =
+      q.questionRevisionId && q.answerKeyRevisionId
+        ? {
+            questionRevisionId: q.questionRevisionId,
+            answerKeyRevisionId: q.answerKeyRevisionId,
+          }
+        : getQuestionRevisionIds(q);
+    const legacyAnswer = normalizeScorerOption(answerKey);
+    return {
+      question_id: questionId,
+      question_version_id: q.questionVersionId ?? q.question_version_id ?? null,
+      question_number: q.questionNumber ?? q.question_number ?? index + 1,
+      text: getQuestionText(q) || q.question || "",
+      options: q.options ?? q.options_json ?? [],
+      correct_answer:
+        Number.isInteger(legacyAnswer) &&
+        legacyAnswer >= -2147483648 &&
+        legacyAnswer <= 2147483647
+          ? legacyAnswer
+          : 0,
+      explanation: q.explanation || "",
+      marks: q.marks ?? q.positiveMarks ?? q.positive_marks ?? 1,
+      negative_marks:
+        q.negativeMarks ?? q.negative_marks ?? q.negativeMarking ?? 0,
+      difficulty: q.difficulty || "medium",
+      question_type:
+        q.questionType || q.question_type || q.type || "single_correct",
+      section: q.section || q.subject || q.section_name || null,
+      section_id: Number(q.sectionId ?? q.section_id) || null,
+      order_index: index,
+      metadata: {
+        snapshotFormat: 2,
+        ...revisions,
+        sourceQuestionId: id,
+        publicQuestionId: q.publicId ?? q.public_id ?? null,
+        publicQuestionIdUuid: q.publicIdUuid ?? q.public_id_uuid ?? null,
+        answerKey,
+        optionIds: getQuestionOptionIds(q),
+        questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
+        optionsHi: q.optionsHi ?? q.options_hi ?? null,
+        explanationHi: q.explanationHi ?? q.explanation_hi ?? null,
+        imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
+        imageUrl: q.imageUrl ?? q.image_url ?? q.image ?? null,
+      },
+    };
+  });
 
-      await client.query(
-        `INSERT INTO attempt_question_snapshots (
-          attempt_id, question_id, question_number, text, options, correct_answer, explanation, marks, negative_marks, difficulty, question_type, section, section_id, order_index, metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-        [
-          attemptId,
-          qId,
-          i + 1,
-          text,
-          JSON.stringify(options),
-          resolvedCorrectOption !== null && resolvedCorrectOption !== undefined
-            ? resolvedCorrectOption
-            : null,
-          explanation,
-          marks,
-          negativeMarks,
-          difficulty,
-          questionType,
-          section,
-          sectionId,
-          orderIndex,
-          JSON.stringify({
-            ...(q.metadata || {}),
-            questionTextHi: q.questionTextHi || q.question_text_hi || null,
-            optionsHi: q.optionsHi || q.options_hi || null,
-            explanationHi: q.explanationHi || q.explanation_hi || null,
-          }),
-        ],
-      );
-    }
-  } catch (err) {
-    console.warn("[attempt-snapshot] Snapshot save skipped:", err.message);
+  const persisted = await client.query(
+    `WITH inserted AS (
+       INSERT INTO attempt_question_snapshots (
+         attempt_id, question_id, question_version_id, question_number, text, options,
+         correct_answer, explanation, marks, negative_marks, difficulty, question_type,
+         section, section_id, order_index, metadata
+       )
+       SELECT $1, question_id, question_version_id, question_number, text, options,
+              correct_answer, explanation, marks, negative_marks, difficulty,
+              question_type, section, section_id, order_index, metadata
+       FROM jsonb_to_recordset($2::jsonb) AS snapshot(
+         question_id int, question_version_id int, question_number int, text text, options jsonb,
+         correct_answer int, explanation text, marks numeric, negative_marks numeric,
+         difficulty text, question_type text, section text, section_id int, order_index int,
+         metadata jsonb
+       )
+       RETURNING id
+     )
+     UPDATE attempts
+     SET metadata = COALESCE(metadata, '{}'::jsonb) ||
+       jsonb_build_object('questionSnapshotCount', (SELECT COUNT(*) FROM inserted))
+     WHERE id = $1
+     RETURNING id`,
+    [attemptId, JSON.stringify(snapshotRows)],
+  );
+  if (!persisted.rows?.length) {
+    throw new Error("The attempt snapshot marker could not be saved");
   }
 };
 
@@ -413,6 +639,7 @@ export const normalizeSubmittedAnswers = async (answers) => {
 };
 
 export const sanitizeOptions = (options) => {
+  if (!Array.isArray(options)) return options;
   return options.map((option) => {
     if (!option || typeof option !== "object" || Array.isArray(option)) {
       return option;
@@ -530,6 +757,9 @@ export const sanitizeQuestionForAttempt = (question) => {
     correctAnswer,
     correctOption,
     correct_option,
+    correct_answer,
+    correctOptionId,
+    correct_option_id,
     correct,
     answer,
     isCorrect,
@@ -544,11 +774,16 @@ export const sanitizeQuestionForAttempt = (question) => {
     solutionImage,
     solution_image_url_hi,
     solutionImageUrlHi,
+    metadata,
+    sourceConfig,
+    source_config,
+    answerKeyRevisionId,
     ...safeQuestion
   } = question;
 
   return {
     ...safeQuestion,
+    optionIds: getQuestionOptionIds(question),
     options: sanitizeOptions(safeQuestion.options),
     optionsHi: sanitizeOptions(safeQuestion.optionsHi),
     options_hi: sanitizeOptions(safeQuestion.options_hi),
@@ -1066,6 +1301,8 @@ export const buildResultPayload = (
       id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
       text: getQuestionText(q),
       questionText: getQuestionText(q),
+      questionNumber: q.questionNumber ?? q.question_number ?? idx + 1,
+      optionIds: getQuestionOptionIds(q),
       options: getQuestionOptions(q),
       correctOption: resolvedCorrect,
       correctAnswer: resolvedCorrect,

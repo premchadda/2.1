@@ -49,6 +49,9 @@ export default function ExamCategoriesManager() {
       }
     } catch (error) {
       logger.error("Failed to fetch categories:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to fetch categories",
+      );
     } finally {
       setLoading(false);
     }
@@ -107,7 +110,7 @@ export default function ExamCategoriesManager() {
       }
     } catch (error) {
       logger.error("Failed to save category:", error);
-      toast.error("Failed to save category");
+      toast.error(error.response?.data?.message || "Failed to save category");
     }
   };
 
@@ -194,7 +197,7 @@ export default function ExamCategoriesManager() {
       }
     } catch (error) {
       logger.error("Failed to delete category:", error);
-      toast.error("Failed to delete category");
+      toast.error(error.response?.data?.message || "Failed to delete category");
     }
   };
 

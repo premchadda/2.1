@@ -1,3 +1,4 @@
+import { runWithRequestIdentity } from "../../../config/database-replicas.js";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
@@ -178,8 +179,28 @@ export const authController = {
         });
       }
 
-      // Find user by email
-      const user = await dbHelpers.findOne("users", { email });
+      const { user, passwordHash } = await dbHelpers.withTransaction(
+        async (client) => {
+          await client.query("SELECT set_config('app.login_email', $1, true)", [
+            email,
+          ]);
+          const [user] = await dbHelpers.find(
+            "users",
+            { email },
+            1,
+            null,
+            null,
+            client,
+          );
+          if (!user) return { user: null, passwordHash: null };
+          // The generic user projection excludes password hashes.
+          const { rows } = await client.query(
+            "SELECT password FROM users WHERE email = $1",
+            [email],
+          );
+          return { user, passwordHash: rows[0]?.password };
+        },
+      );
       if (!user) {
         // Record failed attempt for non-existent user
         await recordLoginAttempt(email, ipAddress, false, userAgent);
@@ -198,15 +219,6 @@ export const authController = {
         });
       }
 
-      // The `users` table intentionally strips `password` from generic reads
-      // (SENSITIVE_USER_COLUMNS), so fetch the hash explicitly for verification.
-      const { pool } =
-        await import("../../infrastructure/database/postgres-helpers.js");
-      const pwResult = await pool.query(
-        "SELECT password FROM users WHERE email = $1",
-        [email],
-      );
-      const passwordHash = pwResult.rows[0]?.password;
       if (!passwordHash) {
         // Account has no password set (e.g. OAuth-only). Treat as invalid creds.
         await recordLoginAttempt(email, ipAddress, false, userAgent);
@@ -231,244 +243,258 @@ export const authController = {
         });
       }
 
-      // Record successful login. Set a flag so lockoutMiddleware's finish
-      // handler skips its duplicate success insert (was double-logging).
-      await recordLoginAttempt(email, ipAddress, true, userAgent);
-      res.locals.loginAttemptRecorded = true;
+      // Use only the verified account identity for the 2FA and session queries.
+      return await runWithRequestIdentity(
+        { userId: user.id ?? user._id },
+        async () => {
+          // Record successful login. Set a flag so lockoutMiddleware's finish
+          // handler skips its duplicate success insert (was double-logging).
+          await recordLoginAttempt(email, ipAddress, true, userAgent);
+          res.locals.loginAttemptRecorded = true;
 
-      // ── 2FA GATE ──────────────────────────────────────────────────────
-      // If the user has 2FA enabled, do NOT issue session/tokens yet.
-      // Return a short-lived temp token so the client can send the TOTP
-      // code via POST /api/auth/login/2fa.
-      const userId2fa = user._id || user.id;
-      try {
-        const { pool } =
-          await import("../../infrastructure/database/postgres-helpers.js");
-        const twoFaRow = await pool.query(
-          "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
-          [String(userId2fa)],
-        );
-        const securitySettings = await getRuntimeSecuritySettings();
-        if (
-          securitySettings.twoFactorAuth &&
-          twoFaRow.rows.length > 0 &&
-          twoFaRow.rows[0].enabled === true
-        ) {
-          const rememberMe = Boolean(req.body.rememberMe);
-          // L4: dedicated JWT_2FA_SECRET is preferred for the 2FA temp token
-          // (isolates it from session-token verifiers); the JWT_SECRET
-          // fallback is kept intentionally for envs without the dedicated
-          // secret — no behavior change.
-          const tempToken = jwt.sign(
-            {
-              userId: userId2fa,
-              role: user.role,
-              type: "2fa-pending",
-              rememberMe,
-            },
-            process.env.JWT_2FA_SECRET || process.env.JWT_SECRET,
-            { expiresIn: "5m" },
-          );
-          return res.status(200).json({
-            success: true,
-            requires2FA: true,
-            message: "Two-factor authentication required",
-            data: { tempToken },
-          });
-        }
-      } catch (twoFaErr) {
-        // Fail-closed: if we cannot verify whether 2FA is enabled for this user,
-        // we must NOT issue session tokens. An attacker who can cause a DB error
-        // on this specific query could otherwise bypass 2FA entirely.
-        console.error(
-          "[Auth] 2FA check failed (fail-closed):",
-          twoFaErr.message,
-        );
-        return res.status(401).json({
-          success: false,
-          message:
-            "Two-factor verification is currently unavailable. Please try again later.",
-          code: "TWOFA_CHECK_UNAVAILABLE",
-        });
-      }
-      // ── END 2FA GATE ──────────────────────────────────────────────────
-
-      const userId = user._id || user.id;
-
-      // SESSION-SEC: Determine session limit based on role/pro status
-      // Admins are unlimited by default; free=1, pro=3.
-      // Explicit users.session_limit overrides all (null/undefined = use default).
-      let sessionLimit = 1; // Default for free users
-      if (user.role === ROLES.ADMIN) {
-        sessionLimit = Infinity; // Admin unlimited
-        // Explicit override still respected if admin has session_limit set
-        if (user.session_limit !== null && user.session_limit !== undefined) {
-          sessionLimit = user.session_limit;
-          // null explicitly means unlimited for admin; numeric string handled
-          if (sessionLimit === null) sessionLimit = Infinity;
-        }
-      } else if (
-        user.session_limit !== null &&
-        user.session_limit !== undefined
-      ) {
-        sessionLimit = user.session_limit; // Admin-configured override
-      } else if (user.isProUser) {
-        sessionLimit = 3; // Pro users get 3 sessions
-      }
-
-      // SESSION-SEC: Capture/reuse session FIRST so we know which session_id
-      // this login will use. This prevents a race where a rapid duplicate login
-      // (React StrictMode, network retry) evicts the session the first login
-      // just created, leaving the browser holding a dead session JWT.
-      const sessionId = await captureSession(req, userId, "web");
-
-      // SESSION-SEC: Detect existing active sessions on other devices and
-      // enforce the session limit, but never evict the session we just reused.
-      // Skip enforcement entirely for unlimited (Infinity/null) admins.
-      let previousSession = false;
-      let otherSessions = [];
-      try {
-        const { pool } =
-          await import("../../infrastructure/database/postgres-helpers.js");
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
-
-          // Lock user sessions to prevent TOCTOU race
-          await client.query(
-            `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
-            [String(userId)],
-          );
-
-          const activeResult = await client.query(
-            `SELECT session_id, device_type, browser, os, country, city, last_active
-              FROM user_sessions
-              WHERE user_id = $1 AND is_active = true
-              ORDER BY last_active DESC`,
-            [String(userId)],
-          );
-          const activeRows = activeResult.rows;
-
-          const limitNum = Number(sessionLimit);
-          if (Number.isFinite(limitNum) && activeRows.length > limitNum) {
-            const sessionsToRevoke = activeRows
-              .filter((s) => s.session_id !== sessionId)
-              .slice(limitNum - 1);
-
-            if (sessionsToRevoke.length > 0) {
-              const revokeIds = sessionsToRevoke.map((s) => s.session_id);
-              await client.query(
-                `UPDATE user_sessions SET is_active = false WHERE session_id = ANY($1)`,
-                [revokeIds],
+          // ── 2FA GATE ──────────────────────────────────────────────────────
+          // If the user has 2FA enabled, do NOT issue session/tokens yet.
+          // Return a short-lived temp token so the client can send the TOTP
+          // code via POST /api/auth/login/2fa.
+          const userId2fa = user._id || user.id;
+          try {
+            const { pool } =
+              await import("../../infrastructure/database/postgres-helpers.js");
+            const twoFaRow = await pool.query(
+              "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
+              [String(userId2fa)],
+            );
+            const securitySettings = await getRuntimeSecuritySettings();
+            if (
+              securitySettings.twoFactorAuth &&
+              twoFaRow.rows.length > 0 &&
+              twoFaRow.rows[0].enabled === true
+            ) {
+              const rememberMe = Boolean(req.body.rememberMe);
+              // L4: dedicated JWT_2FA_SECRET is preferred for the 2FA temp token
+              // (isolates it from session-token verifiers); the JWT_SECRET
+              // fallback is kept intentionally for envs without the dedicated
+              // secret — no behavior change.
+              const tempToken = jwt.sign(
+                {
+                  userId: userId2fa,
+                  role: user.role,
+                  type: "2fa-pending",
+                  rememberMe,
+                },
+                process.env.JWT_2FA_SECRET || process.env.JWT_SECRET,
+                { expiresIn: "5m" },
               );
-
-              await client.query("COMMIT");
-
-              for (const row of sessionsToRevoke) {
-                await invalidateSession(
-                  row.session_id,
-                  "system:limit-enforcement",
-                );
-              }
-              console.log(
-                `[Auth] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
-              );
-            } else {
-              await client.query("COMMIT");
+              return res.status(200).json({
+                success: true,
+                requires2FA: true,
+                message: "Two-factor authentication required",
+                data: { tempToken },
+              });
             }
-          } else {
-            await client.query("COMMIT");
+          } catch (twoFaErr) {
+            // Fail-closed: if we cannot verify whether 2FA is enabled for this user,
+            // we must NOT issue session tokens. An attacker who can cause a DB error
+            // on this specific query could otherwise bypass 2FA entirely.
+            console.error(
+              "[Auth] 2FA check failed (fail-closed):",
+              twoFaErr.message,
+            );
+            return res.status(401).json({
+              success: false,
+              message:
+                "Two-factor verification is currently unavailable. Please try again later.",
+              code: "TWOFA_CHECK_UNAVAILABLE",
+            });
+          }
+          // ── END 2FA GATE ──────────────────────────────────────────────────
+
+          const userId = user._id || user.id;
+
+          // SESSION-SEC: Determine session limit based on role/pro status
+          // Admins are unlimited by default; free=1, pro=3.
+          // Explicit users.session_limit overrides all (null/undefined = use default).
+          let sessionLimit = 1; // Default for free users
+          if (user.role === ROLES.ADMIN) {
+            sessionLimit = Infinity; // Admin unlimited
+            // Explicit override still respected if admin has session_limit set
+            if (
+              user.session_limit !== null &&
+              user.session_limit !== undefined
+            ) {
+              sessionLimit = user.session_limit;
+              // null explicitly means unlimited for admin; numeric string handled
+              if (sessionLimit === null) sessionLimit = Infinity;
+            }
+          } else if (
+            user.session_limit !== null &&
+            user.session_limit !== undefined
+          ) {
+            sessionLimit = user.session_limit; // Admin-configured override
+          } else if (user.isProUser) {
+            sessionLimit = 3; // Pro users get 3 sessions
           }
 
-          // Re-query active other sessions AFTER limit enforcement to ensure accuracy
-          const remainingResult = await client.query(
-            `SELECT session_id, device_type, browser, os, country, city, last_active
-              FROM user_sessions
-              WHERE user_id = $1 AND is_active = true
-                AND ($2::text = '' OR session_id != $2)
-              ORDER BY last_active DESC`,
-            [String(userId), sessionId || ""],
-          );
-          otherSessions = remainingResult.rows.slice(0, 5).map((s) => ({
-            deviceType: s.device_type,
-            browser: s.browser,
-            os: s.os,
-            country: s.country,
-            city: s.city,
-            lastActive: s.last_active,
-          }));
-          previousSession = remainingResult.rows.length > 0;
-        } catch (err) {
-          await client.query("ROLLBACK");
-          throw err;
-        } finally {
-          client.release();
-        }
-      } catch (limitErr) {
-        console.error(
-          "[Auth] Session limit enforcement failed (fail-closed):",
-          limitErr.message,
-        );
-        return res.status(503).json({
-          success: false,
-          code: "SESSION_LIMIT_CHECK_FAILED",
-          message: "Unable to verify session limits. Please try again.",
-        });
-      }
+          // SESSION-SEC: Capture/reuse session FIRST so we know which session_id
+          // this login will use. This prevents a race where a rapid duplicate login
+          // (React StrictMode, network retry) evicts the session the first login
+          // just created, leaving the browser holding a dead session JWT.
+          const sessionId = await captureSession(req, userId, "web");
 
-      const rememberMe = Boolean(req.body.rememberMe);
+          // SESSION-SEC: Detect existing active sessions on other devices and
+          // enforce the session limit, but never evict the session we just reused.
+          // Skip enforcement entirely for unlimited (Infinity/null) admins.
+          let previousSession = false;
+          let otherSessions = [];
+          try {
+            const { pool } =
+              await import("../../infrastructure/database/postgres-helpers.js");
+            const client = await pool.connect();
+            try {
+              await client.query("BEGIN");
 
-      // Generate tokens — embed sessionId + rememberMe so middleware can enforce 3d vs 7d idle.
-      const token = generateToken(userId, user.role, {
-        claims: { ...(sessionId ? { sessionId } : {}), rememberMe },
-      });
-      const refreshToken = generateToken(userId, user.role, {
-        secret: getRefreshSecret(),
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
-        claims: {
-          refreshTokenVersion: user.refresh_token_version || 0,
-          rememberMe,
-          ...(sessionId ? { sessionId } : {}),
+              // Lock user sessions to prevent TOCTOU race
+              await client.query(
+                `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
+                [String(userId)],
+              );
+
+              const activeResult = await client.query(
+                `SELECT session_id, device_type, browser, os, country, city, last_active
+                FROM user_sessions
+                WHERE user_id = $1 AND is_active = true
+                ORDER BY last_active DESC`,
+                [String(userId)],
+              );
+              const activeRows = activeResult.rows;
+
+              const limitNum = Number(sessionLimit);
+              if (Number.isFinite(limitNum) && activeRows.length > limitNum) {
+                const sessionsToRevoke = activeRows
+                  .filter((s) => s.session_id !== sessionId)
+                  .slice(limitNum - 1);
+
+                if (sessionsToRevoke.length > 0) {
+                  const revokeIds = sessionsToRevoke.map((s) => s.session_id);
+                  await client.query(
+                    `UPDATE user_sessions SET is_active = false WHERE session_id = ANY($1)`,
+                    [revokeIds],
+                  );
+
+                  await client.query("COMMIT");
+
+                  for (const row of sessionsToRevoke) {
+                    await invalidateSession(
+                      row.session_id,
+                      "system:limit-enforcement",
+                    );
+                  }
+                  console.log(
+                    `[Auth] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
+                  );
+                } else {
+                  await client.query("COMMIT");
+                }
+              } else {
+                await client.query("COMMIT");
+              }
+
+              // Re-query active other sessions AFTER limit enforcement to ensure accuracy
+              const remainingResult = await client.query(
+                `SELECT session_id, device_type, browser, os, country, city, last_active
+                FROM user_sessions
+                WHERE user_id = $1 AND is_active = true
+                  AND ($2::text = '' OR session_id != $2)
+                ORDER BY last_active DESC`,
+                [String(userId), sessionId || ""],
+              );
+              otherSessions = remainingResult.rows.slice(0, 5).map((s) => ({
+                deviceType: s.device_type,
+                browser: s.browser,
+                os: s.os,
+                country: s.country,
+                city: s.city,
+                lastActive: s.last_active,
+              }));
+              previousSession = remainingResult.rows.length > 0;
+            } catch (err) {
+              await client.query("ROLLBACK");
+              throw err;
+            } finally {
+              client.release();
+            }
+          } catch (limitErr) {
+            console.error(
+              "[Auth] Session limit enforcement failed (fail-closed):",
+              limitErr.message,
+            );
+            return res.status(503).json({
+              success: false,
+              code: "SESSION_LIMIT_CHECK_FAILED",
+              message: "Unable to verify session limits. Please try again.",
+            });
+          }
+
+          const rememberMe = Boolean(req.body.rememberMe);
+
+          // Generate tokens — embed sessionId + rememberMe so middleware can enforce 3d vs 7d idle.
+          const token = generateToken(userId, user.role, {
+            claims: { ...(sessionId ? { sessionId } : {}), rememberMe },
+          });
+          const refreshToken = generateToken(userId, user.role, {
+            secret: getRefreshSecret(),
+            expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
+            claims: {
+              refreshTokenVersion:
+                user.refreshTokenVersion ?? user.refresh_token_version ?? 0,
+              rememberMe,
+              ...(sessionId ? { sessionId } : {}),
+            },
+          });
+
+          // Bind this device's refresh token to its session (per-device revocation)
+          if (sessionId) {
+            await setSessionRefreshHash(sessionId, refreshToken);
+            await invalidateSessionCache(sessionId);
+          }
+
+          setAuthCookies(res, { token, refreshToken, rememberMe });
+
+          // Generate and store initial CSRF token for the session
+          const csrfToken = generateCsrfToken();
+          await storeCsrfToken(token, csrfToken);
+          setCsrfCookie(res, csrfToken);
+
+          auditAuth(req, {
+            action: AUDIT_ACTIONS.LOGIN,
+            detail: { sessionId },
+            userId,
+            sessionId,
+          });
+
+          // Remove password from response
+          const userWithoutPassword = sanitizeUser(user);
+          if (user.role === "admin" || user.is_admin || user.isAdmin) {
+            userWithoutPassword.permissions =
+              await resolveUserPermissions(user);
+          }
+
+          res.status(200).json({
+            success: true,
+            message: "Login successful",
+            data: {
+              token,
+              refreshToken,
+              user: userWithoutPassword,
+              sessionId,
+              csrfToken,
+              rememberMe,
+              previousSession,
+              otherSessions,
+            },
+          });
         },
-      });
-
-      // Bind this device's refresh token to its session (per-device revocation)
-      if (sessionId) await setSessionRefreshHash(sessionId, refreshToken);
-
-      setAuthCookies(res, { token, refreshToken, rememberMe });
-
-      // Generate and store initial CSRF token for the session
-      const csrfToken = generateCsrfToken();
-      await storeCsrfToken(token, csrfToken);
-      setCsrfCookie(res, csrfToken);
-
-      auditAuth(req, {
-        action: AUDIT_ACTIONS.LOGIN,
-        detail: { sessionId },
-        userId,
-        sessionId,
-      });
-
-      // Remove password from response
-      const userWithoutPassword = sanitizeUser(user);
-      if (user.role === "admin" || user.is_admin || user.isAdmin) {
-        userWithoutPassword.permissions = await resolveUserPermissions(user);
-      }
-
-      res.status(200).json({
-        success: true,
-        message: "Login successful",
-        data: {
-          token,
-          refreshToken,
-          user: userWithoutPassword,
-          sessionId,
-          csrfToken,
-          rememberMe,
-          previousSession,
-          otherSessions,
-        },
-      });
+      );
     } catch (error) {
       next(error);
     }
@@ -899,7 +925,8 @@ export const authController = {
         secret: getRefreshSecret(),
         expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
         claims: {
-          refreshTokenVersion: user.refresh_token_version || 0,
+          refreshTokenVersion:
+            user.refreshTokenVersion ?? user.refresh_token_version ?? 0,
           rememberMe,
           ...(sessionId ? { sessionId } : {}),
         },
@@ -1052,228 +1079,235 @@ export const authController = {
         algorithms: ["HS256"],
       });
 
-      // Find user — use findById for consistency with the rest of the codebase.
-      // A transient DB/infra failure here must NOT clear the (still-valid)
-      // refresh cookie, otherwise a momentary DB blip logs the user out.
-      let user;
-      try {
-        user = await dbHelpers.findById("users", decoded.id);
-      } catch (dbErr) {
-        if (isTransientDbError(dbErr)) {
-          console.warn(
-            "[Auth] Refresh temporarily unavailable:",
-            dbErr.message,
-          );
-          return res.status(503).json({
+      return await runWithRequestIdentity({ userId: decoded.id }, async () => {
+        // Find user — use findById for consistency with the rest of the codebase.
+        // A transient DB/infra failure here must NOT clear the (still-valid)
+        // refresh cookie, otherwise a momentary DB blip logs the user out.
+        let user;
+        try {
+          user = await dbHelpers.findById("users", decoded.id);
+        } catch (dbErr) {
+          if (isTransientDbError(dbErr)) {
+            console.warn(
+              "[Auth] Refresh temporarily unavailable:",
+              dbErr.message,
+            );
+            return res.status(503).json({
+              success: false,
+              code: "SERVICE_UNAVAILABLE",
+              message: "Service temporarily unavailable. Please try again.",
+            });
+          }
+          throw dbErr;
+        }
+        if (!user) {
+          clearAuthCookies(res);
+          return res.status(401).json({
             success: false,
-            code: "SERVICE_UNAVAILABLE",
-            message: "Service temporarily unavailable. Please try again.",
+            message: "User not found",
           });
         }
-        throw dbErr;
-      }
-      if (!user) {
-        clearAuthCookies(res);
-        return res.status(401).json({
-          success: false,
-          message: "User not found",
-        });
-      }
 
-      // Check refresh token version to ensure token hasn't been revoked
-      const tokenVersion = decoded.refreshTokenVersion || 0;
-      const currentUserVersion = user.refresh_token_version || 0;
-      if (tokenVersion !== currentUserVersion) {
-        clearAuthCookies(res);
-        return res.status(401).json({
-          success: false,
-          message: "Refresh token invalidated. Please log in again.",
-        });
-      }
-
-      // Per-device validation: reject a refresh token that doesn't match the
-      // one stored for its session (revoked device, or a stale/stolen token).
-      // Backward compatible: legacy sessions with no stored hash are accepted
-      // and upgraded on rotation below. A transient DB error here bubbles to
-      // the catch (503) and does NOT clear cookies.
-      if (decoded.sessionId) {
-        const session = await getSessionForRefresh(decoded.sessionId);
-        const check = verifyRefreshTokenForSession(session, refreshToken);
-        if (!check.ok) {
+        // Check refresh token version to ensure token hasn't been revoked
+        const tokenVersion = decoded.refreshTokenVersion || 0;
+        const currentUserVersion =
+          user.refreshTokenVersion ?? user.refresh_token_version ?? 0;
+        if (tokenVersion !== currentUserVersion) {
           clearAuthCookies(res);
-          console.warn(
-            `[Auth] Refresh rejected for session ${decoded.sessionId}: ${check.reason}`,
-          );
-          if (check.reason === "replay-detected") {
-            // SECURITY ALARM: a rotated refresh token is being replayed, a strong
-            // indicator of token theft. Revoke the device session immediately,
-            // alert the user in real time, and record the event for forensics.
-            try {
-              await invalidateSession(decoded.sessionId, "system:replay");
-              auditAuth(req, {
-                action: "refresh_replay",
-                status: "failure",
-                detail: {
+          return res.status(401).json({
+            success: false,
+            message: "Refresh token invalidated. Please log in again.",
+          });
+        }
+
+        // Per-device validation: reject a refresh token that doesn't match the
+        // one stored for its session (revoked device, or a stale/stolen token).
+        // Backward compatible: legacy sessions with no stored hash are accepted
+        // and upgraded on rotation below. A transient DB error here bubbles to
+        // the catch (503) and does NOT clear cookies.
+        if (decoded.sessionId) {
+          const session = await getSessionForRefresh(decoded.sessionId);
+          const check = verifyRefreshTokenForSession(session, refreshToken);
+          if (!check.ok) {
+            clearAuthCookies(res);
+            console.warn(
+              `[Auth] Refresh rejected for session ${decoded.sessionId}: ${check.reason}`,
+            );
+            if (check.reason === "replay-detected") {
+              // SECURITY ALARM: a rotated refresh token is being replayed, a strong
+              // indicator of token theft. Revoke the device session immediately,
+              // alert the user in real time, and record the event for forensics.
+              try {
+                await invalidateSession(decoded.sessionId, "system:replay");
+                auditAuth(req, {
+                  action: "refresh_replay",
+                  status: "failure",
+                  detail: {
+                    sessionId: decoded.sessionId,
+                    reason: "replay-detected",
+                  },
+                  userId: decoded.id,
                   sessionId: decoded.sessionId,
-                  reason: "replay-detected",
-                },
+                });
+                try {
+                  const io = getIO();
+                  io.to(`user:${decoded.id}`).emit("session:security-alert", {
+                    type: "refresh_replay",
+                    message:
+                      "We blocked a suspicious sign-in attempt on one of your devices. Please review your active sessions.",
+                    sessionId: decoded.sessionId,
+                    at: new Date().toISOString(),
+                  });
+                  io.to("admin:sessions").emit("session:security-alert", {
+                    type: "refresh_replay",
+                    userId: decoded.id,
+                    sessionId: decoded.sessionId,
+                    at: new Date().toISOString(),
+                  });
+                } catch (wsErr) {
+                  console.warn(
+                    "[Auth] Replay security-alert emit failed:",
+                    wsErr.message,
+                  );
+                }
+              } catch (revokeErr) {
+                console.warn(
+                  "[Auth] Replay session revoke failed:",
+                  revokeErr.message,
+                );
+              }
+              return res.status(401).json({
+                success: false,
+                code: "TOKEN_REPLAY",
+                message:
+                  "Suspicious activity detected. Your session was revoked. Please sign in again.",
+              });
+            }
+            return res.status(401).json({
+              success: false,
+              message:
+                check.reason === "revoked"
+                  ? "This device was signed out. Please log in again."
+                  : "Your session is no longer valid. Please log in again.",
+            });
+          }
+
+          // SESSION-SEC: enforce idle + absolute session expiry on refresh too, so
+          // an idle/old session cannot be silently kept alive by refreshing.
+          // Honor the runtime sessionTimeout setting with the SAME precedence as
+          // protect() (auth.middleware.js) — previously this endpoint used only
+          // the env default, so the two layers disagreed about when a session died.
+          const securitySettings = await getRuntimeSecuritySettings().catch(
+            () => null,
+          );
+          const rememberMeRefresh =
+            decoded.rememberMe === true || decoded.remember_me === true;
+          let envIdleThreshold;
+          if (rememberMeRefresh) {
+            envIdleThreshold = (
+              await import("../../middleware/auth.middleware.js")
+            ).SESSION_IDLE_REMEMBER_ME_TIMEOUT_MS;
+          } else {
+            envIdleThreshold =
+              decoded.role === ROLES.ADMIN
+                ? ADMIN_IDLE_TIMEOUT_MS
+                : SESSION_IDLE_TIMEOUT_MS;
+          }
+          const idleThreshold =
+            securitySettings?.sessionTimeout > 0
+              ? securitySettings.sessionTimeout * 1000
+              : envIdleThreshold;
+          const expiry = isSessionExpired(
+            session,
+            idleThreshold,
+            SESSION_ABSOLUTE_TIMEOUT_MS,
+          );
+          if (expiry.expired) {
+            clearAuthCookies(res);
+            try {
+              await invalidateSession(decoded.sessionId, "system:expired");
+              auditAuth(req, {
+                action: "session_expired",
+                status: "failure",
+                detail: { sessionId: decoded.sessionId, reason: expiry.reason },
                 userId: decoded.id,
                 sessionId: decoded.sessionId,
               });
-              try {
-                const io = getIO();
-                io.to(`user:${decoded.id}`).emit("session:security-alert", {
-                  type: "refresh_replay",
-                  message:
-                    "We blocked a suspicious sign-in attempt on one of your devices. Please review your active sessions.",
-                  sessionId: decoded.sessionId,
-                  at: new Date().toISOString(),
-                });
-                io.to("admin:sessions").emit("session:security-alert", {
-                  type: "refresh_replay",
-                  userId: decoded.id,
-                  sessionId: decoded.sessionId,
-                  at: new Date().toISOString(),
-                });
-              } catch (wsErr) {
-                console.warn(
-                  "[Auth] Replay security-alert emit failed:",
-                  wsErr.message,
-                );
-              }
-            } catch (revokeErr) {
+            } catch (expErr) {
               console.warn(
-                "[Auth] Replay session revoke failed:",
-                revokeErr.message,
+                "[Auth] Expired session revoke failed:",
+                expErr.message,
               );
             }
             return res.status(401).json({
               success: false,
-              code: "TOKEN_REPLAY",
+              code:
+                expiry.reason === "absolute"
+                  ? "SESSION_EXPIRED"
+                  : "SESSION_IDLE_TIMEOUT",
               message:
-                "Suspicious activity detected. Your session was revoked. Please sign in again.",
+                expiry.reason === "absolute"
+                  ? "Session expired. Please sign in again."
+                  : "Session expired due to inactivity. Please sign in again.",
             });
           }
-          return res.status(401).json({
-            success: false,
-            message:
-              check.reason === "revoked"
-                ? "This device was signed out. Please log in again."
-                : "Your session is no longer valid. Please log in again.",
-          });
         }
 
-        // SESSION-SEC: enforce idle + absolute session expiry on refresh too, so
-        // an idle/old session cannot be silently kept alive by refreshing.
-        // Honor the runtime sessionTimeout setting with the SAME precedence as
-        // protect() (auth.middleware.js) — previously this endpoint used only
-        // the env default, so the two layers disagreed about when a session died.
-        const securitySettings = await getRuntimeSecuritySettings().catch(
-          () => null,
-        );
-        const rememberMeRefresh =
-          decoded.rememberMe === true || decoded.remember_me === true;
-        let envIdleThreshold;
-        if (rememberMeRefresh) {
-          envIdleThreshold = (
-            await import("../../middleware/auth.middleware.js")
-          ).SESSION_IDLE_REMEMBER_ME_TIMEOUT_MS;
-        } else {
-          envIdleThreshold =
-            decoded.role === ROLES.ADMIN
-              ? ADMIN_IDLE_TIMEOUT_MS
-              : SESSION_IDLE_TIMEOUT_MS;
+        const rememberMe = Boolean(decoded.rememberMe);
+
+        // Generate new tokens — carry forward the sessionId so the renewed JWT
+        // continues to validate against the user_sessions row across the full
+        // refresh-token lifetime (otherwise long-lived sessions would suddenly
+        // 401 when only the access token had a sessionId and the refresh issued
+        // a new one without it).
+        const token = generateToken(decoded.id, decoded.role, {
+          claims: { sessionId: decoded.sessionId || null, rememberMe },
+        });
+        const newRefreshToken = generateToken(decoded.id, decoded.role, {
+          secret: getRefreshSecret(),
+          expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
+          claims: {
+            refreshTokenVersion: currentUserVersion,
+            rememberMe,
+            sessionId: decoded.sessionId || null,
+          },
+        });
+
+        // Rotate the stored per-device hash BEFORE issuing new cookies so the DB
+        // and the client's cookie never desync. Transient failures bubble to the
+        // catch below (503) and the client keeps its still-valid current cookie.
+        if (decoded.sessionId) {
+          await rotateSessionRefreshHash(decoded.sessionId, newRefreshToken);
         }
-        const idleThreshold =
-          securitySettings?.sessionTimeout > 0
-            ? securitySettings.sessionTimeout * 1000
-            : envIdleThreshold;
-        const expiry = isSessionExpired(
-          session,
-          idleThreshold,
-          SESSION_ABSOLUTE_TIMEOUT_MS,
-        );
-        if (expiry.expired) {
-          clearAuthCookies(res);
-          try {
-            await invalidateSession(decoded.sessionId, "system:expired");
-            auditAuth(req, {
-              action: "session_expired",
-              status: "failure",
-              detail: { sessionId: decoded.sessionId, reason: expiry.reason },
-              userId: decoded.id,
-              sessionId: decoded.sessionId,
-            });
-          } catch (expErr) {
-            console.warn(
-              "[Auth] Expired session revoke failed:",
-              expErr.message,
-            );
-          }
-          return res.status(401).json({
-            success: false,
-            code:
-              expiry.reason === "absolute"
-                ? "SESSION_EXPIRED"
-                : "SESSION_IDLE_TIMEOUT",
-            message:
-              expiry.reason === "absolute"
-                ? "Session expired. Please sign in again."
-                : "Session expired due to inactivity. Please sign in again.",
-          });
-        }
-      }
 
-      const rememberMe = Boolean(decoded.rememberMe);
-
-      // Generate new tokens — carry forward the sessionId so the renewed JWT
-      // continues to validate against the user_sessions row across the full
-      // refresh-token lifetime (otherwise long-lived sessions would suddenly
-      // 401 when only the access token had a sessionId and the refresh issued
-      // a new one without it).
-      const token = generateToken(decoded.id, decoded.role, {
-        claims: { sessionId: decoded.sessionId || null, rememberMe },
-      });
-      const newRefreshToken = generateToken(decoded.id, decoded.role, {
-        secret: getRefreshSecret(),
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
-        claims: {
-          refreshTokenVersion: currentUserVersion,
-          rememberMe,
-          sessionId: decoded.sessionId || null,
-        },
-      });
-
-      // Rotate the stored per-device hash BEFORE issuing new cookies so the DB
-      // and the client's cookie never desync. Transient failures bubble to the
-      // catch below (503) and the client keeps its still-valid current cookie.
-      if (decoded.sessionId) {
-        await rotateSessionRefreshHash(decoded.sessionId, newRefreshToken);
-      }
-
-      setAuthCookies(res, { token, refreshToken: newRefreshToken, rememberMe });
-
-      // Generate and store new CSRF token
-      const csrfToken = generateCsrfToken();
-      await storeCsrfToken(token, csrfToken);
-      setCsrfCookie(res, csrfToken);
-
-      auditAuth(req, {
-        action: "refresh",
-        detail: { sessionId: decoded.sessionId },
-        userId: decoded.id,
-        sessionId: decoded.sessionId,
-      });
-
-      res.status(200).json({
-        success: true,
-        message: "Token refreshed successfully",
-        data: {
+        setAuthCookies(res, {
           token,
           refreshToken: newRefreshToken,
-          csrfToken,
           rememberMe,
-        },
+        });
+
+        // Generate and store new CSRF token
+        const csrfToken = generateCsrfToken();
+        await storeCsrfToken(token, csrfToken);
+        setCsrfCookie(res, csrfToken);
+
+        auditAuth(req, {
+          action: "refresh",
+          detail: { sessionId: decoded.sessionId },
+          userId: decoded.id,
+          sessionId: decoded.sessionId,
+        });
+
+        res.status(200).json({
+          success: true,
+          message: "Token refreshed successfully",
+          data: {
+            token,
+            refreshToken: newRefreshToken,
+            csrfToken,
+            rememberMe,
+          },
+        });
       });
     } catch (error) {
       // Only destroy the session on a genuine, definitive auth failure.
@@ -2439,207 +2473,213 @@ export const authController = {
 
       const userId = decoded.userId;
 
-      // Fetch 2FA secret and backup codes
-      const { pool } =
-        await import("../../infrastructure/database/postgres-helpers.js");
-      const tfRow = await pool.query(
-        "SELECT secret, backup_codes FROM two_factor_secrets WHERE user_id = $1 AND enabled = true",
-        [String(userId)],
-      );
-      if (tfRow.rows.length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: "2FA is not enabled for this user",
-        });
-      }
-
-      const { secret, backup_codes: storedBackupCodes } = tfRow.rows[0];
-      let verified = false;
-
-      if (totpCode) {
-        verified = twoFactorService.verifyTOTP(totpCode, secret);
-      } else if (backupCode) {
-        const parsedCodes = Array.isArray(storedBackupCodes)
-          ? storedBackupCodes
-          : JSON.parse(storedBackupCodes || "[]");
-        const matchIdx = await twoFactorService.verifyBackupCode(
-          backupCode,
-          parsedCodes,
+      return await runWithRequestIdentity({ userId }, async () => {
+        // Fetch 2FA secret and backup codes
+        const { pool } =
+          await import("../../infrastructure/database/postgres-helpers.js");
+        const tfRow = await pool.query(
+          "SELECT secret, backup_codes FROM two_factor_secrets WHERE user_id = $1 AND enabled = true",
+          [String(userId)],
         );
-        if (matchIdx >= 0) {
-          verified = true;
-          // Consume the backup code (set to null)
-          parsedCodes[matchIdx] = null;
-          await pool.query(
-            "UPDATE two_factor_secrets SET backup_codes = $1 WHERE user_id = $2",
-            [JSON.stringify(parsedCodes), String(userId)],
-          );
+        if (tfRow.rows.length === 0) {
+          return res.status(400).json({
+            success: false,
+            message: "2FA is not enabled for this user",
+          });
         }
-      }
 
-      if (!verified) {
-        // Use the temp-token user id for lockout counting (never null email —
-        // recordLoginAttempt(null) throws on toLowerCase and skips lockout).
-        try {
-          const failUser = await dbHelpers.findById("users", userId);
-          const failEmail =
-            failUser?.email || `2fa-user-${String(userId)}@unknown.local`;
-          await recordLoginAttempt(failEmail, ipAddress, false, userAgent);
-        } catch (lockErr) {
-          // Non-fatal: the 401 below still denies; only lockout counting is skipped.
-          console.warn(
-            "[Auth] 2FA lockout attempt recording failed:",
-            lockErr?.message,
+        const { secret, backup_codes: storedBackupCodes } = tfRow.rows[0];
+        let verified = false;
+
+        if (totpCode) {
+          verified = twoFactorService.verifyTOTP(totpCode, secret);
+        } else if (backupCode) {
+          const parsedCodes = Array.isArray(storedBackupCodes)
+            ? storedBackupCodes
+            : JSON.parse(storedBackupCodes || "[]");
+          const matchIdx = await twoFactorService.verifyBackupCode(
+            backupCode,
+            parsedCodes,
           );
-        }
-        return res
-          .status(401)
-          .json({ success: false, message: "Invalid verification code" });
-      }
-
-      // 2FA passed — complete the standard login flow
-      const user = await dbHelpers.findOne("users", { id: userId });
-      if (!user) {
-        return res
-          .status(404)
-          .json({ success: false, message: "User not found" });
-      }
-
-      // SESSION-SEC: Session limit enforcement (same as standard login)
-      // Single admin tier unlimited by default; free=1, pro=3. Explicit session_limit overrides.
-      let sessionLimit = 1;
-      if (user.role === ROLES.ADMIN) {
-        sessionLimit = Infinity;
-        if (user.session_limit !== null && user.session_limit !== undefined) {
-          sessionLimit = user.session_limit;
-          if (sessionLimit === null) sessionLimit = Infinity;
-        }
-      } else if (
-        user.session_limit !== null &&
-        user.session_limit !== undefined
-      ) {
-        sessionLimit = user.session_limit;
-      } else if (user.isProUser) {
-        sessionLimit = 3;
-      }
-
-      try {
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
-          // Lock user sessions to prevent TOCTOU race (same as standard login)
-          await client.query(
-            `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
-            [String(userId)],
-          );
-          const activeResult = await client.query(
-            `SELECT session_id FROM user_sessions
-             WHERE user_id = $1 AND is_active = true
-             ORDER BY last_active DESC`,
-            [String(userId)],
-          );
-          const twoFaLimitNum = Number(sessionLimit);
-          if (
-            Number.isFinite(twoFaLimitNum) &&
-            activeResult.rows.length >= twoFaLimitNum
-          ) {
-            const keepCount = twoFaLimitNum - 1;
-            const sessionsToRevoke = activeResult.rows.slice(
-              Math.max(0, keepCount),
+          if (matchIdx >= 0) {
+            verified = true;
+            // Consume the backup code (set to null)
+            parsedCodes[matchIdx] = null;
+            await pool.query(
+              "UPDATE two_factor_secrets SET backup_codes = $1 WHERE user_id = $2",
+              [JSON.stringify(parsedCodes), String(userId)],
             );
-            if (sessionsToRevoke.length > 0) {
-              const revokeIds = sessionsToRevoke.map((s) => s.session_id);
-              // Revoke on THIS client, then COMMIT — invalidateSession()
-              // must run AFTER the commit because it issues its own UPDATE
-              // on the pool; calling it inside the open transaction would
-              // deadlock on the FOR UPDATE row locks held here.
-              await client.query(
-                `UPDATE user_sessions SET is_active = false WHERE session_id = ANY($1)`,
-                [revokeIds],
+          }
+        }
+
+        if (!verified) {
+          // Use the temp-token user id for lockout counting (never null email —
+          // recordLoginAttempt(null) throws on toLowerCase and skips lockout).
+          try {
+            const failUser = await dbHelpers.findById("users", userId);
+            const failEmail =
+              failUser?.email || `2fa-user-${String(userId)}@unknown.local`;
+            await recordLoginAttempt(failEmail, ipAddress, false, userAgent);
+          } catch (lockErr) {
+            // Non-fatal: the 401 below still denies; only lockout counting is skipped.
+            console.warn(
+              "[Auth] 2FA lockout attempt recording failed:",
+              lockErr?.message,
+            );
+          }
+          return res
+            .status(401)
+            .json({ success: false, message: "Invalid verification code" });
+        }
+
+        // 2FA passed — complete the standard login flow
+        const user = await dbHelpers.findOne("users", { id: userId });
+        if (!user) {
+          return res
+            .status(404)
+            .json({ success: false, message: "User not found" });
+        }
+
+        // SESSION-SEC: Session limit enforcement (same as standard login)
+        // Single admin tier unlimited by default; free=1, pro=3. Explicit session_limit overrides.
+        let sessionLimit = 1;
+        if (user.role === ROLES.ADMIN) {
+          sessionLimit = Infinity;
+          if (user.session_limit !== null && user.session_limit !== undefined) {
+            sessionLimit = user.session_limit;
+            if (sessionLimit === null) sessionLimit = Infinity;
+          }
+        } else if (
+          user.session_limit !== null &&
+          user.session_limit !== undefined
+        ) {
+          sessionLimit = user.session_limit;
+        } else if (user.isProUser) {
+          sessionLimit = 3;
+        }
+
+        try {
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            // Lock user sessions to prevent TOCTOU race (same as standard login)
+            await client.query(
+              `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
+              [String(userId)],
+            );
+            const activeResult = await client.query(
+              `SELECT session_id FROM user_sessions
+               WHERE user_id = $1 AND is_active = true
+               ORDER BY last_active DESC`,
+              [String(userId)],
+            );
+            const twoFaLimitNum = Number(sessionLimit);
+            if (
+              Number.isFinite(twoFaLimitNum) &&
+              activeResult.rows.length >= twoFaLimitNum
+            ) {
+              const keepCount = twoFaLimitNum - 1;
+              const sessionsToRevoke = activeResult.rows.slice(
+                Math.max(0, keepCount),
               );
-              await client.query("COMMIT");
-              for (const row of sessionsToRevoke) {
-                await invalidateSession(
-                  row.session_id,
-                  "system:limit-enforcement",
+              if (sessionsToRevoke.length > 0) {
+                const revokeIds = sessionsToRevoke.map((s) => s.session_id);
+                // Revoke on THIS client, then COMMIT — invalidateSession()
+                // must run AFTER the commit because it issues its own UPDATE
+                // on the pool; calling it inside the open transaction would
+                // deadlock on the FOR UPDATE row locks held here.
+                await client.query(
+                  `UPDATE user_sessions SET is_active = false WHERE session_id = ANY($1)`,
+                  [revokeIds],
                 );
+                await client.query("COMMIT");
+                for (const row of sessionsToRevoke) {
+                  await invalidateSession(
+                    row.session_id,
+                    "system:limit-enforcement",
+                  );
+                }
+                console.log(
+                  `[Auth 2FA] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
+                );
+              } else {
+                await client.query("COMMIT");
               }
-              console.log(
-                `[Auth 2FA] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
-              );
             } else {
               await client.query("COMMIT");
             }
-          } else {
-            await client.query("COMMIT");
+          } catch (txErr) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw txErr;
+          } finally {
+            client.release();
           }
-        } catch (txErr) {
-          await client.query("ROLLBACK").catch(() => {});
-          throw txErr;
-        } finally {
-          client.release();
+        } catch (limitErr) {
+          console.error(
+            "[Auth] 2FA session limit enforcement failed (fail-closed):",
+            limitErr.message,
+          );
+          return res.status(503).json({
+            success: false,
+            code: "SESSION_LIMIT_CHECK_FAILED",
+            message: "Unable to verify session limits. Please try again.",
+          });
         }
-      } catch (limitErr) {
-        console.error(
-          "[Auth] 2FA session limit enforcement failed (fail-closed):",
-          limitErr.message,
-        );
-        return res.status(503).json({
-          success: false,
-          code: "SESSION_LIMIT_CHECK_FAILED",
-          message: "Unable to verify session limits. Please try again.",
+
+        const rememberMe =
+          req.body.rememberMe !== undefined
+            ? Boolean(req.body.rememberMe)
+            : Boolean(decoded.rememberMe);
+
+        const sessionId = await captureSession(req, userId, "web");
+
+        const accessToken = generateToken(userId, user.role, {
+          claims: { ...(sessionId ? { sessionId } : {}), rememberMe },
         });
-      }
+        const refreshToken = generateToken(userId, user.role, {
+          secret: getRefreshSecret(),
+          expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
+          claims: {
+            refreshTokenVersion:
+              user.refreshTokenVersion ?? user.refresh_token_version ?? 0,
+            rememberMe,
+            ...(sessionId ? { sessionId } : {}),
+          },
+        });
 
-      const rememberMe =
-        req.body.rememberMe !== undefined
-          ? Boolean(req.body.rememberMe)
-          : Boolean(decoded.rememberMe);
+        if (sessionId) {
+          await setSessionRefreshHash(sessionId, refreshToken);
+          await invalidateSessionCache(sessionId);
+        }
 
-      const sessionId = await captureSession(req, userId, "web");
+        setAuthCookies(res, { token: accessToken, refreshToken, rememberMe });
 
-      const accessToken = generateToken(userId, user.role, {
-        claims: { ...(sessionId ? { sessionId } : {}), rememberMe },
-      });
-      const refreshToken = generateToken(userId, user.role, {
-        secret: getRefreshSecret(),
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
-        claims: {
-          refreshTokenVersion: user.refresh_token_version || 0,
-          rememberMe,
-          ...(sessionId ? { sessionId } : {}),
-        },
-      });
+        const csrfToken = generateCsrfToken();
+        await storeCsrfToken(accessToken, csrfToken);
+        setCsrfCookie(res, csrfToken);
 
-      if (sessionId) await setSessionRefreshHash(sessionId, refreshToken);
+        const userWithoutPassword = sanitizeUser(user);
 
-      setAuthCookies(res, { token: accessToken, refreshToken, rememberMe });
+        // Clear lockout attempts on 2FA success (mirrors standard login).
+        try {
+          if (user?.email) await clearLoginAttempts(user.email);
+        } catch (clearErr) {
+          // Non-fatal: stale lockout expires on its own.
+          console.warn("[Auth] clearLoginAttempts failed:", clearErr?.message);
+        }
 
-      const csrfToken = generateCsrfToken();
-      await storeCsrfToken(accessToken, csrfToken);
-      setCsrfCookie(res, csrfToken);
-
-      const userWithoutPassword = sanitizeUser(user);
-
-      // Clear lockout attempts on 2FA success (mirrors standard login).
-      try {
-        if (user?.email) await clearLoginAttempts(user.email);
-      } catch (clearErr) {
-        // Non-fatal: stale lockout expires on its own.
-        console.warn("[Auth] clearLoginAttempts failed:", clearErr?.message);
-      }
-
-      res.status(200).json({
-        success: true,
-        message: "Login successful",
-        data: {
-          token: accessToken,
-          refreshToken,
-          user: userWithoutPassword,
-          sessionId,
-          csrfToken,
-          rememberMe,
-        },
+        res.status(200).json({
+          success: true,
+          message: "Login successful",
+          data: {
+            token: accessToken,
+            refreshToken,
+            user: userWithoutPassword,
+            sessionId,
+            csrfToken,
+            rememberMe,
+          },
+        });
       });
     } catch (error) {
       next(error);

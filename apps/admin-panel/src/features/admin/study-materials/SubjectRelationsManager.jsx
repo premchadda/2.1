@@ -59,7 +59,7 @@ export default function SubjectRelationsManager() {
     try {
       setLoading(true);
       const responses = await Promise.allSettled([
-        api.get("/admin/subjects-list"), // study_materials — fast, no counts
+        api.get("/admin/subjects"), // canonical subjects
         api.get("/admin/chapters"),
         api.get("/admin/topics"),
         api.get("/admin/subject-videos"),
@@ -100,7 +100,13 @@ export default function SubjectRelationsManager() {
     const seriesBySm = new Map();
 
     for (const c of allChapters) {
-      const smId = String(c.studyMaterialId || c.study_material_id || "");
+      const smId = String(
+        c.subjectId ||
+          c.subject_id ||
+          c.studyMaterialId ||
+          c.study_material_id ||
+          "",
+      );
       if (!chaptersBySm.has(smId)) chaptersBySm.set(smId, []);
       chaptersBySm.get(smId).push(c);
     }
@@ -112,33 +118,61 @@ export default function SubjectRelationsManager() {
     }
 
     for (const v of allVideos) {
-      const smId = String(v.studyMaterialId || v.study_material_id || "");
+      const smId = String(
+        v.subjectId ||
+          v.subject_id ||
+          v.studyMaterialId ||
+          v.study_material_id ||
+          "",
+      );
       videosBySm.set(smId, (videosBySm.get(smId) || 0) + 1);
     }
 
     for (const p of allPdfs) {
-      const smId = String(p.studyMaterialId || p.study_material_id || "");
+      const smId = String(
+        p.subjectId ||
+          p.subject_id ||
+          p.studyMaterialId ||
+          p.study_material_id ||
+          "",
+      );
       pdfsBySm.set(smId, (pdfsBySm.get(smId) || 0) + 1);
     }
 
     for (const t of allTests) {
-      const smId = String(t.studyMaterialId || t.study_material_id || "");
+      const smId = String(
+        t.subjectId ||
+          t.subject_id ||
+          t.studyMaterialId ||
+          t.study_material_id ||
+          "",
+      );
       testsBySm.set(smId, (testsBySm.get(smId) || 0) + 1);
     }
 
     for (const s of allSeries) {
-      const smId = String(s.studyMaterialId || s.study_material_id || "");
+      const smId = String(
+        s.subjectId ||
+          s.subject_id ||
+          s.studyMaterialId ||
+          s.study_material_id ||
+          "",
+      );
       seriesBySm.set(smId, (seriesBySm.get(smId) || 0) + 1);
     }
 
     const map = new Map();
     for (const s of subjects) {
-      const id = String(s._id || s.id || "");
+      const id = String(s._id ?? s.id ?? "");
       const chs = chaptersBySm.get(id) || [];
       let tCount = 0;
       for (const ch of chs) {
-        const chId = String(ch._id || ch.id || "");
-        tCount += (topicsByChapter.get(chId) || []).length;
+        const chNumId = String(ch._id ?? ch.id ?? "");
+        const chPubId =
+          ch.id && ch._id && ch.id !== ch._id ? String(ch.id) : "";
+        tCount +=
+          (topicsByChapter.get(chNumId) || []).length +
+          (chPubId ? (topicsByChapter.get(chPubId) || []).length : 0);
       }
       const vCount = videosBySm.get(id) || 0;
       const pCount = pdfsBySm.get(id) || 0;
@@ -180,27 +214,55 @@ export default function SubjectRelationsManager() {
     for (const v of allVideos)
       push(
         videosBySm,
-        String(v.studyMaterialId || v.study_material_id || ""),
+        String(
+          v.subjectId ||
+            v.subject_id ||
+            v.studyMaterialId ||
+            v.study_material_id ||
+            "",
+        ),
         v,
       );
     for (const p of allPdfs)
-      push(pdfsBySm, String(p.studyMaterialId || p.study_material_id || ""), p);
+      push(
+        pdfsBySm,
+        String(
+          p.subjectId ||
+            p.subject_id ||
+            p.studyMaterialId ||
+            p.study_material_id ||
+            "",
+        ),
+        p,
+      );
     for (const t of allTests)
       push(
         testsBySm,
-        String(t.studyMaterialId || t.study_material_id || ""),
+        String(
+          t.subjectId ||
+            t.subject_id ||
+            t.studyMaterialId ||
+            t.study_material_id ||
+            "",
+        ),
         t,
       );
     for (const s of allSeries)
       push(
         seriesBySm,
-        String(s.studyMaterialId || s.study_material_id || ""),
+        String(
+          s.subjectId ||
+            s.subject_id ||
+            s.studyMaterialId ||
+            s.study_material_id ||
+            "",
+        ),
         s,
       );
 
     const map = new Map();
     for (const s of subjects) {
-      const id = String(s._id || s.id || "");
+      const id = String(s._id ?? s.id ?? "");
       map.set(id, {
         videos: videosBySm.get(id) || [],
         pdfs: pdfsBySm.get(id) || [],
@@ -217,9 +279,26 @@ export default function SubjectRelationsManager() {
     setShowPanel(true);
     setPanelLoading(true);
     try {
-      const smId = subject._id || subject.id;
-      const res = await api.get(`/admin/chapters?studyMaterialId=${smId}`);
-      setPanelChapters(res.data?.data || []);
+      const subId = subject._id ?? subject.id;
+      const res = await api.get(`/admin/chapters?subjectId=${subId}`);
+      const rows = res.data?.data || [];
+      if (rows.length > 0) {
+        setPanelChapters(rows);
+      } else {
+        // Fallback filter from loaded chapters in case studyMaterialId was used
+        setPanelChapters(
+          allChapters.filter(
+            (c) =>
+              String(
+                c.subjectId ||
+                  c.subject_id ||
+                  c.studyMaterialId ||
+                  c.study_material_id ||
+                  "",
+              ) === String(subId),
+          ),
+        );
+      }
     } catch {
       setPanelChapters([]);
     } finally {
@@ -699,12 +778,18 @@ function SubjectLinkPanel({
   const [previewVideo, setPreviewVideo] = useState(null);
   const [previewPdf, setPreviewPdf] = useState(null);
 
-  const topicsFor = (chId) =>
-    allTopics.filter(
-      (t) => String(t.chapterId || t.chapter_id || "") === String(chId),
+  const topicsFor = (ch) => {
+    const chIds = new Set(
+      [ch?._id, ch?.id, ch?.public_id, ch]
+        .filter((v) => v !== null && v !== undefined && typeof v !== "object")
+        .map(String),
     );
+    return allTopics.filter((t) =>
+      chIds.has(String(t.chapterId ?? t.chapter_id ?? "")),
+    );
+  };
 
-  const _panelContent = (
+  return (
     <div
       className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-start justify-end animate-fade-in"
       onClick={onClose}
@@ -756,10 +841,10 @@ function SubjectLinkPanel({
             ) : (
               <div className="space-y-2.5">
                 {chapters.map((ch) => {
-                  const topics = topicsFor(ch.id || ch._id);
+                  const topics = topicsFor(ch);
                   return (
                     <div
-                      key={ch.id || ch._id}
+                      key={ch._id ?? ch.id}
                       className="border border-gray-100 dark:border-gray-700 rounded-xl p-3 bg-gray-50/50 dark:bg-gray-700/30"
                     >
                       <div className="flex items-center justify-between">

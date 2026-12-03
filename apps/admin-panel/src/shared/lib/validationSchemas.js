@@ -45,7 +45,16 @@ export const testSchema = z.object({
   negativeMarking: z.number().min(0),
   difficulty: z.enum(["easy", "medium", "hard"]).optional(),
   type: z
-    .enum(["full-test", "sectional", "topic-test", "practice", "quiz"])
+    .enum([
+      "mock-tests",
+      "pyp",
+      "live-tests",
+      "practice",
+      "quiz",
+      "full-test",
+      "sectional",
+      "topic-test",
+    ])
     .optional(),
   status: z.enum(["draft", "active", "published", "archived"]).default("draft"),
   isPro: z.boolean().default(false),

@@ -1,3 +1,4 @@
+import { devOutputPath } from "./lib/dev-files.cjs";
 import dotenv from "dotenv";
 import pg from "pg";
 import path from "path";
@@ -362,7 +363,7 @@ async function run() {
 
   // Save audit log to file
   fs.writeFileSync(
-    path.join(__dirname, "audit-results.json"),
+    devOutputPath("audits", "audit-results.json"),
     JSON.stringify({
       totalProcessed,
       counts: {
@@ -378,7 +379,7 @@ async function run() {
       quantWithReasoningSample: quantWithReasoning.slice(0, 50),
     }, null, 2)
   );
-  console.log("\nDetailed results saved to scripts/audit-results.json");
+  console.log("\nDetailed results saved to Dev Files/audits/audit-results.json");
 
   await pool.end();
 }

@@ -660,6 +660,7 @@ export default function TestSeriesManager() {
       const response = await adminAPI.deleteTestSeries(id);
       if (response.data.success) {
         fetchSeries();
+        fetchOrphanedTests();
       }
     } catch (error) {
       logger.error("Failed to delete series:", error);
@@ -1936,7 +1937,10 @@ export default function TestSeriesManager() {
                           <span>
                             Orphaned:{" "}
                             {new Date(
-                              test._orphanedAt || test.created_at,
+                              test.orphanedAt ||
+                                test._orphanedAt ||
+                                test.createdAt ||
+                                test.created_at,
                             ).toLocaleDateString()}
                           </span>
                         </div>

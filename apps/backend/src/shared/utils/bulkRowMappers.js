@@ -176,16 +176,25 @@ export const mapBulkRowToQuestionPayload = async (row, config = {}) => {
     "section",
   ]);
 
-  const subjectId = await resolveNamedEntityId(
-    "subjects",
+  const rawSubject =
     getBulkField(row, [
       "subjectId",
       "subject_id",
       "subjectName",
       "subject_name",
       "subject",
-    ]),
-  );
+    ]) ||
+    config.subject ||
+    config.subjectId ||
+    config.subject_id ||
+    "";
+  const subjectId = await resolveNamedEntityId("subjects", rawSubject);
+  const resolvedSubject =
+    subjectId !== null
+      ? subjectId
+      : rawSubject && String(rawSubject).trim() !== ""
+        ? String(rawSubject).trim()
+        : null;
   const chapterId = await resolveNamedEntityId(
     "chapters",
     getBulkField(row, [
@@ -325,7 +334,7 @@ export const mapBulkRowToQuestionPayload = async (row, config = {}) => {
       config.testSeriesId ||
       config.seriesId ||
       null,
-    subject: subjectId,
+    subject: resolvedSubject,
     chapterId,
     topicId,
     section: String(sectionName || "").trim(),

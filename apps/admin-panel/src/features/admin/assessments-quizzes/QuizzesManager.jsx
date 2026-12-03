@@ -82,6 +82,9 @@ export default function QuizzesManager() {
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [showQuestionPicker, setShowQuestionPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerPage, setPickerPage] = useState(1);
+  const [pickerHasMore, setPickerHasMore] = useState(false);
 
   // AI Quiz Generator Modal State
   const [showAiModal, setShowAiModal] = useState(false);
@@ -108,14 +111,21 @@ export default function QuizzesManager() {
           .get("/admin/topics", { signal })
           .catch(() => ({ data: { data: [] } })),
         adminAPI.apiClient
-          .get("/admin/questions", { params: { limit: 200 }, signal })
+          .get("/admin/questions", { params: { limit: 100, page: 1 }, signal })
           .catch(() => ({ data: { data: [] } })),
       ]);
 
       setQuizzes(qRes.data?.data || qRes.data || []);
       setChapters(cRes.data?.data?.data || cRes.data?.data || []);
       setTopics(tRes.data?.data?.data || tRes.data?.data || []);
-      setAllQuestions(quesRes.data?.data || quesRes.data || []);
+      const initialQuestions = quesRes.data?.data || quesRes.data || [];
+      setAllQuestions(Array.isArray(initialQuestions) ? initialQuestions : []);
+      const pag = quesRes.data?.pagination;
+      setPickerHasMore(
+        pag
+          ? (pag.page || 1) < (pag.totalPages || 1)
+          : initialQuestions.length >= 100,
+      );
     } catch (error) {
       if (
         error?.name === "CanceledError" ||
@@ -138,6 +148,63 @@ export default function QuizzesManager() {
     fetchAllData(controller.signal);
     return () => controller.abort();
   }, [fetchAllData]);
+
+  // Live server-side search in Question Picker so questions beyond first 100 are searchable
+  const loadPickerQuestions = useCallback(
+    async (pageNum = 1, searchStr = pickerSearch, signal) => {
+      try {
+        setPickerLoading(true);
+        const params = { limit: 100, page: pageNum };
+        if (searchStr?.trim()) params.search = searchStr.trim();
+        const res = await adminAPI.apiClient.get("/admin/questions", {
+          params,
+          signal,
+        });
+        const fetched = res.data?.data || res.data || [];
+        if (Array.isArray(fetched) && fetched.length > 0) {
+          setAllQuestions((prev) => {
+            const map = new Map(prev.map((q) => [String(q.id || q._id), q]));
+            for (const q of fetched) {
+              const qid = q.id || q._id;
+              if (qid != null) map.set(String(qid), q);
+            }
+            return Array.from(map.values());
+          });
+        }
+        const pag = res.data?.pagination;
+        setPickerPage(pageNum);
+        setPickerHasMore(
+          pag
+            ? (pag.page || pageNum) < (pag.totalPages || 1)
+            : Array.isArray(fetched) && fetched.length >= 100,
+        );
+      } catch (err) {
+        if (
+          err?.name === "CanceledError" ||
+          err?.name === "AbortError" ||
+          err?.code === "ERR_CANCELED"
+        ) {
+          return;
+        }
+        logger.warn("Picker question search failed:", err);
+      } finally {
+        if (!signal?.aborted) setPickerLoading(false);
+      }
+    },
+    [pickerSearch],
+  );
+
+  useEffect(() => {
+    if (!showQuestionPicker) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      loadPickerQuestions(1, pickerSearch, controller.signal);
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [showQuestionPicker, pickerSearch, loadPickerQuestions]);
 
   // Statistics Calculation
   const stats = useMemo(() => {
@@ -213,14 +280,14 @@ export default function QuizzesManager() {
 
       // 2. Difficulty
       if (selectedDifficulty !== "all") {
-        const diff = (q.difficulty || "medium").toLowerCase();
+        const diff = String(q.difficulty || "medium").toLowerCase();
         if (diff !== selectedDifficulty.toLowerCase()) return false;
       }
 
       // 3. Status
       if (selectedStatus !== "all") {
-        const st = (
-          q.status || (q.is_active || q.isActive ? "active" : "draft")
+        const st = String(
+          q.status || (q.is_active || q.isActive ? "active" : "draft"),
         ).toLowerCase();
         if (st !== selectedStatus.toLowerCase()) return false;
       }
@@ -232,9 +299,9 @@ export default function QuizzesManager() {
       // 5. Search Query
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase();
-        const title = (q.title || "").toLowerCase();
-        const desc = (q.description || "").toLowerCase();
-        const topic = (q.topic || "").toLowerCase();
+        const title = String(q.title || "").toLowerCase();
+        const desc = String(q.description || "").toLowerCase();
+        const topic = String(q.topic || "").toLowerCase();
         const id = String(q.id || q._id || "");
 
         return (
@@ -398,11 +465,20 @@ export default function QuizzesManager() {
       return;
     }
 
+    const targetStatus = statusOverride || formData.status || "active";
+    if (targetStatus === "active" && quizQuestions.length === 0) {
+      toast.error(
+        "An active quiz must have at least 1 question (save as draft or add questions first)",
+      );
+      setActiveFormTab("questions");
+      return;
+    }
+
     setSaving(true);
     const payload = {
       ...formData,
-      status: statusOverride || formData.status || "active",
-      is_active: (statusOverride || formData.status) === "active",
+      status: targetStatus,
+      is_active: targetStatus === "active",
       totalQuestions: quizQuestions.length,
       questionIds: quizQuestions.map((q) => q.id || q._id),
     };
@@ -604,28 +680,51 @@ export default function QuizzesManager() {
         return;
       }
 
-      // 2. Create the Quiz in database (all counts use clampedAiCount to enforce limit)
+      const actualCount = questionIds.length;
+      const computedTotalMarks =
+        rawQuestions.reduce((sum, q) => sum + (Number(q?.marks) || 2), 0) ||
+        actualCount * 2;
+      const hasInactiveFallback = Boolean(
+        qRes.data?.isTemplateFallback ||
+        qRes.data?.fallback ||
+        rawQuestions.some(
+          (q) =>
+            q?.isActive === false ||
+            q?.is_active === false ||
+            q?.generatedBy === "template_fallback" ||
+            q?.generated_by === "template_fallback",
+        ),
+      );
+
+      // 2. Create the Quiz in database using actual returned question count & marks
       const quizPayload = {
         title: `${aiTopic} - Rapid Quiz`,
         description: `AI generated practice quiz on ${aiTopic} covering key concepts.`,
         subject: selectedSubName,
         topic: aiTopic,
-        duration: Math.max(5, clampedAiCount * 2),
-        totalMarks: clampedAiCount * 2,
-        passingMarks: Math.ceil(clampedAiCount * 0.8),
+        duration: Math.max(5, actualCount * 2),
+        totalMarks: computedTotalMarks,
+        passingMarks: Math.ceil(computedTotalMarks * 0.4),
         difficulty: aiDifficulty,
-        status: "active",
-        is_active: true,
+        status: hasInactiveFallback ? "draft" : "active",
+        is_active: !hasInactiveFallback,
         questionIds: questionIds,
-        totalQuestions: questionIds.length || clampedAiCount,
+        totalQuestions: actualCount,
         shuffleQuestions: true,
         showAnswers: true,
       };
 
       await adminAPI.apiClient.post("/admin/quizzes", quizPayload);
-      toast.success(
-        `Successfully generated quiz with ${questionIds.length || clampedAiCount} questions!`,
-      );
+      if (hasInactiveFallback) {
+        toast(
+          `Created draft quiz with ${actualCount} fallback questions (inactive until reviewed).`,
+          { icon: "⚠️" },
+        );
+      } else {
+        toast.success(
+          `Successfully generated quiz with ${actualCount} questions!`,
+        );
+      }
       setShowAiModal(false);
       setAiTopic("");
       fetchAllData();
@@ -681,16 +780,13 @@ export default function QuizzesManager() {
       .filter((q) => !attachedIds.has(q.id || q._id))
       .filter((q) => {
         if (!query) return true;
-        const text = (
-          q.questionText ||
-          q.question_text ||
-          q.text ||
-          ""
+        const text = String(
+          q.questionText ?? q.question_text ?? q.text ?? "",
         ).toLowerCase();
-        const sub = (q.subject || q.subject_id || "").toLowerCase();
+        const sub = String(q.subject ?? q.subject_id ?? "").toLowerCase();
         return text.includes(query) || sub.includes(query);
       })
-      .slice(0, 50);
+      .slice(0, 100);
   }, [allQuestions, quizQuestions, pickerSearch]);
 
   return (
@@ -1749,7 +1845,28 @@ export default function QuizzesManager() {
                           )}
                         </div>
 
-                        <div className="p-3 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex justify-end">
+                        <div className="p-3 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2">
+                          {pickerHasMore ? (
+                            <button
+                              type="button"
+                              disabled={pickerLoading}
+                              onClick={() =>
+                                loadPickerQuestions(
+                                  pickerPage + 1,
+                                  pickerSearch,
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-xl disabled:opacity-50"
+                            >
+                              {pickerLoading
+                                ? "Loading..."
+                                : "Load More Questions"}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-gray-400">
+                              {pickerLoading ? "Searching..." : ""}
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => setShowQuestionPicker(false)}

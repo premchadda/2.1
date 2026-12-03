@@ -19,8 +19,12 @@ import {
   normalizeKey,
 } from "../../../../shared/utils/questionHelpers";
 import {
+  getEligibleCategoryBranches,
   getCategoryPath,
   getCategoryPathLabel,
+  getTestCategoryRecord,
+  getTestStageIds,
+  isTestCategoryEligible,
   resolveTestCategoryTabId,
 } from "../../../../shared/utils/categoryHelpers.js";
 
@@ -462,13 +466,14 @@ export default function TestFormModal({
   saving,
   relationshipSummary,
   availableSections,
-  allSubCategories,
-  flatTestCategories,
+  allSubCategories = [],
+  flatTestCategories = [],
   selectedPresetId,
   setSelectedPresetId,
   applySectionPreset,
   seriesList = [],
   selectedSeries = null,
+  stages = [],
 }) {
   // `tests.type` holds an access tier ("Pro"/"Free") on most rows, so the group
   // is resolved from isLive -> a valid `type` -> the linked category root.
@@ -490,6 +495,45 @@ export default function TestFormModal({
     ],
   );
 
+  const seriesId = formData.testSeriesId || getSeriesId(selectedSeries);
+  const stageIds = useMemo(
+    () => getTestStageIds(formData.stageId, formData.stageIds),
+    [formData.stageId, formData.stageIds],
+  );
+  const eligibleBranches = useMemo(
+    () =>
+      getEligibleCategoryBranches(
+        allSubCategories,
+        flatTestCategories,
+        seriesId,
+        stageIds,
+      ),
+    [allSubCategories, flatTestCategories, seriesId, stageIds],
+  );
+  const category = formData.testCategoryId
+    ? getTestCategoryRecord(formData.testCategoryId, flatTestCategories)
+    : formData.isLive && !editingId
+      ? flatTestCategories.find(
+          (entry) => entry.slug === "live-tests" || entry.name === "Live Tests",
+        )
+      : null;
+  const invalidCategory = !isTestCategoryEligible(
+    category,
+    seriesId,
+    stageIds,
+    flatTestCategories,
+  );
+
+  const clearCategory = () =>
+    setFormData((previous) => ({
+      ...previous,
+      testCategoryId: "",
+      subCategoryLevel1: "",
+      subCategoryLevel2: "",
+      subCategoryLevel3: "",
+      subCategoryLevel4: "",
+    }));
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
@@ -503,7 +547,7 @@ export default function TestFormModal({
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    onSubmit(formData);
+    if (!invalidCategory) onSubmit(formData);
   };
 
   const modalContent = (
@@ -590,6 +634,39 @@ export default function TestFormModal({
                     </div>
                   )}
 
+                  {stages.length > 0 && (
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="test-stage"
+                        className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Stage
+                      </label>
+                      <select
+                        id="test-stage"
+                        value={formData.stageId || ""}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            stageId: e.target.value,
+                            stageIds: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
+                      >
+                        <option value="">No specific stage</option>
+                        {stages.map((st) => {
+                          const sid = String(getEntityId(st) || "");
+                          return (
+                            <option key={sid} value={sid}>
+                              {st.name || st.title || `Stage #${sid}`}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
+
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="title"
@@ -618,6 +695,28 @@ export default function TestFormModal({
                       }}
                       className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
                       placeholder="e.g. SSC CGL Tier-I Full Mock Test 1"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="test-description"
+                      className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                    >
+                      Description
+                    </label>
+                    <textarea
+                      id="test-description"
+                      rows={2}
+                      value={formData.description || ""}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white"
+                      placeholder="Brief description of this test (optional)"
                     />
                   </div>
 
@@ -705,19 +804,12 @@ export default function TestFormModal({
                       Test Subcategory
                     </label>
                     <CascadingCategorySelect
-                      allSubCategories={allSubCategories}
+                      allSubCategories={eligibleBranches}
                       flatTestCategories={flatTestCategories}
                       value={formData.testCategoryId || ""}
                       onChange={(selectedId) => {
                         if (!selectedId) {
-                          setFormData({
-                            ...formData,
-                            testCategoryId: "",
-                            subCategoryLevel1: "",
-                            subCategoryLevel2: "",
-                            subCategoryLevel3: "",
-                            subCategoryLevel4: "",
-                          });
+                          clearCategory();
                           return;
                         }
                         const subIds = new Set(
@@ -749,6 +841,31 @@ export default function TestFormModal({
                         });
                       }}
                     />
+                    {allSubCategories.length > 0 &&
+                      eligibleBranches.length === 0 && (
+                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                          No subcategories are available for this series and
+                          stage.
+                        </p>
+                      )}
+                    {invalidCategory && (
+                      <p
+                        role="alert"
+                        className="mt-1 text-xs text-red-600 dark:text-red-400"
+                      >
+                        This category is unavailable for the selected series and
+                        stages.
+                        {formData.testCategoryId && (
+                          <button
+                            type="button"
+                            className="ml-2 underline"
+                            onClick={clearCategory}
+                          >
+                            Clear category
+                          </button>
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   <div className="sm:col-span-2">
@@ -1055,7 +1172,7 @@ export default function TestFormModal({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || invalidCategory}
               className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-all text-xs sm:text-sm font-bold shadow-xs text-center"
             >
               <Save className="w-4 h-4" />

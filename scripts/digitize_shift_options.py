@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 import re
 import json
@@ -29,7 +30,8 @@ def digitize_shift(shift_idx, shift_json_path):
     end_p = 24 if shift_idx == 1 else None
     
     # We find pages from manifest
-    with open("scratch/shifts_manifest.json", "r", encoding="utf-8") as mf:
+    manifest_path = Path(__file__).resolve().parents[1] / "Dev Files" / "scratch" / "shifts_manifest.json"
+    with manifest_path.open(encoding="utf-8") as mf:
         manifest = json.load(mf)
     s_info = next(s for s in manifest if s["shift_index"] == shift_idx)
     start_p = s_info["start_page"]

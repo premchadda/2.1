@@ -1,0 +1,231 @@
+import { describe, expect, it, jest } from "@jest/globals";
+import { getTestCategoryScopeError } from "../modules/tests/categoryScope.js";
+import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
+
+jest.unstable_mockModule(
+  "../infrastructure/database/postgres-helpers.js",
+  () => ({
+    dbHelpers: { toCamel: (row) => ({ ...row }) },
+  }),
+);
+jest.unstable_mockModule("../services/core/index.js", () => ({
+  rankPredictionService: {},
+}));
+jest.unstable_mockModule("../infrastructure/events/eventBus.js", () => ({
+  emitDomainEvent: jest.fn(),
+}));
+jest.unstable_mockModule(
+  "../infrastructure/storage/storageProvider.js",
+  () => ({
+    resolveAssetAccessUrl: jest.fn(),
+  }),
+);
+jest.unstable_mockModule("../services/import/testContentStorage.js", () => ({
+  readTestContentByPath: jest.fn(),
+}));
+
+const {
+  fetchAttemptSnapshotQuestions,
+  fetchPinnedAttemptQuestions,
+  fetchQuestionsByTestId,
+  getQuestionOptionIds,
+  prepareAttemptQuestions,
+  sanitizeQuestionForAttempt,
+  saveAttemptQuestionSnapshots,
+} = await import("../modules/tests/test.helpers.js");
+
+describe("test question history", () => {
+  it("gives reordered options the same IDs and remaps a shuffled multiple-choice key", () => {
+    const question = {
+      id: 14,
+      questionText: "Choose two",
+      options: ["A", "B", "C", "D"],
+      optionsHi: ["A-hi", "B-hi", "C-hi", "D-hi"],
+      correctOption: [0, 2],
+    };
+    const ids = getQuestionOptionIds(question);
+    expect(
+      getQuestionOptionIds({ ...question, options: ["D", "B", "C", "A"] }),
+    ).toEqual([ids[3], ids[1], ids[2], ids[0]]);
+
+    const [first] = prepareAttemptQuestions(
+      [question],
+      { shuffleOptions: true },
+      111,
+    );
+    const [second] = prepareAttemptQuestions(
+      [question],
+      { shuffleOptions: true },
+      112,
+    );
+    expect(
+      prepareAttemptQuestions([question], { shuffleOptions: true }, 111),
+    ).toEqual([first]);
+    expect(first.questionRevisionId).toBe(second.questionRevisionId);
+    expect(first.answerKeyRevisionId).toBe(second.answerKeyRevisionId);
+    expect(first.correctOption.map((index) => first.options[index])).toEqual([
+      "A",
+      "C",
+    ]);
+    expect(first.optionIds.map((id) => ids.indexOf(id))).toEqual(
+      first.options.map((option) => question.options.indexOf(option)),
+    );
+    expect(first.optionsHi).toEqual(
+      first.options.map((option) => `${option}-hi`),
+    );
+    expect(
+      scoreMcqAnswer({
+        selectedOption: first.correctOption,
+        correctOption: first.correctOption,
+      }).isCorrect,
+    ).toBe(true);
+  });
+
+  it("freezes order, marks, translations, raw key and revision in one snapshot insert", async () => {
+    const client = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 21 }] }),
+    };
+    await saveAttemptQuestionSnapshots(client, 21, [
+      {
+        id: 14,
+        questionVersionId: 103,
+        questionText: "Two choices",
+        questionTextHi: null,
+        options: ["A", "C"],
+        correctOption: [0, 1],
+        marks: 0,
+      },
+    ]);
+    const [insertSql, [attemptId, serialized]] = client.query.mock.calls[1];
+    const [snapshot] = JSON.parse(serialized);
+    expect(insertSql).toContain("jsonb_to_recordset");
+    expect(insertSql).toContain("questionSnapshotCount");
+    expect(attemptId).toBe(21);
+    expect(snapshot).toMatchObject({
+      question_id: 14,
+      question_version_id: 103,
+      order_index: 0,
+      marks: 0,
+      metadata: {
+        snapshotFormat: 2,
+        answerKey: [0, 1],
+        questionTextHi: null,
+        questionRevisionId: expect.any(String),
+        answerKeyRevisionId: expect.any(String),
+      },
+    });
+
+    client.query.mockResolvedValueOnce({
+      rows: [{ ...snapshot, question_text_hi: "Added later" }],
+    });
+    const [saved] = await fetchAttemptSnapshotQuestions(21, client);
+    expect(saved).toMatchObject({
+      correctAnswer: [0, 1],
+      questionTextHi: null,
+      marks: 0,
+      optionIds: snapshot.metadata.optionIds,
+    });
+    expect(sanitizeQuestionForAttempt(saved)).not.toHaveProperty(
+      "correct_answer",
+    );
+    expect(sanitizeQuestionForAttempt(saved)).not.toHaveProperty("metadata");
+    expect(sanitizeQuestionForAttempt(saved)).not.toHaveProperty(
+      "answerKeyRevisionId",
+    );
+  });
+
+  it("fails closed if persisted snapshot rows are not visible", async () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    await expect(
+      fetchPinnedAttemptQuestions(
+        {
+          id: 21,
+          metadata: { questionSnapshotCount: 1 },
+        },
+        db,
+      ),
+    ).rejects.toThrow("pinned questions");
+    await expect(fetchPinnedAttemptQuestions({ id: 20 }, db)).resolves.toEqual(
+      [],
+    );
+  });
+
+  it("only uses a direct link when a question has no junction placement", async () => {
+    const db = { query: jest.fn().mockResolvedValueOnce({ rows: [] }) };
+    await expect(fetchQuestionsByTestId(27, db)).resolves.toEqual([]);
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("WHERE existing_placement.question_id = q.id"),
+      [27],
+    );
+    expect(db.query.mock.calls[0][0]).toContain("COALESCE(tq.marks, q.marks)");
+    expect(db.query.mock.calls[0][0]).toContain(
+      "CASE WHEN q.test_id = $1 THEN q.section_id END",
+    );
+  });
+});
+
+describe("test category scope", () => {
+  it("requires all assigned stages and the series to match the category", async () => {
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValue({ rows: [{ stage_ids: [2], series_ids: [3] }] }),
+    };
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 4, [2])).resolves.toMatch(
+      /series/,
+    );
+    await expect(getTestCategoryScopeError(db, 10, 3, [2, 4])).resolves.toMatch(
+      /stages/,
+    );
+    await expect(getTestCategoryScopeError(db, 10, 3, [])).resolves.toMatch(
+      /stages/,
+    );
+    db.query.mockResolvedValueOnce({
+      rows: [{ stage_ids: [], series_ids: [] }],
+    });
+    await expect(
+      getTestCategoryScopeError(db, 10, null, []),
+    ).resolves.toBeNull();
+  });
+  it("applies exact pairs on the selected category and all configured ancestors", async () => {
+    const scope = {
+      stage_ids: [9],
+      series_ids: [10],
+      series_stage_scopes: [
+        { seriesId: 3, stageId: 2 },
+        { seriesId: 4, stageId: 5 },
+      ],
+      ancestor_scopes: [null, [{ seriesId: 3, stageId: 2 }]],
+    };
+    const db = { query: jest.fn().mockResolvedValue({ rows: [scope] }) };
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 4, [5])).resolves.toMatch(
+      /parent/,
+    );
+    db.query.mockResolvedValueOnce({
+      rows: [{ ...scope, ancestor_scopes: [] }],
+    });
+    await expect(getTestCategoryScopeError(db, 10, 3, [5])).resolves.toMatch(
+      /combination/,
+    );
+    db.query.mockResolvedValueOnce({
+      rows: [{ ...scope, blocked_ancestry: true }],
+    });
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toMatch(
+      /unavailable/,
+    );
+    db.query.mockResolvedValueOnce({
+      rows: [{ ...scope, series_stage_scopes: [] }],
+    });
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toMatch(
+      /combination/,
+    );
+    expect(db.query.mock.calls[0][0]).toContain(
+      "parent.id <> ALL(lineage.visited)",
+    );
+  });
+});

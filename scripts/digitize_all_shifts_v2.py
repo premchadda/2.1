@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 import re
 import json
@@ -33,7 +34,8 @@ def process_shift(shift_idx, doc, base_output_dir):
     with open(shift_json_path, "r", encoding="utf-8") as f:
         shift_data = json.load(f)
         
-    with open("scratch/shifts_manifest.json", "r", encoding="utf-8") as mf:
+    manifest_path = Path(__file__).resolve().parents[1] / "Dev Files" / "scratch" / "shifts_manifest.json"
+    with manifest_path.open(encoding="utf-8") as mf:
         manifest = json.load(mf)
     s_info = next(s for s in manifest if s["shift_index"] == shift_idx)
     start_p = s_info["start_page"]

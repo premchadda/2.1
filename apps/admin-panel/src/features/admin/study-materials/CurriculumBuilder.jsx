@@ -26,6 +26,8 @@ import {
   ExternalLink,
   Check,
   Loader2,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService.js";
 import { useNavigate } from "react-router-dom";
@@ -56,11 +58,19 @@ const HIERARCHY_TABS = [
 ];
 
 const getEntityId = (item, fallback) =>
-  item?.id ?? item?._id ?? item?.slug ?? fallback;
+  item?._id ?? item?.id ?? item?.slug ?? fallback;
 const normalizeId = (value) =>
   value === null || value === undefined ? "" : String(value);
 const isSameId = (a, b) =>
   normalizeId(a) !== "" && normalizeId(a) === normalizeId(b);
+
+const entityMatchesOwnId = (entity, targetId) => {
+  if (!entity || !targetId) return false;
+  const strTargetId = normalizeId(targetId);
+  return [entity._id, entity.id, entity.public_id].some(
+    (v) => normalizeId(v) !== "" && normalizeId(v) === strTargetId,
+  );
+};
 
 const entityMatchesParentId = (entity, parentId) => {
   if (!entity || !parentId) return false;
@@ -226,7 +236,7 @@ function CurriculumBuilder() {
   const [slugError, setSlugError] = useState("");
 
   // Reorder state (CB2 fix)
-  const [_reorderLoading, setReorderLoading] = useState(new Set());
+  const [reorderLoading, setReorderLoading] = useState(new Set());
 
   // Global filter - curriculum builder revolves around a specific subject, '' means All Subjects
   const [selectedSubjectId, setSelectedSubjectId] = useState("");
@@ -607,7 +617,7 @@ function CurriculumBuilder() {
     return { subject };
   };
 
-  const _openChapterView = async (chapter) => {
+  const openChapterView = async (chapter) => {
     const chapterId = getEntityId(chapter);
     const chapterTopics = filteredTopics
       .filter((topic) => isSameId(getTopicChapterId(topic), chapterId))
@@ -962,26 +972,43 @@ function CurriculumBuilder() {
       payload.title = formData.name;
 
       // FIX ISSUE CU-01: Enforce single-parent model for chapters
-      // A chapter must belong to EITHER a unit OR a subject, not both
-      // This prevents confusion when units are moved between subjects
+      // Match Unit strictly by its own ID (never u.subjectId) so direct-subject
+      // parents are not misclassified as inside a Unit.
       const isUnit = data.units.find((u) =>
-        entityMatchesParentId(u, formData.parentId),
+        entityMatchesOwnId(u, formData.parentId),
       );
       if (isUnit) {
         // Chapter is linked to a unit — unit determines the subject
-        payload.unitId = formData.parentId;
-        payload.studyMaterialId =
-          getUnitSubjectId(isUnit) || selectedSubjectId || null;
-        if (!payload.studyMaterialId) {
+        const unitIdVal = getEntityId(isUnit);
+        const unitSubId = getUnitSubjectId(isUnit) || selectedSubjectId || null;
+        payload.unitId = /^\d+$/.test(String(unitIdVal))
+          ? Number(unitIdVal)
+          : unitIdVal;
+        payload.subjectId = unitSubId
+          ? /^\d+$/.test(String(unitSubId))
+            ? Number(unitSubId)
+            : unitSubId
+          : null;
+        payload.studyMaterialId = payload.subjectId;
+        if (!payload.subjectId) {
           showToast("The unit is not linked to a subject.", "error");
           return;
         }
       } else {
         // Chapter is linked directly to a subject (no unit)
+        const parentSub = data.subjects.find((s) =>
+          entityMatchesOwnId(s, formData.parentId),
+        );
+        const subIdVal = parentSub ? getEntityId(parentSub) : formData.parentId;
         payload.unitId = null;
-        payload.studyMaterialId = formData.parentId;
+        payload.subjectId = subIdVal
+          ? /^\d+$/.test(String(subIdVal))
+            ? Number(subIdVal)
+            : subIdVal
+          : null;
+        payload.studyMaterialId = payload.subjectId;
       }
-      if (!payload.studyMaterialId) {
+      if (!payload.subjectId && !payload.studyMaterialId) {
         showToast("Please select a Unit or Subject.", "error");
         return;
       }
@@ -1189,7 +1216,7 @@ function CurriculumBuilder() {
   );
 
   // CB2: Reorder among siblings by swapping orderIndex
-  const _handleReorder = async (item, direction) => {
+  const handleReorder = async (item, direction) => {
     const tabId = activeTab;
     if (tabId === "subjects" || tabId === "hierarchy") return;
 
@@ -2410,8 +2437,8 @@ function CurriculumBuilder() {
                                 selectedItemIds.has(getEntityId(item)),
                               )
                             }
+                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) => {
-                              e.stopPropagation();
                               const next = new Set(selectedItemIds);
                               group.items.forEach((item) => {
                                 const itemId = getEntityId(item);
@@ -2531,8 +2558,54 @@ function CurriculumBuilder() {
 
                             {/* Actions */}
                             {!["hierarchy"].includes(activeTab) && (
-                              <div className="flex gap-2 opacity-0 group-hover/item:opacity-100 transition px-2">
+                              <div className="flex gap-1.5 opacity-0 group-hover/item:opacity-100 transition px-2">
+                                {activeTab === "chapters" && (
+                                  <button
+                                    type="button"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      openChapterView(item);
+                                    }}
+                                    className="p-2 bg-white dark:bg-gray-800 shadow-sm border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:text-emerald-600 rounded-lg"
+                                    title="View Chapter Content"
+                                  >
+                                    <BookOpen className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {activeTab !== "subjects" && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={reorderLoading.has(
+                                        getEntityId(item),
+                                      )}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        handleReorder(item, "up");
+                                      }}
+                                      className="p-2 bg-white dark:bg-gray-800 shadow-sm border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:text-indigo-600 rounded-lg disabled:opacity-40"
+                                      title="Move Up"
+                                    >
+                                      <ArrowUp className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={reorderLoading.has(
+                                        getEntityId(item),
+                                      )}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        handleReorder(item, "down");
+                                      }}
+                                      className="p-2 bg-white dark:bg-gray-800 shadow-sm border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:text-indigo-600 rounded-lg disabled:opacity-40"
+                                      title="Move Down"
+                                    >
+                                      <ArrowDown className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
                                 <button
+                                  type="button"
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     handleAction(activeTab, item);
@@ -2542,6 +2615,7 @@ function CurriculumBuilder() {
                                   <Edit2 className="w-4 h-4" />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     handleDelete(activeTab, item);

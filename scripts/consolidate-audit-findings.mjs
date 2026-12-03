@@ -1,19 +1,18 @@
 /**
  * Consolidate Audit Findings
  * Merges output from all 6 parallel worker audit agents and generates:
- * 1. scripts/out/question-classification-audit-consolidated.json
+ * 1. Dev Files/out/question-classification-audit-consolidated.json
  * 2. question_classification_reaudit_report.md (Artifact)
- * 3. scripts/out/proposed-taxonomy-updates.sql (Ready-to-review SQL migration)
+ * 3. Dev Files/out/proposed-taxonomy-updates.sql (Ready-to-review SQL migration)
  */
 
+import { devPath, devOutputPath } from './lib/dev-files.cjs';
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const outDir = path.join(__dirname, 'out');
-const artifactReportPath = 'C:\\Users\\mahic\\.gemini\\antigravity-ide\\brain\\4d16b250-a8bb-404a-a6b3-7bf8a3a6349d\\question_classification_reaudit_report.md';
+const outDir = devPath('out');
+const artifactReportPath = devOutputPath('out', 'question_classification_reaudit_report.md');
 
 const AGENT_FILES = [
   'audit-agent-1-reasoning.jsonl',
@@ -210,7 +209,7 @@ async function main() {
 
   md += `## 6. Next Steps & Recommended Actions\n\n`;
   md += `1. **Review High-Confidence Reclassifications**: Over **${highConfReclassifications.length.toLocaleString()}** questions have been verified with >= 75% confidence.\n`;
-  md += `2. **Safe Migration Script Ready**: A transactional SQL update batch has been generated in [scripts/out/proposed-taxonomy-updates.sql](file:///e:/Tech/Testprep/Trstprep%20V2.1/scripts/out/proposed-taxonomy-updates.sql).\n`;
+  md += `2. **Safe Migration Script Ready**: A transactional SQL update batch has been generated in [proposed-taxonomy-updates.sql](./proposed-taxonomy-updates.sql).\n`;
   md += `3. **Zero Ingested Data Loss**: Questions remain intact, and can be updated using transaction chunks with row-count verification.\n`;
 
   fs.writeFileSync(artifactReportPath, md, 'utf8');

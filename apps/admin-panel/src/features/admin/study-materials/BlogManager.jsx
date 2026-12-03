@@ -136,8 +136,11 @@ export default function BlogManager() {
     toast.success("Articles refreshed");
   };
 
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+
   const handleOpenCreate = () => {
     setEditingBlog(null);
+    setSlugManuallyEdited(false);
     setFormData({
       title: "",
       slug: "",
@@ -156,6 +159,7 @@ export default function BlogManager() {
 
   const handleOpenEdit = (blog) => {
     setEditingBlog(blog);
+    setSlugManuallyEdited(true);
     setFormData({
       title: blog.title || "",
       slug: blog.slug || "",
@@ -166,17 +170,18 @@ export default function BlogManager() {
       excerpt: blog.excerpt || "",
       content: blog.content || "",
       author_name: blog.author_name || blog.author || "Trstprep Editorial Team",
-      featured_image: blog.featured_image || blog.image || "",
+      featured_image:
+        blog.featured_image || blog.featuredImage || blog.image || "",
       status: blog.status || "draft",
       tags: Array.isArray(blog.tags) ? blog.tags.join(", ") : blog.tags || "",
-      is_featured: Boolean(blog.is_featured),
+      is_featured: Boolean(blog.is_featured ?? blog.isFeatured),
     });
     setShowModal(true);
   };
 
   const handleTitleChange = (val) => {
     const updated = { ...formData, title: val };
-    if (!editingBlog || !formData.slug) {
+    if (!editingBlog && !slugManuallyEdited) {
       updated.slug = generateSlug(val);
     }
     setFormData(updated);
@@ -607,13 +612,36 @@ export default function BlogManager() {
                   required
                   placeholder="how-to-crack-upsc-2026"
                   value={formData.slug}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setSlugManuallyEdited(true);
                     setFormData({
                       ...formData,
                       slug: generateSlug(e.target.value),
+                    });
+                  }}
+                  className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm font-mono bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="blog-featured-image"
+                  className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1"
+                >
+                  Featured Image URL
+                </label>
+                <input
+                  id="blog-featured-image"
+                  type="url"
+                  placeholder="https://example.com/cover.jpg"
+                  value={formData.featured_image}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      featured_image: e.target.value,
                     })
                   }
-                  className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm font-mono bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 

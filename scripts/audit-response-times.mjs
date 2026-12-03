@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 import pg from 'pg';
 import path from 'path';
@@ -351,10 +352,10 @@ async function runFullAudit() {
 
     // Save JSON report
     fs.writeFileSync(
-      path.join(__dirname, 'db_response_time_audit.json'),
+      devOutputPath('audits', 'db_response_time_audit.json'),
       JSON.stringify({ timestamp: new Date().toISOString(), avgPing, avgCold, avgWarm, results }, null, 2)
     );
-    console.log('\n✅ Detailed results exported to scripts/db_response_time_audit.json');
+    console.log('\n✅ Detailed results exported to Dev Files/audits/db_response_time_audit.json');
 
   } finally {
     client.release();

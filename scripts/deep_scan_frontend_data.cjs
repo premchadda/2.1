@@ -1,3 +1,4 @@
+const { devOutputPath } = require('./lib/dev-files.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -61,4 +62,4 @@ files.forEach(file => {
 });
 
 console.log('Total findings:', findings.length);
-fs.writeFileSync('scratch_deep_scan.json', JSON.stringify(findings, null, 2));
+fs.writeFileSync(devOutputPath('scratch', 'scratch_deep_scan.json'), JSON.stringify(findings, null, 2));

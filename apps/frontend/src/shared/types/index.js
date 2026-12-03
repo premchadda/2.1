@@ -632,6 +632,7 @@ export function mapQuestionToFrontend(backendQuestion) {
     public_id: backendQuestion.public_id,
     text: textFormatted,
     options: optionsFormatted,
+    optionIds: backendQuestion.optionIds ?? [],
     correct: resolvedCorrect,
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,

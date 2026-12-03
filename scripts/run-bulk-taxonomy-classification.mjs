@@ -4,6 +4,7 @@
  * Features: Checkpointing, resume capability, rate-limit backoff, and streaming JSONL persistence.
  */
 
+import { devPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
@@ -37,7 +38,7 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-const outDir = path.join(__dirname, 'out');
+const outDir = devPath('out');
 if (!fs.existsSync(outDir)) {
   fs.mkdirSync(outDir, { recursive: true });
 }

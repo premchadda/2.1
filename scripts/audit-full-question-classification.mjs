@@ -18,6 +18,7 @@
  *   node scripts/audit-full-question-classification.mjs --self-test
  *   node scripts/audit-full-question-classification.mjs --limit=2000
  */
+import { devOutputPath } from "./lib/dev-files.cjs";
 import dotenv from "dotenv";
 import pg from "pg";
 import path from "path";
@@ -491,8 +492,8 @@ function toMarkdown(result, selfTest) {
     console.log("\n=== SCANNING QUESTIONS (full text) ===");
     const result = await main();
 
-    const jsonPath = path.join(__dirname, `question-classification-audit-${DATE}.json`);
-    const mdPath = path.join(__dirname, `question-classification-audit-${DATE}.md`);
+    const jsonPath = devOutputPath("audits", `question-classification-audit-${DATE}.json`);
+    const mdPath = devOutputPath("audits", `question-classification-audit-${DATE}.md`);
     fs.writeFileSync(jsonPath, JSON.stringify({ generated_at: new Date().toISOString(), selfTest, ...result.findings, stats: result.stats }, null, 1));
     fs.writeFileSync(mdPath, toMarkdown(result, selfTest));
 

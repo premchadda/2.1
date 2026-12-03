@@ -3,6 +3,7 @@ import glob
 import os
 import sys
 import shutil
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -10,8 +11,8 @@ BASE_DIR = "output/cgl_2026_tier1"
 SHIFTS_DIR = os.path.join(BASE_DIR, "shifts")
 MASTER_JSON_PATH = os.path.join(BASE_DIR, "ssc_cgl_2026_tier1_master_question_bank.json")
 OUTPUT_HTML_PATH = os.path.join(BASE_DIR, "cgl_test_runner.html")
-ARTIFACT_DIR = r"C:\Users\mahic\.gemini\antigravity\brain\ea3d66b5-64c9-4099-94e9-32619c1356c8"
-ARTIFACT_HTML_PATH = os.path.join(ARTIFACT_DIR, "cgl_test_runner_standalone.html")
+ARTIFACT_DIR = Path(__file__).resolve().parents[1] / "Dev Files" / "previews"
+ARTIFACT_HTML_PATH = ARTIFACT_DIR / "cgl_test_runner_standalone.html"
 
 print("1. Loading all 53 shift JSON files...")
 shift_files = sorted(glob.glob(os.path.join(SHIFTS_DIR, "shift_*.json")))
@@ -948,6 +949,7 @@ with open(OUTPUT_HTML_PATH, "w", encoding="utf-8") as f:
 print(f"Saved {OUTPUT_HTML_PATH} ({os.path.getsize(OUTPUT_HTML_PATH) / (1024*1024):.2f} MB).")
 
 # Copy to artifact directory
+ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(OUTPUT_HTML_PATH, ARTIFACT_HTML_PATH)
 print(f"Copied standalone HTML to artifact path: {ARTIFACT_HTML_PATH}")
 print("ALL DONE SUCCESSFULLY!")

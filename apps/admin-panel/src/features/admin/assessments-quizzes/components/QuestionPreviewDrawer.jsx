@@ -20,7 +20,7 @@ export default function QuestionPreviewDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[9985] flex items-center justify-center p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
     >

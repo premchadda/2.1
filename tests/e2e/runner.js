@@ -4,6 +4,7 @@
  * Master CLI test runner and reporter for the Trstprep V2.1 4-Tier E2E Test Suite.
  */
 
+import { devOutputPath } from "../../scripts/lib/dev-files.cjs";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -94,7 +95,7 @@ Options:
   --feature=F<N>     Filter execution to suites matching a specific feature (e.g. --feature=F1, --feature=F11)
   --all              Run full test suite across all 4 tiers (default)
   --bail             Abort immediately upon encountering the first test failure
-  --json             Emit structured execution report to tests/e2e-report.json
+  --json             Emit structured execution report to Dev Files/audits/e2e-report.json
   --help, -h         Display this help message
 
 Examples:
@@ -274,7 +275,7 @@ async function main() {
     }
 
     if (options.json) {
-      const reportPath = path.resolve(process.cwd(), "tests/e2e-report.json");
+      const reportPath = devOutputPath("audits", "e2e-report.json");
       const reportData = {
         timestamp: new Date().toISOString(),
         options,

@@ -43,6 +43,9 @@ import {
   getCategoryLabel,
   getCategoryPath,
   getCategoryPathLabel,
+  getTestCategoryRecord,
+  getTestStageIds,
+  isTestCategoryEligible,
   resolveTestCategoryTabId,
 } from "../../../shared/utils/categoryHelpers.js";
 import {
@@ -127,14 +130,17 @@ const UNASSIGNED_SUBCATEGORY_ID = "__unassigned__";
 
 const DEFAULT_TEST_FORM = {
   title: "",
+  description: "",
   slug: "",
   testSeriesId: "",
+  stageId: "",
   testCategoryId: "",
   subCategoryLevel1: "",
   subCategoryLevel2: "",
   subCategoryLevel3: "",
   subCategoryLevel4: "",
   type: "mock-tests",
+  status: "draft",
   duration: 60,
   negativeMarking: 0.5,
   difficulty: "medium",
@@ -1806,7 +1812,9 @@ function TestsManager() {
       testSeriesId: selectedSeries
         ? String(getSeriesId(selectedSeries) || "")
         : "",
+      stageId: activeStageId ? String(activeStageId) : "",
       type,
+      status: "draft",
       isLive: activeTestCategory === "live-tests",
       testCategoryId:
         selectedTestSubCategoryId !== "all" &&
@@ -1917,10 +1925,12 @@ function TestsManager() {
     setFormData({
       ...DEFAULT_TEST_FORM,
       title: test.title || test.name || "",
+      description: test.description || "",
       slug: test.slug || "",
       testSeriesId:
         getTestSeriesId(test) ||
         (selectedSeries ? String(getSeriesId(selectedSeries)) : ""),
+      stageId: getStageIdFromTest(test) ? String(getStageIdFromTest(test)) : "",
       testCategoryId: linkedTestCategory
         ? getEntityId(linkedTestCategory) || ""
         : test.testCategoryId ||
@@ -1939,6 +1949,7 @@ function TestsManager() {
           : activeTestCategory === "practice"
             ? "practice"
             : "mock-tests"),
+      status: test.status || "draft",
       duration: test.duration || test.time_limit || 60,
       totalQuestions: test.totalQuestions || test.total_questions || 0,
       totalMarks: test.totalMarks || test.total_marks || 0,
@@ -2074,55 +2085,59 @@ function TestsManager() {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "");
-      const targetStageId = editingTest
-        ? getStageIdFromTest(editingTest) || activeStageId || null
-        : activeStageId || null;
+      const targetStageId =
+        data.stageId !== undefined
+          ? data.stageId || null
+          : editingTest
+            ? getStageIdFromTest(editingTest) || activeStageId || null
+            : activeStageId || null;
       const liveCatRecord = flatTestCategories.find(
         (c) => c.slug === "live-tests" || c.name === "Live Tests",
       );
       const defaultLiveId = liveCatRecord
         ? getEntityId(liveCatRecord)
         : "live-tests";
-      const oldType =
-        editingTest?.type ||
-        (editingTest?.isLive || editingTest?.is_live
-          ? "live-tests"
-          : "mock-tests");
-      const currentType = data.isLive
-        ? "live-tests"
-        : data.type || "mock-tests";
-      const typeChanged = Boolean(editingTest && oldType !== currentType);
 
       const chosenTestCategoryId =
         data.testCategoryId !== undefined && data.testCategoryId !== ""
           ? data.testCategoryId
-          : typeChanged
-            ? data.isLive
+          : data.testCategoryId === ""
+            ? data.isLive && !editingTest
               ? defaultLiveId
               : null
-            : data.isLive
-              ? editingTest
-                ? editingTest.testCategoryId || editingTest.test_category_id
-                : defaultLiveId
-              : editingTest
-                ? editingTest.testCategoryId ||
-                  editingTest.test_category_id ||
-                  editingTest.subCategory ||
-                  editingTest.sub_category
-                : null;
+            : data.isLive && !editingTest
+              ? defaultLiveId
+              : null;
+      const chosenStageIds = getTestStageIds(targetStageId, data.stageIds);
+      if (
+        !isTestCategoryEligible(
+          getTestCategoryRecord(chosenTestCategoryId, flatTestCategories),
+          targetSeriesId,
+          chosenStageIds,
+          flatTestCategories,
+        )
+      ) {
+        toast.error(
+          "The test category is unavailable for the selected series and stages",
+        );
+        return;
+      }
 
       const parsedDuration = schemaCheck.data.duration;
       const payload = {
         title: data.title.trim(),
+        description: data.description ?? "",
         slug:
           data.slug || (editingId ? undefined : `${baseSlug}-${Date.now()}`),
         testSeriesId: targetSeriesId,
         stageId: targetStageId,
+        stageIds: chosenStageIds,
         category:
           getSeriesExamCategoryId(currentSeries) || activeExamCategoryId || "",
         testCategoryId: chosenTestCategoryId,
         subCategory: chosenTestCategoryId,
         type: data.isLive ? "live-tests" : data.type || "mock-tests",
+        status: data.status || editingTest?.status || "draft",
         duration: parsedDuration,
         negativeMarking: Number(data.negativeMarking) || 0,
         difficulty: data.difficulty,
@@ -2152,17 +2167,6 @@ function TestsManager() {
                 .filter(Boolean),
             }
           : {}),
-        ...(() => {
-          const ids = data.stageIds
-            ? data.stageIds
-                .split(",")
-                .map((s) => parseInt(s.trim()))
-                .filter((s) => !isNaN(s))
-            : targetStageId
-              ? [parseInt(targetStageId)]
-              : [];
-          return ids.length > 0 ? { stageIds: ids } : {};
-        })(),
       };
 
       // Only include examId if it has a valid value
@@ -2172,7 +2176,17 @@ function TestsManager() {
       }
 
       // Remove undefined and null values for optional ID and string fields to avoid validation errors
+      // Preserve explicit null on edit for clearable relational fields (testCategoryId, subCategory, stageId)
       Object.keys(payload).forEach((key) => {
+        if (
+          editingId &&
+          payload[key] === null &&
+          (key === "testCategoryId" ||
+            key === "subCategory" ||
+            key === "stageId")
+        ) {
+          return;
+        }
         if (
           (key === "slug" ||
             key.endsWith("Id") ||
@@ -2410,11 +2424,13 @@ function TestsManager() {
 
   const handleQuickEditSave = async (testId) => {
     try {
+      const existingTest = tests.find((t) => idsEqual(getTestId(t), testId));
       const payload = {
         title: inlineForm.title,
         isPro: inlineForm.accessType === "Pro",
         difficulty: inlineForm.difficulty,
         duration: Number(inlineForm.duration) || 60,
+        ...(existingTest?.status ? { status: existingTest.status } : {}),
       };
       await adminAPI.updateTest(testId, payload);
       setTests((prev) =>
@@ -3767,6 +3783,7 @@ function TestsManager() {
         applySectionPreset={applySectionPreset}
         seriesList={seriesList}
         selectedSeries={selectedSeries}
+        stages={stagesForActiveExam.length > 0 ? stagesForActiveExam : stages}
       />
 
       <BulkUploadModal

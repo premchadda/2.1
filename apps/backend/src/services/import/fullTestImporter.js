@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import {
   pool,
   execSavepoint,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { saveTestContent } from "./testContentStorage.js";
+import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
 
 // ─── Slug → ID resolution helpers (with upsert) ─────────────────────────────
 
@@ -593,16 +595,33 @@ function validateBeforeCommit(json, result) {
 // ─── Table column cache (prevents repeated info_schema queries) ──────────────
 
 const columnCache = new Map();
+const columnTypes = new Map();
 
 async function getTableColumns(client, table) {
   if (columnCache.has(table)) return columnCache.get(table);
   const { rows } = await client.query(
-    `SELECT column_name FROM information_schema.columns WHERE table_name = $1`,
+    `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1 AND table_schema = current_schema()`,
     [table],
   );
   const cols = new Set(rows.map((r) => r.column_name));
   columnCache.set(table, cols);
+  columnTypes.set(
+    table,
+    new Map(rows.map((row) => [row.column_name, row.data_type])),
+  );
   return cols;
+}
+
+function bindQuestionValue(column, value) {
+  if (column !== "options" && column !== "options_hi") return value;
+  if (columnTypes.get("questions")?.get(column) !== "ARRAY") {
+    return JSON.stringify(value);
+  }
+  return Array.isArray(value)
+    ? value.map((option) =>
+        typeof option === "string" ? option : JSON.stringify(option),
+      )
+    : [];
 }
 
 export async function hasColumn(client, table, column) {
@@ -739,6 +758,44 @@ export async function safeInsert(client, table, row, columns) {
  * @param {object} config     - Import config (userId, fileName, dryRun, skipDuplicates)
  * @returns {object}          - Import result with counts and errors
  */
+const sourceIdentifier = (value) => {
+  if (typeof value !== "string" && typeof value !== "number") return "";
+  return String(value).trim();
+};
+
+const getOfficialQuestionId = (question) =>
+  sourceIdentifier(
+    question.officialQuestionId ??
+      question.official_question_id ??
+      question.externalQuestionId ??
+      question.external_question_id ??
+      question.id,
+  );
+
+const getOfficialPaperId = (test) => {
+  const rawId = test.officialPaperId ?? test.official_paper_id;
+  if (rawId === undefined) return null;
+  const paperId = sourceIdentifier(rawId);
+  if (!paperId || paperId.length > 100) {
+    throw new Error(
+      "officialPaperId must be a non-empty identifier up to 100 characters",
+    );
+  }
+  const seen = new Set();
+  for (const section of test.sections ?? []) {
+    for (const question of section.questions ?? []) {
+      const id = getOfficialQuestionId(question);
+      if (!id || id.length > 100 || seen.has(id)) {
+        throw new Error(
+          "Official paper imports require a unique question identifier up to 100 characters for every question",
+        );
+      }
+      seen.add(id);
+    }
+  }
+  return paperId;
+};
+
 export async function importFullTest(json, config = {}) {
   const {
     userId = 1,
@@ -749,6 +806,24 @@ export async function importFullTest(json, config = {}) {
     storageMode = "database",
   } = config;
 
+  const officialPaperId = getOfficialPaperId(json);
+  const importFingerprint =
+    !dryRun && (skipDuplicates || officialPaperId)
+      ? createHash("sha256")
+          .update(
+            JSON.stringify([storageMode, strict, json], (_key, value) =>
+              value && typeof value === "object" && !Array.isArray(value)
+                ? Object.fromEntries(
+                    Object.keys(value)
+                      .sort()
+                      .map((key) => [key, value[key]]),
+                  )
+                : value,
+            ),
+          )
+          .digest("hex")
+      : null;
+
   const client = await pool.connect();
   const result = {
     testId: null,
@@ -758,15 +833,74 @@ export async function importFullTest(json, config = {}) {
     questionsSkipped: 0,
     errors: [],
     warnings: [],
+    ...(officialPaperId ? { officialPaperId } : {}),
   };
+  let previousRevision = null;
 
   // Reset column cache and slug cache per import (tables may have changed)
   columnCache.clear();
-  slugCache.clear();
+  columnTypes.clear();
   slugCache.clear();
 
   try {
     await client.query("BEGIN");
+
+    if (importFingerprint) {
+      const identity = JSON.stringify({ importFingerprint });
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [
+          officialPaperId
+            ? `official-paper:${officialPaperId}`
+            : `full-test-import:${importFingerprint}`,
+        ],
+      );
+      const { rows } = await client.query(
+        `SELECT t.id, t.title, il.total_records, il.metadata
+         FROM import_logs il
+         JOIN tests t ON t.id::text = il.metadata->>'testId'
+         WHERE il.metadata @> $1::jsonb
+           AND il.source IN ('full-test-json', 'full-test-json-file')
+           AND il.failed = 0
+           AND to_jsonb(t)->>'deleted_at' IS NULL
+           AND to_jsonb(t)->>'is_deleted' IS DISTINCT FROM 'true'
+         ORDER BY il.created_at DESC
+         LIMIT 1`,
+        [identity],
+      );
+      if (rows[0]) {
+        result.testId = rows[0].id;
+        result.testTitle = rows[0].title;
+        result.questionsSkipped = Number(rows[0].total_records ?? 0);
+        if (officialPaperId) {
+          result.revision = Number(rows[0].metadata?.officialRevision ?? 1);
+        }
+        result.warnings.push(
+          "This file was already imported. The existing test was reused.",
+        );
+        await client.query("COMMIT");
+        return result;
+      }
+    }
+
+    if (officialPaperId && !dryRun) {
+      const { rows } = await client.query(
+        `SELECT metadata
+         FROM import_logs
+         WHERE metadata @> $1::jsonb
+           AND source IN ('full-test-json', 'full-test-json-file')
+         ORDER BY id DESC LIMIT 1`,
+        [JSON.stringify({ officialPaperId })],
+      );
+      previousRevision = rows[0]?.metadata ?? null;
+      result.revision = Number(previousRevision?.officialRevision ?? 0) + 1;
+      if (previousRevision) {
+        result.previousTestId = previousRevision.testId;
+        result.warnings.push(
+          "A revised paper was imported as a draft. Prior attempts retain their original test.",
+        );
+      }
+    }
 
     // ── 1. Resolve FKs from slugs ──────────────────────────────────────────
 
@@ -846,6 +980,14 @@ export async function importFullTest(json, config = {}) {
       );
     }
 
+    const categoryError = await getTestCategoryScopeError(
+      client,
+      testCategoryId,
+      seriesId,
+      [stageId],
+    );
+    if (categoryError) throw new Error(categoryError);
+
     // Access level for the row below. `tests.type` has a column default of
     // 'Pro' while `tests.is_pro` defaults to false, and this importer set
     // neither — which is how every imported row ended up with is_pro = false
@@ -899,7 +1041,11 @@ export async function importFullTest(json, config = {}) {
             : null),
       exam_category_id: safeInt(examCategoryId),
       test_type: json.testType || "full-length",
-      status: json.status ? mapStatus(json.status) : "published",
+      status: previousRevision
+        ? "draft"
+        : json.status
+          ? mapStatus(json.status)
+          : "published",
       difficulty: json.difficulty || "medium",
       duration: safeInt(json.duration, 60),
       total_questions: safeInt(json.totalQuestions, 0),
@@ -969,9 +1115,9 @@ export async function importFullTest(json, config = {}) {
       instructions: Array.isArray(json.instructions)
         ? json.instructions.join("\n")
         : json.instructions || null,
-      version: json.version || 1,
+      version: result.revision ?? (json.version || 1),
       imported_from: "full-test-json",
-      source_test_id: String(json.id || ""),
+      source_test_id: officialPaperId ?? String(json.id || ""),
       content_source: storageMode === "json-file" ? "json-file" : "database",
       content_path: null,
     };
@@ -1059,8 +1205,19 @@ export async function importFullTest(json, config = {}) {
               null;
             const qCorrect = parseCorrectOption(q, qOptions);
             return {
-              id: q.id || `q-${sIdx}-${qi}`,
-              externalQuestionId: String(q.id || ""),
+              id: officialPaperId
+                ? getOfficialQuestionId(q)
+                : q.id || `q-${sIdx}-${qi}`,
+              externalQuestionId: officialPaperId
+                ? getOfficialQuestionId(q)
+                : String(q.id || ""),
+              sourceConfig: officialPaperId
+                ? {
+                    officialPaperId,
+                    officialQuestionId: getOfficialQuestionId(q),
+                    officialRevision: result.revision,
+                  }
+                : q.source,
               questionText: qText,
               questionTextHi: qTextHi,
               options: qOptions,
@@ -1117,6 +1274,14 @@ export async function importFullTest(json, config = {}) {
           JSON.stringify([]),
           JSON.stringify({
             testId: testDbId,
+            importFingerprint,
+            ...(officialPaperId
+              ? {
+                  officialPaperId,
+                  officialRevision: result.revision,
+                  previousTestId: result.previousTestId ?? null,
+                }
+              : {}),
             testTitle: result.testTitle,
             sectionsCreated: result.sectionsCreated,
             contentPath: relPath,
@@ -1134,20 +1299,6 @@ export async function importFullTest(json, config = {}) {
     const sections = json.sections || [];
     let globalQuestionNumber = 0;
     const seenExternalIds = new Set();
-
-    if (skipDuplicates && testDbId && !dryRun) {
-      try {
-        const existingQs = await client.query(
-          "SELECT external_id FROM questions WHERE test_id = $1 AND external_id IS NOT NULL",
-          [testDbId],
-        );
-        for (const row of existingQs.rows) {
-          if (row.external_id) seenExternalIds.add(String(row.external_id));
-        }
-      } catch {
-        /* external_id column or test query fallback */
-      }
-    }
 
     for (let sIdx = 0; sIdx < sections.length; sIdx++) {
       const section = sections[sIdx];
@@ -1285,7 +1436,9 @@ export async function importFullTest(json, config = {}) {
           }
 
           // ── In-memory Dedup check
-          const externalQId = String(q.id || "");
+          const externalQId = officialPaperId
+            ? getOfficialQuestionId(q)
+            : String(q.id || "");
           if (skipDuplicates && externalQId) {
             if (seenExternalIds.has(externalQId)) {
               result.questionsSkipped++;
@@ -1297,12 +1450,8 @@ export async function importFullTest(json, config = {}) {
           const qRow = {
             question_text: questionText || questionTextHi || "",
             question_text_hi: questionTextHi,
-            options:
-              typeof options === "string" ? options : JSON.stringify(options),
-            options_hi:
-              typeof optionsHi === "string"
-                ? optionsHi
-                : JSON.stringify(optionsHi || []),
+            options,
+            options_hi: optionsHi || [],
             correct_option: correctOption,
             explanation,
             explanation_hi: explanationHi,
@@ -1319,7 +1468,14 @@ export async function importFullTest(json, config = {}) {
             estimated_time: q.estimatedTime || null,
             language: (q.languages || ["en"])[0] || "en",
             languages: q.languages || ["en"],
-            source_config: q.source || {},
+            source_config: officialPaperId
+              ? {
+                  ...(q.source && typeof q.source === "object" ? q.source : {}),
+                  officialPaperId,
+                  officialQuestionId: externalQId,
+                  officialRevision: result.revision,
+                }
+              : q.source || {},
             exam_category_ids:
               q.examCategoryIds && q.examCategoryIds.length > 0
                 ? q.examCategoryIds
@@ -1394,7 +1550,7 @@ export async function importFullTest(json, config = {}) {
           validQRows.forEach((item) => {
             const placeholders = [];
             validColNames.forEach((col) => {
-              allVals.push(item.qRow[col]);
+              allVals.push(bindQuestionValue(col, item.qRow[col]));
               placeholders.push(`$${allVals.length}`);
             });
             rowPlaceholders.push(`(${placeholders.join(", ")})`);
@@ -1414,21 +1570,28 @@ export async function importFullTest(json, config = {}) {
 
           qInsertResult.rows.forEach((insertedRow, rIdx) => {
             const qDbId = insertedRow.id;
-            const qNum =
-              validQRows[rIdx]?.qi !== undefined
-                ? validQRows[rIdx].qi + 1
-                : rIdx + 1;
-
-            junctionVals.push(testDbId, qDbId, sectionDbId, qNum);
-            const base = junctionVals.length - 3;
+            const {
+              marks,
+              negative_marks: negativeMarks,
+              question_number: questionNumber,
+            } = validQRows[rIdx].qRow;
+            const base = junctionVals.length;
+            junctionVals.push(
+              testDbId,
+              qDbId,
+              sectionDbId,
+              questionNumber,
+              marks,
+              negativeMarks,
+            );
             junctionPlaceholders.push(
-              `($${base}, $${base + 1}, $${base + 2}, $${base + 3}, NOW())`,
+              `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 4}, $${base + 5}, $${base + 6}, NOW())`,
             );
           });
 
           if (junctionPlaceholders.length > 0) {
             const batchJunctionSql = `
-              INSERT INTO test_questions (test_id, question_id, section_id, question_number, created_at)
+              INSERT INTO test_questions (test_id, question_id, section_id, question_number, order_index, marks, negative_marks, created_at)
               VALUES ${junctionPlaceholders.join(",\n")}
               ON CONFLICT DO NOTHING
             `;
@@ -1461,7 +1624,9 @@ export async function importFullTest(json, config = {}) {
               await client.query(qSavepointSql);
               const cols = await getTableColumns(client, "questions");
               const validCols = Object.keys(qRow).filter((c) => cols.has(c));
-              const validVals = validCols.map((c) => qRow[c]);
+              const validVals = validCols.map((c) =>
+                bindQuestionValue(c, qRow[c]),
+              );
               const validPlaceholders = validCols.map((_, i) => `$${i + 1}`);
               const qSql = `
                 INSERT INTO questions (${validCols.map((c) => `"${c}"`).join(", ")})
@@ -1472,10 +1637,17 @@ export async function importFullTest(json, config = {}) {
               const questionDbId = qResult.rows[0].id;
 
               await client.query(
-                `INSERT INTO test_questions (test_id, question_id, section_id, question_number, created_at)
-                 VALUES ($1, $2, $3, $4, NOW())
+                `INSERT INTO test_questions (test_id, question_id, section_id, question_number, order_index, marks, negative_marks, created_at)
+                 VALUES ($1, $2, $3, $4, $4, $5, $6, NOW())
                  ON CONFLICT DO NOTHING`,
-                [testDbId, questionDbId, sectionDbId, qi + 1],
+                [
+                  testDbId,
+                  questionDbId,
+                  sectionDbId,
+                  qRow.question_number,
+                  qRow.marks,
+                  qRow.negative_marks,
+                ],
               );
               await client.query(qReleaseSql);
               result.questionsCreated++;
@@ -1544,6 +1716,14 @@ export async function importFullTest(json, config = {}) {
           JSON.stringify(result.errors.slice(0, 50)),
           JSON.stringify({
             testId: testDbId,
+            importFingerprint,
+            ...(officialPaperId
+              ? {
+                  officialPaperId,
+                  officialRevision: result.revision,
+                  previousTestId: result.previousTestId ?? null,
+                }
+              : {}),
             testTitle: result.testTitle,
             sectionsCreated: result.sectionsCreated,
             warnings: result.warnings,
@@ -1611,6 +1791,8 @@ export function validateJsonSchema(json) {
   const knownTestKeys = new Set([
     ...expectedTest,
     "id",
+    "officialPaperId",
+    "official_paper_id",
     "shortTitle",
     "short_title",
     "slug",
@@ -1891,6 +2073,8 @@ export function validateJsonSchema(json) {
         "solution_hi",
         "questionNumber",
         "question_number",
+        "officialQuestionId",
+        "official_question_id",
         "externalQuestionId",
         "external_question_id",
       ]);

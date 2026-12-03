@@ -1,3 +1,4 @@
+import { devOutputPath } from "./lib/dev-files.cjs";
 import pg from "pg";
 import path from "path";
 import fs from "fs";
@@ -37,7 +38,7 @@ const pool = new pg.Pool({
       }
     }
   }
-  const dest = path.join(__dirname, "recon-taxonomy-4-9.txt");
+  const dest = devOutputPath("audits", "recon-taxonomy-4-9.txt");
   fs.writeFileSync(dest, lines.join("\n"));
   console.log("Wrote", dest, lines.length, "lines");
   await pool.end();

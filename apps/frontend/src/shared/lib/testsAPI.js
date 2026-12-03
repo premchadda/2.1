@@ -17,9 +17,12 @@ export const testsAPI = {
     if (!seriesId) throw new ValidationError("Test Series ID is required");
     return apiClient.get(`/api/tests/series/${seriesId}`);
   },
-  getQuestions: (testId) => {
+  getQuestions: (testId, { attemptId, signal } = {}) => {
     if (!testId) throw new ValidationError("Test ID is required");
-    return apiClient.get(`/api/tests/${testId}/questions`);
+    return apiClient.get(`/api/tests/${testId}/questions`, {
+      params: attemptId ? { attemptId } : undefined,
+      signal,
+    });
   },
   startAttempt: (testId) => {
     if (!testId) throw new ValidationError("Test ID is required");

@@ -1,3 +1,4 @@
+const { devOutputPath } = require('./lib/dev-files.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -93,4 +94,4 @@ allFiles.forEach(file => {
 console.log('Data findings count:', dataFindings.length);
 console.log('UI findings count:', uiFindings.length);
 
-fs.writeFileSync('scripts/audit_ui_core_output.json', JSON.stringify({ dataFindings, uiFindings }, null, 2));
+fs.writeFileSync(devOutputPath('audits', 'audit_ui_core_output.json'), JSON.stringify({ dataFindings, uiFindings }, null, 2));

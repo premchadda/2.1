@@ -1841,16 +1841,21 @@ class PostgresHelpers {
     }
   }
 
-  async softDelete(collection, id, userId) {
+  async softDelete(collection, id, userId, client = null) {
     // USE STANDARDIZED SOFT-DELETE PATTERN (Migration 032)
     // Keep is_deleted and is_active/isActive in sync to support consistent queries.
-    return await this.updateById(collection, id, {
-      is_deleted: true,
-      is_active: false,
-      isActive: false,
-      deleted_by: userId || null,
-      deleted_at: new Date(),
-    });
+    return await this.updateById(
+      collection,
+      id,
+      {
+        is_deleted: true,
+        is_active: false,
+        isActive: false,
+        deleted_by: userId || null,
+        deleted_at: new Date(),
+      },
+      client,
+    );
   }
 
   async getTrashItems(filter = {}) {

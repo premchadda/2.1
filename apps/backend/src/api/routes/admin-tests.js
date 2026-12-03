@@ -1,5 +1,10 @@
 import express from "express";
 import {
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+} from "../../modules/tests/questionPlacements.js";
+import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
+import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
@@ -21,8 +26,98 @@ import {
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
+
+const invalidateTestCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-tests-list"),
+    invalidateResponseCache("admin-tests-orphaned"),
+    invalidateResponseCache("admin-test-series-list"),
+    invalidateResponseCache("tests-list-v2"),
+    invalidateResponseCache("tests-tag-v2"),
+    invalidateResponseCache("admin-sections-batch"),
+  ]);
+};
+
+const runInTransaction = async (fn) => {
+  if (typeof dbHelpers.withTransaction === "function") {
+    return dbHelpers.withTransaction(fn);
+  }
+  return fn(pool);
+};
+
+const syncTestSections = async (
+  client,
+  targetTestId,
+  sectionIds,
+  { unlinkMissing = false } = {},
+) => {
+  if (unlinkMissing) {
+    if (sectionIds.length === 0) {
+      await client.query(
+        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1",
+        [targetTestId],
+      );
+    } else {
+      await client.query(
+        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1 AND NOT (id = ANY($2::int[]))",
+        [targetTestId, sectionIds],
+      );
+    }
+  }
+  if (sectionIds.length === 0) return;
+
+  const { rows: existingSections } = await client.query(
+    "SELECT id, test_id FROM test_sections WHERE id = ANY($1::int[])",
+    [sectionIds],
+  );
+  const unownedIds = [];
+  const foreignIds = [];
+  for (const sec of existingSections) {
+    if (sec.test_id === null || sec.test_id === undefined) {
+      unownedIds.push(sec.id);
+    } else if (String(sec.test_id) !== String(targetTestId)) {
+      foreignIds.push(sec.id);
+    }
+  }
+
+  if (unownedIds.length > 0) {
+    await client.query(
+      "UPDATE test_sections SET test_id = $1, updated_at = NOW() WHERE id = ANY($2::int[]) AND test_id IS NULL",
+      [targetTestId, unownedIds],
+    );
+  }
+
+  if (foreignIds.length > 0) {
+    const colsRes = await client.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_name = 'test_sections'
+       AND column_name NOT IN ('id','_id','created_at','updated_at')
+       ORDER BY ordinal_position`,
+    );
+    const cols = colsRes.rows.map((r) => r.column_name);
+    if (cols.length > 0) {
+      const selectCols = cols
+        .map((c) => (c === "test_id" ? "$1 AS test_id" : c))
+        .join(", ");
+      await client.query(
+        `INSERT INTO test_sections (${cols.join(", ")}) SELECT ${selectCols} FROM test_sections WHERE id = ANY($2::int[])`,
+        [targetTestId, foreignIds],
+      );
+    } else {
+      await client.query(
+        `INSERT INTO test_sections (name, test_id, test_series_id, stage_id, description, duration, passing_marks, is_active, display_order, marks_per_question, negative_marks, time_limit, is_locked, instructions, difficulty, shuffle_questions, shuffle_options, expected_questions, total_marks, exam_stage, paper, session, section_code, is_qualifying, exam_alias)
+         SELECT name, $1, test_series_id, stage_id, description, duration, passing_marks, is_active, display_order, marks_per_question, negative_marks, time_limit, is_locked, instructions, difficulty, shuffle_questions, shuffle_options, expected_questions, total_marks, exam_stage, paper, session, section_code, is_qualifying, exam_alias
+         FROM test_sections WHERE id = ANY($2::int[])`,
+        [targetTestId, foreignIds],
+      );
+    }
+  }
+};
 
 const router = express.Router();
 router.use(protect);
@@ -182,7 +277,8 @@ const getTestSeriesId = (source = {}) =>
   source.series_id ??
   null;
 
-const normalizeTestPayloadForDb = (data = {}) => {
+const normalizeTestPayloadForDb = (data = {}, options = {}) => {
+  const { defaultStatus } = options;
   const payload = { ...data };
   const testSeriesId = getTestSeriesId(payload);
 
@@ -194,12 +290,22 @@ const normalizeTestPayloadForDb = (data = {}) => {
   delete payload.max_participants;
 
   if (
-    testSeriesId !== null &&
-    testSeriesId !== undefined &&
-    testSeriesId !== ""
+    "testSeriesId" in data ||
+    "test_series_id" in data ||
+    "seriesId" in data ||
+    "series_id" in data
   ) {
-    payload.seriesId = testSeriesId;
-    payload.series_id = testSeriesId;
+    if (
+      testSeriesId !== null &&
+      testSeriesId !== undefined &&
+      testSeriesId !== ""
+    ) {
+      payload.seriesId = testSeriesId;
+      payload.series_id = testSeriesId;
+    } else if (testSeriesId === null || testSeriesId === "") {
+      payload.seriesId = null;
+      payload.series_id = null;
+    }
   }
 
   // Handle examId / exam_id (INTEGER column in DB)
@@ -217,16 +323,21 @@ const normalizeTestPayloadForDb = (data = {}) => {
   }
 
   // Handle testCategoryId / test_category_id
-  const rawCatId = payload.testCategoryId ?? payload.test_category_id;
-  if (rawCatId !== null && rawCatId !== undefined && rawCatId !== "") {
-    const parsedInt = parseInt(rawCatId, 10);
-    if (!isNaN(parsedInt) && String(parsedInt) === String(rawCatId).trim()) {
-      payload.test_category_id = parsedInt;
-      payload.testCategoryId = parsedInt;
-    } else {
-      if (!payload.sub_category) payload.sub_category = String(rawCatId);
-      delete payload.test_category_id;
-      delete payload.testCategoryId;
+  if ("testCategoryId" in data || "test_category_id" in data) {
+    const rawCatId = payload.testCategoryId ?? payload.test_category_id;
+    if (rawCatId === null || rawCatId === "") {
+      payload.test_category_id = null;
+      payload.testCategoryId = null;
+    } else if (rawCatId !== undefined) {
+      const parsedInt = parseInt(rawCatId, 10);
+      if (!isNaN(parsedInt) && String(parsedInt) === String(rawCatId).trim()) {
+        payload.test_category_id = parsedInt;
+        payload.testCategoryId = parsedInt;
+      } else {
+        if (!payload.sub_category) payload.sub_category = String(rawCatId);
+        delete payload.test_category_id;
+        delete payload.testCategoryId;
+      }
     }
   }
 
@@ -324,9 +435,18 @@ const normalizeTestPayloadForDb = (data = {}) => {
     payload.pyqYear = null;
   }
 
-  // Handle status defaulting (default active tests to published)
-  if (!payload.status || payload.status === "active" || payload.status === "") {
+  // Handle status defaulting without silently promoting drafts on update
+  if (payload.status === "active") {
     payload.status = "published";
+  } else if (
+    (payload.status === undefined ||
+      payload.status === null ||
+      payload.status === "") &&
+    defaultStatus !== undefined
+  ) {
+    payload.status = defaultStatus;
+  } else if (payload.status === "") {
+    delete payload.status;
   }
 
   // Handle category & sub_category defaults
@@ -455,8 +575,12 @@ const mapBulkRowToTestPayload = (row, config) => {
       config.testSeriesId ||
       config.seriesId ||
       null,
-    stageId: row.stageId || config.stageId || null,
-    testCategoryId: row.testCategoryId || config.testCategoryId || null,
+    stageId: row.stageId || row.stage_id || config.stageId || null,
+    testCategoryId:
+      row.testCategoryId ||
+      row.test_category_id ||
+      config.testCategoryId ||
+      null,
     category: row.category || config.category || "",
     subCategory:
       row.subCategory || row.sub_category || config.subCategory || "",
@@ -690,6 +814,7 @@ router.delete("/tests/bulk", async (req, res) => {
       }
     }
 
+    await invalidateTestCaches();
     res.json({ success: true, deleted: deletedIds.length, ids: deletedIds });
   } catch (error) {
     res
@@ -718,6 +843,7 @@ router.post("/tests/bulk-delete", async (req, res) => {
       }
     }
 
+    await invalidateTestCaches();
     res.json({ success: true, deleted: deletedIds.length, ids: deletedIds });
   } catch (error) {
     res
@@ -725,6 +851,36 @@ router.post("/tests/bulk-delete", async (req, res) => {
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
+
+const updateBulkTestStatus = async (testIds, status, update) =>
+  runInTransaction(async (client) => {
+    if (status === "published") {
+      const { rows: tests } = await client.query(
+        "SELECT * FROM tests WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
+        [testIds],
+      );
+      const errors = [];
+      for (const test of tests) {
+        const { errors: validationErrors } = await getPublicationValidation(
+          test,
+          client,
+        );
+        if (validationErrors.length) {
+          errors.push({ testId: test.id, errors: validationErrors });
+        }
+      }
+      if (errors.length) return { errors };
+    }
+    return update(client);
+  });
+
+const sendPublicationErrors = (res, errors) =>
+  res.status(400).json({
+    success: false,
+    message: "Cannot publish: validation failed",
+    code: "VALIDATION_FAILED",
+    errors,
+  });
 
 // POST /api/admin/tests/bulk-status - Bulk update test status
 router.post("/tests/bulk-status", async (req, res) => {
@@ -737,7 +893,8 @@ router.post("/tests/bulk-status", async (req, res) => {
     }
     const targetStatus =
       status === "published" || status === "active" ? "published" : "draft";
-    const isActive = targetStatus === "published";
+    // Keep is_active = true when reverting to draft (mirrors POST /tests/:id/unpublish)
+    const isActive = true;
 
     // Validate ids are positive integers
     const validIds = ids.filter(
@@ -749,11 +906,18 @@ router.post("/tests/bulk-status", async (req, res) => {
         .json({ success: false, message: "No valid test IDs provided" });
     }
 
-    const result = await pool.query(
-      `UPDATE tests SET status = $1, is_active = $2, updated_at = NOW() WHERE id = ANY($3)`,
-      [targetStatus, isActive, validIds],
+    const result = await updateBulkTestStatus(
+      validIds,
+      targetStatus,
+      (client) =>
+        client.query(
+          `UPDATE tests SET status = $1, is_active = $2, updated_at = NOW() WHERE id = ANY($3)`,
+          [targetStatus, isActive, validIds],
+        ),
     );
+    if (result.errors) return sendPublicationErrors(res, result.errors);
 
+    await invalidateTestCaches();
     res.json({ success: true, updated: result.rowCount, status: targetStatus });
   } catch (error) {
     res
@@ -839,6 +1003,15 @@ router.post("/tests", validateBody(testSchema), async (req, res) => {
       req.body.stage_id ||
       (stageIds.length === 1 ? stageIds[0] : null);
 
+    const categoryError = await getTestCategoryScopeError(
+      pool,
+      testCategoryId,
+      testSeriesId,
+      [stageId, ...stageIds],
+    );
+    if (categoryError)
+      return res.status(400).json({ success: false, message: categoryError });
+
     const payload = normalizeTestPayloadForDb({
       ...req.body,
       slug:
@@ -866,21 +1039,26 @@ router.post("/tests", validateBody(testSchema), async (req, res) => {
       );
     }
 
-    const newTest = await dbHelpers.insertOne("tests", payload);
+    if (payload.status === LIFECYCLE_STATES.PUBLISHED) {
+      const { errors } = await getPublicationValidation({ ...payload, id: 0 });
+      if (errors.length) return sendPublicationErrors(res, errors);
+    }
 
-    // Link sections to the newly created test
     const sectionIds = Array.isArray(req.body.sectionIds)
       ? req.body.sectionIds
           .map((id) => Number.parseInt(id, 10))
           .filter(Number.isInteger)
       : [];
-    if (sectionIds.length > 0) {
-      await pool.query(
-        "UPDATE test_sections SET test_id = $1 WHERE id = ANY($2::int[])",
-        [newTest.id, sectionIds],
-      );
-    }
 
+    const newTest = await runInTransaction(async (client) => {
+      const inserted = await dbHelpers.insertOne("tests", payload, client);
+      if (sectionIds.length > 0 && inserted?.id) {
+        await syncTestSections(client, inserted.id, sectionIds);
+      }
+      return inserted;
+    });
+
+    await invalidateTestCaches();
     res.status(201).json({ success: true, data: newTest });
   } catch (error) {
     res
@@ -952,26 +1130,77 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       }
     }
 
+    const suppliedStage = Object.hasOwn(req.body, "stage_id")
+      ? req.body.stage_id
+      : req.body.stageId;
     const stageId =
-      req.body.stageId ||
-      req.body.stage_id ||
-      (stageIds.length === 1
-        ? stageIds[0]
-        : test.stageId || test.stage_id || null);
+      suppliedStage !== undefined
+        ? suppliedStage || null
+        : Array.isArray(rawStageIds)
+          ? stageIds.length === 1
+            ? stageIds[0]
+            : null
+          : stageIds.length === 1
+            ? stageIds[0]
+            : (test.stageId ?? test.stage_id ?? null);
 
-    const payload = normalizeTestPayloadForDb({
+    const hasCategoryUpdate = ["testCategoryId", "test_category_id"].some(
+      (key) => Object.hasOwn(req.body, key),
+    );
+    const hasSeriesUpdate = [
+      "testSeriesId",
+      "test_series_id",
+      "seriesId",
+      "series_id",
+    ].some((key) => Object.hasOwn(req.body, key));
+    const hasStageUpdate = [
+      "stageId",
+      "stage_id",
+      "stageIds",
+      "stage_ids",
+      "tier",
+    ].some((key) => Object.hasOwn(req.body, key));
+    if (hasCategoryUpdate || hasSeriesUpdate || hasStageUpdate) {
+      const categoryError = await getTestCategoryScopeError(
+        pool,
+        hasCategoryUpdate
+          ? testCategoryId
+          : (test.testCategoryId ?? test.test_category_id),
+        hasSeriesUpdate ? getTestSeriesId(req.body) : getTestSeriesId(test),
+        [stageId, ...stageIds],
+      );
+      if (categoryError)
+        return res.status(400).json({ success: false, message: categoryError });
+    }
+
+    const updateInput = {
       ...req.body,
-      bannerAssetId: parseAssetId(
-        req.body.bannerAssetId || req.body.banner_asset_id,
-      ),
-      promotionBannerAssetId: parseAssetId(
-        req.body.promotionBannerAssetId || req.body.promotion_banner_asset_id,
-      ),
       stageIds,
       stage_ids: stageIds,
       stage_id: stageId,
       stageId,
-    });
+      // Preserve existing status when omitted instead of silently publishing drafts
+      status:
+        req.body.status !== undefined && req.body.status !== ""
+          ? req.body.status
+          : test.status || "draft",
+    };
+
+    if ("bannerAssetId" in req.body || "banner_asset_id" in req.body) {
+      updateInput.bannerAssetId = parseAssetId(
+        req.body.bannerAssetId ?? req.body.banner_asset_id,
+      );
+    }
+    if (
+      "promotionBannerAssetId" in req.body ||
+      "promotion_banner_asset_id" in req.body
+    ) {
+      updateInput.promotionBannerAssetId = parseAssetId(
+        req.body.promotionBannerAssetId ?? req.body.promotion_banner_asset_id,
+      );
+    }
+
+    const payload = normalizeTestPayloadForDb(updateInput);
 
     if (req.body.tier && stageIds.length > existingStageIds.length) {
       logger.warn(
@@ -979,27 +1208,42 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       );
     }
 
-    const updated = await dbHelpers.updateById("tests", test.id, payload);
+    if (
+      payload.status === LIFECYCLE_STATES.PUBLISHED &&
+      test.status !== LIFECYCLE_STATES.PUBLISHED
+    ) {
+      const { errors } = await getPublicationValidation({
+        ...test,
+        ...payload,
+        id: test.id,
+      });
+      if (errors.length) return sendPublicationErrors(res, errors);
+    }
 
-    // Update section links: first unlink any sections that belong to this test, then link the selected ones
-    if (req.body.sectionIds !== undefined) {
-      const sectionIds = Array.isArray(req.body.sectionIds)
+    const hasSectionIds = req.body.sectionIds !== undefined;
+    const sectionIds =
+      hasSectionIds && Array.isArray(req.body.sectionIds)
         ? req.body.sectionIds
             .map((id) => Number.parseInt(id, 10))
             .filter(Number.isInteger)
         : [];
-      await pool.query(
-        "UPDATE test_sections SET test_id = NULL WHERE test_id = $1",
-        [test.id],
-      );
-      if (sectionIds.length > 0) {
-        await pool.query(
-          "UPDATE test_sections SET test_id = $1 WHERE id = ANY($2::int[])",
-          [test.id, sectionIds],
-        );
-      }
-    }
 
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "tests",
+        test.id,
+        payload,
+        client,
+      );
+      if (hasSectionIds) {
+        await syncTestSections(client, test.id, sectionIds, {
+          unlinkMissing: true,
+        });
+      }
+      return updatedRow;
+    });
+
+    await invalidateTestCaches();
     res.json({ success: true, data: updated });
   } catch (error) {
     res
@@ -1064,26 +1308,19 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       targetStatus === LIFECYCLE_STATES.PUBLISHED ||
       targetStatus === LIFECYCLE_STATES.SCHEDULED
     ) {
-      let questionCount = 0;
-      try {
-        const qCountRes = await pool.query(
-          `SELECT COUNT(*)::int as count FROM questions WHERE is_active = true AND (test_id = $1 OR "testId" = $1 OR test_id = $2 OR "testId" = $2)`,
-          [Number(test.id) || -1, String(test.id)],
-        );
-        questionCount = qCountRes?.rows?.[0]?.count ?? 0;
-      } catch (err) {
-        logger.warn(
-          `Could not count questions for test ${test.id}:`,
-          err.message,
-        );
-      }
-
-      const check = validatePublicationPrerequisites(test, questionCount);
-      if (!check.valid) {
+      const { errors: detailedErrors } = await getPublicationValidation(
+        test,
+        pool,
+        {
+          checkAnswers: targetStatus === LIFECYCLE_STATES.PUBLISHED,
+        },
+      );
+      if (detailedErrors.length > 0) {
         return res.status(400).json({
           success: false,
           message: "Publication prerequisite checks failed",
-          errors: check.errors,
+          errors: detailedErrors.map(({ message }) => message),
+          detailedErrors,
         });
       }
 
@@ -1163,6 +1400,7 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       );
     }
 
+    await invalidateTestCaches();
     res.json({
       success: true,
       data: updated,
@@ -1195,8 +1433,11 @@ router.post("/tests/:id/shuffle-preview", async (req, res) => {
       42;
 
     const result = await pool.query(
-      `SELECT id, question_text, marks, difficulty, topic, section_id FROM questions WHERE is_active = true AND (test_id = $1 OR "testId" = $1 OR test_id = $2 OR "testId" = $2) ORDER BY id ASC`,
-      [Number(test.id) || -1, String(test.id)],
+      `SELECT q.id, q.question_text, COALESCE(tq.marks, q.marks) AS marks,
+              q.difficulty, q.topic, COALESCE(tq.section_id, q.section_id) AS section_id
+       FROM questions q ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter} ORDER BY q.id ASC`,
+      [Number(test.id)],
     );
 
     const questions = result.rows.map((r) => dbHelpers.toCamel(r));
@@ -1398,6 +1639,7 @@ router.post("/tests/:id/duplicate", async (req, res) => {
       description: `Duplicated test ${sourceTestId} -> ${result.newTestId}`,
     });
 
+    await invalidateTestCaches();
     res.status(201).json({
       success: true,
       data: { newTestId: result.newTestId, newTitle: result.newTitle },
@@ -1410,6 +1652,101 @@ router.post("/tests/:id/duplicate", async (req, res) => {
   }
 });
 
+const getPublicationValidation = async (
+  test,
+  db = pool,
+  { checkAnswers = true } = {},
+) => {
+  const testId = Number(test.id);
+  const validationErrors = [];
+  let fileQuestions;
+  let questionCount;
+  if ((test.contentSource ?? test.content_source) === "json-file") {
+    const { fetchQuestionsFromJsonFile } =
+      await import("../../modules/tests/test.helpers.js");
+    fileQuestions = await fetchQuestionsFromJsonFile(test);
+    questionCount = fileQuestions.length;
+  } else {
+    const questionsResult = await db.query(
+      `SELECT COUNT(*)::int as c FROM questions q ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter}`,
+      [testId],
+    );
+    questionCount =
+      questionsResult.rows[0]?.c ?? questionsResult.rows[0]?.count ?? 0;
+  }
+
+  const prereqCheck = validatePublicationPrerequisites(
+    { ...test, totalQuestions: questionCount, total_questions: questionCount },
+    questionCount,
+  );
+  if (!prereqCheck.valid) {
+    for (const msg of prereqCheck.errors) {
+      validationErrors.push({
+        field: msg.includes("duration")
+          ? "duration"
+          : msg.includes("totalMarks")
+            ? "totalMarks"
+            : "totalQuestions",
+        message: msg,
+      });
+    }
+  }
+
+  if (checkAnswers && questionCount > 0) {
+    const questionsCheckResult = fileQuestions
+      ? { rows: fileQuestions }
+      : await db.query(
+          `SELECT q.id, q.question_number, q.correct_option, q.correct_answer, q.options, q.type, q.question_type
+       FROM questions q
+       ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter}`,
+          [testId],
+        );
+
+    const missingAnswers = [];
+    const invalidOptions = [];
+
+    for (const q of questionsCheckResult?.rows || []) {
+      const qType = String(
+        q.question_type || q.questionType || q.type || "mcq",
+      ).toLowerCase();
+      const effectiveAnswer =
+        q.correct_option ?? q.correctOption ?? q.correct_answer;
+      if (
+        qType !== "descriptive" &&
+        (effectiveAnswer === null ||
+          effectiveAnswer === undefined ||
+          effectiveAnswer === "")
+      ) {
+        missingAnswers.push(q.question_number || q.id);
+      }
+      const options = q.options;
+      if (
+        qType !== "numeric" &&
+        qType !== "descriptive" &&
+        (!Array.isArray(options) || options.length < 2)
+      ) {
+        invalidOptions.push(q.question_number || q.id);
+      }
+    }
+
+    if (missingAnswers.length > 0) {
+      validationErrors.push({
+        field: "correctOption",
+        message: `${missingAnswers.length} question(s) missing correct answer: #${missingAnswers.slice(0, 5).join(", ")}${missingAnswers.length > 5 ? "..." : ""}`,
+      });
+    }
+
+    if (invalidOptions.length > 0) {
+      validationErrors.push({
+        field: "options",
+        message: `${invalidOptions.length} question(s) need at least 2 options: #${invalidOptions.slice(0, 5).join(", ")}${invalidOptions.length > 5 ? "..." : ""}`,
+      });
+    }
+  }
+  return { errors: validationErrors, questionCount };
+};
+
 // POST /api/admin/tests/:id/publish - Publish test (validate then mark as ready)
 router.post("/tests/:id/publish", async (req, res) => {
   try {
@@ -1420,64 +1757,8 @@ router.post("/tests/:id/publish", async (req, res) => {
         .json({ success: false, message: "Test not found" });
     }
 
-    const testId = test.id;
-    const testIdNum = Number(testId);
-
-    const validationErrors = [];
-
-    const questionsResult = await pool.query(
-      "SELECT COUNT(*)::int as c FROM questions WHERE test_id = $1 AND is_active = true",
-      [testIdNum],
-    );
-    const questionCount = questionsResult.rows[0]?.c || 0;
-
-    // Allow publishing tests even if questionCount === 0 (e.g. for coming soon or scheduled tests)
-    if (!test.duration || test.duration <= 0) {
-      validationErrors.push({
-        field: "duration",
-        message: "Test duration must be greater than 0.",
-      });
-    }
-
-    if (questionCount > 0) {
-      const questionsCheckResult = await pool.query(
-        `SELECT q.id, q.question_number, q.correct_option, q.options 
-         FROM questions q 
-         WHERE q.test_id = $1 AND q.is_active = true`,
-        [testIdNum],
-      );
-
-      const missingAnswers = [];
-      const invalidOptions = [];
-
-      for (const q of questionsCheckResult.rows) {
-        if (
-          q.correct_option === null ||
-          q.correct_option === undefined ||
-          q.correct_option === ""
-        ) {
-          missingAnswers.push(q.question_number || q.id);
-        }
-        const options = q.options;
-        if (Array.isArray(options) && options.length < 2) {
-          invalidOptions.push(q.question_number || q.id);
-        }
-      }
-
-      if (missingAnswers.length > 0) {
-        validationErrors.push({
-          field: "correctOption",
-          message: `${missingAnswers.length} question(s) missing correct answer: #${missingAnswers.slice(0, 5).join(", ")}${missingAnswers.length > 5 ? "..." : ""}`,
-        });
-      }
-
-      if (invalidOptions.length > 0) {
-        validationErrors.push({
-          field: "options",
-          message: `${invalidOptions.length} question(s) need at least 2 options: #${invalidOptions.slice(0, 5).join(", ")}${invalidOptions.length > 5 ? "..." : ""}`,
-        });
-      }
-    }
+    const { errors: validationErrors, questionCount } =
+      await getPublicationValidation(test);
 
     if (validationErrors.length > 0) {
       return res.status(400).json({
@@ -1489,7 +1770,7 @@ router.post("/tests/:id/publish", async (req, res) => {
     }
 
     const totalMarks = test.total_marks || test.totalMarks || questionCount * 2;
-    const updated = await dbHelpers.updateById("tests", testId, {
+    const updated = await dbHelpers.updateById("tests", test.id, {
       status: "published",
       publishedAt: new Date().toISOString(),
       published_at: new Date().toISOString(),
@@ -1499,22 +1780,7 @@ router.post("/tests/:id/publish", async (req, res) => {
       total_marks: totalMarks,
     });
 
-    try {
-      const { deleteCacheByPrefix } =
-        await import("../../infrastructure/cache/cacheService.js");
-      // Namespaces must match the ones responseCache() actually registers:
-      //   tests-list-v2 / tests-tag-v2  -> modules/tests/test.routes.js:70,205
-      //   admin-tests-list / admin-tests-orphaned -> admin-tests.js:527,498
-      // The previous "tests-list" / "tests-tag" / "admin-tests" prefixes
-      // resolved to "tests-list:*" etc. and matched nothing, so publishing
-      // never invalidated any public test list.
-      await deleteCacheByPrefix("tests-list-v2").catch(() => {});
-      await deleteCacheByPrefix("tests-tag-v2").catch(() => {});
-      await deleteCacheByPrefix("admin-tests-list").catch(() => {});
-      await deleteCacheByPrefix("admin-tests-orphaned").catch(() => {});
-    } catch {
-      /* cache clear non-fatal */
-    }
+    await invalidateTestCaches();
 
     res.json({
       success: true,
@@ -1548,6 +1814,7 @@ router.post("/tests/:id/unpublish", async (req, res) => {
       isActive: true,
     });
 
+    await invalidateTestCaches();
     res.json({
       success: true,
       message: "Test unpublished successfully",
@@ -1576,6 +1843,7 @@ router.post("/tests/:id/archive", async (req, res) => {
       isActive: false,
     });
 
+    await invalidateTestCaches();
     res.json({
       success: true,
       message: "Test archived successfully",
@@ -1633,6 +1901,7 @@ router.delete("/tests/:id", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Test not found" });
     }
+    await invalidateTestCaches();
     res.json({ success: true, message: "Test moved to trash" });
   } catch (error) {
     res
@@ -1694,7 +1963,21 @@ router.put("/tests/:id/reassign", async (req, res) => {
       updateData.test_category_id = testCategoryId;
     }
 
+    const priorStages = test.stageIds ?? test.stage_ids;
+    const categoryError = await getTestCategoryScopeError(
+      pool,
+      testCategoryId ?? test.testCategoryId ?? test.test_category_id,
+      testSeriesId ?? getTestSeriesId(test),
+      [
+        test.stageId ?? test.stage_id,
+        ...(Array.isArray(priorStages) ? priorStages : []),
+      ],
+    );
+    if (categoryError)
+      return res.status(400).json({ success: false, message: categoryError });
+
     const updated = await dbHelpers.updateById("tests", test.id, updateData);
+    await invalidateTestCaches();
     res.json({ success: true, data: updated });
   } catch (error) {
     res
@@ -1724,11 +2007,18 @@ router.post("/tests/bulk-publish", async (req, res) => {
         .json({ success: false, message: "active boolean is required" });
     }
 
-    const result = await pool.query(
-      `UPDATE tests SET is_active = $2, status = $3, updated_at = NOW()
-       WHERE id = ANY($1::int[]) AND is_active != $2`,
-      [testIds, active, active ? "published" : "draft"],
+    const targetStatus = active ? "published" : "draft";
+    // Keep is_active = true when unpublishing to draft (mirrors POST /tests/:id/unpublish)
+    const result = await updateBulkTestStatus(testIds, targetStatus, (client) =>
+      client.query(
+        `UPDATE tests SET is_active = true, status = $2, updated_at = NOW()
+         WHERE id = ANY($1::int[]) AND (status IS DISTINCT FROM $2 OR is_active != true)`,
+        [testIds, targetStatus],
+      ),
     );
+    if (result.errors) return sendPublicationErrors(res, result.errors);
+
+    await invalidateTestCaches();
 
     await logAuditEvent({
       action: "update",
@@ -1790,7 +2080,7 @@ router.post(
       const config = {
         testSeriesId: getTestSeriesId(req.body) || "",
         seriesId: req.body.seriesId || req.body.series_id || "",
-        stageId: req.body.stageId || "",
+        stageId: req.body.stageId ?? req.body.stage_id ?? "",
         categoryPathIds: req.body.categoryPathIds
           ? JSON.parse(req.body.categoryPathIds)
           : [],
@@ -1859,38 +2149,49 @@ router.post(
         /* ignore */
       }
 
-      const mapped = normalizedRows
-        .map((row, index) => {
-          const payload = mapBulkRowToTestPayload(row, config);
-          if (!payload) {
-            skipDetails.push({
-              row: index + 1,
-              reason: "Missing required field: title/name",
-              rawData: { title: "(empty)" },
-            });
-            return null;
-          }
-          if (
-            payload.testCategoryId &&
-            validTestCategoryIds.size > 0 &&
-            !validTestCategoryIds.has(String(payload.testCategoryId))
-          ) {
-            skipDetails.push({
-              row: index + 1,
-              reason: `Invalid testCategoryId: ${payload.testCategoryId}`,
-              rawData: { testCategoryId: payload.testCategoryId },
-            });
-            payload.testCategoryId = null;
-            payload.test_category_id = null;
-          }
-          if (!getTestSeriesId(payload)) {
-            logger.warn(
-              `[BulkUpload] Row ${index + 1} ("${payload.title}") has no testSeriesId`,
-            );
-          }
-          return payload;
-        })
-        .filter((row) => row !== null);
+      const mapped = [];
+      for (const [index, row] of normalizedRows.entries()) {
+        const payload = mapBulkRowToTestPayload(row, config);
+        if (!payload) {
+          skipDetails.push({
+            row: index + 1,
+            reason: "Missing required field: title/name",
+            rawData: { title: "(empty)" },
+          });
+          continue;
+        }
+        if (
+          payload.testCategoryId &&
+          validTestCategoryIds.size > 0 &&
+          !validTestCategoryIds.has(String(payload.testCategoryId))
+        ) {
+          skipDetails.push({
+            row: index + 1,
+            reason: `Invalid testCategoryId: ${payload.testCategoryId}`,
+            rawData: { testCategoryId: payload.testCategoryId },
+          });
+          continue;
+        }
+        if (!getTestSeriesId(payload)) {
+          logger.warn(
+            `[BulkUpload] Row ${index + 1} ("${payload.title}") has no testSeriesId`,
+          );
+        }
+        const categoryError = await getTestCategoryScopeError(
+          pool,
+          payload.testCategoryId,
+          getTestSeriesId(payload),
+          [
+            payload.stageId,
+            ...(Array.isArray(payload.stageIds) ? payload.stageIds : []),
+          ],
+        );
+        if (categoryError) {
+          skipDetails.push({ row: index + 1, reason: categoryError });
+          continue;
+        }
+        mapped.push(payload);
+      }
 
       const validateOnly =
         req.body.validateOnly === "true" ||
@@ -1931,22 +2232,37 @@ router.post(
         const chunk = mapped.slice(i, i + CHUNK_SIZE);
         const inserted = await dbHelpers.insertMany(
           "tests",
-          chunk.map(normalizeTestPayloadForDb),
+          chunk.map((row) =>
+            normalizeTestPayloadForDb({
+              ...row,
+              status: LIFECYCLE_STATES.DRAFT,
+            }),
+          ),
         );
         allInserted = allInserted.concat(inserted);
       }
 
+      await invalidateTestCaches();
+
       try {
         await dbHelpers.insertOne("import_logs", {
           source: "admin-tests-bulk",
-          filename: req.file?.originalname || "unknown",
-          total_rows: normalizedRows?.length || 0,
+          file_name: req.file?.originalname || "unknown",
+          total_records: normalizedRows?.length || 0,
           imported: allInserted.length || 0,
-          failed: (normalizedRows?.length || 0) - allInserted.length,
-          started_at: startTime,
-          completed_at: new Date().toISOString(),
-          user_id: req.user?.id,
-          status: "completed",
+          skipped: skipDetails.length || 0,
+          failed: Math.max(
+            0,
+            (normalizedRows?.length || 0) -
+              allInserted.length -
+              skipDetails.length,
+          ),
+          imported_by: req.user?.id || null,
+          metadata: {
+            started_at: startTime,
+            completed_at: new Date().toISOString(),
+            status: "completed",
+          },
         });
       } catch (logErr) {
         logger.error("Import log error:", logErr);

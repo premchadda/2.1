@@ -53,6 +53,8 @@ const ALLOWED_FIELDS = {
     "slug",
     "subject",
     "subjectId",
+    "description",
+    "icon",
     "order",
     "orderIndex",
     "isActive",
@@ -91,7 +93,10 @@ const ALLOWED_FIELDS = {
     "name",
     "slug",
     "subject",
+    "description",
+    "icon",
     "topicId",
+    "parentTopic",
     "order",
     "orderIndex",
     "isActive",
@@ -102,6 +107,7 @@ const ALLOWED_FIELDS = {
 const FIELD_ALIASES = {
   orderIndex: "order",
   sortOrder: "sort_order",
+  parentTopic: "topic_id",
 };
 
 // Query-param filters honored by the generic GET handler
@@ -158,6 +164,7 @@ function sanitizeBody(body, allowedFields, collection) {
         field === "unitId" ||
         field === "chapterId" ||
         field === "topicId" ||
+        field === "parentTopic" ||
         field === "parentId";
       if (isFkField && val !== null) {
         if (
@@ -185,6 +192,7 @@ function sanitizeBody(body, allowedFields, collection) {
 
 // ==========================================
 // Curriculum Hierarchy Admin CRUD Generate
+// Canonical subtopic endpoint: /api/admin/subtopics (uses topicId; parentTopic accepted as alias)
 // ==========================================
 const curriculumCrudRoutes = [
   { path: "subjects", collection: "subjects" },
@@ -193,6 +201,15 @@ const curriculumCrudRoutes = [
   { path: "topics", collection: "topics" },
   { path: "subtopics", collection: "subtopics" },
 ];
+
+const hasColumnSafe = async (table, col) => {
+  if (typeof dbHelpers?.columnExists !== "function") return false;
+  try {
+    return await dbHelpers.columnExists(table, col);
+  } catch {
+    return false;
+  }
+};
 
 curriculumCrudRoutes.forEach(({ path, collection }) => {
   router.get(`/${path}`, responseCache("curriculum", 60), async (req, res) => {
@@ -206,51 +223,63 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
           .json({ success: false, message: "Unknown collection" });
       }
       const table = dbHelpers.tableMap[collection] || collection;
+      const hasPublicId = await hasColumnSafe(table, "public_id");
+      const publicIdCols = hasPublicId
+        ? ', public_id, public_id as "publicId"'
+        : "";
 
-      // Dynamic column selection to avoid 10MB+ payload transfers and V8 CPU stalling
-      // We map the exact DB columns to camelCase aliases matching the frontend components
-      // Also map public_id to 'id' if it exists to match dbHelpers.toApi() formatting perfectly
+      // Return consistent numeric `id` (and `_id` / `numericId`) alongside `public_id`
+      // so integer FK comparisons (chapterId, topicId, unitId, subjectId) match reliably.
       let cols = 'slug, is_active as "isActive"';
       switch (collection) {
         case "studyMaterials":
-          cols +=
-            ', public_id as "id", id as "_id", title, description, icon, "order" as "orderIndex"';
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, "order" as "orderIndex"`;
           break;
         case "subjects":
-          cols +=
-            ', id, id as "_id", name, name as "title", icon, color, description, parent_id as "parentId", subject_group as "subjectGroup", sort_order as "sortOrder", "order" as "order", "order" as "orderIndex"';
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, name as "title", icon, color, description, parent_id as "parentId", subject_group as "subjectGroup", sort_order as "sortOrder", "order" as "order", "order" as "orderIndex"`;
           break;
         case "subjectParts":
-          cols +=
-            ', id, id as "_id", name, subject_id as "subjectId", order_index as "orderIndex"';
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId", order_index as "orderIndex"`;
           break;
-        case "units":
-          cols +=
-            ', id, id as "_id", name, subject_id as "subjectId", order_index as "orderIndex"';
+        case "units": {
+          const hasDesc = await hasColumnSafe(table, "description");
+          const hasIcon = await hasColumnSafe(table, "icon");
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId", order_index as "orderIndex"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
           break;
+        }
         case "chapters":
-          cols +=
-            ', public_id as "id", id as "_id", title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", subject_id as "subjectId", order_index as "orderIndex"';
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", subject_id as "subjectId", order_index as "orderIndex"`;
           break;
         case "topics":
-          cols +=
-            ', public_id as "id", id as "_id", name, description, icon, chapter_id as "chapterId", subject_id as "subjectId", order_index as "orderIndex"';
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, description, icon, chapter_id as "chapterId", subject_id as "subjectId", order_index as "orderIndex"`;
           break;
-        case "subtopics":
-          cols +=
-            ', public_id as "id", id as "_id", name, topic_id as "topicId", order_index as "orderIndex"';
+        case "subtopics": {
+          const hasDesc = await hasColumnSafe(table, "description");
+          const hasIcon = await hasColumnSafe(table, "icon");
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, topic_id as "topicId", order_index as "orderIndex"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
           break;
+        }
       }
 
       const filterMap = COLLECTION_FILTERS[collection] || {};
       const conditions = ["(is_deleted = false OR is_deleted IS NULL)"];
+      if (
+        req.query.isActive === "true" ||
+        req.query.includeInactive === "false"
+      ) {
+        conditions.push("is_active = true");
+      } else if (req.query.isActive === "false") {
+        conditions.push("is_active = false");
+      }
       const params = [];
       for (const [paramKey, snakeCol] of Object.entries(filterMap)) {
-        const raw = req.query[paramKey];
+        const raw =
+          req.query[paramKey] ??
+          (paramKey === "topicId" ? req.query.parentTopic : undefined);
         if (raw === undefined || raw === null || raw === "") continue;
         // Column may be absent on some schemas (e.g. exam_category) — degrade
         // to an unfiltered query instead of 500ing
-        if (!(await dbHelpers.columnExists(table, snakeCol))) continue;
+        if (!(await hasColumnSafe(table, snakeCol))) continue;
         if (snakeCol.endsWith("_id")) {
           if (isNaN(raw)) continue;
           params.push(parseInt(raw, 10));
@@ -265,16 +294,80 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       const result = await pool.query(sql, params);
       res.json({ success: true, count: result.rows.length, data: result.rows });
     } catch (error) {
-      // Safe Fallback
+      // Safe Fallback: honor query filters and isActive/includeInactive properly
       logger.error(`Error in Curriculum fast GET for ${path}:`, error.message);
       try {
-        const fallbackItems = await dbHelpers.find(collection, {
-          isActive: true,
-        });
+        const fallbackQuery = {};
+        if (
+          req.query.isActive === "true" ||
+          req.query.includeInactive === "false"
+        ) {
+          fallbackQuery.isActive = true;
+        } else if (req.query.isActive === "false") {
+          fallbackQuery.isActive = false;
+        } else {
+          fallbackQuery.includeInactive = true;
+        }
+
+        const filterMap = COLLECTION_FILTERS[collection] || {};
+        const activeFilters = [];
+        for (const [paramKey] of Object.entries(filterMap)) {
+          const raw =
+            req.query[paramKey] ??
+            (paramKey === "topicId" ? req.query.parentTopic : undefined);
+          if (raw === undefined || raw === null || raw === "") continue;
+          const val =
+            paramKey.endsWith("Id") && !isNaN(raw) ? parseInt(raw, 10) : raw;
+          fallbackQuery[paramKey] = val;
+          activeFilters.push([paramKey, val]);
+        }
+
+        const rawItems = await dbHelpers.find(collection, fallbackQuery);
+        const filtered = (rawItems || [])
+          .filter((item) => !item.isDeleted && !item.is_deleted)
+          .filter((item) => {
+            if (
+              req.query.isActive === "true" ||
+              req.query.includeInactive === "false"
+            ) {
+              if ((item.isActive ?? item.is_active) === false) return false;
+            } else if (req.query.isActive === "false") {
+              if ((item.isActive ?? item.is_active) !== false) return false;
+            }
+            return activeFilters.every(([paramKey, val]) => {
+              const snakeKey = filterMap[paramKey];
+              const itemVal = item[paramKey] ?? item[snakeKey];
+              return String(itemVal ?? "") === String(val);
+            });
+          })
+          .map((item) => {
+            const numericId = item._id ?? item.numericId ?? item.id;
+            const resolvedPublicId =
+              item.public_id ||
+              item.publicId ||
+              (typeof item.id === "string" && !/^\d+$/.test(item.id)
+                ? item.id
+                : null);
+            return {
+              ...item,
+              id: /^\d+$/.test(String(numericId)) ? Number(numericId) : item.id,
+              _id: item._id ?? numericId,
+              numericId: /^\d+$/.test(String(numericId))
+                ? Number(numericId)
+                : (item.numericId ?? null),
+              ...(resolvedPublicId
+                ? {
+                    public_id: resolvedPublicId,
+                    publicId: resolvedPublicId,
+                  }
+                : {}),
+            };
+          });
+
         res.json({
           success: true,
-          count: fallbackItems.length,
-          data: fallbackItems,
+          count: filtered.length,
+          data: filtered,
         });
       } catch (err) {
         res
@@ -328,6 +421,29 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
   router.delete(
     `/${path}/:id`,
     asyncHandler(async (req, res) => {
+      if (collection === "subjects") {
+        const allSubjects = await dbHelpers.find("subjects", {
+          includeInactive: true,
+        });
+        const queue = [String(req.params.id)];
+        const visited = new Set(queue);
+        const childIds = [];
+        while (queue.length > 0) {
+          const curId = queue.shift();
+          for (const s of allSubjects || []) {
+            const sid = String(s._id ?? s.id);
+            const pid = String(s.parentId ?? s.parent_id ?? "");
+            if (pid === curId && !visited.has(sid)) {
+              visited.add(sid);
+              childIds.push(s._id ?? s.id);
+              queue.push(sid);
+            }
+          }
+        }
+        for (const cid of childIds) {
+          await dbHelpers.softDelete("subjects", cid, req.user.id);
+        }
+      }
       const deleted = await dbHelpers.softDelete(
         collection,
         req.params.id,

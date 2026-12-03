@@ -1,4 +1,6 @@
+import SubtopicSelect from "./SubtopicSelect";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   Save,
@@ -97,9 +99,9 @@ export default function QuestionForm({
     ? getSectionName(selectedSection)
     : formData.section || "";
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4"
+      className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[9970] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="question-form-title"
@@ -303,7 +305,10 @@ export default function QuestionForm({
                           ...formData,
                           subject: e.target.value,
                           chapter: "",
+                          chapterId: null,
                           topic: "",
+                          topicId: null,
+                          subtopicId: null,
                         })
                       }
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
@@ -451,14 +456,22 @@ export default function QuestionForm({
                     </label>
                     <select
                       id="chapter"
-                      value={formData.chapter}
-                      onChange={(e) =>
+                      value={formData.chapter || formData.chapterId || ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setFormData({
                           ...formData,
-                          chapter: e.target.value,
+                          chapter: val,
+                          chapterId: val
+                            ? /^\d+$/.test(val)
+                              ? Number(val)
+                              : val
+                            : null,
                           topic: "",
-                        })
-                      }
+                          topicId: null,
+                          subtopicId: null,
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       disabled={!formData.subject}
                     >
@@ -488,10 +501,20 @@ export default function QuestionForm({
                     </label>
                     <select
                       id="topic"
-                      value={formData.topic}
-                      onChange={(e) =>
-                        setFormData({ ...formData, topic: e.target.value })
-                      }
+                      value={formData.topic || formData.topicId || ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormData({
+                          ...formData,
+                          topic: val,
+                          subtopicId: null,
+                          topicId: val
+                            ? /^\d+$/.test(val)
+                              ? Number(val)
+                              : val
+                            : null,
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       disabled={!formData.chapter}
                     >
@@ -499,8 +522,8 @@ export default function QuestionForm({
                       {topics
                         .filter(
                           (t) =>
-                            String(t.chapterId) === String(formData.chapter) ||
-                            String(t.subjectId) === String(formData.subject),
+                            String(t.chapterId ?? t.chapter_id) ===
+                            String(formData.chapter || formData.chapterId),
                         )
                         .map((t) => (
                           <option key={t._id || t.id} value={t._id || t.id}>
@@ -509,6 +532,13 @@ export default function QuestionForm({
                         ))}
                     </select>
                   </div>
+                  <SubtopicSelect
+                    topicId={formData.topicId || formData.topic}
+                    value={formData.subtopicId}
+                    onChange={(subtopicId) =>
+                      setFormData({ ...formData, subtopicId })
+                    }
+                  />
                 </div>
               </div>
             )}
@@ -844,4 +874,8 @@ export default function QuestionForm({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

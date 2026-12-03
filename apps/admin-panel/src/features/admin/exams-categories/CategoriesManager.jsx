@@ -34,6 +34,8 @@ import { useStages } from "../../../shared/hooks/useStages";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { toast as hotToast } from "react-hot-toast";
 import { coerceArray } from "../../../shared/utils/questionHelpers";
+import { getSeriesStageScopes } from "../../../shared/utils/categoryHelpers.js";
+import SeriesStageScopeEditor from "./components/SeriesStageScopeEditor";
 
 // Tabs configuration
 const TABS = [
@@ -188,10 +190,17 @@ function TestSeriesMultiSelect({
       </label>
 
       {/* Dropdown Trigger Button */}
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full min-h-[42px] px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-left bg-white dark:bg-gray-750 flex items-center justify-between gap-2 transition-all shadow-xs"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setIsOpen(!isOpen);
+          }
+        }}
+        className="w-full min-h-[42px] px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-left bg-white dark:bg-gray-750 flex items-center justify-between gap-2 transition-all shadow-xs cursor-pointer"
       >
         <div className="flex-1 flex flex-wrap gap-1.5 min-w-0">
           {selectedNames.length === 0 ? (
@@ -226,7 +235,7 @@ function TestSeriesMultiSelect({
         <ChevronDown
           className={`w-4 h-4 text-gray-400 dark:text-gray-500 transition-transform shrink-0 ${isOpen ? "rotate-180" : ""}`}
         />
-      </button>
+      </div>
 
       {/* Dropdown Menu */}
       {isOpen && (
@@ -632,6 +641,7 @@ export default function CategoriesManager() {
     description: "",
     examCategoryId: "",
     stageIds: [],
+    seriesStageScopes: null,
     displayOrder: 0,
     isActive: true,
     parentId: "",
@@ -1007,6 +1017,7 @@ export default function CategoriesManager() {
         : Array.isArray(item.stage_ids)
           ? item.stage_ids
           : [],
+      seriesStageScopes: getSeriesStageScopes(item),
       displayOrder: item.displayOrder ?? item.display_order ?? 0,
       isActive:
         item.isActive !== undefined
@@ -1092,6 +1103,7 @@ export default function CategoriesManager() {
       description: "",
       examCategoryId: "",
       stageIds: [],
+      seriesStageScopes: null,
       displayOrder: 0,
       isActive: true,
       testSeriesId: [],
@@ -1160,6 +1172,7 @@ export default function CategoriesManager() {
       description: "",
       examCategoryId: parent.examCategoryId || "",
       stageIds: Array.isArray(parent.stageIds) ? parent.stageIds : [],
+      seriesStageScopes: getSeriesStageScopes(parent),
       displayOrder: 0,
       isActive: true,
       testSeriesId: [],
@@ -1178,6 +1191,7 @@ export default function CategoriesManager() {
       description: "",
       examCategoryId: "",
       stageIds: [],
+      seriesStageScopes: null,
       displayOrder: 0,
       isActive: true,
       testSeriesId: [],
@@ -1426,6 +1440,7 @@ export default function CategoriesManager() {
           description: node.description || "",
           examCategoryId: node.examCategoryId || null,
           stageIds: node.stageIds || [],
+          seriesStageScopes: getSeriesStageScopes(node),
           displayOrder: node.displayOrder || 0,
           isActive: node.isActive !== false,
           parentId,
@@ -2210,6 +2225,13 @@ export default function CategoriesManager() {
                     value={formData.name}
                     onChange={(e) => {
                       const newName = e.target.value;
+                      if (editingId) {
+                        setFormData({
+                          ...formData,
+                          name: newName,
+                        });
+                        return;
+                      }
                       const newSlug = newName
                         .toLowerCase()
                         .replace(/[^a-z0-9]+/g, "-")
@@ -2388,83 +2410,99 @@ export default function CategoriesManager() {
                   </select>
                 </div>
 
-                {/* Test Series Linking */}
-                <TestSeriesMultiSelect
-                  testSeries={testSeries}
-                  selectedIds={formData.testSeriesId}
-                  onChange={(selectedIds) =>
-                    setFormData({ ...formData, testSeriesId: selectedIds })
+                <SeriesStageScopeEditor
+                  value={formData.seriesStageScopes}
+                  onChange={(seriesStageScopes) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      seriesStageScopes,
+                    }))
                   }
-                  isSameEntityId={isSameEntityId}
+                  series={testSeries}
+                  stages={stages}
                 />
 
-                {/* Stages multi-select */}
-                <div>
-                  <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Stages{" "}
-                    <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">
-                      (Select all that apply)
-                    </span>
-                  </label>
-                  {stagesLoading ? (
-                    <div className="text-xs text-gray-500 py-2">
-                      Loading stages...
-                    </div>
-                  ) : stages.length === 0 ? (
-                    <div className="text-xs text-gray-500 py-2">
-                      No stages found.
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5 p-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl max-h-36 overflow-y-auto">
-                      {stages.map((stage) => {
-                        const sid = stage._id ?? stage.id;
-                        const isSelected = formData.stageIds.some((id) =>
-                          isSameEntityId(id, sid),
-                        );
-                        return (
-                          <label
-                            key={sid}
-                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all text-xs select-none ${
-                              isSelected
-                                ? "bg-indigo-50 dark:bg-indigo-900/40 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold"
-                                : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-indigo-200"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              aria-label={`Select stage ${stage.name || sid}`}
-                              className="hidden"
-                              checked={isSelected}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  if (
-                                    !formData.stageIds.some((x) =>
-                                      isSameEntityId(x, sid),
-                                    )
-                                  ) {
-                                    setFormData({
-                                      ...formData,
-                                      stageIds: [...formData.stageIds, sid],
-                                    });
-                                  }
-                                } else {
-                                  setFormData({
-                                    ...formData,
-                                    stageIds: formData.stageIds.filter(
-                                      (id) => !isSameEntityId(id, sid),
-                                    ),
-                                  });
-                                }
-                              }}
-                            />
+                {formData.seriesStageScopes === null && (
+                  <>
+                    {/* Test Series Linking */}
+                    <TestSeriesMultiSelect
+                      testSeries={testSeries}
+                      selectedIds={formData.testSeriesId}
+                      onChange={(selectedIds) =>
+                        setFormData({ ...formData, testSeriesId: selectedIds })
+                      }
+                      isSameEntityId={isSameEntityId}
+                    />
 
-                            <span>{stage.name}</span>
-                          </label>
-                        );
-                      })}
+                    {/* Stages multi-select */}
+                    <div>
+                      <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                        Stages{" "}
+                        <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">
+                          (Select all that apply)
+                        </span>
+                      </label>
+                      {stagesLoading ? (
+                        <div className="text-xs text-gray-500 py-2">
+                          Loading stages...
+                        </div>
+                      ) : stages.length === 0 ? (
+                        <div className="text-xs text-gray-500 py-2">
+                          No stages found.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 p-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl max-h-36 overflow-y-auto">
+                          {stages.map((stage) => {
+                            const sid = stage._id ?? stage.id;
+                            const isSelected = formData.stageIds.some((id) =>
+                              isSameEntityId(id, sid),
+                            );
+                            return (
+                              <label
+                                key={sid}
+                                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all text-xs select-none ${
+                                  isSelected
+                                    ? "bg-indigo-50 dark:bg-indigo-900/40 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold"
+                                    : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-indigo-200"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select stage ${stage.name || sid}`}
+                                  className="hidden"
+                                  checked={isSelected}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      if (
+                                        !formData.stageIds.some((x) =>
+                                          isSameEntityId(x, sid),
+                                        )
+                                      ) {
+                                        setFormData({
+                                          ...formData,
+                                          stageIds: [...formData.stageIds, sid],
+                                        });
+                                      }
+                                    } else {
+                                      setFormData({
+                                        ...formData,
+                                        stageIds: formData.stageIds.filter(
+                                          (id) => !isSameEntityId(id, sid),
+                                        ),
+                                      });
+                                    }
+                                  }}
+                                />
+
+                                <span>{stage.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  </>
+                )}
 
                 {/* Order, Icon & Active (Responsive Grid: 1 col on mobile, 3 cols on tablet/desktop) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

@@ -185,12 +185,24 @@ describe("CurriculumGeneralModal", () => {
     ).not.toThrow();
   });
 
-  it("renders nothing for the subjects/hierarchy tabs", () => {
+  it("renders the subjects tab modal without parent dropdown", () => {
+    render(
+      <CurriculumGeneralModal
+        {...baseProps}
+        modalConfig={{ item: null, tabId: "subjects" }}
+        activeTab="subjects"
+        formData={{ parentId: "", name: "" }}
+      />,
+    );
+    expect(screen.getByText(/Add Subject/i)).toBeInTheDocument();
+  });
+
+  it("renders nothing for the hierarchy tab", () => {
     const { container } = render(
       <CurriculumGeneralModal
         {...baseProps}
         modalConfig={{ item: null, tabId: "parts" }}
-        activeTab="subjects"
+        activeTab="hierarchy"
         formData={{ parentId: "", name: "" }}
       />,
     );

@@ -40,48 +40,139 @@ router.post(
   }),
 );
 
-const syncQuizQuestions = async (quizId, questionIds) => {
+const runQuizTransaction = async (fn) => {
+  if (typeof dbHelpers.withTransaction === "function") {
+    return dbHelpers.withTransaction(fn);
+  }
+  if (typeof dbHelpers.pool?.connect === "function") {
+    const client = await dbHelpers.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const res = await fn(client);
+      await client.query("COMMIT");
+      return res;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  return fn(dbHelpers.pool);
+};
+
+const parseQuizQuestionIds = (questionIds) => {
+  if (!Array.isArray(questionIds)) return [];
+  return [
+    ...new Set(
+      questionIds
+        .map((id) => (typeof id === "number" ? id : parseInt(id, 10)))
+        .filter((id) => !isNaN(id) && id > 0),
+    ),
+  ];
+};
+
+const syncQuizQuestions = async (
+  quizId,
+  questionIds,
+  existingClient = null,
+) => {
   if (!quizId || !Array.isArray(questionIds)) return;
-  try {
-    const cleanIds = questionIds
-      .map((id) => (typeof id === "number" ? id : parseInt(id, 10)))
-      .filter((id) => !isNaN(id) && id > 0);
+  const cleanIds = parseQuizQuestionIds(questionIds);
+  const exec = async (client) => {
+    await client.query(
+      "UPDATE quizzes SET question_ids = $1::jsonb, total_questions = $2 WHERE id = $3",
+      [JSON.stringify(cleanIds), cleanIds.length, quizId],
+    );
     if (cleanIds.length > 0) {
-      await dbHelpers.pool.query(
-        "UPDATE questions SET quiz_id = $1 WHERE id = ANY($2)",
+      // Only claim unowned questions so shared questions are not stolen from other quizzes
+      await client.query(
+        "UPDATE questions SET quiz_id = $1 WHERE id = ANY($2) AND quiz_id IS NULL",
         [quizId, cleanIds],
       );
-      await dbHelpers.pool.query(
+      await client.query(
         "UPDATE questions SET quiz_id = NULL WHERE quiz_id = $1 AND NOT (id = ANY($2))",
         [quizId, cleanIds],
       );
     } else {
-      await dbHelpers.pool.query(
+      await client.query(
         "UPDATE questions SET quiz_id = NULL WHERE quiz_id = $1",
         [quizId],
       );
     }
-  } catch (err) {
-    logger.warn(
-      `[Quizzes] Failed to sync quiz questions for quiz ${quizId}: ${err.message}`,
-    );
+  };
+  if (existingClient) {
+    await exec(existingClient);
+  } else {
+    await runQuizTransaction(exec);
   }
+};
+
+const validateActiveQuizQuestions = async (payload) => {
+  const isActiveQuiz =
+    payload.is_active !== false && payload.status !== "draft";
+  if (!isActiveQuiz) return null;
+
+  const cleanIds = parseQuizQuestionIds(payload.question_ids);
+  if (cleanIds.length === 0) {
+    return {
+      status: 400,
+      message:
+        "Active quizzes must include at least 1 question (save as draft to create an empty quiz).",
+    };
+  }
+
+  if (typeof dbHelpers.pool?.query === "function") {
+    const { rows } = await dbHelpers.pool.query(
+      "SELECT id FROM questions WHERE id = ANY($1::int[]) AND is_active = false",
+      [cleanIds],
+    );
+    if (Array.isArray(rows) && rows.length > 0) {
+      return {
+        status: 400,
+        code: "INACTIVE_QUESTIONS",
+        message:
+          "Cannot attach inactive questions (e.g. unreviewed AI fallback questions) to an active quiz. Save as draft or activate the questions first.",
+      };
+    }
+  }
+  return null;
 };
 
 const handleUpdateQuiz = asyncHandler(async (req, res) => {
   const normalized = normalizeQuizPayload(req.body);
-  const updated = await dbHelpers.updateById("quizzes", req.params.id, {
-    ...normalized,
-    updatedAt: new Date().toISOString(),
+  if (Array.isArray(normalized.question_ids)) {
+    const validationErr = await validateActiveQuizQuestions(normalized);
+    if (validationErr) {
+      return res.status(validationErr.status).json({
+        success: false,
+        code: validationErr.code,
+        message: validationErr.message,
+      });
+    }
+  }
+  const updated = await runQuizTransaction(async (client) => {
+    const updatedQuiz = await dbHelpers.updateById(
+      "quizzes",
+      req.params.id,
+      {
+        ...normalized,
+        updatedAt: new Date().toISOString(),
+      },
+      client,
+    );
+    if (!updatedQuiz) return null;
+    if (Array.isArray(normalized.question_ids)) {
+      await syncQuizQuestions(
+        updatedQuiz.id || req.params.id,
+        normalized.question_ids,
+        client,
+      );
+    }
+    return updatedQuiz;
   });
   if (!updated) {
     return res.status(404).json({ success: false, message: "Quiz not found" });
-  }
-  if (Array.isArray(normalized.question_ids)) {
-    await syncQuizQuestions(
-      updated.id || req.params.id,
-      normalized.question_ids,
-    );
   }
   res.json({ success: true, data: updated });
 });
@@ -232,15 +323,31 @@ router.post(
         .status(404)
         .json({ success: false, message: "Quiz not found" });
 
+    const bodyQuestionIds =
+      req.body?.questionIds ??
+      req.body?.question_ids ??
+      req.body?.questionIdList;
+    const targetQuestionIds = Array.isArray(bodyQuestionIds)
+      ? parseQuizQuestionIds(bodyQuestionIds)
+      : parseQuizQuestionIds(original.questionIds ?? original.question_ids);
+
     const clone = normalizeQuizPayload(original);
     clone.title = `${original.title || original.name || "Quiz"} (Copy)`;
     if (clone.slug) clone.slug = `${clone.slug}-copy-${Date.now()}`;
     clone.status = "draft";
     clone.is_active = false;
+    clone.question_ids = targetQuestionIds;
+    clone.total_questions = targetQuestionIds.length;
     clone.createdAt = new Date().toISOString();
     clone.updatedAt = new Date().toISOString();
 
-    const duplicated = await dbHelpers.insertOne("quizzes", clone);
+    const duplicated = await runQuizTransaction(async (client) => {
+      const inserted = await dbHelpers.insertOne("quizzes", clone, client);
+      if (inserted?.id && targetQuestionIds.length > 0) {
+        await syncQuizQuestions(inserted.id, targetQuestionIds, client);
+      }
+      return inserted;
+    });
     res.status(201).json({ success: true, data: duplicated });
   }),
 );
@@ -528,13 +635,28 @@ router.post(
         .status(400)
         .json({ success: false, message: "Quiz title is required" });
     }
-    const newQuiz = await dbHelpers.insertOne("quizzes", {
-      ...payload,
-      createdAt: new Date().toISOString(),
-    });
-    if (newQuiz?.id && Array.isArray(payload.question_ids)) {
-      await syncQuizQuestions(newQuiz.id, payload.question_ids);
+    const validationErr = await validateActiveQuizQuestions(payload);
+    if (validationErr) {
+      return res.status(validationErr.status).json({
+        success: false,
+        code: validationErr.code,
+        message: validationErr.message,
+      });
     }
+    const newQuiz = await runQuizTransaction(async (client) => {
+      const inserted = await dbHelpers.insertOne(
+        "quizzes",
+        {
+          ...payload,
+          createdAt: new Date().toISOString(),
+        },
+        client,
+      );
+      if (inserted?.id && Array.isArray(payload.question_ids)) {
+        await syncQuizQuestions(inserted.id, payload.question_ids, client);
+      }
+      return inserted;
+    });
     res.status(201).json({ success: true, data: newQuiz });
   }),
 );
@@ -835,6 +957,7 @@ Do not include markdown codeblocks or other commentary.`;
       success: results.length > 0,
       count: results.length,
       data: results,
+      isTemplateFallback,
       generatedBy: isTemplateFallback ? "template_fallback" : "ai",
       ...(failed.length > 0 ? { failedCount: failed.length, failed } : {}),
     });
@@ -844,17 +967,22 @@ Do not include markdown codeblocks or other commentary.`;
 router.delete(
   "/quizzes/:id",
   asyncHandler(async (req, res) => {
-    const deleted = await dbHelpers.softDelete(
-      "quizzes",
-      req.params.id,
-      req.user.id,
-    );
+    const deleted = await runQuizTransaction(async (client) => {
+      const removed = await dbHelpers.softDelete(
+        "quizzes",
+        req.params.id,
+        req.user.id,
+        client,
+      );
+      if (!removed) return null;
+      await syncQuizQuestions(req.params.id, [], client);
+      return removed;
+    });
     if (!deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Quiz not found" });
     }
-    await syncQuizQuestions(req.params.id, []);
     res.json({ success: true, message: "Quiz moved to trash" });
   }),
 );

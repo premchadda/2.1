@@ -5,6 +5,7 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { validateSeriesStageScopes } from "../../modules/tests/categoryScope.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
   responseCache,
@@ -15,6 +16,27 @@ const router = express.Router();
 
 router.use(protect);
 router.use(admin);
+
+const readScopeInput = (body) => {
+  if (Object.hasOwn(body, "series_stage_scopes"))
+    return body.series_stage_scopes;
+  return body.seriesStageScopes;
+};
+
+const validateScopeInput = async (body) => {
+  const input = readScopeInput(body);
+  if (input === undefined) return {};
+  if (
+    !(await dbHelpers.columnExists("test_categories", "series_stage_scopes"))
+  ) {
+    return {
+      status: 409,
+      error: "Exact series and stage scope is not available in this database",
+    };
+  }
+  const result = await validateSeriesStageScopes(pool, input);
+  return result.error ? { ...result, status: 400 } : result;
+};
 
 // ===== TEST CATEGORIES MANAGEMENT (Hierarchical) =====
 router.get(
@@ -70,6 +92,8 @@ router.get(
         cat.childCount = countsMap[catId] || 0;
         cat.testSeriesId = relationsMap[catId] || [];
         cat.test_series_ids = cat.testSeriesId;
+        cat.seriesStageScopes =
+          cat.seriesStageScopes ?? cat.series_stage_scopes ?? null;
       });
     }
 
@@ -80,6 +104,12 @@ router.get(
 router.post(
   "/test-categories",
   asyncHandler(async (req, res) => {
+    const scope = await validateScopeInput(req.body);
+    if (scope.error) {
+      return res
+        .status(scope.status)
+        .json({ success: false, message: scope.error });
+    }
     const parentId =
       req.body.parentId !== undefined
         ? req.body.parentId
@@ -193,6 +223,12 @@ router.post(
       level,
       examCategoryId,
       stageIds,
+      ...(scope.scopes !== undefined
+        ? {
+            seriesStageScopes:
+              scope.scopes === null ? null : JSON.stringify(scope.scopes),
+          }
+        : {}),
       displayOrder,
       isActive,
       createdAt: new Date().toISOString(),
@@ -224,7 +260,19 @@ router.put(
   "/test-categories/:id",
   asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const scope = await validateScopeInput(req.body);
+    if (scope.error) {
+      return res
+        .status(scope.status)
+        .json({ success: false, message: scope.error });
+    }
     const updateData = { ...req.body, updatedAt: new Date().toISOString() };
+    delete updateData.seriesStageScopes;
+    delete updateData.series_stage_scopes;
+    if (scope.scopes !== undefined) {
+      updateData.seriesStageScopes =
+        scope.scopes === null ? null : JSON.stringify(scope.scopes);
+    }
 
     if (updateData.slug) {
       updateData.slug = String(updateData.slug).trim();
@@ -264,7 +312,12 @@ router.put(
           ? updateData.parent_id
           : undefined;
 
+    let allCategoriesForReparent = null;
     if (requestedParentId !== undefined) {
+      allCategoriesForReparent = await dbHelpers.find("testCategories", {
+        includeInactive: true,
+      });
+
       const cleanParentId =
         requestedParentId === null ||
         requestedParentId === "" ||
@@ -280,14 +333,11 @@ router.put(
           });
         }
 
-        const allCategories = await dbHelpers.find("testCategories", {
-          includeInactive: true,
-        });
         const collectDescendantIds = (parentId, visited = new Set()) => {
           const ids = new Set();
           if (visited.has(String(parentId))) return ids;
           visited.add(String(parentId));
-          const children = allCategories.filter(
+          const children = allCategoriesForReparent.filter(
             (c) => String(c.parentId || c.parent_id) === String(parentId),
           );
           for (const child of children) {
@@ -311,7 +361,7 @@ router.put(
           });
         }
 
-        const parent = allCategories.find(
+        const parent = allCategoriesForReparent.find(
           (c) => String(c._id || c.id) === String(cleanParentId),
         );
         if (!parent) {
@@ -428,6 +478,35 @@ router.put(
       return res
         .status(404)
         .json({ success: false, message: "Category not found" });
+    }
+
+    // Recalculate descendant levels when reparented
+    if (
+      requestedParentId !== undefined &&
+      Array.isArray(allCategoriesForReparent)
+    ) {
+      const baseLevel = Number(updateData.level) || 0;
+      const visited = new Set([String(id)]);
+      const queue = [{ parentId: String(id), level: baseLevel + 1 }];
+      while (queue.length > 0) {
+        const { parentId: curParentId, level: childLevel } = queue.shift();
+        const children = allCategoriesForReparent.filter(
+          (c) =>
+            String(c.parentId ?? c.parent_id ?? "") === String(curParentId),
+        );
+        for (const child of children) {
+          const cid = child._id || child.id;
+          if (visited.has(String(cid))) continue;
+          visited.add(String(cid));
+          if (Number(child.level ?? 0) !== childLevel) {
+            await dbHelpers.updateById("testCategories", cid, {
+              level: childLevel,
+              updatedAt: updateData.updatedAt,
+            });
+          }
+          queue.push({ parentId: String(cid), level: childLevel + 1 });
+        }
+      }
     }
 
     if (testSeriesIdArray !== null) {
@@ -564,10 +643,19 @@ router.get(
 router.get(
   "/exam-categories",
   asyncHandler(async (req, res) => {
-    const categories = await dbHelpers.find("examCategories", {
-      isActive: true,
-    });
-    const exams = await dbHelpers.find("exams", { isActive: true });
+    const shouldIncludeInactive = req.query.includeInactive !== "false";
+    const rawCategories = await dbHelpers.find(
+      "examCategories",
+      shouldIncludeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const rawExams = await dbHelpers.find(
+      "exams",
+      shouldIncludeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const categories = rawCategories.filter(
+      (c) => !c.isDeleted && !c.is_deleted,
+    );
+    const exams = rawExams.filter((e) => !e.isDeleted && !e.is_deleted);
 
     const sortedCategories = categories.sort(
       (a, b) =>
@@ -578,14 +666,20 @@ router.get(
     const categoriesWithExams = sortedCategories.map((category) => ({
       ...category,
       displayOrder: category.displayOrder ?? category.display_order ?? 0,
+      isActive: (category.isActive ?? category.is_active) !== false,
       exams: exams
-        .filter(
-          (exam) =>
-            exam.categoryId === category.id ||
-            exam.categoryId === category.categoryId ||
-            exam.categoryId === category.category_id ||
-            exam.categoryId === category.slug,
-        )
+        .filter((exam) => {
+          const examCat = exam.categoryId ?? exam.category_id;
+          if (examCat == null) return false;
+          return (
+            String(examCat) === String(category.id) ||
+            (category.categoryId != null &&
+              String(examCat) === String(category.categoryId)) ||
+            (category.category_id != null &&
+              String(examCat) === String(category.category_id)) ||
+            (category.slug && String(examCat) === String(category.slug))
+          );
+        })
         .sort(
           (a, b) =>
             (a.displayOrder ?? a.display_order ?? 0) -
@@ -603,7 +697,7 @@ router.get(
           ageLimit: exam.ageLimit,
           syllabus: exam.syllabus,
           seriesId: exam.seriesId,
-          isActive: exam.isActive,
+          isActive: (exam.isActive ?? exam.is_active) !== false,
         })),
     }));
 
@@ -616,12 +710,10 @@ router.post(
   asyncHandler(async (req, res) => {
     const label = (req.body.label || req.body.name || "").trim();
     if (!label) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Category label or name is required",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Category label or name is required",
+      });
     }
 
     let categoryId = String(
@@ -646,15 +738,28 @@ router.post(
     }
 
     const existingCheck = await pool.query(
-      "SELECT id, label, slug, category_id, is_deleted FROM exam_categories WHERE (slug = $1 OR category_id = $2) AND (is_deleted = false OR is_deleted IS NULL) LIMIT 1",
+      "SELECT id, label, slug, category_id, is_deleted FROM exam_categories WHERE slug = $1 OR category_id = $2 LIMIT 1",
       [slug, categoryId],
     );
     if (existingCheck.rows.length > 0) {
-      return res.status(409).json({
-        success: false,
-        message: `An exam category with slug "${slug}" or categoryId "${categoryId}" already exists.`,
-        error: { code: "DUPLICATE_SLUG", field: "slug" },
-      });
+      const existing = existingCheck.rows[0];
+      if (existing.is_deleted) {
+        const suffix = `-deleted-${existing.id}-${Date.now()}`;
+        await pool.query(
+          "UPDATE exam_categories SET slug = $1, category_id = $2 WHERE id = $3",
+          [
+            `${existing.slug || "cat"}${suffix}`,
+            `${existing.category_id || "cat"}${suffix}`,
+            existing.id,
+          ],
+        );
+      } else {
+        return res.status(409).json({
+          success: false,
+          message: `An exam category with slug "${slug}" or categoryId "${categoryId}" already exists.`,
+          error: { code: "DUPLICATE_SLUG", field: "slug" },
+        });
+      }
     }
 
     const rawDisplayOrder = req.body.display_order ?? req.body.displayOrder;
@@ -701,25 +806,60 @@ router.put(
       updateData.name = label;
     }
 
-    if (updateData.slug || updateData.category_id || updateData.categoryId) {
-      const slug = (updateData.slug || "").trim();
-      const catId = (
-        updateData.category_id ||
-        updateData.categoryId ||
-        ""
+    if (
+      updateData.slug !== undefined ||
+      updateData.category_id !== undefined ||
+      updateData.categoryId !== undefined
+    ) {
+      const slug =
+        updateData.slug !== undefined ? String(updateData.slug).trim() : "";
+      const catId = String(
+        updateData.category_id ?? updateData.categoryId ?? "",
       ).trim();
-      if (slug || catId) {
+
+      if (updateData.slug !== undefined && !slug) {
+        return res.status(400).json({
+          success: false,
+          message: "Exam category slug cannot be empty.",
+        });
+      }
+
+      const matchClauses = [];
+      const matchParams = [];
+      if (slug) {
+        matchParams.push(slug);
+        matchClauses.push(`slug = $${matchParams.length}`);
+      }
+      if (catId) {
+        matchParams.push(catId);
+        matchClauses.push(`category_id = $${matchParams.length}`);
+      }
+      if (matchClauses.length > 0) {
+        matchParams.push(id);
         const existingSlug = await pool.query(
-          "SELECT id, label, slug, category_id, is_deleted FROM exam_categories WHERE (slug = $1 OR category_id = $2) AND id != $3 LIMIT 1",
-          [slug || "", catId || "", id],
+          `SELECT id, label, slug, category_id, is_deleted FROM exam_categories WHERE (${matchClauses.join(" OR ")}) AND id != $${matchParams.length} LIMIT 1`,
+          matchParams,
         );
         if (existingSlug.rows.length > 0) {
-          return res.status(409).json({
-            success: false,
-            message:
-              "An exam category with this slug or categoryId already exists.",
-            error: { code: "DUPLICATE_SLUG", field: "slug" },
-          });
+          const existing = existingSlug.rows[0];
+          if (existing.is_deleted) {
+            const suffix = `-deleted-${existing.id}-${Date.now()}`;
+            await pool.query(
+              "UPDATE exam_categories SET slug = $1, category_id = $2 WHERE id = $3",
+              [
+                `${existing.slug || "cat"}${suffix}`,
+                `${existing.category_id || "cat"}${suffix}`,
+                existing.id,
+              ],
+            );
+          } else {
+            return res.status(409).json({
+              success: false,
+              message:
+                "An exam category with this slug or categoryId already exists.",
+              error: { code: "DUPLICATE_SLUG", field: "slug" },
+            });
+          }
         }
       }
     }
@@ -761,42 +901,56 @@ router.delete(
   "/exam-categories/:id",
   asyncHandler(async (req, res) => {
     const categoryId = req.params.id;
+    const runTx =
+      typeof dbHelpers.withTransaction === "function"
+        ? dbHelpers.withTransaction.bind(dbHelpers)
+        : async (cb) => cb(pool);
 
-    try {
-      const targetCat = await dbHelpers.findById("examCategories", categoryId);
+    const deleted = await runTx(async (client) => {
+      const targetCat = await dbHelpers.findById(
+        "examCategories",
+        categoryId,
+        null,
+        client,
+      );
+      if (!targetCat) {
+        return null;
+      }
+
       const catSlug =
-        targetCat?.slug ||
-        targetCat?.category_id ||
-        targetCat?.categoryId ||
+        targetCat.slug ||
+        targetCat.category_id ||
+        targetCat.categoryId ||
         categoryId;
+      const numericCatId = targetCat.id ?? (Number(categoryId) || 0);
 
-      await pool.query(
-        `UPDATE test_series SET _orphaned_exam_category_id = $1, _orphaned_at = NOW(), is_active = false
+      await client.query(
+        `UPDATE test_series SET _orphaned = true, orphaned_at = NOW(), is_active = false
          WHERE (exam_category_id = $1 OR category = $2 OR category = $3) AND is_active = true`,
-        [Number(categoryId) || 0, String(catSlug), String(categoryId)],
+        [Number(numericCatId) || 0, String(catSlug), String(categoryId)],
       );
       logger.info(
         `[Cascade] Flagged test series as orphaned from exam category ${categoryId}`,
       );
-    } catch (err) {
-      logger.warn(
-        `[Cascade] Warning: Could not flag orphaned test series for exam category ${categoryId}:`,
-        err,
-      );
-    }
 
-    const deleted = await dbHelpers.softDelete(
-      "examCategories",
-      req.params.id,
-      req.user?.id,
-    );
+      return dbHelpers.softDelete(
+        "examCategories",
+        categoryId,
+        req.user?.id,
+        client,
+      );
+    });
+
     if (!deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Category not found" });
     }
 
-    await invalidateResponseCache("exam-categories");
+    await Promise.allSettled([
+      invalidateResponseCache("exam-categories"),
+      invalidateResponseCache("admin-test-series-list"),
+    ]);
 
     res.json({ success: true, message: "Category moved to trash" });
   }),

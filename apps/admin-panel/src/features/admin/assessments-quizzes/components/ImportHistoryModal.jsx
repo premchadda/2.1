@@ -55,7 +55,7 @@ const ImportHistoryModal = ({ isOpen, onClose }) => {
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in">
+    <div className="fixed inset-0 z-[9980] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in">
       <div className="bg-white dark:bg-gray-900 rounded-t-2xl sm:rounded-2xl w-full max-w-2xl overflow-hidden max-h-[94vh] sm:max-h-[85vh] flex flex-col shadow-2xl border border-gray-200 dark:border-gray-800">
         {/* Header */}
         <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between shrink-0 bg-gray-50/75 dark:bg-gray-800/75">

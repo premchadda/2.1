@@ -71,6 +71,29 @@ describe("testSchema", () => {
     expect(result.success).toBe(false);
     expect(result.errors.title).toBeDefined();
   });
+
+  it.each([
+    "mock-tests",
+    "pyp",
+    "live-tests",
+    "practice",
+    "quiz",
+    "full-test",
+    "sectional",
+    "topic-test",
+  ])("accepts test type %s", (type) => {
+    const result = validateForm(testSchema, {
+      title: "Valid Test",
+      duration: 60,
+      totalQuestions: 10,
+      totalMarks: 20,
+      passingMarks: 8,
+      negativeMarking: 0,
+      type,
+      status: "draft",
+    });
+    expect(result.success).toBe(true);
+  });
 });
 
 describe("categorySchema", () => {

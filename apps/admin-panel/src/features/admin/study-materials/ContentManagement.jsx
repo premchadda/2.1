@@ -41,6 +41,30 @@ import { apiClient as api } from "../../../shared/lib/dataService";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { copyToClipboard } from "../../../shared/utils/clipboard";
 
+const getId = (item) => String(item?.numericId ?? item?.id ?? item?._id ?? "");
+
+const catalogRows = (response) => {
+  const data = response.data?.data;
+  return Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : [];
+};
+
+const distinctCatalogEntries = (rows, type) => {
+  const entries = new Map();
+  for (const row of rows) {
+    const id = getId(row);
+    if (id && (row.title || row.name)) {
+      entries.set(id, { ...row, id, type, contextKey: `${type}:${id}` });
+    }
+  }
+  return [...entries.values()].sort((a, b) =>
+    (a.title || a.name).localeCompare(b.title || b.name),
+  );
+};
+
 // Auto-generate a URL-safe slug from a title string
 const toSlug = (str) =>
   str
@@ -51,11 +75,24 @@ const toSlug = (str) =>
 
 export default function ContentManagement() {
   const [loading, setLoading] = useState(true);
-  const [studyMaterials, setStudyMaterials] = useState([]); // replaces "subjects" (wrong table)
-  const [chapters, setChapters] = useState([]); // loaded lazily per study material
+  const [studyMaterials, setStudyMaterials] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [chapters, setChapters] = useState([]);
+  const [subjectTopics, setSubjectTopics] = useState([]);
 
   // Hierarchy selection — stored as IDs
-  const [selectedMaterialId, setSelectedMaterialId] = useState("");
+  const [selectedContextKey, setSelectedContextKey] = useState("");
+  const catalog = useMemo(
+    () => [...subjects, ...studyMaterials],
+    [subjects, studyMaterials],
+  );
+  const selectedContext = catalog.find(
+    (entry) => entry.contextKey === selectedContextKey,
+  );
+  const selectedMaterialId =
+    selectedContext?.type === "material" ? selectedContext.id : "";
+  const selectedSubjectId =
+    selectedContext?.type === "subject" ? selectedContext.id : "";
   const [selectedChapterId, setSelectedChapterId] = useState("");
   const [selectedTopicId, setSelectedTopicId] = useState("");
   const [sidebarTopics, setSidebarTopics] = useState([]);
@@ -67,6 +104,7 @@ export default function ContentManagement() {
   // Content from API
   const [contentItems, setContentItems] = useState([]);
   const [contentLoading, setContentLoading] = useState(false);
+  const contentRequest = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
 
   // Edit/Delete modal states
@@ -115,8 +153,8 @@ export default function ContentManagement() {
   // ── Generic file uploader: POST multipart to /admin/upload, return public URL ──
   const handleFileUpload = async (file, fieldKey, category, event = null) => {
     if (!file) return;
-    if (file.size > 50 * 1024 * 1024) {
-      toast.error("File exceeds maximum allowed size (50MB)");
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("File exceeds maximum allowed size (10MB)");
       if (event?.target) event.target.value = "";
       return;
     }
@@ -183,170 +221,114 @@ export default function ContentManagement() {
     }
   }, [activeTab]);
 
-  // ── Initial load: fetch study materials (the "subject" layer for content) ──
   useEffect(() => {
-    const fetchStudyMaterials = async () => {
-      try {
-        setLoading(true);
-        // Robust fetch: handle pagination and fallback to ensure ALL subjects show
-        // 1) Try paginated fetch with large limit and follow hasMore
-        let allMaterials = [];
-        let offset = 0;
-        const limit = 200; // max allowed by backend
-        let hasMore = true;
-        let _firstRes = null;
-        while (hasMore) {
-          const res = await api.get(
-            `/admin/subjects-list?limit=${limit}&offset=${offset}`,
-          );
-          _firstRes = res;
-          const pageData = res.data?.data || [];
-          const pagination = res.data?.pagination;
-          // Handle both paginated and non-paginated shapes
-          if (Array.isArray(pageData)) {
-            allMaterials = allMaterials.concat(pageData);
-          } else if (Array.isArray(res.data?.data?.data)) {
-            allMaterials = allMaterials.concat(res.data.data.data);
-          }
-          // Check hasMore from pagination
-          if (pagination) {
-            hasMore = !!pagination.hasMore && pageData.length === limit;
-            offset += limit;
-            // Safety: prevent infinite loop
-            if (offset > 2000) break;
-          } else {
-            hasMore = false;
-          }
-          // If no pagination info, assume single page
-          if (!pagination) break;
-          // If page returned less than limit, no more
-          if (pageData.length < limit) hasMore = false;
-        }
+    let active = true;
 
-        // 2) Always merge fallback sources to show ALL subjects (study_materials 4 + subjects 13)
-        {
-          try {
-            const altRes = await api.get("/admin/study-materials");
-            const altData = altRes.data?.data || [];
-            if (Array.isArray(altData) && altData.length) {
-              const seen = new Set(
-                allMaterials.map((m) => String(m._id || m.id)),
-              );
-              altData.forEach((m) => {
-                const id = String(m._id || m.id);
-                if (!seen.has(id) && (m.title || m.name)) {
-                  allMaterials.push(m);
-                  seen.add(id);
-                }
-              });
-            }
-          } catch (_e) {
-            // ignore fallback fetch error
-          }
-        }
-        // Always merge subjects table as well (13 subjects vs 4 studyMaterials)
-        {
-          try {
-            const subRes = await api.get("/admin/subjects");
-            const subData = subRes.data?.data || [];
-            if (Array.isArray(subData) && subData.length) {
-              const mapped = subData.map((s) => ({
-                _id: s._id || s.id,
-                id: s._id || s.id,
-                title: s.title || s.name,
-                name: s.name || s.title,
-                slug: s.slug,
-                isActive: s.isActive,
-              }));
-              const seen = new Set(
-                allMaterials.map((m) => String(m._id || m.id)),
-              );
-              mapped.forEach((m) => {
-                const idStr = String(m._id || m.id);
-                if (!seen.has(idStr) && (m.title || m.name)) {
-                  allMaterials.push(m);
-                  seen.add(idStr);
-                }
-              });
-            }
-          } catch (_e) {
-            // ignore fallback fetch error
-          }
-        }
-
-        // 3) Deduplicate by id and sort by title
-        const seenIds = new Set();
-        const deduped = [];
-        for (const m of allMaterials) {
-          const id = String(m._id || m.id || m.slug);
-          if (!seenIds.has(id) && (m.title || m.name)) {
-            seenIds.add(id);
-            deduped.push(m);
-          }
-        }
-        deduped.sort((a, b) =>
-          (a.title || a.name || "").localeCompare(b.title || b.name || ""),
+    const fetchCatalog = async () => {
+      const [materialsResult, subjectsResult] = await Promise.allSettled([
+        api
+          .get("/admin/subjects-list")
+          .catch(() => api.get("/admin/study-materials")),
+        api.get("/admin/subjects"),
+      ]);
+      if (!active) return;
+      if (materialsResult.status === "fulfilled") {
+        setStudyMaterials(
+          distinctCatalogEntries(
+            catalogRows(materialsResult.value),
+            "material",
+          ),
         );
-
-        setStudyMaterials(deduped);
-        if (deduped.length === 0) {
-          // logger.warn is DEV-only internally — no prod log spam.
-          logger.warn("No study materials found — check DB seeding");
-        }
-      } catch (err) {
-        logger.error("Failed to load study materials:", err);
+      } else {
         toast.error("Failed to load study materials");
-      } finally {
-        setLoading(false);
       }
+      if (subjectsResult.status === "fulfilled") {
+        setSubjects(
+          distinctCatalogEntries(catalogRows(subjectsResult.value), "subject"),
+        );
+      } else {
+        toast.error("Failed to load subjects");
+      }
+      setLoading(false);
     };
-    fetchStudyMaterials();
+    fetchCatalog();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // ── Load chapters when study material changes ──
-  useEffect(() => {
+  const selectContext = (key) => {
+    setSelectedContextKey(key);
     setSelectedChapterId("");
     setSelectedTopicId("");
     setChapters([]);
+    setSubjectTopics([]);
     setSidebarTopics([]);
-    if (!selectedMaterialId) return;
-    const fetchChapters = async () => {
-      try {
-        const res = await api.get(
-          `/admin/chapters?studyMaterialId=${selectedMaterialId}`,
-        );
-        if (res.data.success) setChapters(res.data.data || []);
-      } catch (err) {
-        logger.error("Failed to load chapters:", err);
-        toast.error("Failed to load chapters");
-      }
-    };
-    fetchChapters();
-  }, [selectedMaterialId]);
+  };
+
+  useEffect(() => {
+    if (!selectedSubjectId && !selectedMaterialId) return;
+    const controller = new AbortController();
+    const config = { signal: controller.signal };
+    const chapterScope = selectedSubjectId
+      ? `subjectId=${encodeURIComponent(selectedSubjectId)}`
+      : `studyMaterialId=${encodeURIComponent(selectedMaterialId)}`;
+
+    api
+      .get(`/admin/chapters?${chapterScope}`, config)
+      .then((response) => {
+        if (!config.signal.aborted) setChapters(catalogRows(response));
+      })
+      .catch(() => {
+        if (!config.signal.aborted) toast.error("Failed to load chapters");
+      });
+
+    if (selectedSubjectId) {
+      api
+        .get(`/admin/topics?${chapterScope}`, config)
+        .then((response) => {
+          if (!config.signal.aborted) setSubjectTopics(catalogRows(response));
+        })
+        .catch(() => {
+          if (!config.signal.aborted)
+            toast.error("Failed to load subject topics");
+        });
+    }
+
+    return () => controller.abort();
+  }, [selectedMaterialId, selectedSubjectId]);
 
   // ── Load topics when chapter changes ──
   useEffect(() => {
     setSelectedTopicId("");
     setSidebarTopics([]);
-    if (!selectedChapterId) return;
+    if (!selectedChapterId) {
+      setSidebarTopicsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
     const fetchTopics = async () => {
       try {
         setSidebarTopicsLoading(true);
         const res = await api.get(
           `/admin/topics?chapterId=${selectedChapterId}`,
+          { signal: controller.signal },
         );
-        if (res.data.success) setSidebarTopics(res.data.data || []);
+        if (!controller.signal.aborted) setSidebarTopics(catalogRows(res));
       } catch (err) {
-        logger.error("Failed to load topics:", err);
+        if (!controller.signal.aborted)
+          logger.error("Failed to load topics:", err);
       } finally {
-        setSidebarTopicsLoading(false);
+        if (!controller.signal.aborted) setSidebarTopicsLoading(false);
       }
     };
     fetchTopics();
+    return () => controller.abort();
   }, [selectedChapterId]);
 
   // ── Fetch content items whenever filters or tab changes ──
   const fetchContentItems = useCallback(async () => {
+    const request = ++contentRequest.current;
     try {
       setContentLoading(true);
       const endpoint = getEndpoint();
@@ -359,6 +341,7 @@ export default function ContentManagement() {
 
       const queryStr = params.toString() ? `?${params.toString()}` : "";
       const response = await api.get(`${endpoint}${queryStr}`);
+      if (request !== contentRequest.current) return;
 
       if (response.data.success) {
         setContentItems(response.data.data || []);
@@ -366,15 +349,22 @@ export default function ContentManagement() {
         setContentItems([]);
       }
     } catch (err) {
+      if (request !== contentRequest.current) return;
       logger.error("Failed to load content items:", err);
+      toast.error(
+        err?.response?.data?.message || "Failed to load content items",
+      );
       setContentItems([]);
     } finally {
-      setContentLoading(false);
+      if (request === contentRequest.current) setContentLoading(false);
     }
   }, [selectedMaterialId, selectedChapterId, selectedTopicId, getEndpoint]);
 
   useEffect(() => {
     fetchContentItems();
+    return () => {
+      contentRequest.current += 1;
+    };
   }, [fetchContentItems]);
 
   // ── When the Add modal's study material changes, load chapters ──
@@ -447,11 +437,30 @@ export default function ContentManagement() {
       studyMaterialId: smId,
       chapterId: cId,
       topicId: tId,
+      videoUrl: item.videoUrl || item.video_url || item.url || "",
+      thumbnail: item.thumbnail || "",
+      duration: item.duration ?? "",
+      pdfUrl: item.pdfUrl || item.pdf_url || item.fileUrl || item.url || "",
+      fileSize: item.fileSize ?? item.file_size ?? "",
+      pages: item.pages ?? "",
+      testId: String(item.testId || item.test_id || ""),
+      testType: item.testType || item.test_type || "practice",
+      icon: item.icon || "book-open",
+      order: item.order ?? item.displayOrder ?? item.display_order ?? 0,
+      isPro: Boolean(item.isPro ?? item.is_pro),
       // FortSpy (videos tab; migration 141)
       fortspyId: item.fortspyId || item.fortspy_id || "",
       fortspyKey: item.fortspyKey || item.fortspy_key || "",
       isEncrypted: !!(item.isEncrypted ?? item.is_encrypted),
     });
+    if (activeTab === "tests" && availableTests.length === 0) {
+      setTestsLoading(true);
+      api
+        .get("/admin/tests")
+        .then((r) => setAvailableTests(r.data?.data || []))
+        .catch(() => toast.error("Failed to load tests list"))
+        .finally(() => setTestsLoading(false));
+    }
     // Pre-load chapters for the item's study material
     if (smId) {
       setEditChaptersLoading(true);
@@ -510,8 +519,12 @@ export default function ContentManagement() {
   const handleEditSubmit = async () => {
     if (!editingItem) return;
     if (saving) return;
-    if (!editForm.title?.trim()) {
+    if (activeTab !== "tests" && !editForm.title?.trim()) {
       toast.error("Title is required");
+      return;
+    }
+    if (activeTab === "tests" && !editForm.testId && !editForm.title?.trim()) {
+      toast.error("Please select a test or enter a title");
       return;
     }
     try {
@@ -521,17 +534,35 @@ export default function ContentManagement() {
       const payload = {
         title: String(editForm.title || "").trim(),
         description: String(editForm.description || "").trim(),
-        studyMaterialId: editForm.studyMaterialId || null,
-        chapterId: editForm.chapterId || null,
-        topicId: editForm.topicId || null,
       };
-      // FortSpy linkage for videos (migration 141). Key is write-only.
+      if (activeTab !== "notes") {
+        payload.studyMaterialId = editForm.studyMaterialId || null;
+        payload.chapterId = editForm.chapterId || null;
+        payload.topicId = editForm.topicId || null;
+      }
       if (activeTab === "videos") {
+        payload.videoUrl = editForm.videoUrl?.trim() || "";
+        payload.thumbnail = editForm.thumbnail?.trim() || "";
+        payload.duration = Number(editForm.duration) || 0;
+        payload.isPro = !!editForm.isPro;
+        // FortSpy linkage for videos (migration 141). Key is write-only.
         payload.fortspyId = editForm.fortspyId?.trim() || null;
         if (editForm.fortspyKey?.trim()) {
           payload.fortspyKey = editForm.fortspyKey.trim();
         }
         payload.isEncrypted = !!editForm.isEncrypted;
+      } else if (activeTab === "pdfs") {
+        payload.pdfUrl = editForm.pdfUrl?.trim() || "";
+        payload.fileSize = Number(editForm.fileSize) || 0;
+        payload.pages = Number(editForm.pages) || 0;
+        payload.isPro = !!editForm.isPro;
+      } else if (activeTab === "tests") {
+        payload.testId = editForm.testId || null;
+        payload.testType = editForm.testType || "practice";
+      } else if (activeTab === "notes") {
+        payload.name = String(editForm.title || "").trim();
+        payload.icon = editForm.icon?.trim() || "book-open";
+        payload.order = Number(editForm.order) || 0;
       }
       await api.put(`${endpoint}/${itemId}`, payload);
       toast.success("Content updated successfully");
@@ -540,7 +571,7 @@ export default function ContentManagement() {
       fetchContentItems();
     } catch (err) {
       logger.error("Failed to update content:", err);
-      toast.error("Failed to update content");
+      toast.error(err?.response?.data?.message || "Failed to update content");
     } finally {
       setSaving(false);
     }
@@ -576,8 +607,8 @@ export default function ContentManagement() {
     // Seed the form with current sidebar selections so user doesn't have to re-pick
     setAddForm({
       studyMaterialId: selectedMaterialId,
-      chapterId: selectedChapterId,
-      topicId: selectedTopicId,
+      chapterId: selectedMaterialId ? selectedChapterId : "",
+      topicId: selectedMaterialId ? selectedTopicId : "",
       title: "",
       slug: "",
       description: "",
@@ -727,7 +758,7 @@ export default function ContentManagement() {
     setSelectedItemIds(new Set());
   }, [
     activeTab,
-    selectedMaterialId,
+    selectedContextKey,
     selectedChapterId,
     selectedTopicId,
     filterPro,
@@ -737,6 +768,52 @@ export default function ContentManagement() {
   // ── Filtered + Sorted list ──
   const filteredContent = useMemo(() => {
     let list = [...contentItems];
+    // Enforce hierarchy filters (including topicId and notes tab filtering)
+    if (selectedMaterialId) {
+      list = list.filter((item) =>
+        activeTab === "notes"
+          ? getId(item) === selectedMaterialId
+          : String(item.studyMaterialId ?? item.study_material_id ?? "") ===
+            selectedMaterialId,
+      );
+    } else if (selectedSubjectId) {
+      const relatedMaterials = new Set(
+        studyMaterials
+          .filter(
+            (material) =>
+              String(material.subjectId ?? material.subject_id ?? "") ===
+              selectedSubjectId,
+          )
+          .map(getId),
+      );
+      const chapterIds = new Set(chapters.map(getId));
+      const topicIds = new Set(subjectTopics.map(getId));
+      list = list.filter((item) => {
+        const materialId =
+          activeTab === "notes"
+            ? getId(item)
+            : String(item.studyMaterialId ?? item.study_material_id ?? "");
+        return (
+          relatedMaterials.has(materialId) ||
+          chapterIds.has(String(item.chapterId ?? item.chapter_id ?? "")) ||
+          topicIds.has(String(item.topicId ?? item.topic_id ?? ""))
+        );
+      });
+    }
+    if (selectedChapterId) {
+      list = list.filter(
+        (item) =>
+          String(item.chapterId ?? item.chapter_id ?? "") ===
+          String(selectedChapterId),
+      );
+    }
+    if (selectedTopicId) {
+      list = list.filter(
+        (item) =>
+          String(item.topicId ?? item.topic_id ?? "") ===
+          String(selectedTopicId),
+      );
+    }
     // Search
     if (debouncedSearch) {
       const q = debouncedSearch.toLowerCase();
@@ -769,7 +846,20 @@ export default function ContentManagement() {
         (a, b) => (Number(b.duration) || 0) - (Number(a.duration) || 0),
       );
     return list;
-  }, [contentItems, debouncedSearch, filterPro, sortBy]);
+  }, [
+    contentItems,
+    activeTab,
+    selectedMaterialId,
+    selectedSubjectId,
+    studyMaterials,
+    chapters,
+    subjectTopics,
+    selectedChapterId,
+    selectedTopicId,
+    debouncedSearch,
+    filterPro,
+    sortBy,
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredContent.length / pageSize));
   const paginatedContent = useMemo(() => {
@@ -838,9 +928,6 @@ export default function ContentManagement() {
   };
 
   // ── Derived display labels ──
-  const selectedMaterial = studyMaterials.find(
-    (m) => String(m._id || m.id) === selectedMaterialId,
-  );
   const selectedChapter = chapters.find(
     (c) => String(c._id || c.id) === selectedChapterId,
   );
@@ -967,8 +1054,8 @@ export default function ContentManagement() {
               {tabs.find((t) => t.id === activeTab)?.label}
             </p>
             <p className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 truncate">
-              {selectedMaterial
-                ? selectedMaterial.title || selectedMaterial.name
+              {selectedContext
+                ? selectedContext.title || selectedContext.name
                 : "All subjects"}
             </p>
           </div>
@@ -995,9 +1082,9 @@ export default function ContentManagement() {
       <div className="flex flex-col xl:flex-row gap-3">
         {/* ── Left Sidebar: Hierarchy Selectors ── */}
         <ContentHierarchySidebar
-          studyMaterials={studyMaterials}
-          selectedMaterialId={selectedMaterialId}
-          setSelectedMaterialId={setSelectedMaterialId}
+          catalog={catalog}
+          selectedContext={selectedContext}
+          selectContext={selectContext}
           selectedChapterId={selectedChapterId}
           setSelectedChapterId={setSelectedChapterId}
           selectedTopicId={selectedTopicId}
@@ -1251,7 +1338,7 @@ export default function ContentManagement() {
                           No {activeTabData?.label} Found
                         </h3>
                         <p className="text-gray-500 dark:text-gray-400 text-xs sm:text-sm max-w-md mx-auto mb-1 line-clamp-2">
-                          {selectedMaterialId || selectedChapterId
+                          {selectedContextKey || selectedChapterId
                             ? "No matches for current filters. Try broader scope."
                             : "Add your first item. Choose a subject to organize it."}
                         </p>
@@ -1266,12 +1353,10 @@ export default function ContentManagement() {
                             <Plus className="w-4 h-4" /> Add{" "}
                             {activeTabData?.label}
                           </button>
-                          {(selectedMaterialId || searchQuery) && (
+                          {(selectedContextKey || searchQuery) && (
                             <button
                               onClick={() => {
-                                setSelectedMaterialId("");
-                                setSelectedChapterId("");
-                                setSelectedTopicId("");
+                                selectContext("");
                                 setSearchQuery("");
                                 setFilterPro("all");
                               }}
@@ -1601,7 +1686,8 @@ export default function ContentManagement() {
                             <td className="px-3 py-3 hidden md:table-cell">
                               <span className="text-xs text-gray-600 dark:text-gray-400">
                                 {[
-                                  selectedMaterial?.title,
+                                  selectedContext?.title ||
+                                    selectedContext?.name,
                                   selectedChapter?.title,
                                   selectedTopic?.title,
                                 ]
@@ -1846,6 +1932,287 @@ export default function ContentManagement() {
                   </div>
                 </div>
 
+                {/* ── Video-specific edit fields ── */}
+                {activeTab === "videos" && (
+                  <div className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="edit-video-url"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Video URL
+                      </label>
+                      <input
+                        id="edit-video-url"
+                        type="url"
+                        value={editForm.videoUrl || ""}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            videoUrl: e.target.value,
+                          }))
+                        }
+                        placeholder="https://..."
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="edit-thumbnail"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Thumbnail URL
+                        </label>
+                        <input
+                          id="edit-thumbnail"
+                          type="url"
+                          value={editForm.thumbnail || ""}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              thumbnail: e.target.value,
+                            }))
+                          }
+                          placeholder="https://..."
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="edit-duration"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Duration (seconds)
+                        </label>
+                        <input
+                          id="edit-duration"
+                          type="number"
+                          min="0"
+                          value={editForm.duration ?? ""}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              duration: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={!!editForm.isPro}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            isPro: e.target.checked,
+                          }))
+                        }
+                        className="rounded accent-indigo-600"
+                      />
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Pro Content (requires Pro Pass)
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* ── PDF-specific edit fields ── */}
+                {activeTab === "pdfs" && (
+                  <div className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="edit-pdf-url"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        PDF URL
+                      </label>
+                      <input
+                        id="edit-pdf-url"
+                        type="url"
+                        value={editForm.pdfUrl || ""}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            pdfUrl: e.target.value,
+                          }))
+                        }
+                        placeholder="https://..."
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="edit-file-size"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          File Size (KB)
+                        </label>
+                        <input
+                          id="edit-file-size"
+                          type="number"
+                          min="0"
+                          value={editForm.fileSize ?? ""}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              fileSize: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="edit-pages"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Pages
+                        </label>
+                        <input
+                          id="edit-pages"
+                          type="number"
+                          min="0"
+                          value={editForm.pages ?? ""}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              pages: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={!!editForm.isPro}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            isPro: e.target.checked,
+                          }))
+                        }
+                        className="rounded accent-indigo-600"
+                      />
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Pro Content (requires Pro Pass)
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* ── Topic-tests edit fields ── */}
+                {activeTab === "tests" && (
+                  <div className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="edit-linked-test"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Linked Test
+                      </label>
+                      <select
+                        id="edit-linked-test"
+                        value={editForm.testId || ""}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            testId: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">— Select a test —</option>
+                        {availableTests.map((t) => (
+                          <option
+                            key={t._id || t.id}
+                            value={String(t._id || t.id)}
+                          >
+                            {t.title} {t.seriesId ? "" : "(unlinked)"}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-test-type"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Test Type
+                      </label>
+                      <select
+                        id="edit-test-type"
+                        value={editForm.testType || "practice"}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            testType: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="practice">Practice</option>
+                        <option value="mock">Mock</option>
+                        <option value="quiz">Quiz</option>
+                        <option value="pyq">Previous Year</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {/* ── Study Materials (notes tab) edit fields ── */}
+                {activeTab === "notes" && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="edit-icon"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Icon
+                      </label>
+                      <input
+                        id="edit-icon"
+                        type="text"
+                        value={editForm.icon || ""}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            icon: e.target.value,
+                          }))
+                        }
+                        placeholder="book-open"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-display-order"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Display Order
+                      </label>
+                      <input
+                        id="edit-display-order"
+                        type="number"
+                        min="0"
+                        value={editForm.order ?? 0}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            order: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* ── FortSpy encrypted stream (videos tab, migration 141) ── */}
                 {activeTab === "videos" && (
                   <div>
@@ -1937,7 +2304,7 @@ export default function ContentManagement() {
                           htmlFor="subject"
                           className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 flex items-center justify-between"
                         >
-                          <span>Subject</span>
+                          <span>Study Material</span>
                           <span className="text-[10px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 px-1.5 py-0.5 rounded-full border">
                             {studyMaterials.length}
                           </span>
@@ -1960,10 +2327,7 @@ export default function ContentManagement() {
                               — Unlinked — ({studyMaterials.length})
                             </option>
                             {studyMaterials.map((m) => (
-                              <option
-                                key={m._id || m.id}
-                                value={String(m._id || m.id)}
-                              >
+                              <option key={m.contextKey} value={m.id}>
                                 {m.title || m.name}
                               </option>
                             ))}
@@ -2067,9 +2431,7 @@ export default function ContentManagement() {
                       <div className="pt-1 flex items-center gap-1 text-xs text-indigo-500 flex-wrap">
                         <span>
                           {studyMaterials.find(
-                            (m) =>
-                              String(m._id || m.id) ===
-                              editForm.studyMaterialId,
+                            (m) => m.id === editForm.studyMaterialId,
                           )?.title || "—"}
                         </span>
                         {editForm.chapterId && (
@@ -2220,10 +2582,7 @@ export default function ContentManagement() {
                             — Select — ({studyMaterials.length})
                           </option>
                           {studyMaterials.map((m) => (
-                            <option
-                              key={m._id || m.id}
-                              value={String(m._id || m.id)}
-                            >
+                            <option key={m.contextKey} value={m.id}>
                               {m.title || m.name}
                             </option>
                           ))}

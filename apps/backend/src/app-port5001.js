@@ -1533,9 +1533,11 @@ const startServer = async () => {
           runSubscriptionSweep,
           60 * 60 * 1000,
         );
-        startAccountPurgeCron();
+        if (isProduction) {
+          startAccountPurgeCron();
+        }
         logger.info(
-          "Schedulers, subscription expiry worker, DPDP account purge worker, and background cleaners started successfully.",
+          "Schedulers, subscription expiry worker, and background cleaners started successfully.",
         );
       } catch (err) {
         logger.error(`Failed to start schedulers: ${err.message}`);

@@ -190,6 +190,11 @@ router.post("/", protect, admin, async (req, res) => {
       category,
       tags,
       featuredImage,
+      featured_image,
+      authorName,
+      author_name,
+      isFeatured,
+      is_featured,
       status = "published",
     } = req.body;
 
@@ -219,20 +224,30 @@ router.post("/", protect, admin, async (req, res) => {
       });
     }
 
-    const newBlog = await dbHelpers.insertOne("blogs", {
+    const insertPayload = {
       title,
       slug: blogSlug,
       content,
       excerpt: excerpt || "",
       category: category || "",
       tags: tags || [],
-      featured_image: featuredImage || "",
+      featured_image: (featuredImage ?? featured_image) || "",
       status,
       author_id: req.user.id,
       published_at: status === "published" ? new Date().toISOString() : null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    });
+    };
+    const resolvedAuthorName = authorName ?? author_name;
+    if (resolvedAuthorName !== undefined) {
+      insertPayload.author_name = resolvedAuthorName;
+    }
+    const resolvedFeatured = isFeatured ?? is_featured;
+    if (resolvedFeatured !== undefined) {
+      insertPayload.is_featured = Boolean(resolvedFeatured);
+    }
+
+    const newBlog = await dbHelpers.insertOne("blogs", insertPayload);
 
     res.status(201).json({
       success: true,
@@ -261,6 +276,11 @@ router.put("/:id", protect, admin, async (req, res) => {
       category,
       tags,
       featuredImage,
+      featured_image,
+      authorName,
+      author_name,
+      isFeatured,
+      is_featured,
       status,
     } = req.body;
 
@@ -274,24 +294,62 @@ router.put("/:id", protect, admin, async (req, res) => {
 
     const updateData = { updated_at: new Date().toISOString() };
 
-    if (title) {
-      updateData.title = title;
-      updateData.slug =
-        slug ||
-        title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "");
+    if (title !== undefined) {
+      const trimmedTitle = String(title).trim();
+      if (!trimmedTitle) {
+        return res.status(400).json({
+          success: false,
+          message: "Blog title cannot be empty",
+        });
+      }
+      updateData.title = trimmedTitle;
+    }
+
+    if (slug !== undefined) {
+      const trimmedSlug = String(slug).trim();
+      if (!trimmedSlug) {
+        return res.status(400).json({
+          success: false,
+          message: "Blog slug cannot be empty",
+        });
+      }
+      if (trimmedSlug !== blog.slug) {
+        const { rows: existingBlogs } = await pool.query(
+          "SELECT id FROM blogs WHERE slug = $1 AND id != $2 AND deleted_at IS NULL LIMIT 1",
+          [trimmedSlug, blog.id || id],
+        );
+        if (existingBlogs.length > 0) {
+          return res.status(409).json({
+            success: false,
+            message: "A blog post with this slug already exists",
+          });
+        }
+      }
+      updateData.slug = trimmedSlug;
     }
 
     if (content !== undefined) updateData.content = content;
     if (excerpt !== undefined) updateData.excerpt = excerpt;
     if (category !== undefined) updateData.category = category;
     if (tags !== undefined) updateData.tags = tags;
-    if (featuredImage !== undefined) updateData.featured_image = featuredImage;
+    const resolvedFeaturedImage =
+      featuredImage !== undefined ? featuredImage : featured_image;
+    if (resolvedFeaturedImage !== undefined) {
+      updateData.featured_image = resolvedFeaturedImage;
+    }
+    const resolvedAuthorName =
+      authorName !== undefined ? authorName : author_name;
+    if (resolvedAuthorName !== undefined) {
+      updateData.author_name = resolvedAuthorName;
+    }
+    const resolvedFeatured =
+      isFeatured !== undefined ? isFeatured : is_featured;
+    if (resolvedFeatured !== undefined) {
+      updateData.is_featured = Boolean(resolvedFeatured);
+    }
     if (status !== undefined) {
       updateData.status = status;
-      if (status === "published" && !blog.published_at) {
+      if (status === "published" && !(blog.published_at ?? blog.publishedAt)) {
         updateData.published_at = new Date().toISOString();
       }
     }

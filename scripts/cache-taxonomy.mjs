@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { devOutputPath } from "./lib/dev-files.cjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const envPath = path.join(__dirname, "../apps/backend/.env");
@@ -40,11 +41,11 @@ async function run() {
   };
 
   fs.writeFileSync(
-    path.join(__dirname, "taxonomy-cache.json"),
+    devOutputPath("audits", "taxonomy-cache.json"),
     JSON.stringify(taxonomy, null, 2)
   );
 
-  console.log(`Saved ${chaptersRes.rows.length} chapters and ${topicsRes.rows.length} topics to scripts/taxonomy-cache.json`);
+  console.log(`Saved ${chaptersRes.rows.length} chapters and ${topicsRes.rows.length} topics to Dev Files/audits/taxonomy-cache.json`);
   await pool.end();
 }
 

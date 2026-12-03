@@ -1,5 +1,4 @@
 import { jest, describe, it, expect } from "@jest/globals";
-import { validateJsonSchema } from "../services/import/fullTestImporter.js";
 
 const mockPool = {
   connect: jest.fn().mockResolvedValue({
@@ -16,6 +15,94 @@ jest.unstable_mockModule(
     execSavepoint: jest.fn(),
   }),
 );
+
+const { importFullTest, validateJsonSchema } =
+  await import("../services/import/fullTestImporter.js");
+
+it("reuses a completed import with the same payload before inserting a test", async () => {
+  const client = await mockPool.connect();
+  client.query
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({
+      rows: [{ id: 7, title: "Paper", total_records: 2 }],
+    })
+    .mockResolvedValueOnce({});
+
+  await expect(
+    importFullTest({ title: "Paper", sections: [] }),
+  ).resolves.toMatchObject({
+    testId: 7,
+    questionsCreated: 0,
+    questionsSkipped: 2,
+  });
+  expect(client.query.mock.calls.map(([sql]) => sql)).toEqual([
+    "BEGIN",
+    expect.stringContaining("pg_advisory_xact_lock"),
+    expect.stringContaining("FROM import_logs"),
+    "COMMIT",
+  ]);
+});
+
+it("imports revised official content as a new draft without overwriting the original paper", async () => {
+  const client = await mockPool.connect();
+  client.query.mockReset().mockImplementation(async (sql) => {
+    if (sql.includes("JOIN tests t")) return { rows: [] };
+    if (sql.includes("SELECT metadata")) {
+      return { rows: [{ metadata: { testId: 7, officialRevision: 2 } }] };
+    }
+    if (sql.includes("information_schema.columns")) {
+      return {
+        rows: ["title", "slug", "status", "version", "source_test_id"].map(
+          (column_name) => ({ column_name }),
+        ),
+      };
+    }
+    if (sql.includes("INSERT INTO tests")) return { rows: [{ id: 8 }] };
+    return { rows: [] };
+  });
+  await expect(
+    importFullTest({
+      officialPaperId: "exam-2026-shift-2",
+      title: "Corrected paper",
+      sections: [],
+    }),
+  ).resolves.toMatchObject({
+    testId: 8,
+    officialPaperId: "exam-2026-shift-2",
+    revision: 3,
+    previousTestId: 7,
+  });
+  const [, values] = client.query.mock.calls.find(([sql]) =>
+    sql.includes("INSERT INTO tests"),
+  );
+  expect(values).toEqual(
+    expect.arrayContaining(["draft", 3, "exam-2026-shift-2"]),
+  );
+  const [, logValues] = client.query.mock.calls.find(([sql]) =>
+    sql.includes("INSERT INTO import_logs"),
+  );
+  expect(JSON.parse(logValues[8])).toMatchObject({
+    testId: 8,
+    previousTestId: 7,
+    officialRevision: 3,
+    officialPaperId: "exam-2026-shift-2",
+  });
+  expect(
+    client.query.mock.calls
+      .filter(([sql]) => sql.includes("UPDATE tests"))
+      .map(([, params]) => params[2]),
+  ).toEqual([8]);
+});
+
+it("rejects an official paper before opening a transaction when IDs are repeated", async () => {
+  await expect(
+    importFullTest({
+      officialPaperId: "exam-2026-shift-2",
+      sections: [{ questions: [{ officialQuestionId: "q1" }, { id: "q1" }] }],
+    }),
+  ).rejects.toThrow("unique question identifier");
+});
 
 const { default: bulkImportService } =
   await import("../modules/import/bulkImport.service.js");

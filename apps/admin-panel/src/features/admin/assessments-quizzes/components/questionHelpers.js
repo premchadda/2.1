@@ -182,12 +182,14 @@ export const normalizeQuestion = (q) => ({
   passageId: q.passageId || q.passage_id || null,
   questionNumber: q.questionNumber || q.question_number || null,
   imageUrl: q.imageUrl || q.image_url || "",
+  imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
   testId: q.testId ?? q.test_id ?? q.testid ?? null,
   testSeriesId:
     q.testSeriesId ?? q.test_series_id ?? q.seriesId ?? q.series_id ?? null,
   subjectId: q.subjectId ?? q.subject_id ?? null,
   chapterId: q.chapterId ?? q.chapter_id ?? null,
   topicId: q.topicId ?? q.topic_id ?? null,
+  subtopicId: q.subtopicId ?? q.subtopic_id ?? null,
 });
 
 export const valueMatchesRefs = (values, refs) => {

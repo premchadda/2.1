@@ -64,6 +64,16 @@ const hashAuthToken = (authToken) => {
   return crypto.createHmac("sha256", pepper).update(authToken).digest("hex");
 };
 
+// The trusted API derives this hash server-side. The transaction-local scope
+// keeps reused connections from seeing token rows for a different request.
+const queryCsrfToken = (hash, sql, params = [hash]) =>
+  dbHelpers.withTransaction(async (client) => {
+    await client.query("SELECT set_config('app.csrf_token_hash', $1, true)", [
+      hash,
+    ]);
+    return client.query(sql, params);
+  });
+
 // L5: timing-safe CSRF token compare — never use `!==` here (length/content
 // timing leak). Shared helper from origin.middleware.js.
 const csrfTokensEqual = (a, b) => secretsEqual(a, b);
@@ -81,7 +91,8 @@ export const storeCsrfToken = async (authToken, csrfToken) => {
 
   // 1. Try database — atomic UPSERT ON CONFLICT (auth_token_hash)
   try {
-    await dbHelpers.pool.query(
+    await queryCsrfToken(
+      authTokenHash,
       `INSERT INTO csrf_tokens (auth_token_hash, csrf_token, expires_at, created_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (auth_token_hash) DO UPDATE SET
@@ -102,11 +113,12 @@ export const storeCsrfToken = async (authToken, csrfToken) => {
     // If ON CONFLICT fails due to missing unique constraint, fallback to DELETE+INSERT
     if (dbError && dbError.code === "42P10") {
       try {
-        await dbHelpers.pool.query(
+        await queryCsrfToken(
+          authTokenHash,
           "DELETE FROM csrf_tokens WHERE auth_token_hash = $1",
-          [authTokenHash],
         );
-        await dbHelpers.pool.query(
+        await queryCsrfToken(
+          authTokenHash,
           `INSERT INTO csrf_tokens (auth_token_hash, csrf_token, expires_at, created_at) VALUES ($1,$2,$3,$4)`,
           [authTokenHash, csrfToken, expiresAt, new Date().toISOString()],
         );
@@ -188,7 +200,8 @@ async function storePrevCsrfToken(authTokenHash) {
   try {
     for (const item of validItems) {
       if (item && item.token) {
-        await dbHelpers.pool.query(
+        await queryCsrfToken(
+          prevHashKey,
           `INSERT INTO csrf_tokens (auth_token_hash, csrf_token, expires_at, created_at)
            VALUES ($1,$2,$3,$4)
            ON CONFLICT (auth_token_hash) DO UPDATE SET
@@ -254,10 +267,12 @@ export const getCsrfToken = async (authToken) => {
 
   // 3. Fallback: Database (on cold start or cache miss)
   try {
-    const record = await dbHelpers.findOne("csrf_tokens", {
-      auth_token_hash: authTokenHash,
-      expires_at: { $gt: new Date().toISOString() },
-    });
+    const {
+      rows: [record],
+    } = await queryCsrfToken(
+      authTokenHash,
+      "SELECT csrf_token, expires_at FROM csrf_tokens WHERE auth_token_hash = $1 AND expires_at > NOW()",
+    );
     if (record) {
       const token = record.csrfToken || record.csrf_token;
       const expiresAt = record.expiresAt || record.expires_at;
@@ -281,9 +296,10 @@ export const getCsrfToken = async (authToken) => {
 export const deleteCsrfToken = async (authToken) => {
   const authTokenHash = hashAuthToken(authToken);
   try {
-    await dbHelpers.deleteMany("csrf_tokens", {
-      auth_token_hash: authTokenHash,
-    });
+    await queryCsrfToken(
+      authTokenHash,
+      "DELETE FROM csrf_tokens WHERE auth_token_hash = $1",
+    );
   } catch (error) {
     console.warn("CSRF token deletion failed:", error.message);
   }
@@ -363,12 +379,13 @@ async function isRecentCsrfToken(authTokenHash, csrfToken) {
   // 3. Database check (HMAC peppered persistent fallback)
   const prevHashKey = hashAuthToken(`prev:${authTokenHash}`);
   try {
-    const record = await dbHelpers.findOne("csrf_tokens", {
-      auth_token_hash: prevHashKey,
-      csrf_token: csrfToken,
-      expires_at: { $gt: new Date().toISOString() },
-    });
-    if (record) return true;
+    const {
+      rows: [record],
+    } = await queryCsrfToken(
+      prevHashKey,
+      "SELECT csrf_token FROM csrf_tokens WHERE auth_token_hash = $1 AND expires_at > NOW()",
+    );
+    if (record && csrfTokensEqual(record.csrf_token, csrfToken)) return true;
   } catch (err) {
     console.debug("[csrf] best-effort token check failed", err?.message);
   }

@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
@@ -144,10 +145,10 @@ if (fs.existsSync(envPath)) {
 
     // Save full JSON report
     fs.writeFileSync(
-      path.join(rootDir, 'scripts', 'full_db_missing_data_audit.json'),
+      devOutputPath('audits', 'full_db_missing_data_audit.json'),
       JSON.stringify(auditResults, null, 2)
     );
-    console.log('Saved detailed audit to scripts/full_db_missing_data_audit.json');
+    console.log('Saved detailed audit to Dev Files/audits/full_db_missing_data_audit.json');
 
     // Summary statistics
     const emptyTables = auditResults.filter(r => r.rowCount === 0).map(r => r.table);

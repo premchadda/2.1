@@ -1,10 +1,8 @@
+import { devPath, devOutputPath } from './lib/dev-files.cjs';
 import fs from 'fs';
 import readline from 'readline';
-import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsonlPath = path.join(__dirname, 'out', 'classified-questions.jsonl');
+const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
 async function analyze() {
   const rl = readline.createInterface({
@@ -126,7 +124,7 @@ async function analyze() {
   console.log(JSON.stringify(summary, null, 2));
 
   fs.writeFileSync(
-    path.join(__dirname, 'out', 'detailed-change-summary.json'),
+    devOutputPath('out', 'detailed-change-summary.json'),
     JSON.stringify(summary, null, 2)
   );
 }

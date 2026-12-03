@@ -199,22 +199,15 @@ export const captureSession = async (req, userId, sessionType = "web") => {
 
   // Use a transaction + row-level lock to prevent TOCTOU race where two concurrent
   // requests both miss the existing row and INSERT duplicates.
-  // Lock the users row (not user_sessions) so new users with 0 sessions are also serialized.
+  // Serialize by user even when RLS does not allow locking their users row
+  // and there are no session rows yet.
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    // Try to lock the user row; if users.id is integer, cast string param.
-    // Fallback to advisory lock if user row missing (should not happen).
-    try {
-      await client.query(`SELECT 1 FROM users WHERE id = $1::int FOR UPDATE`, [
-        parseInt(String(userId), 10) || 0,
-      ]);
-    } catch {
-      await client.query(
-        `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
-        [String(userId)],
-      );
-    }
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [`user-session-capture:${userId}`],
+    );
 
     // Reuse fingerprint EXCLUDES ip_address: IP changes (WiFi→mobile) should NOT create a new
     // device row, otherwise free users (limit 1) would be evicted on every network switch.

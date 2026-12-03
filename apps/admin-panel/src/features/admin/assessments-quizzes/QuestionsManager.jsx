@@ -46,6 +46,11 @@ import QuestionDetailList from "./components/QuestionDetailList";
 import SeriesWorkspaceModal from "./components/SeriesWorkspaceModal";
 import AuditQuestionsView from "./components/AuditQuestionsView";
 import ImportHistoryModal from "./components/ImportHistoryModal";
+import {
+  getTestCategoryRecord,
+  getTestStageIds,
+  isTestCategoryEligible,
+} from "../../../shared/utils/categoryHelpers.js";
 
 import {
   QUESTION_CATEGORIES,
@@ -82,7 +87,10 @@ const DEFAULT_FORM_DATA = {
   category: "mock-tests",
   subject: "",
   chapter: "",
+  chapterId: null,
   topic: "",
+  topicId: null,
+  subtopicId: null,
   section: "",
   difficulty: "medium",
   marks: 2,
@@ -113,6 +121,7 @@ const DEFAULT_TEST_FORM = {
   negativeMarking: 0.5,
   difficulty: "medium",
   type: "mock",
+  status: "draft",
   tags: "",
   isPro: false,
   isComingSoon: false,
@@ -167,7 +176,7 @@ function QuestionsManager() {
   const [subCategoryLevel1, setSubCategoryLevel1] = useState("");
   const [subCategoryLevel2, setSubCategoryLevel2] = useState("");
   const [subCategoryLevel3, setSubCategoryLevel3] = useState("");
-  const [_subCategoryLevel4, setSubCategoryLevel4] = useState("");
+  const [subCategoryLevel4, setSubCategoryLevel4] = useState("");
   const [showTestForm, setShowTestForm] = useState(false);
   const [editingTestId, setEditingTestId] = useState(null);
   const [testFormData, setTestFormData] = useState(DEFAULT_TEST_FORM);
@@ -269,6 +278,34 @@ function QuestionsManager() {
         `/question-builder/${questionId}`,
       );
       setVersionHistory((prev) => ({ ...prev, data: res.data?.data || null }));
+      // Refresh test questions / question list so restored content renders immediately
+      if (selectedTest) {
+        const testId =
+          getTestId(selectedTest) || selectedTest.id || selectedTest._id;
+        const qRes = await questionsAPI.getAll({ testId, limit: 100 });
+        if (qRes.data?.success) {
+          const loadedQs = (qRes.data.data || []).map(normalizeQuestion);
+          setQuestions((prev) => {
+            const loadedIds = new Set(
+              loadedQs.map((q) => String(q.id || q._id)),
+            );
+            const remaining = prev.filter(
+              (q) => !loadedIds.has(String(q.id || q._id)),
+            );
+            return [...remaining, ...loadedQs];
+          });
+        }
+      } else {
+        const qRes = await questionsAPI.getAll({ page: 1, limit: 50 });
+        if (qRes.data?.success && Array.isArray(qRes.data.data)) {
+          const loadedQs = qRes.data.data.map(normalizeQuestion);
+          setQuestions((prev) => {
+            const map = new Map(prev.map((q) => [String(q._id || q.id), q]));
+            for (const nq of loadedQs) map.set(String(nq._id || nq.id), nq);
+            return Array.from(map.values());
+          });
+        }
+      }
     } catch (err) {
       toast.error(err?.response?.data?.message || "Restore failed");
     }
@@ -1343,7 +1380,19 @@ function QuestionsManager() {
       options: paddedOptions,
       optionsHi: normalizedQ.optionsHi || [],
       tags: normalizedQ.tags || [],
+      subject: normalizedQ.subject || normalizedQ.subjectId || "",
+      chapter:
+        normalizedQ.chapter ||
+        (normalizedQ.chapterId != null ? String(normalizedQ.chapterId) : ""),
+      chapterId: normalizedQ.chapterId ?? null,
+      topic:
+        normalizedQ.topic ||
+        (normalizedQ.topicId != null ? String(normalizedQ.topicId) : ""),
+      topicId: normalizedQ.topicId ?? null,
+      subtopicId: normalizedQ.subtopicId ?? null,
       section: normalizedQ.section || "",
+      imageAssetId:
+        normalizedQ.imageAssetId ?? normalizedQ.image_asset_id ?? null,
       imageUrl: normalizedQ.imageUrl || "",
       passageId: normalizedQ.passageId || null,
       questionNumber: normalizedQ.questionNumber || null,
@@ -1357,6 +1406,28 @@ function QuestionsManager() {
   const handleSubmit = async (data) => {
     try {
       setSaving(true);
+      const resolvedChapterId =
+        data.chapterId ??
+        (data.chapter && /^\d+$/.test(String(data.chapter))
+          ? Number(data.chapter)
+          : data.chapter || null);
+      const resolvedTopicId =
+        data.topicId ??
+        (data.topic && /^\d+$/.test(String(data.topic))
+          ? Number(data.topic)
+          : data.topic || null);
+      const resolvedCorrectOption =
+        data.type === "msq"
+          ? data.correctOption
+          : data.type === "descriptive"
+            ? (data.correctOption ?? null)
+            : data.type === "numeric"
+              ? data.correctOption != null &&
+                String(data.correctOption).trim() !== ""
+                ? String(data.correctOption).trim()
+                : null
+              : Number(data.correctOption);
+
       // Map frontend field names to backend - FIX BUG-016: No duplicate fields
       const payload = {
         questionText: data.questionText,
@@ -1368,7 +1439,10 @@ function QuestionsManager() {
           : null,
         subject: data.subject,
         chapter: data.chapter,
+        chapterId: resolvedChapterId,
         topic: data.topic,
+        topicId: resolvedTopicId,
+        subtopicId: data.subtopicId ?? null,
         section:
           data.section || (selectedSection !== "all" ? selectedSection : ""),
         difficulty: data.difficulty,
@@ -1376,11 +1450,11 @@ function QuestionsManager() {
         negativeMarks: data.negativeMarks,
         options: data.options,
         optionsHi: data.optionsHi || [],
-        correctOption:
-          data.type === "msq" ? data.correctOption : Number(data.correctOption),
+        correctOption: resolvedCorrectOption,
         explanation: data.explanation,
         status: data.status,
         tags: data.tags,
+        imageAssetId: data.imageAssetId || null,
         imageUrl: data.imageUrl || "",
         passageId: data.passageId || null,
         questionNumber: data.questionNumber || null,
@@ -1388,13 +1462,19 @@ function QuestionsManager() {
 
       // BUGFIX (first-option-marked-correct): reject saves where no correct
       // option is actually selected instead of coercing null/"" into index 0.
+      // Descriptive questions allow optional model answer.
       if (
         data.type !== "msq" &&
+        data.type !== "descriptive" &&
         (data.correctOption === null ||
           data.correctOption === undefined ||
-          data.correctOption === "")
+          String(data.correctOption).trim() === "")
       ) {
-        toast.error("Select the correct option before saving");
+        toast.error(
+          data.type === "numeric"
+            ? "Enter the numerical answer before saving"
+            : "Select the correct option before saving",
+        );
         setSaving(false);
         return;
       }
@@ -1643,6 +1723,7 @@ function QuestionsManager() {
       passingMarks: test.passingMarks || test.passing_marks || 33,
       negativeMarking: test.negativeMarking ?? test.negative_marking ?? 0.5,
       difficulty: test.difficulty || "medium",
+      status: test.status || "draft",
       type:
         test.type ||
         (activeCategory === "pyp"
@@ -1667,7 +1748,28 @@ function QuestionsManager() {
       const seriesId = editingTest
         ? getTestSeriesIdFromTest(editingTest) || getSeriesId(selectedSeries)
         : getSeriesId(selectedSeries);
-      const testCategoryId = getLinkedTestCategoryId();
+      const testCategoryId = editingTest
+        ? (editingTest.testCategoryId ?? editingTest.test_category_id)
+        : getLinkedTestCategoryId();
+      const stageId = editingTest
+        ? getStageIdFromTest(editingTest) || activeStageId || null
+        : activeStageId || null;
+      if (
+        !isTestCategoryEligible(
+          getTestCategoryRecord(testCategoryId, flatTestCategories),
+          seriesId,
+          getTestStageIds(
+            stageId,
+            editingTest?.stageIds ?? editingTest?.stage_ids,
+          ),
+          flatTestCategories,
+        )
+      ) {
+        toast.error(
+          "The test category is unavailable for the selected series and stages. Use Assessments to change the category or stage.",
+        );
+        return;
+      }
       const baseSlug = (testFormData.title || "")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
@@ -1677,9 +1779,7 @@ function QuestionsManager() {
         description: testFormData.description,
         slug: editingTestId ? undefined : `${baseSlug}-${Date.now()}`,
         test_series_id: seriesId,
-        stage_id: editingTest
-          ? getStageIdFromTest(editingTest) || activeStageId || null
-          : activeStageId || null,
+        stage_id: stageId,
         category:
           getSeriesExamCategoryId(selectedSeries) || activeExamCategoryId || "",
         exam_id: getSeriesExamId(selectedSeries) || activeExamId || null,
@@ -1691,6 +1791,7 @@ function QuestionsManager() {
         passing_marks: Number(testFormData.passingMarks) || 0,
         negative_marking: Number(testFormData.negativeMarking) || 0,
         difficulty: testFormData.difficulty,
+        status: testFormData.status || editingTest?.status || "draft",
         is_pro: Boolean(testFormData.isPro),
         is_coming_soon: Boolean(testFormData.isComingSoon),
         is_live: Boolean(testFormData.isLive),
@@ -1753,21 +1854,19 @@ function QuestionsManager() {
     try {
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("test_series_id", String(getSeriesId(selectedSeries)));
+      formData.append("testSeriesId", String(getSeriesId(selectedSeries)));
       formData.append(
         "category",
         String(
           getSeriesExamCategoryId(selectedSeries) || activeExamCategoryId || "",
         ),
       );
-      formData.append(
-        "exam_id",
-        String(getSeriesExamId(selectedSeries) || activeExamId || ""),
-      );
-      if (activeStageId) formData.append("stage_id", String(activeStageId));
+      const bulkExamId = getSeriesExamId(selectedSeries) || activeExamId;
+      if (bulkExamId) formData.append("examId", String(bulkExamId));
+      if (activeStageId) formData.append("stageId", String(activeStageId));
       const testCategoryId = getLinkedTestCategoryId();
       if (testCategoryId)
-        formData.append("test_category_id", String(testCategoryId));
+        formData.append("testCategoryId", String(testCategoryId));
       const response = await adminAPI.bulkUploadTests(formData);
       const count = response.data?.data?.length || response.data?.count || 0;
       const skipped = response.data?.skipped || 0;
@@ -2255,6 +2354,9 @@ function QuestionsManager() {
           subCategoryOptionsLevel3={subCategoryOptionsLevel3}
           subCategoryOptionsLevel4={subCategoryOptionsLevel4}
           subCategoryLevel1={subCategoryLevel1}
+          subCategoryLevel2={subCategoryLevel2}
+          subCategoryLevel3={subCategoryLevel3}
+          subCategoryLevel4={subCategoryLevel4}
           setSubCategoryLevel1={setSubCategoryLevel1}
           setSubCategoryLevel2={setSubCategoryLevel2}
           setSubCategoryLevel3={setSubCategoryLevel3}

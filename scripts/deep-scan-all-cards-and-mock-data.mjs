@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -78,7 +79,7 @@ for (const fp of frontendFiles) {
 }
 
 fs.writeFileSync(
-  path.join(rootDir, 'scripts', 'all_cards_mock_audit.json'),
+  devOutputPath('audits', 'all_cards_mock_audit.json'),
   JSON.stringify(cardFindings, null, 2)
 );
 

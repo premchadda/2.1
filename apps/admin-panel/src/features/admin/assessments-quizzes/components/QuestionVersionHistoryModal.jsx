@@ -11,7 +11,7 @@ export default function QuestionVersionHistoryModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[110] overflow-y-auto"
+      className="fixed inset-0 z-[9990] overflow-y-auto"
       aria-labelledby="version-history-title"
       role="dialog"
       aria-modal="true"

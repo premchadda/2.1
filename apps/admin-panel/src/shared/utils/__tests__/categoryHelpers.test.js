@@ -6,9 +6,72 @@ import {
   resolveTestCategoryTabId,
   getCategoryKind,
   getCategoryPrefixTag,
+  getEligibleCategoryBranches,
+  getSeriesStageScopes,
+  getTestStageIds,
+  isTestCategoryEligible,
 } from "../categoryHelpers.js";
 
 describe("categoryHelpers", () => {
+  describe("series and stage eligibility", () => {
+    const root = { id: 1, seriesStageScopes: [{ seriesId: 4, stageId: 8 }] };
+    const parent = { id: 2, parentId: 1, test_series_ids: [100] };
+    const leaf = {
+      id: 3,
+      parentId: 2,
+      stageIds: [99],
+      series_stage_scopes: [{ series_id: 4, stage_id: 8 }],
+    };
+    const categories = [root, parent, leaf];
+
+    it("uses explicit pairs on the category and its ancestors", () => {
+      expect(isTestCategoryEligible(leaf, "4", [8], categories)).toBe(true);
+      expect(isTestCategoryEligible(leaf, "4", [8, 9], categories)).toBe(false);
+      expect(isTestCategoryEligible(leaf, "4", [], categories)).toBe(false);
+      expect(isTestCategoryEligible(leaf, 5, [8], categories)).toBe(false);
+      expect(
+        isTestCategoryEligible(
+          leaf,
+          4,
+          [8],
+          [{ ...root, seriesStageScopes: [] }, parent, leaf],
+        ),
+      ).toBe(false);
+      expect(
+        isTestCategoryEligible(
+          leaf,
+          4,
+          [8],
+          [{ ...root, is_active: false }, parent, leaf],
+        ),
+      ).toBe(false);
+    });
+
+    it("retains legacy ancestors as navigational options when their children are eligible", () => {
+      expect(isTestCategoryEligible(parent, 4, [8], categories)).toBe(false);
+      expect(
+        getEligibleCategoryBranches([parent, leaf], categories, 4, [8]),
+      ).toEqual([parent, leaf]);
+      expect(
+        getEligibleCategoryBranches([parent, leaf], categories, 4, [9]),
+      ).toEqual([]);
+    });
+
+    it("keeps explicit deny-all distinct from legacy selection and merges valid stage IDs", () => {
+      expect(getSeriesStageScopes({ seriesStageScopes: [] })).toEqual([]);
+      expect(getSeriesStageScopes({ seriesStageScopes: null })).toBeNull();
+      expect(isTestCategoryEligible({ id: 12, stageIds: [8] }, 4, [])).toBe(
+        false,
+      );
+      expect(isTestCategoryEligible({ id: 12, stageIds: [8] }, 4, [8])).toBe(
+        true,
+      );
+      expect(getTestStageIds("8", "8, 9, missing")).toEqual([8, 9]);
+      expect(getTestStageIds("", "8")).toEqual([8]);
+      expect(getTestStageIds("", "")).toEqual([]);
+    });
+  });
+
   describe("getCategoryLabel", () => {
     it("returns label when present", () => {
       expect(getCategoryLabel({ label: "SSC CGL" })).toBe("SSC CGL");

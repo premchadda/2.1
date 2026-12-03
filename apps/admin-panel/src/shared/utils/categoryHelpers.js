@@ -2,7 +2,12 @@
  * Category Helper Utilities for Admin Panel
  * Centralized helpers for category labels, hierarchy path resolution, and dropdown formatting.
  */
-import { getEntityId, idsEqual, normalizeKey } from "./questionHelpers.js";
+import {
+  coerceArray,
+  getEntityId,
+  idsEqual,
+  normalizeKey,
+} from "./questionHelpers.js";
 
 /**
  * Returns a human-readable label for a category object.
@@ -54,6 +59,120 @@ export const getCategoryPath = (categoryId, flatCategories = []) => {
 export const getCategoryPathLabel = (categoryId, flatCategories = []) => {
   const path = getCategoryPath(categoryId, flatCategories);
   return path.map((cat) => getCategoryLabel(cat)).join(" / ") || "Not linked";
+};
+
+export const getSeriesStageScopes = (category) =>
+  category?.seriesStageScopes !== undefined
+    ? category.seriesStageScopes
+    : (category?.series_stage_scopes ?? null);
+
+export const getTestCategoryRecord = (categoryId, categories) =>
+  categoryId == null || categoryId === ""
+    ? undefined
+    : categories.find((category) =>
+        [category.id, category._id, category.slug, category.categoryId].some(
+          (id) => idsEqual(id, categoryId),
+        ),
+      );
+
+const scopeIds = (value) =>
+  typeof value === "string" && /^\d+$/.test(value.trim())
+    ? [value]
+    : coerceArray(value);
+
+export const getTestStageIds = (stageId, stageIds) => [
+  ...new Set(
+    [stageId, ...scopeIds(stageIds)]
+      .map(Number)
+      .filter((id) => Number.isSafeInteger(id) && id > 0),
+  ),
+];
+
+const isExactScopeMatch = (scopes, seriesId, stageIds) =>
+  Boolean(seriesId) &&
+  stageIds.length > 0 &&
+  stageIds.every((stageId) =>
+    scopes.some(
+      (pair) =>
+        idsEqual(pair.seriesId ?? pair.series_id, seriesId) &&
+        idsEqual(pair.stageId ?? pair.stage_id, stageId),
+    ),
+  );
+
+export const isTestCategoryEligible = (
+  category,
+  seriesId,
+  stageIds,
+  categories = [],
+) => {
+  if (!category) return true;
+  const selectedScopes = getSeriesStageScopes(category);
+  if (!Array.isArray(selectedScopes)) {
+    const legacySeries = scopeIds(
+      category.testSeriesId ??
+        category.test_series_id ??
+        category.test_series_ids,
+    );
+    const legacyStages = scopeIds(category.stageIds ?? category.stage_ids);
+    if (
+      legacySeries.length &&
+      !legacySeries.some((id) => idsEqual(id, seriesId))
+    )
+      return false;
+    if (
+      legacyStages.length &&
+      (!stageIds.length ||
+        !stageIds.every((id) =>
+          legacyStages.some((stageId) => idsEqual(stageId, id)),
+        ))
+    )
+      return false;
+  }
+
+  const seen = new Set();
+  let current = category;
+  while (current) {
+    const id = String(getEntityId(current));
+    if (
+      seen.has(id) ||
+      current.isActive === false ||
+      current.is_active === false ||
+      current.isDeleted ||
+      current.is_deleted ||
+      current.deletedAt ||
+      current.deleted_at
+    )
+      return false;
+    seen.add(id);
+    const scopes = getSeriesStageScopes(current);
+    if (Array.isArray(scopes) && !isExactScopeMatch(scopes, seriesId, stageIds))
+      return false;
+    const parentId = current.parentId ?? current.parent_id;
+    if (!parentId) return true;
+    current = categories.find((parent) =>
+      idsEqual(getEntityId(parent), parentId),
+    );
+  }
+  return false;
+};
+
+export const getEligibleCategoryBranches = (
+  options,
+  categories,
+  seriesId,
+  stageIds,
+) => {
+  const visible = new Set();
+  for (const category of options) {
+    if (!isTestCategoryEligible(category, seriesId, stageIds, categories))
+      continue;
+    for (const node of getCategoryPath(getEntityId(category), categories)) {
+      visible.add(String(getEntityId(node)));
+    }
+  }
+  return options.filter((category) =>
+    visible.has(String(getEntityId(category))),
+  );
 };
 
 export const TEST_CATEGORY_TAB_IDS = ["mock-tests", "pyp", "live-tests"];

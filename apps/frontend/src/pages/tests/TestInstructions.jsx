@@ -7,7 +7,7 @@ import {
   getTestSeries,
   getTestById,
   getTestsBySeriesId,
-  getQuestionsByTestId,
+  getAttemptQuestions,
   apiClient,
 } from "../../shared/lib/dataService";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
@@ -380,24 +380,28 @@ function TestInstructions() {
         user?.attemptedTestIds?.includes(String(test?.id || test?._id)),
       );
 
-      // Pre-fetch questions and session initialization in parallel during the countdown
+      // Start the attempt during the countdown, then preload its exact questions.
       prefetchPromiseRef.current = (async () => {
         try {
-          const [fetchedTestData, fetchedQuestions, attemptRes] =
-            await Promise.all([
-              getTestById(targetTestId).catch(() => test),
-              getQuestionsByTestId(test?._id || targetTestId).catch(() => []),
-              apiClient
-                .post(
-                  `/api/tests/${test?._id || test?.id || targetTestId}/start`,
-                  { isReattempt },
-                )
-                .catch(() => null),
-            ]);
+          const requestTestId = test?._id || test?.id || targetTestId;
+          const [fetchedTestData, attemptResponse] = await Promise.all([
+            getTestById(targetTestId).catch(() => test),
+            apiClient.post(`/api/tests/${requestTestId}/start`, {
+              isReattempt,
+            }),
+          ]);
+          const attempt = attemptResponse.data?.data;
+          const questionSet = attempt?.attemptId
+            ? await getAttemptQuestions(requestTestId, attempt.attemptId).catch(
+                () => null,
+              )
+            : null;
           return {
             preloadedTest: fetchedTestData || test,
-            preloadedQuestions: fetchedQuestions || [],
-            preloadedAttemptData: attemptRes?.data?.data || null,
+            preloadedQuestions: questionSet?.questions,
+            preloadedQuestionAttemptId: questionSet ? attempt.attemptId : null,
+            preloadedQuestionsPinned: questionSet?.questionsPinned === true,
+            preloadedAttemptData: attempt,
             isReattempt,
           };
         } catch (err) {
@@ -460,6 +464,8 @@ function TestInstructions() {
             ...location.state,
             preloadedTest: preloaded?.preloadedTest || test,
             preloadedQuestions: preloaded?.preloadedQuestions || null,
+            preloadedQuestionAttemptId: preloaded?.preloadedQuestionAttemptId,
+            preloadedQuestionsPinned: preloaded?.preloadedQuestionsPinned,
             preloadedAttemptData: preloaded?.preloadedAttemptData || null,
             isReattempt: preloaded?.isReattempt || false,
           },

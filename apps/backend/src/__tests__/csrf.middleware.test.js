@@ -4,17 +4,41 @@ import {
   extractCsrfToken,
   validateCsrfToken,
   csrfCleanupInterval,
+  storeCsrfToken,
+  csrfTokensMemory,
 } from "../middleware/csrf.middleware.js";
 import { dbHelpers } from "../infrastructure/database/postgres-helpers.js";
 
 beforeAll(() => {
-  jest.spyOn(dbHelpers, "findOne").mockResolvedValue(null);
   jest.spyOn(dbHelpers.pool, "query").mockResolvedValue({ rows: [] });
+  jest
+    .spyOn(dbHelpers, "withTransaction")
+    .mockImplementation((callback) => callback(dbHelpers.pool));
 });
 
 afterAll(() => {
   clearInterval(csrfCleanupInterval);
+  csrfTokensMemory.clear();
   jest.restoreAllMocks();
+});
+
+test("scopes persisted CSRF rows to the server-derived token hash", async () => {
+  dbHelpers.pool.query.mockClear();
+  const csrfToken = generateCsrfToken();
+  await expect(
+    storeCsrfToken("fixture-session-token", csrfToken),
+  ).resolves.toBe(true);
+  expect(dbHelpers.pool.query).toHaveBeenNthCalledWith(
+    1,
+    "SELECT set_config('app.csrf_token_hash', $1, true)",
+    [expect.stringMatching(/^[a-f0-9]{64}$/)],
+  );
+  const [, [hash]] = dbHelpers.pool.query.mock.calls[0];
+  expect(dbHelpers.pool.query).toHaveBeenNthCalledWith(
+    2,
+    expect.stringContaining("INSERT INTO csrf_tokens"),
+    [hash, csrfToken, expect.any(String), expect.any(String)],
+  );
 });
 
 describe("CSRF token generator", () => {

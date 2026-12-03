@@ -22,7 +22,7 @@ export default function CurriculumGeneralModal({
 }) {
   if (
     !modalConfig ||
-    ["subjects", "hierarchy"].includes(activeTab) ||
+    activeTab === "hierarchy" ||
     typeof document === "undefined"
   ) {
     return null;
@@ -35,9 +35,11 @@ export default function CurriculumGeneralModal({
           <h3 className="font-bold text-gray-900 dark:text-white capitalize flex items-center gap-2">
             <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             {modalConfig.item ? "Edit" : "Add"}{" "}
-            {HIERARCHY_TABS.find(
-              (t) => t.id === modalConfig.tabId,
-            )?.label.slice(0, -1)}
+            {modalConfig.tabId === "subjects"
+              ? "Subject"
+              : HIERARCHY_TABS.find(
+                  (t) => t.id === modalConfig.tabId,
+                )?.label.slice(0, -1)}
           </h3>
           <button
             onClick={() => setModalConfig(null)}

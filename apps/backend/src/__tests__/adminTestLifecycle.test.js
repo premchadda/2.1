@@ -40,6 +40,7 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
 
 jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
   responseCache: () => (req, res, next) => next(),
+  invalidateResponseCache: jest.fn(),
 }));
 
 const {

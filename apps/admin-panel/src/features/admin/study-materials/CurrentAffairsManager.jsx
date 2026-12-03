@@ -55,19 +55,32 @@ const CurrentAffairsManager = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const parsedTags = [
+      ...new Set(
+        String(formData.tags || "")
+          .split(",")
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    ].slice(0, 20);
+    const trimmedSummary = String(formData.summary || "").trim();
+    const publishedDate = formData.date
+      ? new Date(`${formData.date}T00:00:00.000Z`).toISOString()
+      : new Date().toISOString();
+
     const payload = {
-      ...formData,
-      tags: [
-        ...new Set(
-          String(formData.tags || "")
-            .split(",")
-            .map((t) => t.trim().toLowerCase())
-            .filter(Boolean),
-        ),
-      ].slice(0, 20),
       title: String(formData.title || "").trim(),
       content: String(formData.content || "").trim(),
-      summary: String(formData.summary || "").trim(),
+      excerpt: trimmedSummary,
+      summary: trimmedSummary,
+      category: formData.category || "National",
+      publishedAt: publishedDate,
+      date: formData.date,
+      language: formData.language || "en",
+      tags: parsedTags,
+      source: String(formData.source || "").trim(),
+      isFeatured: Boolean(formData.isImportant),
+      isImportant: Boolean(formData.isImportant),
     };
     if (!payload.title) {
       toast.error("Title is required");
@@ -118,19 +131,32 @@ const CurrentAffairsManager = () => {
   };
 
   const handleEdit = (article) => {
+    const rawDate =
+      article.date ||
+      article.publishedAt ||
+      article.published_at ||
+      article.createdAt ||
+      article.created_at;
+    const parsedDate = rawDate ? new Date(rawDate) : null;
+    const dateInputValue =
+      parsedDate && !Number.isNaN(parsedDate.getTime())
+        ? parsedDate.toISOString().split("T")[0]
+        : new Date().toISOString().split("T")[0];
+
     setFormData({
       title: article.title || "",
       content: article.content || "",
       summary: article.summary || article.excerpt || "",
       category: article.category || "National",
-      date:
-        article.date?.split("T")[0] || new Date().toISOString().split("T")[0],
-      language: article.language || "en",
+      date: dateInputValue,
+      language: article.language || article.metadata?.language || "en",
       tags: Array.isArray(article.tags)
         ? article.tags.join(", ")
         : article.tags || "",
-      source: article.source || "",
-      isImportant: !!article.isImportant,
+      source: article.source || article.metadata?.source || "",
+      isImportant: Boolean(
+        article.isImportant ?? article.isFeatured ?? article.is_featured,
+      ),
     });
     setEditingId(article.id || article._id);
     setShowModal(true);
@@ -307,13 +333,28 @@ const CurrentAffairsManager = () => {
                       <td className="px-6 py-4">
                         <span className="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-400">
                           <Calendar className="w-4 h-4" />
-                          {new Date(article.date).toLocaleDateString()}
+                          {(() => {
+                            const raw =
+                              article.date ||
+                              article.publishedAt ||
+                              article.published_at ||
+                              article.createdAt ||
+                              article.created_at;
+                            const d = raw ? new Date(raw) : null;
+                            return d && !Number.isNaN(d.getTime())
+                              ? d.toLocaleDateString()
+                              : "—";
+                          })()}
                         </span>
                       </td>
                       <td className="px-6 py-4">
                         <span className="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-400">
                           <Globe className="w-4 h-4" />
-                          {article.language === "en" ? "English" : "Hindi"}
+                          {(article.language ||
+                            article.metadata?.language ||
+                            "en") === "hi"
+                            ? "Hindi"
+                            : "English"}
                         </span>
                       </td>
                       <td className="px-6 py-4">
@@ -381,7 +422,7 @@ const CurrentAffairsManager = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label
                       htmlFor="category"
@@ -423,6 +464,25 @@ const CurrentAffairsManager = () => {
                       }
                       required
                     />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="article-language"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                    >
+                      Language
+                    </label>
+                    <select
+                      id="article-language"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent bg-white dark:bg-gray-900 dark:text-white"
+                      value={formData.language || "en"}
+                      onChange={(e) =>
+                        setFormData({ ...formData, language: e.target.value })
+                      }
+                    >
+                      <option value="en">English</option>
+                      <option value="hi">Hindi</option>
+                    </select>
                   </div>
                 </div>
 

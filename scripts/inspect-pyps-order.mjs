@@ -1,12 +1,7 @@
-import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'url';
+import { devPath } from './lib/dev-files.cjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const rootDir = path.resolve(__dirname, '..');
-
-const mappingPath = path.join(rootDir, 'scripts', 'proposed_id_mapping.json');
+const mappingPath = devPath('audits', 'proposed_id_mapping.json');
 if (fs.existsSync(mappingPath)) {
   const mapping = JSON.parse(fs.readFileSync(mappingPath, 'utf-8'));
   

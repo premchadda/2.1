@@ -5,6 +5,16 @@ Turborepo monorepo with `pnpm` workspaces: `apps/frontend` (React/Vite), `apps/b
 Python AI & document parsing tooling managed via `uv` (`.venv`).
 Backend → PostgreSQL (Supabase) + Redis (BullMQ, Socket.IO adapter).
 
+## Temporary files for AI agents
+
+Every AI agent working in this repository must create temporary files for checks
+under `Dev Files/` at the repository root. This includes one-off scripts,
+sample inputs, screenshots, logs, and generated reports. Create the directory
+as needed and point commands that produce these files at it before running them.
+Use a task subfolder when a check produces several files. Quote the path in shell
+commands because the folder name contains a space. Keep the entire directory
+local. Never stage, force-add, commit, or upload it or its contents to GitHub.
+
 ## START HERE — use the knowledge graph, do NOT search from scratch
 
 A knowledge graph of this repo lives in `graphify-out/`. Before exploring the

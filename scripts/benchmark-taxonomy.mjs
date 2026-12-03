@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
@@ -154,7 +155,7 @@ async function runBenchmark() {
     }
 
     // Write full report
-    const reportFile = path.join(__dirname, 'taxonomy-classifier-benchmark-report.json');
+    const reportFile = devOutputPath('audits', 'taxonomy-classifier-benchmark-report.json');
     fs.writeFileSync(
       reportFile,
       JSON.stringify(
@@ -177,7 +178,7 @@ async function runBenchmark() {
         2
       )
     );
-    console.log(`\nFull benchmark report saved to: scripts/taxonomy-classifier-benchmark-report.json`);
+    console.log(`\nFull benchmark report saved to: Dev Files/audits/taxonomy-classifier-benchmark-report.json`);
   } catch (err) {
     console.error('Benchmark failed:', err);
   } finally {

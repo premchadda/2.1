@@ -218,8 +218,9 @@ router.get(
         pool.query(
           `SELECT 
            series_id, 
-           COUNT(*) as actual_count, 
-           SUM(CASE WHEN is_pro = false OR type ILIKE 'free' THEN 1 ELSE 0 END) as free_count,
+           COUNT(*) FILTER (WHERE COALESCE(is_live, false) = false) as actual_count,
+           COUNT(*) FILTER (WHERE is_live = true) as live_count,
+           SUM(CASE WHEN COALESCE(is_live, false) = false AND (is_pro = false OR type ILIKE 'free') THEN 1 ELSE 0 END) as free_count,
            json_agg(json_build_object('category', category, 'sub_category', sub_category, 'type', type, 'is_live', is_live)) as raw_tests
          FROM tests 
          WHERE is_active = true 
@@ -240,12 +241,14 @@ router.get(
         const testTypesMap = categorizeTests(rawTests);
 
         const totalTests = metrics ? parseInt(metrics.actual_count, 10) : 0;
+        const liveTests = metrics ? parseInt(metrics.live_count, 10) : 0;
         const freeTests = metrics ? parseInt(metrics.free_count, 10) : 0;
 
         return {
           ...s,
           examId: s.examId || s.exam_id || null,
           totalTests,
+          liveTests,
           freeTests,
           testTypes: Object.keys(testTypesMap),
           testCounts: testTypesMap,
@@ -408,31 +411,40 @@ router.delete(
     }
 
     const seriesId = series._id || series.id;
+    const runTx =
+      typeof dbHelpers.withTransaction === "function"
+        ? dbHelpers.withTransaction.bind(dbHelpers)
+        : async (cb) => cb(pool);
 
-    try {
-      await pool.query(
-        `UPDATE tests SET _orphaned = true, _deleted_series_id = $1, orphaned_at = NOW() 
-       WHERE series_id = $1 AND is_active = true`,
+    const deleted = await runTx(async (client) => {
+      await client.query(
+        `UPDATE tests
+         SET _orphaned = true,
+             _deleted_series_id = $1,
+             orphaned_at = NOW(),
+             status = 'draft',
+             is_live = false,
+             updated_at = NOW()
+         WHERE series_id = $1 AND is_active = true`,
         [seriesId],
       );
-    } catch (err) {
-      logger.error(
-        `[Cascade] Warning: Could not flag orphaned tests for series ${seriesId}:`,
-        err,
-      );
-    }
 
-    const deleted = await dbHelpers.softDelete(
-      "testSeries",
-      seriesId,
-      req.user?.id,
-    );
+      return dbHelpers.softDelete("testSeries", seriesId, req.user?.id, client);
+    });
+
     if (!deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Test series not found" });
     }
-    await invalidateResponseCache("admin-test-series-list");
+    await Promise.allSettled([
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("admin-tests-orphaned"),
+      invalidateResponseCache("admin-tests-list"),
+      invalidateResponseCache("tests-list-v2"),
+      invalidateResponseCache("tests-tag-v2"),
+      invalidateResponseCache("tests-series-v3"),
+    ]);
     res.json({ success: true, message: "Test series deleted" });
   }),
 );
@@ -472,8 +484,12 @@ router.post(
     for (let i = 0; i < rawData.length; i++) {
       const row = rawData[i];
       try {
-        if (!row.name || !row.name.trim()) {
-          errors.push({ row: i + 2, error: "Missing required field: name" });
+        const seriesTitle = String(row.title || row.name || "").trim();
+        if (!seriesTitle) {
+          errors.push({
+            row: i + 2,
+            error: "Missing required field: title or name",
+          });
           continue;
         }
 
@@ -487,14 +503,11 @@ router.post(
         }
 
         const payload = {
-          name: row.name.trim(),
-          title: row.title?.trim() || row.name.trim(),
+          name: String(row.name || seriesTitle).trim(),
+          title: seriesTitle,
           slug:
             row.slug?.trim() ||
-            row.name
-              .trim()
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-"),
+            seriesTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
           description: row.description?.trim() || "",
           is_pro: row.is_pro === "true" || row.is_pro === true || false,
           category: row.category?.trim() || "",

@@ -44,21 +44,35 @@ router.use(ensureCurriculumSchema);
 router.get(
   "/curriculum/orphans",
   asyncHandler(async (req, res) => {
-    const [subjects, parts, units, chapters, topics, subtopics] =
-      await Promise.all([
-        dbHelpers.find("studyMaterials", { isActive: true }),
-        dbHelpers.find("subjectParts", { isActive: true }),
-        dbHelpers.find("units", { isActive: true }),
-        dbHelpers.find("chapters", { isActive: true }),
-        dbHelpers.find("topics", { isActive: true }),
-        dbHelpers.find("subtopics", { isActive: true }),
-      ]);
+    const [
+      studyMaterials,
+      subjects,
+      parts,
+      units,
+      chapters,
+      topics,
+      subtopics,
+    ] = await Promise.all([
+      dbHelpers.find("studyMaterials", { isActive: true }),
+      dbHelpers.find("subjects", { isActive: true }),
+      dbHelpers.find("subjectParts", { isActive: true }),
+      dbHelpers.find("units", { isActive: true }),
+      dbHelpers.find("chapters", { isActive: true }),
+      dbHelpers.find("topics", { isActive: true }),
+      dbHelpers.find("subtopics", { isActive: true }),
+    ]);
 
-    const subjectIds = new Set(subjects.map((s) => String(s.id || s._id)));
-    const partIds = new Set(parts.map((p) => String(p.id || p._id)));
-    const unitIds = new Set(units.map((u) => String(u.id || u._id)));
-    const chapterIds = new Set(chapters.map((c) => String(c.id || c._id)));
-    const topicIds = new Set(topics.map((t) => String(t.id || t._id)));
+    const studyMaterialIds = new Set(
+      studyMaterials.map((s) => String(s._id ?? s.id)),
+    );
+    const subjectIds = new Set([
+      ...subjects.map((s) => String(s._id ?? s.id)),
+      ...studyMaterialIds,
+    ]);
+    const partIds = new Set(parts.map((p) => String(p._id ?? p.id)));
+    const unitIds = new Set(units.map((u) => String(u._id ?? u.id)));
+    const chapterIds = new Set(chapters.map((c) => String(c._id ?? c.id)));
+    const topicIds = new Set(topics.map((t) => String(t._id ?? t.id)));
 
     const orphans = {
       parts: [],
@@ -73,7 +87,7 @@ router.get(
       const subjectId = String(part.subjectId || part.subject_id || "");
       if (subjectId && !subjectIds.has(subjectId)) {
         orphans.parts.push({
-          id: part.id || part._id,
+          id: part._id ?? part.id,
           name: part.name || part.title,
           orphanedReason: `Parent subject (ID: ${subjectId}) not found`,
           subjectId,
@@ -81,12 +95,20 @@ router.get(
       }
     });
 
-    // Orphaned units: partId doesn't exist
+    // Orphaned units: subjectId or partId doesn't exist
     units.forEach((unit) => {
+      const subjectId = String(unit.subjectId || unit.subject_id || "");
       const partId = String(unit.partId || unit.part_id || "");
-      if (partId && !partIds.has(partId)) {
+      if (subjectId && !subjectIds.has(subjectId)) {
         orphans.units.push({
-          id: unit.id || unit._id,
+          id: unit._id ?? unit.id,
+          name: unit.name || unit.title,
+          orphanedReason: `Parent subject (ID: ${subjectId}) not found`,
+          subjectId,
+        });
+      } else if (partId && !partIds.has(partId)) {
+        orphans.units.push({
+          id: unit._id ?? unit.id,
           name: unit.name || unit.title,
           orphanedReason: `Parent part (ID: ${partId}) not found`,
           partId,
@@ -94,25 +116,29 @@ router.get(
       }
     });
 
-    // Orphaned chapters: studyMaterialId or unitId doesn't exist
+    // Orphaned chapters: subjectId, studyMaterialId, or unitId doesn't exist
     chapters.forEach((chapter) => {
       const studyMaterialId = String(
         chapter.studyMaterialId || chapter.study_material_id || "",
       );
+      const subjectId = String(chapter.subjectId || chapter.subject_id || "");
       const unitId = String(chapter.unitId || chapter.unit_id || "");
       let orphanedReason = null;
 
-      if (studyMaterialId && !subjectIds.has(studyMaterialId)) {
-        orphanedReason = `Parent subject/studyMaterial (ID: ${studyMaterialId}) not found`;
+      if (subjectId && !subjectIds.has(subjectId)) {
+        orphanedReason = `Parent subject (ID: ${subjectId}) not found`;
+      } else if (studyMaterialId && !studyMaterialIds.has(studyMaterialId)) {
+        orphanedReason = `Parent studyMaterial (ID: ${studyMaterialId}) not found`;
       } else if (unitId && !unitIds.has(unitId)) {
         orphanedReason = `Parent unit (ID: ${unitId}) not found`;
       }
 
       if (orphanedReason) {
         orphans.chapters.push({
-          id: chapter.id || chapter._id,
+          id: chapter._id ?? chapter.id,
           title: chapter.title || chapter.name,
           orphanedReason,
+          subjectId,
           studyMaterialId,
           unitId,
         });

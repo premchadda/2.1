@@ -274,13 +274,50 @@ export default function TagConfigsManager() {
   const handleSeedDefaults = async () => {
     setSeeding(true);
     try {
-      for (const preset of DEFAULT_PRESET_TAGS) {
-        await apiClient.post("/admin/tag-configs", preset).catch(() => {});
+      const results = await Promise.allSettled(
+        DEFAULT_PRESET_TAGS.map((preset) =>
+          apiClient.post("/admin/tag-configs", preset),
+        ),
+      );
+      let created = 0;
+      let skipped = 0;
+      const errors = [];
+      for (const r of results) {
+        if (r.status === "fulfilled") {
+          created += 1;
+        } else {
+          const status = r.reason?.response?.status;
+          if (status === 409) {
+            skipped += 1;
+          } else {
+            errors.push(
+              r.reason?.response?.data?.message ||
+                r.reason?.message ||
+                "Unknown error",
+            );
+          }
+        }
       }
-      toast.success("Standard tag configurations seeded successfully!");
+      if (errors.length > 0) {
+        logger.error("Failed to seed some default tag configs:", errors);
+        toast.error(
+          `Seeded ${created} tags; ${errors.length} failed: ${errors[0]}`,
+        );
+      } else if (created > 0) {
+        toast.success(
+          skipped > 0
+            ? `Seeded ${created} tag configs (${skipped} already existed)`
+            : "Standard tag configurations seeded successfully!",
+        );
+      } else {
+        toast.success("All default tag configurations already exist");
+      }
       fetchTagConfigs();
     } catch (e) {
-      toast.error("Failed to seed default tag configs");
+      logger.error("Failed to seed default tag configs:", e);
+      toast.error(
+        e.response?.data?.message || "Failed to seed default tag configs",
+      );
     } finally {
       setSeeding(false);
     }
@@ -299,6 +336,16 @@ export default function TagConfigsManager() {
       label: formData.label.trim(),
       displayOrder: Number(formData.displayOrder) || 0,
     };
+    if (formData.filterKey?.trim()) {
+      payload.filterKey = formData.filterKey.trim();
+    } else {
+      delete payload.filterKey;
+    }
+    if (formData.filterValue?.trim()) {
+      payload.filterValue = formData.filterValue.trim();
+    } else {
+      delete payload.filterValue;
+    }
 
     try {
       let res;
@@ -381,7 +428,9 @@ export default function TagConfigsManager() {
       }
     } catch (error) {
       logger.error("Failed to delete tag config:", error);
-      toast.error("Failed to delete tag configuration");
+      toast.error(
+        error.response?.data?.message || "Failed to delete tag configuration",
+      );
     }
   };
 

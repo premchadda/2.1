@@ -2211,7 +2211,7 @@ Run: <code>npm run worker</code> (or <code>worker:dev</code> with --watch).
 <tr><td>Two response-cache implementations</td><td><span class="badge badge-yellow">Duplication</span></td><td>middleware/responseCache.js (default export fn) vs middleware/responseCache.middleware.js (named export) — admin-* routes import the .middleware variant, entry uses the plain one</td></tr>
 <tr><td>learnerIntelligence module</td><td><span class="badge badge-yellow">Orphan</span></td><td>modules/learnerIntelligence/ directory is empty (logic migrated to api/routes/intelligence.js)</td></tr>
 <tr><td>config/ dir</td><td><span class="badge badge-green">Cleaned</span></td><td>Only upload.js remains — but nothing imports config/upload (upload comes from infrastructure/storage/upload.js); safe to delete</td></tr>
-<tr><td>check_user_attempts.js</td><td><span class="badge badge-yellow">Debug leftover</span></td><td>Ad-hoc script in src/, not part of build</td></tr>
+<tr><td>scripts/check_user_attempts.js</td><td><span class="badge badge-blue">Operations</span></td><td>On-demand attempt inspection by email</td></tr>
 <tr><td>modules/graphify-out</td><td><span class="badge badge-yellow">Artifact</span></td><td>Tooling output committed inside backend modules dir</td></tr>
 </tbody></table>
 </div>
@@ -2745,7 +2745,7 @@ subjects → subject_parts → units → chapters → topics → subtopics → v
 <tr><td>ExamsNew / ExamDetails exported but unrouted</td><td>frontend/pages/exams/</td><td><span class="badge badge-yellow">Orphan</span></td><td>Dead code — exported from index.js but never imported in App.jsx. Increases bundle size unnecessarily. Safe to delete.</td></tr>
 <tr><td>SubjectHierarchyManager unrouted</td><td>admin study-materials/</td><td><span class="badge badge-yellow">Orphan</span></td><td>Reachable only via study-materials sidebar (ContentHierarchySidebar) — no direct route. Consider routing or deleting.</td></tr>
 <tr><td>ResultsManager question-wise analytics placeholder</td><td>admin audit-compliance/</td><td><span class="badge badge-yellow">Placeholder</span></td><td>"Detailed question-wise analytics coming soon." Admin panel shows empty state. Needs implementation for compliance reporting.</td></tr>
-<tr><td>modules/learnerIntelligence/ empty dir, config/ residue, check_user_attempts.js, graphify-out dirs</td><td>backend</td><td><span class="badge badge-yellow">Cleanup</span></td><td>Empty directories and debug scripts committed to repo. Increases confusion and repo size. Safe to delete — logic migrated elsewhere.</td></tr>
+<tr><td>Standalone diagnostics and nested Graphify caches</td><td>Dev Files/</td><td><span class="badge badge-blue">Local</span></td><td>One-off checks and their generated caches live in the local development folder.</td></tr>
 <tr><td>Legacy migrations 005–010 in docs/legacy-migrations</td><td>docs/</td><td><span class="badge badge-blue">Historical</span></td><td>Reference only — do not run. Superseded by current migration sequence. Should be archived or removed.</td></tr>
 <tr><td>useProPass relative import coupling</td><td>packages/shared-hooks</td><td><span class="badge badge-yellow">Coupling</span></td><td>Uses relative <code>../providers/AuthContext</code> import — breaks if package is consumed from different location. Should accept AuthContext via parameter/DI.</td></tr>
 </tbody></table>

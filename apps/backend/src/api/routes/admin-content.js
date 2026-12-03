@@ -14,38 +14,106 @@ const router = express.Router();
 router.use(protect);
 router.use(admin);
 
+async function fetchGroupedStudyMaterialCounts(materialIds) {
+  const countsById = new Map();
+  const numericIds = materialIds
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (numericIds.length === 0) return countsById;
+
+  for (const id of numericIds) {
+    countsById.set(id, { topics: 0, videos: 0, pdf: 0, tests: 0 });
+  }
+
+  const runGroupedCount = async (sql) => {
+    try {
+      const res = await dbHelpers.pool.query(sql, [numericIds]);
+      return Array.isArray(res?.rows) ? res.rows : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const [topicRows, videoRows, pdfRows, topicTestRows, directTestRows] =
+    await Promise.all([
+      runGroupedCount(`
+        SELECT c.study_material_id AS mid, COUNT(t.id)::int AS cnt
+        FROM subject_topics t
+        INNER JOIN subject_chapters c ON t.chapter_id = c.id
+        WHERE c.study_material_id = ANY($1::int[])
+          AND COALESCE(t.is_active, true) = true
+          AND COALESCE(t.is_deleted, false) = false
+        GROUP BY c.study_material_id
+      `),
+      runGroupedCount(`
+        SELECT study_material_id AS mid, COUNT(*)::int AS cnt
+        FROM subject_videos
+        WHERE study_material_id = ANY($1::int[])
+          AND COALESCE(is_active, true) = true
+          AND COALESCE(is_deleted, false) = false
+        GROUP BY study_material_id
+      `),
+      runGroupedCount(`
+        SELECT study_material_id AS mid, COUNT(*)::int AS cnt
+        FROM subject_pdfs
+        WHERE study_material_id = ANY($1::int[])
+          AND COALESCE(is_active, true) = true
+          AND COALESCE(is_deleted, false) = false
+        GROUP BY study_material_id
+      `),
+      runGroupedCount(`
+        SELECT study_material_id AS mid, COUNT(*)::int AS cnt
+        FROM topic_tests
+        WHERE study_material_id = ANY($1::int[])
+          AND COALESCE(is_active, true) = true
+          AND COALESCE(is_deleted, false) = false
+        GROUP BY study_material_id
+      `),
+      runGroupedCount(`
+        SELECT subject_id AS mid, COUNT(*)::int AS cnt
+        FROM tests
+        WHERE subject_id = ANY($1::int[])
+          AND COALESCE(is_active, true) = true
+          AND COALESCE(is_deleted, false) = false
+        GROUP BY subject_id
+      `),
+    ]);
+
+  for (const r of topicRows) {
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.topics = parseInt(r.cnt, 10) || 0;
+  }
+  for (const r of videoRows) {
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.videos = parseInt(r.cnt, 10) || 0;
+  }
+  for (const r of pdfRows) {
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.pdf = parseInt(r.cnt, 10) || 0;
+  }
+  for (const r of topicTestRows) {
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
+  }
+  for (const r of directTestRows) {
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
+  }
+
+  return countsById;
+}
+
 async function calculateStudyMaterialCounts(materialId) {
   try {
-    const chapters = await dbHelpers.find("chapters", {
-      studyMaterialId: materialId,
-      isActive: true,
-    });
-
-    const videos = await dbHelpers.find("subjectVideos", {
-      studyMaterialId: materialId,
-      isActive: true,
-    });
-
-    const pdfs = await dbHelpers.find("subjectPdfs", {
-      studyMaterialId: materialId,
-      isActive: true,
-    });
-
-    const topicTests = await dbHelpers.find("topicTests", {
-      studyMaterialId: materialId,
-      isActive: true,
-    });
-    const directTests = await dbHelpers.pool.query(
-      "SELECT COUNT(*) FROM tests WHERE subject_id = $1 AND is_active = true",
-      [materialId],
+    const grouped = await fetchGroupedStudyMaterialCounts([materialId]);
+    return (
+      grouped.get(Number(materialId)) || {
+        topics: 0,
+        videos: 0,
+        pdf: 0,
+        tests: 0,
+      }
     );
-
-    return {
-      topics: chapters.length,
-      videos: videos.length,
-      pdf: pdfs.length,
-      tests: topicTests.length + parseInt(directTests.rows[0]?.count || 0),
-    };
   } catch (error) {
     logger.error("Error calculating counts:", error);
     return { topics: 0, videos: 0, pdf: 0, tests: 0 };
@@ -82,28 +150,38 @@ router.get(
 router.get(
   "/study-materials",
   asyncHandler(async (req, res) => {
-    const materials = await dbHelpers.find("studyMaterials", {
-      isActive: true,
-    });
+    const query =
+      req.query.includeInactive === "true"
+        ? { includeInactive: true }
+        : { isActive: true };
+    if (req.query.studyMaterialId) query.id = req.query.studyMaterialId;
+    if (req.query.chapterId) query.chapterId = req.query.chapterId;
+    if (req.query.topicId) query.topicId = req.query.topicId;
 
-    const materialsWithCounts = await Promise.all(
-      materials.map(async (material) => {
-        try {
-          const counts = await calculateStudyMaterialCounts(
-            material._id || material.id,
-          );
-          return {
-            ...material,
-            topics: counts.topics,
-            videos: counts.videos,
-            pdf: counts.pdf,
-            tests: counts.tests,
-          };
-        } catch {
-          return { ...material, topics: 0, videos: 0, pdf: 0, tests: 0 };
-        }
-      }),
+    const rawMaterials = await dbHelpers.find("studyMaterials", query);
+    const materials = (rawMaterials || []).filter(
+      (m) => !m.isDeleted && !m.is_deleted,
     );
+    const countsById = await fetchGroupedStudyMaterialCounts(
+      materials.map((m) => m._id || m.id),
+    );
+
+    const materialsWithCounts = materials.map((material) => {
+      const mid = Number(material._id || material.id);
+      const counts = countsById.get(mid) || {
+        topics: 0,
+        videos: 0,
+        pdf: 0,
+        tests: 0,
+      };
+      return {
+        ...material,
+        topics: counts.topics,
+        videos: counts.videos,
+        pdf: counts.pdf,
+        tests: counts.tests,
+      };
+    });
 
     res.json({ success: true, data: materialsWithCounts });
   }),
@@ -117,11 +195,20 @@ router.post(
       name,
       slug,
       description,
+      icon,
+      color,
+      bg,
       order,
       display_order,
       displayOrder,
       isActive,
       is_active,
+      chapterId,
+      chapter_id,
+      topicId,
+      topic_id,
+      subjectId,
+      subject_id,
     } = req.body;
     const materialTitle = (title || name || "").trim();
     if (!materialTitle) {
@@ -141,6 +228,13 @@ router.post(
       title: materialTitle,
       slug: materialSlug,
       description: description || null,
+      icon: icon || null,
+      color: color || null,
+      bg: bg || null,
+      chapter_id: (chapterId ?? chapter_id) || null,
+      topic_id: (topicId ?? topic_id) || null,
+      subject_id: (subjectId ?? subject_id) || null,
+      order: Number(order ?? displayOrder ?? display_order ?? 0),
       display_order: Number(order ?? displayOrder ?? display_order ?? 0),
       is_active: isActive ?? is_active ?? true,
       created_at: new Date().toISOString(),
@@ -154,11 +248,45 @@ router.post(
 router.put(
   "/study-materials/:id",
   asyncHandler(async (req, res) => {
-    const { topics, videos, pdf, tests, ...restData } = req.body;
+    const b = req.body || {};
+    const restData = {};
+    if (b.title !== undefined || b.name !== undefined) {
+      restData.title = String(b.title ?? b.name).trim();
+    }
+    if (b.slug !== undefined) restData.slug = String(b.slug).trim();
+    if (b.description !== undefined) restData.description = b.description;
+    if (b.icon !== undefined) restData.icon = b.icon || null;
+    if (b.color !== undefined) restData.color = b.color || null;
+    if (b.bg !== undefined) restData.bg = b.bg || null;
+    if (b.chapterId !== undefined || b.chapter_id !== undefined) {
+      const val = b.chapterId ?? b.chapter_id;
+      restData.chapter_id = val === "" ? null : val;
+    }
+    if (b.topicId !== undefined || b.topic_id !== undefined) {
+      const val = b.topicId ?? b.topic_id;
+      restData.topic_id = val === "" ? null : val;
+    }
+    if (b.subjectId !== undefined || b.subject_id !== undefined) {
+      const val = b.subjectId ?? b.subject_id;
+      restData.subject_id = val === "" ? null : val;
+    }
+    if (b.isActive !== undefined || b.is_active !== undefined) {
+      restData.is_active = Boolean(b.isActive ?? b.is_active);
+    }
+    if (
+      b.order !== undefined ||
+      b.displayOrder !== undefined ||
+      b.display_order !== undefined
+    ) {
+      const ord = Number(b.order ?? b.displayOrder ?? b.display_order) || 0;
+      restData.order = ord;
+      restData.display_order = ord;
+    }
+    restData.updated_at = new Date().toISOString();
 
     let updated = null;
     const material = await dbHelpers.findById("studyMaterials", req.params.id);
-    if (material && typeof restData.order !== "undefined") {
+    if (material && restData.order !== undefined) {
       const newOrder = Number(restData.order);
       const oldOrder = material.order ?? 0;
 
@@ -191,10 +319,11 @@ router.put(
             }
           }
         }
-        await dbHelpers.updateById("studyMaterials", material.id, {
-          order: newOrder,
-        });
-        updated = await dbHelpers.findById("studyMaterials", material.id);
+        updated = await dbHelpers.updateById(
+          "studyMaterials",
+          material.id,
+          restData,
+        );
       } else {
         updated = await dbHelpers.updateById(
           "studyMaterials",
@@ -279,10 +408,11 @@ router.get(
 router.get(
   "/subject-videos",
   asyncHandler(async (req, res) => {
-    const { studyMaterialId, chapterId } = req.query;
+    const { studyMaterialId, chapterId, topicId } = req.query;
     const query = { isActive: true };
     if (studyMaterialId) query.studyMaterialId = studyMaterialId;
     if (chapterId) query.chapterId = chapterId;
+    if (topicId) query.topicId = topicId;
 
     const videos = await dbHelpers.find("subjectVideos", query);
     videos.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
@@ -341,10 +471,62 @@ router.post(
 router.put(
   "/subject-videos/:id",
   asyncHandler(async (req, res) => {
+    const existing =
+      typeof dbHelpers.findById === "function"
+        ? await dbHelpers.findById("subjectVideos", req.params.id)
+        : null;
+    const b = req.body || {};
+    const updateData = { updatedAt: new Date().toISOString() };
+    if (b.studyMaterialId !== undefined || b.study_material_id !== undefined) {
+      const val = b.studyMaterialId ?? b.study_material_id;
+      updateData.studyMaterialId = val === "" ? null : val;
+    }
+    if (b.chapterId !== undefined || b.chapter_id !== undefined) {
+      const val = b.chapterId ?? b.chapter_id;
+      updateData.chapterId = val === "" ? null : val;
+    }
+    if (b.topicId !== undefined || b.topic_id !== undefined) {
+      const val = b.topicId ?? b.topic_id;
+      updateData.topicId = val === "" ? null : val;
+    }
+    if (b.title !== undefined) updateData.title = b.title;
+    if (b.slug !== undefined) updateData.slug = b.slug;
+    if (b.description !== undefined) updateData.description = b.description;
+    if (b.videoUrl !== undefined || b.video_url !== undefined) {
+      updateData.videoUrl = b.videoUrl ?? b.video_url;
+    }
+    if (b.thumbnail !== undefined || b.thumbnail_url !== undefined) {
+      updateData.thumbnail = b.thumbnail ?? b.thumbnail_url;
+    }
+    if (b.duration !== undefined) {
+      updateData.duration = Number(b.duration) || 0;
+    }
+    if (b.isPro !== undefined || b.is_pro !== undefined) {
+      updateData.isPro = Boolean(b.isPro ?? b.is_pro);
+    }
+    if (b.isActive !== undefined || b.is_active !== undefined) {
+      updateData.isActive = Boolean(b.isActive ?? b.is_active);
+    }
+    if (b.displayOrder !== undefined || b.display_order !== undefined) {
+      updateData.displayOrder = Number(b.displayOrder ?? b.display_order) || 0;
+    }
+    if (b.fortspyId !== undefined || b.fortspy_id !== undefined) {
+      updateData.fortspyId = (b.fortspyId ?? b.fortspy_id) || null;
+    }
+    if (b.fortspyKey !== undefined || b.fortspy_key !== undefined) {
+      updateData.fortspyKey = (b.fortspyKey ?? b.fortspy_key) || null;
+    }
+    if (b.isEncrypted !== undefined || b.is_encrypted !== undefined) {
+      updateData.isEncrypted = Boolean(b.isEncrypted ?? b.is_encrypted);
+    }
+    if (b.encryptionType !== undefined || b.encryption_type !== undefined) {
+      updateData.encryptionType = b.encryptionType ?? b.encryption_type;
+    }
+
     const updated = await dbHelpers.updateById(
       "subjectVideos",
       req.params.id,
-      req.body,
+      updateData,
     );
     if (!updated) {
       return res
@@ -352,9 +534,20 @@ router.put(
         .json({ success: false, message: "Video not found" });
     }
 
-    await dbHelpers.pool.query("SELECT update_study_material_counts($1)", [
-      updated.studyMaterialId,
-    ]);
+    const oldMid = existing?.studyMaterialId ?? existing?.study_material_id;
+    const newMid = updated.studyMaterialId ?? updated.study_material_id;
+    if (dbHelpers.pool?.query) {
+      if (newMid) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [newMid])
+          .catch(() => {});
+      }
+      if (oldMid && String(oldMid) !== String(newMid ?? "")) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [oldMid])
+          .catch(() => {});
+      }
+    }
 
     res.json({ success: true, data: updated });
   }),
@@ -404,10 +597,11 @@ router.put(
 router.get(
   "/subject-pdfs",
   asyncHandler(async (req, res) => {
-    const { studyMaterialId, chapterId } = req.query;
+    const { studyMaterialId, chapterId, topicId } = req.query;
     const query = { isActive: true };
     if (studyMaterialId) query.studyMaterialId = studyMaterialId;
     if (chapterId) query.chapterId = chapterId;
+    if (topicId) query.topicId = topicId;
 
     const pdfs = await dbHelpers.find("subjectPdfs", query);
     pdfs.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
@@ -458,18 +652,69 @@ router.post(
 router.put(
   "/subject-pdfs/:id",
   asyncHandler(async (req, res) => {
+    const existing =
+      typeof dbHelpers.findById === "function"
+        ? await dbHelpers.findById("subjectPdfs", req.params.id)
+        : null;
+    const b = req.body || {};
+    const updateData = { updatedAt: new Date().toISOString() };
+    if (b.studyMaterialId !== undefined || b.study_material_id !== undefined) {
+      const val = b.studyMaterialId ?? b.study_material_id;
+      updateData.studyMaterialId = val === "" ? null : val;
+    }
+    if (b.chapterId !== undefined || b.chapter_id !== undefined) {
+      const val = b.chapterId ?? b.chapter_id;
+      updateData.chapterId = val === "" ? null : val;
+    }
+    if (b.topicId !== undefined || b.topic_id !== undefined) {
+      const val = b.topicId ?? b.topic_id;
+      updateData.topicId = val === "" ? null : val;
+    }
+    if (b.title !== undefined) updateData.title = b.title;
+    if (b.slug !== undefined) updateData.slug = b.slug;
+    if (b.description !== undefined) updateData.description = b.description;
+    if (b.pdfUrl !== undefined || b.pdf_url !== undefined) {
+      updateData.pdfUrl = b.pdfUrl ?? b.pdf_url;
+    }
+    if (b.fileSize !== undefined || b.file_size !== undefined) {
+      updateData.fileSize = Number(b.fileSize ?? b.file_size ?? 0) || 0;
+    }
+    if (b.pages !== undefined) {
+      updateData.pages = Number(b.pages) || 0;
+    }
+    if (b.isPro !== undefined || b.is_pro !== undefined) {
+      updateData.isPro = Boolean(b.isPro ?? b.is_pro);
+    }
+    if (b.isActive !== undefined || b.is_active !== undefined) {
+      updateData.isActive = Boolean(b.isActive ?? b.is_active);
+    }
+    if (b.displayOrder !== undefined || b.display_order !== undefined) {
+      updateData.displayOrder = Number(b.displayOrder ?? b.display_order) || 0;
+    }
+
     const updated = await dbHelpers.updateById(
       "subjectPdfs",
       req.params.id,
-      req.body,
+      updateData,
     );
     if (!updated) {
       return res.status(404).json({ success: false, message: "PDF not found" });
     }
 
-    await dbHelpers.pool.query("SELECT update_study_material_counts($1)", [
-      updated.studyMaterialId,
-    ]);
+    const oldMid = existing?.studyMaterialId ?? existing?.study_material_id;
+    const newMid = updated.studyMaterialId ?? updated.study_material_id;
+    if (dbHelpers.pool?.query) {
+      if (newMid) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [newMid])
+          .catch(() => {});
+      }
+      if (oldMid && String(oldMid) !== String(newMid ?? "")) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [oldMid])
+          .catch(() => {});
+      }
+    }
 
     res.json({ success: true, data: updated });
   }),
@@ -515,14 +760,46 @@ router.put(
 router.get(
   "/topic-tests",
   asyncHandler(async (req, res) => {
-    const { studyMaterialId, chapterId } = req.query;
+    const { studyMaterialId, chapterId, topicId } = req.query;
     const query = { isActive: true };
     if (studyMaterialId) query.studyMaterialId = studyMaterialId;
     if (chapterId) query.chapterId = chapterId;
+    if (topicId) query.topicId = topicId;
 
     const topicTests = await dbHelpers.find("topicTests", query);
     topicTests.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-    res.json({ success: true, data: topicTests });
+
+    const testIds = [
+      ...new Set(
+        topicTests
+          .map((tt) => Number(tt.testId ?? tt.test_id))
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    ];
+    const testTitleMap = new Map();
+    if (testIds.length > 0 && dbHelpers.pool?.query) {
+      try {
+        const tRes = await dbHelpers.pool.query(
+          "SELECT id, title FROM tests WHERE id = ANY($1::int[])",
+          [testIds],
+        );
+        for (const r of tRes?.rows || []) {
+          testTitleMap.set(Number(r.id), r.title);
+        }
+      } catch {
+        /* ignore if tests lookup fails */
+      }
+    }
+
+    const enriched = topicTests.map((tt) => {
+      const tid = Number(tt.testId ?? tt.test_id);
+      return {
+        ...tt,
+        title: tt.title || testTitleMap.get(tid) || undefined,
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   }),
 );
 
@@ -549,9 +826,11 @@ router.post(
       isActive: true,
     });
 
-    await dbHelpers.pool.query("SELECT update_study_material_counts($1)", [
-      studyMaterialId,
-    ]);
+    if (dbHelpers.pool?.query) {
+      await dbHelpers.pool
+        .query("SELECT update_study_material_counts($1)", [studyMaterialId])
+        .catch(() => {});
+    }
 
     res.status(201).json({ success: true, data: newTopicTest });
   }),
@@ -560,15 +839,67 @@ router.post(
 router.put(
   "/topic-tests/:id",
   asyncHandler(async (req, res) => {
-    const updated = await dbHelpers.updateById("topicTests", req.params.id, {
-      ...req.body,
-      updatedAt: new Date().toISOString(),
-    });
+    const existing =
+      typeof dbHelpers.findById === "function"
+        ? await dbHelpers.findById("topicTests", req.params.id)
+        : null;
+    const b = req.body || {};
+    const updateData = { updatedAt: new Date().toISOString() };
+    if (b.studyMaterialId !== undefined || b.study_material_id !== undefined) {
+      const val = b.studyMaterialId ?? b.study_material_id;
+      updateData.studyMaterialId = val === "" ? null : val;
+    }
+    if (b.chapterId !== undefined || b.chapter_id !== undefined) {
+      const val = b.chapterId ?? b.chapter_id;
+      updateData.chapterId = val === "" ? null : val;
+    }
+    if (b.topicId !== undefined || b.topic_id !== undefined) {
+      const val = b.topicId ?? b.topic_id;
+      updateData.topicId = val === "" ? null : val;
+    }
+    if (b.testId !== undefined || b.test_id !== undefined) {
+      const val = b.testId ?? b.test_id;
+      updateData.testId = val === "" ? null : val;
+    }
+    if (b.testType !== undefined || b.test_type !== undefined) {
+      updateData.testType = b.testType ?? b.test_type;
+    }
+    if (b.isActive !== undefined || b.is_active !== undefined) {
+      updateData.isActive = Boolean(b.isActive ?? b.is_active);
+    }
+    if (b.displayOrder !== undefined || b.display_order !== undefined) {
+      updateData.displayOrder = Number(b.displayOrder ?? b.display_order) || 0;
+    }
+    if (b.sortOrder !== undefined || b.sort_order !== undefined) {
+      updateData.sortOrder = Number(b.sortOrder ?? b.sort_order) || 0;
+    }
+
+    const updated = await dbHelpers.updateById(
+      "topicTests",
+      req.params.id,
+      updateData,
+    );
     if (!updated) {
       return res
         .status(404)
         .json({ success: false, message: "Topic test not found" });
     }
+
+    const oldMid = existing?.studyMaterialId ?? existing?.study_material_id;
+    const newMid = updated.studyMaterialId ?? updated.study_material_id;
+    if (dbHelpers.pool?.query) {
+      if (newMid) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [newMid])
+          .catch(() => {});
+      }
+      if (oldMid && String(oldMid) !== String(newMid ?? "")) {
+        await dbHelpers.pool
+          .query("SELECT update_study_material_counts($1)", [oldMid])
+          .catch(() => {});
+      }
+    }
+
     res.json({ success: true, data: updated });
   }),
 );

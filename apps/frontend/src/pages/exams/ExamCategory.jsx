@@ -4,13 +4,11 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ArrowRight, Calendar, ChevronDown, ChevronUp } from "lucide-react";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import {
+  apiClient,
   getExamCategories,
   getTests,
   getTestSeries,
 } from "../../shared/lib/dataService";
-
-// Define available years for each exam type
-const examYears = [2026, 2025, 2024];
 
 // Dynamic category configuration - generates config from live data with sensible defaults
 const getCategoryConfig = (category) => {
@@ -120,6 +118,7 @@ export default function ExamCategory() {
   const [expandedExams, setExpandedExams] = useState({});
   const [examTestCounts, setExamTestCounts] = useState({});
   const [examSeriesCounts, setExamSeriesCounts] = useState({});
+  const [examSeasons, setExamSeasons] = useState([]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -158,8 +157,18 @@ export default function ExamCategory() {
       setCategoryData(categoryInfo);
 
       // Fetch test counts for each exam
-      const testSeries = await getTestSeries();
-      const tests = await getTests();
+      const [testSeries, tests, seasons] = await Promise.all([
+        getTestSeries(),
+        getTests(),
+        apiClient
+          .get("/api/exam-seasons", { signal })
+          .then(({ data }) => (Array.isArray(data?.data) ? data.data : []))
+          .catch((error) => {
+            if (!signal.aborted)
+              logger.error("Could not load exam seasons:", error);
+            return [];
+          }),
+      ]);
       if (signal?.aborted) return;
 
       // Calculate counts by exam type
@@ -187,6 +196,7 @@ export default function ExamCategory() {
         });
       }
 
+      setExamSeasons(seasons);
       setExamTestCounts(testCounts);
       setExamSeriesCounts(seriesCounts);
     } catch (err) {
@@ -304,6 +314,21 @@ export default function ExamCategory() {
           {categoryData.exams &&
             categoryData.exams.map((exam, idx) => {
               const examId = exam.id || exam.examId;
+              const examKeys = [exam.id, exam.examId, exam.exam_id, exam.slug]
+                .filter((value) => value != null)
+                .map(String);
+              const examYears = [
+                ...new Set(
+                  examSeasons
+                    .filter((season) =>
+                      [season.exam_id, season.exam_code].some((value) =>
+                        examKeys.includes(String(value)),
+                      ),
+                    )
+                    .map((season) => Number(season.year))
+                    .filter((year) => Number.isInteger(year) && year > 0),
+                ),
+              ].sort((first, second) => second - first);
               const isExpanded = expandedExams[examId];
               const testCount = examTestCounts[examId] || 0;
               const seriesCount = examSeriesCounts[examId] || 0;
@@ -419,12 +444,17 @@ export default function ExamCategory() {
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                          {examYears.length === 0 && (
+                            <p className="text-sm text-gray-500">
+                              No exam seasons available.
+                            </p>
+                          )}
                           {examYears.map((year, yIdx) => (
                             <button
                               key={year}
                               onClick={() => handleYearClick(examId, year)}
                               className={`group relative p-4 rounded-xl border transition-all duration-300 hover:-translate-y-1 overflow-hidden ${
-                                year === 2026
+                                yIdx === 0
                                   ? "border-brand-start/30 bg-gradient-to-br from-brand-start/5 to-transparent dark:from-brand-start/10 dark:to-transparent"
                                   : "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-brand-start/50"
                               }`}
@@ -434,9 +464,9 @@ export default function ExamCategory() {
                                 <span className="text-xl font-black text-gray-900 dark:text-white group-hover:text-brand-start transition-colors">
                                   {year}
                                 </span>
-                                {year === 2026 && (
+                                {yIdx === 0 && (
                                   <span className="px-2 py-0.5 bg-brand-light dark:bg-brand-dark/30 text-brand-start text-[10px] font-bold rounded">
-                                    Current
+                                    Latest
                                   </span>
                                 )}
                               </div>

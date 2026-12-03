@@ -1,7 +1,15 @@
 import dotenv from "dotenv";
-import pg from "pg";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
-dotenv.config();
+const requireBackend = createRequire(
+  new URL("../apps/backend/package.json", import.meta.url),
+);
+const { Pool } = requireBackend("pg");
+const backendEnv = fileURLToPath(
+  new URL("../apps/backend/.env", import.meta.url),
+);
+dotenv.config({ path: [".env", backendEnv] });
 
 // Debug helper: inspect a user's attempts. Target email is supplied via
 // CLI argv or env (TARGET_USER_EMAIL) — never hardcoded (DPDP/PII).
@@ -15,7 +23,7 @@ if (!targetEmail) {
   process.exit(1);
 }
 
-const pool = new pg.Pool({
+const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
 });

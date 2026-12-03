@@ -42,9 +42,10 @@ node apps/backend/src/infrastructure/database/seeders/index.js
 
 ## Audit / integrity / inspection tooling
 
-- **Table/data audits:** `audit-all-tables-missing-data.mjs`,
-  `audit-all-questions.mjs`, `full_db_missing_data_audit.json`
-  (generated output), `check-table-counts.mjs`, `list-all-tables*.mjs`,
+- **Table/data audits:** `audit-all-tables-missing-data.mjs` generates the local
+  `Dev Files/audits/full_db_missing_data_audit.json` used by `categorize-tables.mjs`,
+  `parse-core-audit.mjs`, and `parse-tests-audit.mjs`. Other tools include
+  `audit-all-questions.mjs`, `check-table-counts.mjs`, `list-all-tables*.mjs`,
   `list-db-duplicates.js`, `reconcile-duplicates.js`.
 - **Schema checks:** `check-questions-schema.mjs`, `check-tests-schema.mjs`,
   `check-marks-sync.mjs`, `sync-test-questions-marks.mjs`,

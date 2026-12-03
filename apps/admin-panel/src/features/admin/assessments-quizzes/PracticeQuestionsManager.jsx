@@ -1,3 +1,4 @@
+import SubtopicSelect from "./components/SubtopicSelect";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import {
@@ -40,7 +41,10 @@ const DEFAULT_FORM_DATA = {
   isPractice: true,
   subject: "",
   chapter: "",
+  chapterId: null,
   topic: "",
+  topicId: null,
+  subtopicId: null,
   difficulty: "medium",
   marks: 2,
   negativeMarks: 0.5,
@@ -55,6 +59,7 @@ const DEFAULT_FORM_DATA = {
   status: "active",
   tags: [],
   imageUrl: "",
+  imageAssetId: null,
 };
 
 export default function PracticeQuestionsManager() {
@@ -91,69 +96,109 @@ export default function PracticeQuestionsManager() {
   const [aiGenerating, setAiGenerating] = useState(false);
   const [activeFormTab, setActiveFormTab] = useState("english"); // 'english' | 'hindi' | 'scoring'
 
-  // Fetch Questions, Chapters, and Topics
-  const fetchAllData = useCallback(async (signal) => {
-    try {
-      setLoading(true);
-      const [qRes, cRes, tRes] = await Promise.all([
-        adminAPI.apiClient
-          .get("/admin/questions/practice", { params: { limit: 200 }, signal })
-          .catch((err) => {
+  // Fetch Questions (paginated beyond 200), Chapters, and Topics
+  const fetchAllPracticeQuestions = useCallback(async (signal) => {
+    const pageLimit = 100;
+    const maxPages = 25;
+    let allRows = [];
+    let useFallbackEndpoint = false;
+
+    const fetchPage = async (pageNum) => {
+      if (!useFallbackEndpoint) {
+        try {
+          return await adminAPI.apiClient.get("/admin/questions/practice", {
+            params: { page: pageNum, limit: pageLimit },
+            signal,
+          });
+        } catch (err) {
+          if (
+            signal?.aborted ||
+            err?.name === "CanceledError" ||
+            err?.name === "AbortError" ||
+            err?.code === "ERR_CANCELED"
+          ) {
+            throw err;
+          }
+          useFallbackEndpoint = true;
+        }
+      }
+      return adminAPI.apiClient.get("/admin/questions", {
+        params: { category: "practice", page: pageNum, limit: pageLimit },
+        signal,
+      });
+    };
+
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      const res = await fetchPage(pageNum);
+      const batch = res.data?.data || (Array.isArray(res.data) ? res.data : []);
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      allRows = allRows.concat(batch);
+      const pag = res.data?.pagination;
+      if (pag) {
+        if ((pag.page || pageNum) >= (pag.totalPages || 1)) break;
+      } else if (batch.length < pageLimit) {
+        break;
+      }
+    }
+    return allRows;
+  }, []);
+
+  const fetchAllData = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        const [rawQuestions, cRes, tRes] = await Promise.all([
+          fetchAllPracticeQuestions(signal).catch((err) => {
             if (
               signal?.aborted ||
               err?.name === "CanceledError" ||
               err?.name === "AbortError" ||
               err?.code === "ERR_CANCELED"
             ) {
-              return { data: { data: [] } };
+              return [];
             }
-            return adminAPI.apiClient
-              .get("/admin/questions", {
-                params: { category: "practice", limit: 200 },
-                signal,
-              })
-              .catch(() => ({ data: { data: [] } }));
+            return [];
           }),
-        adminAPI.apiClient
-          .get("/admin/chapters", { signal })
-          .catch(() => ({ data: { data: [] } })),
-        adminAPI.apiClient
-          .get("/admin/topics", { signal })
-          .catch(() => ({ data: { data: [] } })),
-      ]);
+          adminAPI.apiClient
+            .get("/admin/chapters", { signal })
+            .catch(() => ({ data: { data: [] } })),
+          adminAPI.apiClient
+            .get("/admin/topics", { signal })
+            .catch(() => ({ data: { data: [] } })),
+        ]);
 
-      const rawQuestions =
-        qRes.data?.data || (Array.isArray(qRes.data) ? qRes.data : []);
-      setQuestions(Array.isArray(rawQuestions) ? rawQuestions : []);
+        setQuestions(Array.isArray(rawQuestions) ? rawQuestions : []);
 
-      const rawChapters =
-        cRes.data?.data?.data ||
-        cRes.data?.data ||
-        (Array.isArray(cRes.data) ? cRes.data : []);
-      setChapters(Array.isArray(rawChapters) ? rawChapters : []);
+        const rawChapters =
+          cRes.data?.data?.data ||
+          cRes.data?.data ||
+          (Array.isArray(cRes.data) ? cRes.data : []);
+        setChapters(Array.isArray(rawChapters) ? rawChapters : []);
 
-      const rawTopics =
-        tRes.data?.data?.data ||
-        tRes.data?.data ||
-        (Array.isArray(tRes.data) ? tRes.data : []);
-      setTopics(Array.isArray(rawTopics) ? rawTopics : []);
-    } catch (err) {
-      if (
-        signal?.aborted ||
-        err?.name === "CanceledError" ||
-        err?.name === "AbortError" ||
-        err?.code === "ERR_CANCELED"
-      ) {
-        return;
+        const rawTopics =
+          tRes.data?.data?.data ||
+          tRes.data?.data ||
+          (Array.isArray(tRes.data) ? tRes.data : []);
+        setTopics(Array.isArray(rawTopics) ? rawTopics : []);
+      } catch (err) {
+        if (
+          signal?.aborted ||
+          err?.name === "CanceledError" ||
+          err?.name === "AbortError" ||
+          err?.code === "ERR_CANCELED"
+        ) {
+          return;
+        }
+        logger.error("Failed to load practice questions data:", err);
+        toast.error("Failed to load practice questions");
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-      logger.error("Failed to load practice questions data:", err);
-      toast.error("Failed to load practice questions");
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [fetchAllPracticeQuestions],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -407,7 +452,10 @@ export default function PracticeQuestionsManager() {
       isPractice: true,
       subject: q.subject || q.subject_id || q.subjectId || "",
       chapter: q.chapter || q.chapter_id || q.chapterId || "",
+      chapterId: q.chapterId ?? q.chapter_id ?? null,
       topic: q.topic || q.topic_id || q.topicId || "",
+      topicId: q.topicId ?? q.topic_id ?? null,
+      subtopicId: q.subtopicId ?? q.subtopic_id ?? null,
       difficulty: q.difficulty || "medium",
       marks: q.marks ?? 2,
       negativeMarks: q.negativeMarks ?? q.negative_marks ?? 0.5,
@@ -432,6 +480,7 @@ export default function PracticeQuestionsManager() {
               .filter(Boolean)
           : [],
       imageUrl: q.imageUrl || q.image_url || q.image || "",
+      imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
     });
     setActiveFormTab("english");
     setShowFormModal(true);
@@ -464,7 +513,10 @@ export default function PracticeQuestionsManager() {
       isPractice: true,
       subject: q.subject || q.subject_id || q.subjectId || "",
       chapter: q.chapter || q.chapter_id || q.chapterId || "",
+      chapterId: q.chapterId ?? q.chapter_id ?? null,
       topic: q.topic || q.topic_id || q.topicId || "",
+      topicId: q.topicId ?? q.topic_id ?? null,
+      subtopicId: q.subtopicId ?? q.subtopic_id ?? null,
       difficulty: q.difficulty || "medium",
       marks: q.marks ?? 2,
       negativeMarks: q.negativeMarks ?? q.negative_marks ?? 0.5,
@@ -482,6 +534,7 @@ export default function PracticeQuestionsManager() {
       status: "draft",
       tags: Array.isArray(q.tags) ? [...q.tags] : [],
       imageUrl: q.imageUrl || q.image_url || q.image || "",
+      imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
     });
     setActiveFormTab("english");
     setShowFormModal(true);
@@ -526,10 +579,18 @@ export default function PracticeQuestionsManager() {
       }
     }
 
-    // BUGFIX (first-option-marked-correct): block MCQ saves with no answer
-    // selected rather than letting it persist as index 0 (Option A).
-    if (
+    if (formData.type === "numeric") {
+      if (
+        formData.correctOption === null ||
+        formData.correctOption === undefined ||
+        String(formData.correctOption).trim() === ""
+      ) {
+        toast.error("Enter the numerical answer before saving");
+        return;
+      }
+    } else if (
       formData.type !== "msq" &&
+      formData.type !== "descriptive" &&
       (formData.correctOption === null ||
         formData.correctOption === undefined ||
         formData.correctOption === "" ||
@@ -542,23 +603,43 @@ export default function PracticeQuestionsManager() {
     setSaving(true);
     const rawMarks = Number(formData.marks);
     const rawNeg = Number(formData.negativeMarks);
+    const resolvedChapterId =
+      formData.chapterId ??
+      (formData.chapter && /^\d+$/.test(String(formData.chapter))
+        ? Number(formData.chapter)
+        : formData.chapter || null);
+    const resolvedTopicId =
+      formData.topicId ??
+      (formData.topic && /^\d+$/.test(String(formData.topic))
+        ? Number(formData.topic)
+        : formData.topic || null);
+    const resolvedCorrectOption =
+      formData.type === "msq"
+        ? Array.isArray(formData.correctOption)
+          ? formData.correctOption
+          : [Number(formData.correctOption)]
+        : formData.type === "descriptive"
+          ? (formData.correctOption ?? null)
+          : formData.type === "numeric"
+            ? formData.correctOption != null &&
+              String(formData.correctOption).trim() !== ""
+              ? String(formData.correctOption).trim()
+              : null
+            : formData.correctOption === null ||
+                formData.correctOption === undefined ||
+                formData.correctOption === ""
+              ? null
+              : Number(formData.correctOption);
+
     const payload = {
       ...formData,
+      chapterId: resolvedChapterId,
+      topicId: resolvedTopicId,
+      imageAssetId: formData.imageAssetId ?? null,
       status: statusOverride || formData.status || "active",
       isPractice: true,
       category: "practice",
-      correctOption:
-        formData.type === "msq"
-          ? Array.isArray(formData.correctOption)
-            ? formData.correctOption
-            : [Number(formData.correctOption)]
-          : // BUGFIX: `Number(x) || 0` coerced missing/invalid answers to
-            // Option A. Null is sent instead and blocked by the guard below.
-            formData.correctOption === null ||
-              formData.correctOption === undefined ||
-              formData.correctOption === ""
-            ? null
-            : Number(formData.correctOption),
+      correctOption: resolvedCorrectOption,
       marks: Number.isFinite(rawMarks) ? rawMarks : 2,
       negativeMarks: Number.isFinite(rawNeg) ? rawNeg : 0,
     };
@@ -1618,7 +1699,10 @@ export default function PracticeQuestionsManager() {
                           ...prev,
                           subject: e.target.value,
                           chapter: "",
+                          chapterId: null,
                           topic: "",
+                          topicId: null,
+                          subtopicId: null,
                         }))
                       }
                       className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
@@ -1646,13 +1730,21 @@ export default function PracticeQuestionsManager() {
                     <select
                       id="chapter"
                       value={formData.chapter}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setFormData((prev) => ({
                           ...prev,
-                          chapter: e.target.value,
+                          chapter: val,
+                          chapterId: val
+                            ? /^\d+$/.test(val)
+                              ? Number(val)
+                              : val
+                            : null,
                           topic: "",
-                        }))
-                      }
+                          topicId: null,
+                          subtopicId: null,
+                        }));
+                      }}
                       className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
                     >
                       <option value="">— Select Chapter —</option>
@@ -1686,12 +1778,19 @@ export default function PracticeQuestionsManager() {
                     <select
                       id="topic"
                       value={formData.topic}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setFormData((prev) => ({
                           ...prev,
-                          topic: e.target.value,
-                        }))
-                      }
+                          topic: val,
+                          subtopicId: null,
+                          topicId: val
+                            ? /^\d+$/.test(val)
+                              ? Number(val)
+                              : val
+                            : null,
+                        }));
+                      }}
                       className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
                     >
                       <option value="">— Select Topic —</option>
@@ -1712,6 +1811,13 @@ export default function PracticeQuestionsManager() {
                         ))}
                     </select>
                   </div>
+                  <SubtopicSelect
+                    topicId={formData.topicId || formData.topic}
+                    value={formData.subtopicId}
+                    onChange={(subtopicId) =>
+                      setFormData((previous) => ({ ...previous, subtopicId }))
+                    }
+                  />
                 </div>
               </div>
 
@@ -1802,136 +1908,184 @@ export default function PracticeQuestionsManager() {
                     />
                   </div>
 
-                  {/* Options Editor */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
-                        Options &amp; Correct Answer (Click{" "}
-                        {formData.type === "msq"
-                          ? "checkbox to mark each correct option"
-                          : "radio to mark correct option"}
-                        )
+                  {/* Answer / Options Editor */}
+                  {formData.type === "numeric" ? (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="correct-answer-numerical"
+                        className="block text-xs font-bold text-gray-700 dark:text-gray-300"
+                      >
+                        Correct Numerical Answer{" "}
+                        <span className="text-red-500">*</span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <input
+                        id="correct-answer-numerical"
+                        type="text"
+                        inputMode="decimal"
+                        value={formData.correctOption ?? ""}
+                        onChange={(e) =>
                           setFormData((prev) => ({
                             ...prev,
-                            options: [...prev.options, ""],
-                            optionsHi: [...prev.optionsHi, ""],
-                          }));
-                        }}
-                        className="text-xs text-amber-600 hover:text-amber-700 font-bold cursor-pointer"
-                      >
-                        + Add Option
-                      </button>
+                            correctOption: e.target.value,
+                          }))
+                        }
+                        placeholder="Enter numerical value, decimal, or range (e.g. 42, 3.14, 1.5-2.0)"
+                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                      />
                     </div>
-
+                  ) : formData.type === "descriptive" ? (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="model-answer"
+                        className="block text-xs font-bold text-gray-700 dark:text-gray-300"
+                      >
+                        Model Answer (Optional)
+                      </label>
+                      <textarea
+                        id="model-answer"
+                        rows={4}
+                        value={formData.correctOption ?? ""}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            correctOption: e.target.value,
+                          }))
+                        }
+                        placeholder="Enter optional model answer or marking points..."
+                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  ) : (
                     <div className="space-y-2">
-                      {formData.options.map((opt, i) => {
-                        const correctArray = Array.isArray(
-                          formData.correctOption,
-                        )
-                          ? formData.correctOption
-                          : [formData.correctOption];
-                        const isCorrect =
-                          formData.type === "msq"
-                            ? correctArray.includes(i)
-                            : Number(formData.correctOption) === i;
-                        return (
-                          <div key={i} className="flex items-center gap-2">
-                            <input
-                              type={
-                                formData.type === "msq" ? "checkbox" : "radio"
-                              }
-                              aria-label={`Mark Option ${String.fromCharCode(65 + i)} as correct`}
-                              name="correctOption"
-                              checked={isCorrect}
-                              onChange={() => {
-                                if (formData.type === "msq") {
-                                  const arr = Array.isArray(
-                                    formData.correctOption,
-                                  )
-                                    ? [...formData.correctOption]
-                                    : [];
-                                  setFormData((prev) => ({
-                                    ...prev,
-                                    correctOption: arr.includes(i)
-                                      ? arr.filter((x) => x !== i)
-                                      : [...arr, i],
-                                  }));
-                                } else {
-                                  setFormData((prev) => ({
-                                    ...prev,
-                                    correctOption: i,
-                                  }));
+                      <div className="flex items-center justify-between">
+                        <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Options &amp; Correct Answer (Click{" "}
+                          {formData.type === "msq"
+                            ? "checkbox to mark each correct option"
+                            : "radio to mark correct option"}
+                          )
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormData((prev) => ({
+                              ...prev,
+                              options: [...prev.options, ""],
+                              optionsHi: [...prev.optionsHi, ""],
+                            }));
+                          }}
+                          className="text-xs text-amber-600 hover:text-amber-700 font-bold cursor-pointer"
+                        >
+                          + Add Option
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {formData.options.map((opt, i) => {
+                          const correctArray = Array.isArray(
+                            formData.correctOption,
+                          )
+                            ? formData.correctOption
+                            : [formData.correctOption];
+                          const isCorrect =
+                            formData.type === "msq"
+                              ? correctArray.includes(i)
+                              : Number(formData.correctOption) === i;
+                          return (
+                            <div key={i} className="flex items-center gap-2">
+                              <input
+                                type={
+                                  formData.type === "msq" ? "checkbox" : "radio"
                                 }
-                              }}
-                              className="w-4 h-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                              title={
-                                formData.type === "msq"
-                                  ? "Toggle as correct answer"
-                                  : "Mark as correct answer"
-                              }
-                            />
+                                aria-label={`Mark Option ${String.fromCharCode(65 + i)} as correct`}
+                                name="correctOption"
+                                checked={isCorrect}
+                                onChange={() => {
+                                  if (formData.type === "msq") {
+                                    const arr = Array.isArray(
+                                      formData.correctOption,
+                                    )
+                                      ? [...formData.correctOption]
+                                      : [];
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      correctOption: arr.includes(i)
+                                        ? arr.filter((x) => x !== i)
+                                        : [...arr, i],
+                                    }));
+                                  } else {
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      correctOption: i,
+                                    }));
+                                  }
+                                }}
+                                className="w-4 h-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                title={
+                                  formData.type === "msq"
+                                    ? "Toggle as correct answer"
+                                    : "Mark as correct answer"
+                                }
+                              />
 
-                            <span className="w-6 text-xs font-bold text-gray-500 font-mono text-center">
-                              {String.fromCharCode(65 + i)}
-                            </span>
-                            <input
-                              type="text"
-                              aria-label={`Option ${String.fromCharCode(65 + i)}`}
-                              value={opt}
-                              onChange={(e) => {
-                                const newOpts = [...formData.options];
-                                newOpts[i] = e.target.value;
-                                setFormData((prev) => ({
-                                  ...prev,
-                                  options: newOpts,
-                                }));
-                              }}
-                              placeholder={`Option ${String.fromCharCode(65 + i)}`}
-                              className={`flex-1 px-3 py-2 bg-gray-50 dark:bg-gray-900 border rounded-xl text-xs text-gray-900 dark:text-white outline-none ${
-                                isCorrect
-                                  ? "border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20"
-                                  : "border-gray-300 dark:border-gray-700 focus:border-amber-500"
-                              }`}
-                            />
-
-                            {formData.options.length > 2 && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                              <span className="w-6 text-xs font-bold text-gray-500 font-mono text-center">
+                                {String.fromCharCode(65 + i)}
+                              </span>
+                              <input
+                                type="text"
+                                aria-label={`Option ${String.fromCharCode(65 + i)}`}
+                                value={opt}
+                                onChange={(e) => {
+                                  const newOpts = [...formData.options];
+                                  newOpts[i] = e.target.value;
                                   setFormData((prev) => ({
                                     ...prev,
-                                    options: prev.options.filter(
-                                      (_, idx) => idx !== i,
-                                    ),
-                                    optionsHi: prev.optionsHi.filter(
-                                      (_, idx) => idx !== i,
-                                    ),
-                                    correctOption: Array.isArray(
-                                      prev.correctOption,
-                                    )
-                                      ? prev.correctOption
-                                          .filter((x) => x !== i)
-                                          .map((x) => (x > i ? x - 1 : x))
-                                      : prev.correctOption >= i &&
-                                          prev.correctOption > 0
-                                        ? prev.correctOption - 1
-                                        : prev.correctOption,
+                                    options: newOpts,
                                   }));
                                 }}
-                                className="p-1.5 text-gray-400 hover:text-rose-500 rounded-lg"
-                              >
-                                ✕
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+                                placeholder={`Option ${String.fromCharCode(65 + i)}`}
+                                className={`flex-1 px-3 py-2 bg-gray-50 dark:bg-gray-900 border rounded-xl text-xs text-gray-900 dark:text-white outline-none ${
+                                  isCorrect
+                                    ? "border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20"
+                                    : "border-gray-300 dark:border-gray-700 focus:border-amber-500"
+                                }`}
+                              />
+
+                              {formData.options.length > 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      options: prev.options.filter(
+                                        (_, idx) => idx !== i,
+                                      ),
+                                      optionsHi: prev.optionsHi.filter(
+                                        (_, idx) => idx !== i,
+                                      ),
+                                      correctOption: Array.isArray(
+                                        prev.correctOption,
+                                      )
+                                        ? prev.correctOption
+                                            .filter((x) => x !== i)
+                                            .map((x) => (x > i ? x - 1 : x))
+                                        : prev.correctOption >= i &&
+                                            prev.correctOption > 0
+                                          ? prev.correctOption - 1
+                                          : prev.correctOption,
+                                    }));
+                                  }}
+                                  className="p-1.5 text-gray-400 hover:text-rose-500 rounded-lg"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* Explanation */}
                   <div>
@@ -2082,12 +2236,39 @@ export default function PracticeQuestionsManager() {
                       <select
                         id="question-type"
                         value={formData.type}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            type: e.target.value,
-                          }))
-                        }
+                        onChange={(e) => {
+                          const nt = e.target.value;
+                          setFormData((prev) => {
+                            if (nt === "numeric" || nt === "descriptive") {
+                              return {
+                                ...prev,
+                                type: nt,
+                                options: [],
+                                correctOption: nt === "numeric" ? "" : null,
+                              };
+                            }
+                            if (nt === "msq") {
+                              return {
+                                ...prev,
+                                type: nt,
+                                options: prev.options?.length
+                                  ? prev.options
+                                  : ["", "", "", ""],
+                                correctOption: Array.isArray(prev.correctOption)
+                                  ? prev.correctOption
+                                  : [],
+                              };
+                            }
+                            return {
+                              ...prev,
+                              type: nt,
+                              options: prev.options?.length
+                                ? prev.options
+                                : ["", "", "", ""],
+                              correctOption: null,
+                            };
+                          });
+                        }}
                         className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
                       >
                         {QUESTION_TYPES.map((t) => (

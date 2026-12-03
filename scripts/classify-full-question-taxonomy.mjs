@@ -1,3 +1,4 @@
+import { devOutputPath } from './lib/dev-files.cjs';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
@@ -601,7 +602,7 @@ async function execute() {
   console.log(`- Subtopic cross-link & alignment fixes: ${subtopicMismatchFixes}`);
 
   fs.writeFileSync(
-    path.join(__dirname, "full-classification-execution-report.json"),
+    devOutputPath("audits", "full-classification-execution-report.json"),
     JSON.stringify({
       totalProcessed,
       totalChanges,
@@ -612,7 +613,7 @@ async function execute() {
       sampleChanges
     }, null, 2)
   );
-  console.log("Saved execution report to scripts/full-classification-execution-report.json");
+  console.log("Saved execution report to Dev Files/audits/full-classification-execution-report.json");
 
   await pool.end();
 }

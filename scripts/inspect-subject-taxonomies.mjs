@@ -1,9 +1,7 @@
 import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+import { devPath } from "./lib/dev-files.cjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const taxonomy = JSON.parse(fs.readFileSync(path.join(__dirname, "taxonomy-cache.json"), "utf-8"));
+const taxonomy = JSON.parse(fs.readFileSync(devPath("audits", "taxonomy-cache.json"), "utf-8"));
 
 console.log("=== REASONING CHAPTERS (subject_id = 1) ===");
 const reasoningChapters = taxonomy.chapters.filter(c => c.subject_id === 1);

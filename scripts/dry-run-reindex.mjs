@@ -1,6 +1,7 @@
 import { fileURLToPath, pathToFileURL } from 'url';
 import path from 'path';
 import fs from 'fs';
+import { devOutputPath } from './lib/dev-files.cjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,7 +78,7 @@ if (fs.existsSync(envPath)) {
       category: t.category
     }));
 
-    fs.writeFileSync(path.join(rootDir, 'scripts', 'proposed_id_mapping.json'), JSON.stringify(mapping, null, 2));
+    fs.writeFileSync(devOutputPath('audits', 'proposed_id_mapping.json'), JSON.stringify(mapping, null, 2));
 
     console.log('\n--- SAMPLE PROPOSED RE-INDEXING (SSC CGL Full Mock Tests) ---');
     const sscMocks = mapping.filter(m => m.title.includes('SSC CGL Tier I 2026 - Full Mock Test') || m.title.includes('SSC CGL Tier I 2026 - Free Mock Test'));

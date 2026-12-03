@@ -1,10 +1,8 @@
+import { devPath, devOutputPath } from './lib/dev-files.cjs';
 import fs from 'fs';
 import readline from 'readline';
-import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsonlPath = path.join(__dirname, 'out', 'classified-questions.jsonl');
+const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
 const CANONICAL_SUBJECTS = {
   1: 'General Intelligence & Reasoning',
@@ -117,7 +115,7 @@ async function run() {
   console.log(JSON.stringify(formatted, null, 2));
 
   fs.writeFileSync(
-    path.join(__dirname, 'out', 'subject-wise-report.json'),
+    devOutputPath('out', 'subject-wise-report.json'),
     JSON.stringify(formatted, null, 2)
   );
 }

@@ -266,10 +266,10 @@ All 31 identified vulnerabilities have been documented in machine-readable forma
 
    _Expected Output_: `Rules: 31 Results: 31`.
 
-3. **Unhandled DB Connection Scan**:
+3. **Unhandled DB Connection Scan** (local diagnostic):
 
    ```powershell
-   node apps/backend/scripts/find_unhandled_connects.cjs
+   node "Dev Files/backend/scripts/find_unhandled_connects.cjs"
    ```
 
    _Expected Output_: Confirms 113 handlers where `pool.connect()` is called outside `try { ... }`.

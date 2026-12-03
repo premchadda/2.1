@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 import sys
 import json
@@ -212,7 +213,8 @@ def process_shift(shift_info, doc, output_base_dir, perform_ocr=True):
     return shift_test_data
 
 if __name__ == "__main__":
-    with open("scratch/shifts_manifest.json", "r", encoding="utf-8") as f:
+    manifest_path = Path(__file__).resolve().parents[1] / "Dev Files" / "scratch" / "shifts_manifest.json"
+    with manifest_path.open(encoding="utf-8") as f:
         manifest = json.load(f)
         
     doc = pymupdf.open(PDF_PATH)

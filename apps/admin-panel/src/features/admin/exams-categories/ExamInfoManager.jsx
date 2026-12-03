@@ -32,6 +32,7 @@ export default function ExamInfoManager() {
   const _navigate = useNavigate();
   const [examInfoList, setExamInfoList] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [testSeries, setTestSeries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -46,6 +47,7 @@ export default function ExamInfoManager() {
     description: "",
     categoryId: "",
     notification: "",
+    importantDates: "",
     seriesId: "",
     eligibility: "",
     ageLimit: "",
@@ -58,16 +60,34 @@ export default function ExamInfoManager() {
   useEffect(() => {
     fetchExamInfo();
     fetchCategories();
+    fetchTestSeries();
   }, []);
+
+  const fetchTestSeries = async () => {
+    try {
+      const response = await apiClient.get("/admin/test-series");
+      if (response.data?.success) {
+        setTestSeries(response.data.data || []);
+      }
+    } catch (error) {
+      logger.error("Failed to fetch test series:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to load test series",
+      );
+    }
+  };
 
   const fetchCategories = async () => {
     try {
       const response = await apiClient.get("/admin/exam-categories-list");
       if (response.data?.success) {
-        setCategories(response.data.data);
+        setCategories(response.data.data || []);
       }
     } catch (error) {
       logger.error("Failed to fetch categories:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to load exam categories",
+      );
     }
   };
 
@@ -76,10 +96,13 @@ export default function ExamInfoManager() {
       setLoading(true);
       const response = await apiClient.get("/admin/exam-info");
       if (response.data?.success) {
-        setExamInfoList(response.data.data);
+        setExamInfoList(response.data.data || []);
       }
     } catch (error) {
       logger.error("Failed to fetch exam info:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to load exam information",
+      );
     } finally {
       setLoading(false);
     }
@@ -88,15 +111,33 @@ export default function ExamInfoManager() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!formData.examId || !formData.title) {
+    if (!formData.examId?.trim() || !formData.title?.trim()) {
       toast.error("Please fill in Exam ID and Title");
+      setCurrentStep("basic");
+      return;
+    }
+
+    if (!formData.categoryId) {
+      toast.error("Please select a Category");
       setCurrentStep("basic");
       return;
     }
 
     try {
       let response;
-      const examData = { ...formData };
+      const rawSeries = formData.seriesId;
+      const normalizedSeriesId =
+        rawSeries !== "" && rawSeries !== null && rawSeries !== undefined
+          ? /^\d+$/.test(String(rawSeries).trim())
+            ? Number(rawSeries)
+            : String(rawSeries).trim()
+          : null;
+      const examData = {
+        ...formData,
+        examId: formData.examId.trim(),
+        title: formData.title.trim(),
+        seriesId: normalizedSeriesId,
+      };
 
       if (editingId) {
         response = await apiClient.put(
@@ -132,7 +173,13 @@ export default function ExamInfoManager() {
       description: item.description || "",
       categoryId: item.categoryId || item.category_id || "",
       notification: item.notification || "",
-      seriesId: item.seriesId ?? item.series_id ?? null,
+      importantDates: item.importantDates || item.important_dates || "",
+      seriesId:
+        item.seriesId !== null && item.seriesId !== undefined
+          ? String(item.seriesId)
+          : item.series_id !== null && item.series_id !== undefined
+            ? String(item.series_id)
+            : "",
       eligibility: item.eligibility || "",
       ageLimit: item.ageLimit || item.age_limit || "",
       syllabus: item.syllabus || "",
@@ -160,11 +207,15 @@ export default function ExamInfoManager() {
     if (!confirmed) return;
     try {
       const response = await apiClient.delete(`/admin/exam-info/${id}`);
-      if (response.data.success) {
+      if (response.data?.success) {
+        toast.success("Exam deleted successfully!");
         fetchExamInfo();
       }
     } catch (error) {
       logger.error("Failed to delete exam info:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to delete exam info",
+      );
     }
   };
 
@@ -176,7 +227,8 @@ export default function ExamInfoManager() {
       description: "",
       categoryId: activeTab || "",
       notification: "",
-      seriesId: null,
+      importantDates: "",
+      seriesId: "",
       eligibility: "",
       ageLimit: "",
       syllabus: "",
@@ -189,34 +241,58 @@ export default function ExamInfoManager() {
     setCurrentStep("basic");
   };
 
+  const getCategoryKey = (cat) => cat?.categoryId || cat?.id || cat?.slug || "";
+
+  const examMatchesCategory = (exam, cat) => {
+    if (!cat) return false;
+    const examCat = String(exam.categoryId ?? exam.category_id ?? "");
+    if (!examCat) return false;
+    return [cat.categoryId, cat.id, cat.slug]
+      .filter((v) => v !== null && v !== undefined && v !== "")
+      .some((v) => String(v) === examCat);
+  };
+
   const getCategoryInfo = (categoryId) => {
     return categories.find(
-      (c) => c.categoryId === categoryId || c.id === categoryId,
+      (c) =>
+        String(c.categoryId ?? "") === String(categoryId) ||
+        String(c.id ?? "") === String(categoryId) ||
+        String(c.slug ?? "") === String(categoryId),
     );
   };
 
   const examsByCategory = categories.reduce((acc, cat) => {
-    acc[cat.categoryId || cat.id] = examInfoList
-      .filter(
-        (exam) =>
-          exam.categoryId === cat.categoryId || exam.categoryId === cat.id,
-      )
+    const key = getCategoryKey(cat);
+    acc[key] = examInfoList
+      .filter((exam) => examMatchesCategory(exam, cat))
       .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
     return acc;
   }, {});
 
+  const activeCategoryObj = categories.find(
+    (cat) => String(getCategoryKey(cat)) === String(activeTab),
+  );
+
   const filteredExams = activeTab
     ? examInfoList
-        .filter((exam) => exam.categoryId === activeTab)
+        .filter((exam) =>
+          activeCategoryObj
+            ? examMatchesCategory(exam, activeCategoryObj)
+            : String(exam.categoryId ?? exam.category_id ?? "") ===
+              String(activeTab),
+        )
         .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
     : [];
 
-  const tabs = categories.map((cat) => ({
-    id: cat.categoryId || cat.id,
-    label: cat.label,
-    emoji: cat.icon,
-    count: examsByCategory[cat.categoryId || cat.id]?.length || 0,
-  }));
+  const tabs = categories.map((cat) => {
+    const key = getCategoryKey(cat);
+    return {
+      id: key,
+      label: cat.label,
+      emoji: cat.icon,
+      count: examsByCategory[key]?.length || 0,
+    };
+  });
 
   useEffect(() => {
     if (!activeTab && tabs.length > 0) {
@@ -229,11 +305,13 @@ export default function ExamInfoManager() {
       case "basic":
         return formData.title && formData.examId && formData.categoryId;
       case "details":
-        return formData.description || formData.fullName;
+        return (
+          formData.description || formData.fullName || formData.notification
+        );
       case "eligibility":
         return formData.eligibility || formData.ageLimit;
       case "dates":
-        return formData.notification;
+        return formData.importantDates || formData.notification;
       case "process":
         return formData.syllabus;
       default:
@@ -402,7 +480,12 @@ export default function ExamInfoManager() {
                           </span>
                           {exam.seriesId && (
                             <span className="text-purple-600 dark:text-purple-400 text-[11px] whitespace-nowrap font-medium">
-                              Series: {exam.seriesId}
+                              Series:{" "}
+                              {testSeries.find(
+                                (s) =>
+                                  String(s.id ?? s._id ?? "") ===
+                                  String(exam.seriesId),
+                              )?.title || exam.seriesId}
                             </span>
                           )}
                           {exam.displayOrder !== undefined && (
@@ -447,9 +530,15 @@ export default function ExamInfoManager() {
                       </div>
                       <div className="text-center px-2.5 py-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex items-center gap-1">
                         <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                          {exam.notification ? "✓" : "-"}
+                          {exam.importantDates ||
+                          exam.important_dates ||
+                          exam.notification
+                            ? "✓"
+                            : "-"}
                         </div>
-                        {exam.notification && (
+                        {(exam.importantDates ||
+                          exam.important_dates ||
+                          exam.notification) && (
                           <ExternalLink className="w-3 h-3 text-amber-400 dark:text-amber-500" />
                         )}
                         <div className="text-[9px] text-amber-400 dark:text-amber-500">
@@ -515,14 +604,15 @@ export default function ExamInfoManager() {
 
                     return (
                       <button
+                        type="button"
                         key={step.id}
                         onClick={() => setCurrentStep(step.id)}
                         className={`w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
                           isActive
                             ? "bg-white dark:bg-gray-800 text-indigo-600 dark:text-indigo-400 shadow-lg"
                             : isComplete
-                              ? "bg-white dark:bg-gray-800/20 text-white"
-                              : "bg-white dark:bg-gray-800/5 text-white/60 hover:bg-white dark:bg-gray-800/10"
+                              ? "bg-white/20 text-white hover:bg-white/25"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
                         }`}
                       >
                         <div
@@ -530,8 +620,8 @@ export default function ExamInfoManager() {
                             isActive
                               ? "bg-indigo-600 text-white"
                               : isComplete
-                                ? "bg-white dark:bg-gray-800/30"
-                                : "bg-white dark:bg-gray-800/10"
+                                ? "bg-white/30 text-white"
+                                : "bg-white/15 text-white"
                           }`}
                         >
                           {isComplete && !isActive ? (
@@ -547,8 +637,9 @@ export default function ExamInfoManager() {
                 </nav>
 
                 <button
+                  type="button"
                   onClick={resetForm}
-                  className="mt-4 w-full px-3 py-2 bg-white dark:bg-gray-800/10 hover:bg-white dark:bg-gray-800/20 text-white/80 text-sm rounded-xl transition-colors"
+                  className="mt-4 w-full px-3 py-2 bg-white/15 hover:bg-white/25 text-white text-sm rounded-xl transition-colors"
                 >
                   Cancel
                 </button>
@@ -640,21 +731,39 @@ export default function ExamInfoManager() {
                             htmlFor="test-series-id"
                             className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                           >
-                            Test Series ID
+                            Test Series
                           </label>
-                          <input
+                          <select
                             id="test-series-id"
-                            type="text"
-                            value={formData.seriesId}
+                            value={formData.seriesId ?? ""}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
                                 seriesId: e.target.value,
                               })
                             }
-                            placeholder="Optional"
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
-                          />
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-800"
+                          >
+                            <option value="">None (Optional)</option>
+                            {formData.seriesId &&
+                              !testSeries.some(
+                                (s) =>
+                                  String(s.id ?? s._id ?? "") ===
+                                  String(formData.seriesId),
+                              ) && (
+                                <option value={String(formData.seriesId)}>
+                                  Series #{formData.seriesId}
+                                </option>
+                              )}
+                            {testSeries.map((s) => {
+                              const sid = String(s.id ?? s._id ?? "");
+                              return (
+                                <option key={sid} value={sid}>
+                                  {s.title || s.name || `Series #${sid}`}
+                                </option>
+                              );
+                            })}
+                          </select>
                         </div>
                         <div className="col-span-2">
                           <label
@@ -860,11 +969,11 @@ export default function ExamInfoManager() {
                         </label>
                         <textarea
                           id="all-important-dates"
-                          value={formData.notification}
+                          value={formData.importantDates}
                           onChange={(e) =>
                             setFormData({
                               ...formData,
-                              notification: e.target.value,
+                              importantDates: e.target.value,
                             })
                           }
                           rows={8}

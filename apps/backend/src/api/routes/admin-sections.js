@@ -7,8 +7,30 @@ import {
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { buildScopedSections } from "../../shared/utils/sectionScope.js";
 import logger from "../../infrastructure/logger/logger.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+
+const invalidateSectionCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-sections"),
+    invalidateResponseCache("admin-sections-list"),
+    invalidateResponseCache("admin-sections-batch"),
+    invalidateResponseCache("admin-sections-for-test"),
+    invalidateResponseCache("admin-section-aliases"),
+  ]);
+};
+
+const hasExamCategoryIdColumn = async () => {
+  if (typeof dbHelpers?.columnExists !== "function") return false;
+  try {
+    return await dbHelpers.columnExists("test_sections", "exam_category_id");
+  } catch {
+    return false;
+  }
+};
 
 const router = express.Router();
 
@@ -214,6 +236,7 @@ function validateSectionInput(body, isUpdate = false) {
 async function resolveSectionIds(body) {
   const result = { ...body };
   const resolveId = async (table, value) => {
+    if (value === null || value === "") return null;
     if (!value) return null;
     if (/^\d+$/.test(String(value))) return Number(value);
     // NOTE (2nd-order injection): `table` is always one of the literal names at
@@ -226,17 +249,45 @@ async function resolveSectionIds(body) {
     );
     return rows[0]?.id || null;
   };
-  if (result.test_series_id) {
-    const resolved = await resolveId("test_series", result.test_series_id);
-    if (resolved !== null) result.test_series_id = resolved;
+  if (result.test_series_id !== undefined) {
+    result.test_series_id =
+      result.test_series_id === null || result.test_series_id === ""
+        ? null
+        : ((await resolveId("test_series", result.test_series_id)) ??
+          result.test_series_id);
   }
-  if (result.stage_id) {
-    const resolved = await resolveId("stages", result.stage_id);
-    if (resolved !== null) result.stage_id = resolved;
+  if (result.stage_id !== undefined) {
+    result.stage_id =
+      result.stage_id === null || result.stage_id === ""
+        ? null
+        : ((await resolveId("stages", result.stage_id)) ?? result.stage_id);
   }
-  if (result.test_id) {
-    const resolved = await resolveId("tests", result.test_id);
-    if (resolved !== null) result.test_id = resolved;
+  if (result.test_id !== undefined) {
+    result.test_id =
+      result.test_id === null || result.test_id === ""
+        ? null
+        : ((await resolveId("tests", result.test_id)) ?? result.test_id);
+  }
+  if (result.category_id !== undefined) {
+    result.category_id =
+      result.category_id === null || result.category_id === ""
+        ? null
+        : /^\d+$/.test(String(result.category_id))
+          ? Number(result.category_id)
+          : result.category_id;
+  }
+  if (result.exam_category_id !== undefined) {
+    if (result.exam_category_id === null || result.exam_category_id === "") {
+      result.exam_category_id = null;
+    } else if (/^\d+$/.test(String(result.exam_category_id))) {
+      result.exam_category_id = Number(result.exam_category_id);
+    } else {
+      const { rows } = await pool.query(
+        `SELECT id FROM exam_categories WHERE category_id = $1 OR slug = $1 LIMIT 1`,
+        [String(result.exam_category_id)],
+      );
+      result.exam_category_id = rows[0]?.id ?? null;
+    }
   }
   return result;
 }
@@ -377,28 +428,41 @@ router.get(
         where.push(`d.test_id = ${pushParam(testId)}`);
       }
 
+      const seriesStageConditions = [];
       if (testSeriesId && stageId) {
-        where.push(
+        seriesStageConditions.push(
           `(d.test_series_id = ${pushParam(testSeriesId)} AND (d.stage_id = ${pushParam(stageId)} OR d.stage_id IS NULL))`,
         );
       } else if (testSeriesId) {
-        where.push(`d.test_series_id = ${pushParam(testSeriesId)}`);
+        seriesStageConditions.push(
+          `d.test_series_id = ${pushParam(testSeriesId)}`,
+        );
       } else if (stageId) {
-        where.push(`d.stage_id = ${pushParam(stageId)}`);
+        seriesStageConditions.push(`d.stage_id = ${pushParam(stageId)}`);
       }
 
       if (scope === "templates") {
+        where.push(...seriesStageConditions);
         where.push(
-          "d.test_id IS NULL AND d.test_series_id IS NULL AND d.stage_id IS NULL",
+          "(d.test_id IS NULL AND d.test_series_id IS NULL AND d.stage_id IS NULL)",
         );
       } else if (scope === "linking") {
-        where.push(
-          "d.test_id IS NULL AND (d.test_series_id IS NOT NULL OR d.stage_id IS NOT NULL)",
-        );
-      } else if (onlyLinked === "true") {
-        where.push(
-          "d.test_series_id IS NOT NULL OR d.stage_id IS NOT NULL OR d.test_id IS NOT NULL",
-        );
+        if (seriesStageConditions.length > 0) {
+          where.push(
+            `(d.test_id IS NULL AND ((${seriesStageConditions.join(" AND ")}) OR (d.test_series_id IS NULL AND d.stage_id IS NULL)))`,
+          );
+        } else {
+          where.push(
+            "(d.test_id IS NULL AND ((d.test_series_id IS NOT NULL OR d.stage_id IS NOT NULL) OR (d.test_series_id IS NULL AND d.stage_id IS NULL)))",
+          );
+        }
+      } else {
+        where.push(...seriesStageConditions);
+        if (onlyLinked === "true") {
+          where.push(
+            "(d.test_series_id IS NOT NULL OR d.stage_id IS NOT NULL OR d.test_id IS NOT NULL)",
+          );
+        }
       }
 
       if (where.length) {
@@ -659,6 +723,7 @@ router.post("/preset", protect, admin, async (req, res) => {
       }
     }
 
+    await invalidateSectionCaches();
     res.json({ success: true, data: results });
   } catch (error) {
     logger.error("[Sections] Apply preset error:", error);
@@ -798,6 +863,7 @@ router.post("/dedup", protect, admin, async (req, res) => {
       client.release();
     }
 
+    await invalidateSectionCaches();
     res.json({ success: true, data: { deleted: deletedCount } });
   } catch (error) {
     logger.error("[Sections] Dedup error:", error);
@@ -941,6 +1007,7 @@ router.post("/seed-templates", protect, admin, async (req, res) => {
       created.push(rows[0]);
     }
 
+    await invalidateSectionCaches();
     res.json({
       success: true,
       data: { created: created.length, sections: created },
@@ -987,6 +1054,7 @@ router.post("/aliases", protect, admin, async (req, res) => {
       [canonical_name.trim(), alias_name.trim()],
     );
     invalidateAliasCache();
+    await invalidateSectionCaches();
     res.status(201).json({ success: true, data: rows[0] });
   } catch (error) {
     if (error.code === "23505") {
@@ -1020,6 +1088,7 @@ router.put("/aliases/:id", protect, admin, async (req, res) => {
         .json({ success: false, message: "Alias not found" });
     }
     invalidateAliasCache();
+    await invalidateSectionCaches();
     res.json({ success: true, data: rows[0] });
   } catch (error) {
     if (error.code === "23505") {
@@ -1038,6 +1107,7 @@ router.delete("/aliases/:id", protect, admin, async (req, res) => {
     const { id } = req.params;
     await pool.query("DELETE FROM section_aliases WHERE id = $1", [id]);
     invalidateAliasCache();
+    await invalidateSectionCaches();
     res.json({ success: true, message: "Alias deleted" });
   } catch (error) {
     logger.error("[Sections] Delete alias error:", error);
@@ -1110,6 +1180,7 @@ router.post("/", protect, admin, async (req, res) => {
     const {
       name,
       category_id,
+      exam_category_id,
       test_id,
       test_series_id,
       stage_id,
@@ -1136,49 +1207,77 @@ router.post("/", protect, admin, async (req, res) => {
       exam_alias,
     } = resolved;
 
+    const includeExamCategoryId = await hasExamCategoryIdColumn();
+    const insertCols = [
+      "name",
+      "category_id",
+      ...(includeExamCategoryId ? ["exam_category_id"] : []),
+      "test_id",
+      "test_series_id",
+      "stage_id",
+      "description",
+      "duration",
+      "passing_marks",
+      "is_active",
+      "display_order",
+      "marks_per_question",
+      "negative_marks",
+      "time_limit",
+      "is_locked",
+      "instructions",
+      "difficulty",
+      "shuffle_questions",
+      "shuffle_options",
+      "expected_questions",
+      "total_marks",
+      "exam_stage",
+      "paper",
+      "session",
+      "section_code",
+      "is_qualifying",
+      "exam_alias",
+    ];
+    const insertVals = [
+      name,
+      category_id || null,
+      ...(includeExamCategoryId ? [exam_category_id || null] : []),
+      test_id || null,
+      test_series_id || null,
+      stage_id || null,
+      description || null,
+      duration || 60,
+      passing_marks || 0,
+      is_active !== false,
+      display_order || 0,
+      marks_per_question ?? 2,
+      negative_marks ?? 0.5,
+      time_limit ?? 900,
+      is_locked || false,
+      instructions || "",
+      difficulty || "medium",
+      shuffle_questions || false,
+      shuffle_options || false,
+      expected_questions ?? 0,
+      total_marks ?? 0,
+      exam_stage || null,
+      paper || null,
+      session || null,
+      section_code || null,
+      is_qualifying || false,
+      exam_alias || null,
+    ];
+    const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(", ");
+
     const { rows } = await pool.query(
       `
-      INSERT INTO test_sections (
-        name, category_id, test_id, test_series_id, stage_id, description,
-        duration, passing_marks, is_active, display_order,
-        marks_per_question, negative_marks, time_limit, is_locked,
-        instructions, difficulty, shuffle_questions, shuffle_options,
-        expected_questions, total_marks, exam_stage, paper, session,
-        section_code, is_qualifying, exam_alias
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+      INSERT INTO test_sections (${insertCols.join(", ")})
+      VALUES (${placeholders})
       RETURNING *
     `,
-      [
-        name,
-        category_id || null,
-        test_id || null,
-        test_series_id || null,
-        stage_id || null,
-        description || null,
-        duration || 60,
-        passing_marks || 0,
-        is_active !== false,
-        display_order || 0,
-        marks_per_question ?? 2,
-        negative_marks ?? 0.5,
-        time_limit ?? 900,
-        is_locked || false,
-        instructions || "",
-        difficulty || "medium",
-        shuffle_questions || false,
-        shuffle_options || false,
-        expected_questions ?? 0,
-        total_marks ?? 0,
-        exam_stage || null,
-        paper || null,
-        session || null,
-        section_code || null,
-        is_qualifying || false,
-        exam_alias || null,
-      ],
+      insertVals,
     );
 
+    await invalidateSectionCaches();
     res.status(201).json({ success: true, data: rows[0] });
   } catch (error) {
     logger.error("[Sections] Create error:", error);
@@ -1199,98 +1298,79 @@ router.put("/:id", protect, admin, async (req, res) => {
     }
 
     const resolved = await resolveSectionIds(req.body);
+    const includeExamCategoryId = await hasExamCategoryIdColumn();
 
-    const {
-      name,
-      category_id,
-      test_id,
-      test_series_id,
-      stage_id,
-      description,
-      duration,
-      passing_marks,
-      is_active,
-      display_order,
-      marks_per_question,
-      negative_marks,
-      time_limit,
-      is_locked,
-      instructions,
-      difficulty,
-      shuffle_questions,
-      shuffle_options,
-      expected_questions,
-      total_marks,
-      exam_stage,
-      paper,
-      session,
-      section_code,
-      is_qualifying,
-      exam_alias,
-    } = resolved;
+    const nullableTextFields = new Set([
+      "description",
+      "exam_stage",
+      "paper",
+      "session",
+      "section_code",
+      "exam_alias",
+    ]);
+    const nullableFkFields = new Set([
+      "category_id",
+      "test_id",
+      "test_series_id",
+      "stage_id",
+      ...(includeExamCategoryId ? ["exam_category_id"] : []),
+    ]);
+    const allowedFields = [
+      "name",
+      "category_id",
+      ...(includeExamCategoryId ? ["exam_category_id"] : []),
+      "test_id",
+      "test_series_id",
+      "stage_id",
+      "description",
+      "duration",
+      "passing_marks",
+      "is_active",
+      "display_order",
+      "marks_per_question",
+      "negative_marks",
+      "time_limit",
+      "is_locked",
+      "instructions",
+      "difficulty",
+      "shuffle_questions",
+      "shuffle_options",
+      "expected_questions",
+      "total_marks",
+      "exam_stage",
+      "paper",
+      "session",
+      "section_code",
+      "is_qualifying",
+      "exam_alias",
+    ];
+
+    const setClauses = [];
+    const values = [];
+    for (const field of allowedFields) {
+      if (resolved[field] === undefined) continue;
+      let val = resolved[field];
+      if (field === "name") {
+        val = String(val).trim();
+      } else if (nullableFkFields.has(field) || nullableTextFields.has(field)) {
+        val = val === null || val === "" ? null : val;
+      } else if (field === "instructions" && val === null) {
+        val = "";
+      }
+      values.push(val);
+      setClauses.push(`${field} = $${values.length}`);
+    }
+    setClauses.push("updated_at = NOW()");
+    values.push(id);
 
     const { rows } = await pool.query(
       `
       UPDATE test_sections
-      SET name = COALESCE($1, name),
-          category_id = COALESCE($2, category_id),
-          test_id = COALESCE($3, test_id),
-          test_series_id = COALESCE($4, test_series_id),
-          stage_id = COALESCE($5, stage_id),
-          description = COALESCE($6, description),
-          duration = COALESCE($7, duration),
-          passing_marks = COALESCE($8, passing_marks),
-          is_active = COALESCE($9, is_active),
-          display_order = COALESCE($10, display_order),
-          marks_per_question = COALESCE($11, marks_per_question),
-          negative_marks = COALESCE($12, negative_marks),
-          time_limit = COALESCE($13, time_limit),
-          is_locked = COALESCE($14, is_locked),
-          instructions = COALESCE($15, instructions),
-          difficulty = COALESCE($16, difficulty),
-          shuffle_questions = COALESCE($17, shuffle_questions),
-          shuffle_options = COALESCE($18, shuffle_options),
-          expected_questions = COALESCE($19, expected_questions),
-          total_marks = COALESCE($20, total_marks),
-          exam_stage = COALESCE($21, exam_stage),
-          paper = COALESCE($22, paper),
-          session = COALESCE($23, session),
-          section_code = COALESCE($24, section_code),
-          is_qualifying = COALESCE($25, is_qualifying),
-          exam_alias = COALESCE($27, exam_alias),
-          updated_at = NOW()
-      WHERE id = $26
+      SET ${setClauses.join(", ")}
+      WHERE id = $${values.length}
       RETURNING *
     `,
-      [
-        name,
-        category_id,
-        test_id,
-        test_series_id,
-        stage_id,
-        description,
-        duration,
-        passing_marks,
-        is_active,
-        display_order,
-        marks_per_question,
-        negative_marks,
-        time_limit,
-        is_locked,
-        instructions,
-        difficulty,
-        shuffle_questions,
-        shuffle_options,
-        expected_questions,
-        total_marks,
-        exam_stage,
-        paper,
-        session,
-        section_code,
-        is_qualifying,
-        id,
-        exam_alias || null,
-      ],
+      values,
     );
 
     if (rows.length === 0) {
@@ -1299,6 +1379,7 @@ router.put("/:id", protect, admin, async (req, res) => {
         .json({ success: false, message: "Section not found" });
     }
 
+    await invalidateSectionCaches();
     res.json({ success: true, data: rows[0] });
   } catch (error) {
     logger.error("[Sections] Update error:", error);
@@ -1329,6 +1410,7 @@ router.delete("/:id", protect, admin, async (req, res) => {
 
     await pool.query("DELETE FROM test_sections WHERE id = $1", [id]);
 
+    await invalidateSectionCaches();
     res.json({
       success: true,
       message: "Section deleted",

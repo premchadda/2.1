@@ -21,12 +21,12 @@ export const OptionEditor = ({
         </label>
         <input
           id="correct-answer-numerical"
-          type="number"
-          step="any"
-          value={correctOption || ""}
+          type="text"
+          inputMode="decimal"
+          value={correctOption ?? ""}
           onChange={(e) => onCorrectChange(e.target.value)}
           className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
-          placeholder="Enter the numerical answer"
+          placeholder="Enter numerical value, decimal, or range (e.g. 42, 3.14, 1.5-2.0)"
         />
       </div>
     );

@@ -320,7 +320,11 @@ export const standardSectionOrderMap = {
   english: 4,
 };
 
-export const normalizeTestQuestions = (rawQuestions, testData) => {
+export const normalizeTestQuestions = (
+  rawQuestions,
+  testData,
+  { preserveOrder = false } = {},
+) => {
   let finalQuestions = Array.isArray(rawQuestions) ? [...rawQuestions] : [];
   if (finalQuestions.length === 0) return [];
 
@@ -381,6 +385,8 @@ export const normalizeTestQuestions = (rawQuestions, testData) => {
       return { ...q, section: rawSection, subject: q.subject || rawSection };
     });
   }
+
+  if (preserveOrder) return finalQuestions;
 
   const configuredOrder = new Map();
   (testSections || []).forEach((section, index) => {

@@ -48,6 +48,7 @@ const _LEVEL_ICONS = {
 export default function SubjectHierarchyManager() {
   const [subjects, setSubjects] = useState([]);
   const [topics, setTopics] = useState([]);
+  const [subtopics, setSubtopics] = useState([]);
   const [chapters, setChapters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -63,6 +64,8 @@ export default function SubjectHierarchyManager() {
     description: "",
     icon: "",
     order: 0,
+    isActive: true,
+    parentId: "",
   });
 
   useEffect(() => {
@@ -72,11 +75,13 @@ export default function SubjectHierarchyManager() {
   const fetchAllData = async () => {
     try {
       setLoading(true);
-      const [subjectsRes, topicsRes, chaptersRes] = await Promise.allSettled([
-        apiClient.get("/admin/subjects"),
-        apiClient.get("/admin/topics"),
-        apiClient.get("/admin/chapters"),
-      ]);
+      const [subjectsRes, topicsRes, subtopicsRes, chaptersRes] =
+        await Promise.allSettled([
+          apiClient.get("/admin/subjects"),
+          apiClient.get("/admin/topics"),
+          apiClient.get("/admin/subtopics"),
+          apiClient.get("/admin/chapters"),
+        ]);
 
       if (
         subjectsRes.status === "fulfilled" &&
@@ -86,6 +91,12 @@ export default function SubjectHierarchyManager() {
       }
       if (topicsRes.status === "fulfilled" && topicsRes.value.data?.success) {
         setTopics(topicsRes.value.data.data || []);
+      }
+      if (
+        subtopicsRes.status === "fulfilled" &&
+        subtopicsRes.value.data?.success
+      ) {
+        setSubtopics(subtopicsRes.value.data.data || []);
       }
       if (
         chaptersRes.status === "fulfilled" &&
@@ -113,17 +124,37 @@ export default function SubjectHierarchyManager() {
   };
 
   const openCreateForm = (level, parentId = null) => {
+    const parentStr = parentId != null ? String(parentId) : null;
     setFormLevel(level);
-    setFormParentId(parentId);
+    setFormParentId(parentStr);
     setEditingItem(null);
-    setFormData({ name: "", slug: "", description: "", icon: "", order: 0 });
+    setFormData({
+      name: "",
+      slug: "",
+      description: "",
+      icon: "",
+      order: 0,
+      isActive: true,
+      parentId: parentStr || "",
+    });
     setShowForm(true);
   };
 
   const openEditForm = (item, level) => {
     setFormLevel(level);
     setEditingItem(item);
-    setFormParentId(null);
+    const resolvedParent =
+      level === "subtopic"
+        ? (item.topicId ??
+          item.topic_id ??
+          item.parentTopic ??
+          item.parentId ??
+          null)
+        : level === "topic"
+          ? (item.subjectId ?? item.subject_id ?? item.subject ?? null)
+          : null;
+    const parentStr = resolvedParent != null ? String(resolvedParent) : null;
+    setFormParentId(parentStr);
     setFormData({
       name: item.name || "",
       slug: item.slug || "",
@@ -136,6 +167,13 @@ export default function SubjectHierarchyManager() {
         item.displayOrder ??
         item.display_order ??
         0,
+      isActive:
+        item.isActive !== undefined
+          ? Boolean(item.isActive)
+          : item.is_active !== undefined
+            ? Boolean(item.is_active)
+            : true,
+      parentId: parentStr || "",
     });
     setShowForm(true);
   };
@@ -168,25 +206,23 @@ export default function SubjectHierarchyManager() {
 
     const slug = formData.slug || generateSlug(formData.name);
 
-    if (formLevel === "topic" || formLevel === "subtopic") {
-      const effectiveSubjectId =
-        formParentId || editingItem?.subjectId || editingItem?.subject || "";
-      // Only validate subjectId for topic level; subtopic validates via parentTopic
-      if (formLevel === "topic") {
-        const validationData = {
-          name: formData.name,
-          slug,
-          subjectId: effectiveSubjectId,
-          description: formData.description,
-          order: formData.order || 0,
-          isActive: true,
-        };
-        const result = validateForm(topicSchema, validationData);
-        if (!result.success) {
-          const firstError = Object.values(result.errors)[0];
-          toast.error(firstError);
-          return;
-        }
+    if (formLevel === "topic") {
+      const effectiveSubjectId = String(
+        formParentId || editingItem?.subjectId || editingItem?.subject || "",
+      );
+      const validationData = {
+        name: formData.name,
+        slug,
+        subjectId: effectiveSubjectId,
+        description: formData.description,
+        order: Number(formData.order) || 0,
+        isActive: formData.isActive !== false,
+      };
+      const result = validateForm(topicSchema, validationData);
+      if (!result.success) {
+        const firstError = Object.values(result.errors)[0];
+        toast.error(firstError);
+        return;
       }
     }
 
@@ -197,7 +233,8 @@ export default function SubjectHierarchyManager() {
           slug,
           description: formData.description,
           icon: formData.icon,
-          order: formData.order,
+          order: Number(formData.order) || 0,
+          isActive: formData.isActive !== false,
         };
         if (editingItem) {
           await apiClient.put(
@@ -210,22 +247,20 @@ export default function SubjectHierarchyManager() {
           toast.success("Subject created");
         }
       } else if (formLevel === "topic") {
+        const rawSubjectId =
+          formParentId ||
+          editingItem?.subjectId ||
+          editingItem?.subject ||
+          null;
         const payload = {
           name: formData.name,
           slug,
           description: formData.description,
           icon: formData.icon,
           order: Number(formData.order) || 0,
-          subjectId:
-            formParentId ||
-            editingItem?.subjectId ||
-            editingItem?.subject ||
-            null,
-          subject:
-            formParentId ||
-            editingItem?.subjectId ||
-            editingItem?.subject ||
-            null,
+          isActive: formData.isActive !== false,
+          subjectId: rawSubjectId,
+          subject: rawSubjectId,
         };
         if (editingItem) {
           await apiClient.put(
@@ -238,31 +273,30 @@ export default function SubjectHierarchyManager() {
           toast.success("Topic created");
         }
       } else if (formLevel === "subtopic") {
+        const rawTopicId =
+          formParentId ||
+          editingItem?.topicId ||
+          editingItem?.topic_id ||
+          editingItem?.parentTopic ||
+          editingItem?.parentId ||
+          null;
         const payload = {
           name: formData.name,
           slug,
           description: formData.description,
           icon: formData.icon,
           order: Number(formData.order) || 0,
-          parentTopic:
-            formParentId ||
-            editingItem?.parentTopic ||
-            editingItem?.parentId ||
-            null,
-          topicId:
-            formParentId ||
-            editingItem?.parentTopic ||
-            editingItem?.parentId ||
-            null,
+          isActive: formData.isActive !== false,
+          topicId: rawTopicId,
         };
         if (editingItem) {
           await apiClient.put(
-            `/admin/topics/${editingItem._id || editingItem.id}`,
+            `/admin/subtopics/${editingItem._id || editingItem.id}`,
             payload,
           );
           toast.success("Subtopic updated");
         } else {
-          await apiClient.post("/admin/topics", payload);
+          await apiClient.post("/admin/subtopics", payload);
           toast.success("Subtopic created");
         }
       }
@@ -293,12 +327,16 @@ export default function SubjectHierarchyManager() {
           );
           const endpoint = String(childId).startsWith("subject-")
             ? `/admin/subjects/${cleanId}`
-            : `/admin/topics/${cleanId}`;
+            : String(childId).startsWith("subtopic-")
+              ? `/admin/subtopics/${cleanId}`
+              : `/admin/topics/${cleanId}`;
           await apiClient.delete(endpoint).catch(() => {});
         });
       } else {
         if (level === "subject") {
           await apiClient.delete(`/admin/subjects/${item._id || item.id}`);
+        } else if (level === "subtopic") {
+          await apiClient.delete(`/admin/subtopics/${item._id || item.id}`);
         } else {
           await apiClient.delete(`/admin/topics/${item._id || item.id}`);
         }
@@ -313,15 +351,25 @@ export default function SubjectHierarchyManager() {
 
   const getTopicChildren = useCallback(
     (parentId) => {
-      return topics.filter((t) => String(t.parentTopic) === String(parentId));
+      const fromSubtopics = subtopics.filter(
+        (st) =>
+          String(st.topicId ?? st.topic_id ?? st.parentTopic ?? "") ===
+          String(parentId),
+      );
+      if (fromSubtopics.length > 0) return fromSubtopics;
+      return topics.filter(
+        (t) => String(t.parentTopic ?? t.topicId ?? "") === String(parentId),
+      );
     },
-    [topics],
+    [subtopics, topics],
   );
 
   const getSubjectTopics = useCallback(
     (subjectId) => {
       return topics.filter(
-        (t) => String(t.subject) === String(subjectId) && !t.parentTopic,
+        (t) =>
+          String(t.subjectId ?? t.subject_id ?? t.subject ?? "") ===
+            String(subjectId) && !t.parentTopic,
       );
     },
     [topics],
@@ -1127,11 +1175,11 @@ export default function SubjectHierarchyManager() {
                       <input
                         id="display-order"
                         type="number"
-                        value={formData.displayOrder}
+                        value={formData.order ?? 0}
                         onChange={(e) =>
                           setFormData((prev) => ({
                             ...prev,
-                            displayOrder: parseInt(e.target.value) || 0,
+                            order: parseInt(e.target.value, 10) || 0,
                           }))
                         }
                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
@@ -1143,7 +1191,7 @@ export default function SubjectHierarchyManager() {
                     <input
                       type="checkbox"
                       id="isActive"
-                      checked={formData.isActive}
+                      checked={formData.isActive !== false}
                       onChange={(e) =>
                         setFormData((prev) => ({
                           ...prev,

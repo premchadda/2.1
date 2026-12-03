@@ -1,13 +1,13 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { devOutputPath } from './lib/dev-files.cjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
 const dictPath = path.join(rootDir, 'scripts', 'full_db_schema_dictionary.json');
-const targetPath = 'C:\\Users\\mahic\\.gemini\\antigravity-ide\\brain\\fa8f598f-c3cd-4deb-be1d-62d2dd309356\\database_schema_dictionary.md';
 
 if (fs.existsSync(dictPath)) {
   const dict = JSON.parse(fs.readFileSync(dictPath, 'utf-8'));
@@ -44,6 +44,6 @@ if (fs.existsSync(dictPath)) {
     md += '\n';
   }
 
-  fs.writeFileSync(targetPath, md, 'utf-8');
+  fs.writeFileSync(devOutputPath('audits', 'database_schema_dictionary.md'), md, 'utf-8');
   console.log(`Generated database_schema_dictionary.md successfully (${md.length} bytes).`);
 }

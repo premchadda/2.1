@@ -14,6 +14,7 @@ const invalidateStageCaches = async () => {
   await Promise.allSettled([
     invalidateResponseCache("admin-stages-list"),
     invalidateResponseCache("admin-stages-counts"),
+    invalidateResponseCache("stages-list"),
   ]);
 };
 
@@ -24,7 +25,12 @@ router.get(
   "/stages",
   responseCache("admin-stages-list", 120),
   asyncHandler(async (req, res) => {
-    const stages = await dbHelpers.find("stages");
+    const includeInactive = req.query.includeInactive !== "false";
+    const rawStages = await dbHelpers.find(
+      "stages",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const stages = rawStages.filter((s) => !s.isDeleted && !s.is_deleted);
     res.json({ success: true, data: stages });
   }),
 );
@@ -33,7 +39,12 @@ router.get(
   "/stages/with-test-counts",
   responseCache("admin-stages-counts", 120),
   asyncHandler(async (req, res) => {
-    const stages = await dbHelpers.find("stages");
+    const includeInactive = req.query.includeInactive !== "false";
+    const rawStages = await dbHelpers.find(
+      "stages",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const stages = rawStages.filter((s) => !s.isDeleted && !s.is_deleted);
     const categories = await dbHelpers.find("testCategories", {
       isActive: true,
     });
@@ -108,9 +119,11 @@ router.get(
     });
 
     const testsByCategory = agg.linkedTests.reduce((acc, test) => {
-      const catId = test.categoryId ?? test.category;
+      const catId = test.testCategoryId ?? test.categoryId ?? test.category;
       const catName =
-        (catId && catNameMap[String(catId)]) || catId || "Uncategorized";
+        (catId != null && catNameMap[String(catId)]) ||
+        (catId != null && catId !== "" ? String(catId) : null) ||
+        "Uncategorized";
       acc[catName] = (acc[catName] || 0) + 1;
       return acc;
     }, {});
@@ -165,10 +178,66 @@ router.post(
 router.put(
   "/stages/:id",
   asyncHandler(async (req, res) => {
-    const updated = await dbHelpers.updateById("stages", req.params.id, {
-      ...req.body,
-      updatedAt: new Date().toISOString(),
-    });
+    const updateData = { updatedAt: new Date().toISOString() };
+
+    if (req.body.name !== undefined) {
+      const trimmedName = String(req.body.name).trim();
+      if (!trimmedName) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Stage name cannot be empty" });
+      }
+      updateData.name = trimmedName;
+    }
+    if (req.body.slug !== undefined) {
+      const trimmedSlug = String(req.body.slug).trim();
+      if (!trimmedSlug) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Stage slug cannot be empty" });
+      }
+      updateData.slug = trimmedSlug;
+    }
+    if (req.body.description !== undefined) {
+      updateData.description = req.body.description ?? "";
+    }
+    if (req.body.icon !== undefined) {
+      updateData.icon = req.body.icon ?? "";
+    }
+    const rawOrder =
+      req.body.order ??
+      req.body.displayOrder ??
+      req.body.display_order ??
+      req.body.orderIndex ??
+      req.body.order_index;
+    if (rawOrder !== undefined) {
+      const parsedOrder = Number(rawOrder);
+      updateData.order = Number.isFinite(parsedOrder) ? parsedOrder : 0;
+    }
+    const rawExamId = req.body.examId ?? req.body.exam_id;
+    if (rawExamId !== undefined) {
+      updateData.examId = rawExamId === "" ? null : rawExamId;
+    }
+    const rawExamIds = req.body.examIds ?? req.body.exam_ids;
+    if (rawExamIds !== undefined) {
+      updateData.examIds = Array.isArray(rawExamIds) ? rawExamIds : [];
+    }
+    const rawCategoryIds = req.body.categoryIds ?? req.body.category_ids;
+    if (rawCategoryIds !== undefined) {
+      updateData.categoryIds = Array.isArray(rawCategoryIds)
+        ? rawCategoryIds
+        : [];
+    }
+    const rawIsActive = req.body.isActive ?? req.body.is_active;
+    if (rawIsActive !== undefined) {
+      updateData.isActive = Boolean(rawIsActive);
+    }
+
+    const updated = await dbHelpers.updateById(
+      "stages",
+      req.params.id,
+      updateData,
+    );
 
     if (!updated) {
       return res

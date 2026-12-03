@@ -61,9 +61,148 @@ router.get("/exams", async (req, res) => {
 // removed. Banners/FAQs are owned by admin-catalog.js.
 
 // ===== CURRENT AFFAIRS MANAGEMENT =====
+const formatCurrentAffairsRow = (article) => {
+  if (!article) return article;
+  const meta =
+    typeof article.metadata === "object" && article.metadata !== null
+      ? article.metadata
+      : {};
+  const publishedAt = article.publishedAt ?? article.published_at ?? null;
+  const isFeatured = Boolean(
+    article.isFeatured ?? article.is_featured ?? false,
+  );
+  return {
+    ...article,
+    summary: article.summary ?? article.excerpt ?? "",
+    excerpt: article.excerpt ?? article.summary ?? "",
+    isFeatured,
+    isImportant: article.isImportant ?? isFeatured,
+    publishedAt,
+    date:
+      article.date ??
+      publishedAt ??
+      article.createdAt ??
+      article.created_at ??
+      null,
+    tags: Array.isArray(article.tags)
+      ? article.tags
+      : Array.isArray(meta.tags)
+        ? meta.tags
+        : [],
+    source: article.source ?? meta.source ?? "",
+    language: article.language ?? meta.language ?? "en",
+  };
+};
+
+const buildCurrentAffairsPayload = (
+  body = {},
+  existing = null,
+  userId = null,
+) => {
+  const payload = {};
+  if (body.title !== undefined) payload.title = String(body.title).trim();
+  if (body.slug !== undefined) {
+    payload.slug = String(body.slug).trim();
+  } else if (!existing && payload.title) {
+    payload.slug = `${payload.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "")}-${Date.now()}`;
+  }
+  if (body.content !== undefined) payload.content = body.content;
+  const rawExcerpt =
+    body.excerpt !== undefined
+      ? body.excerpt
+      : body.summary !== undefined
+        ? body.summary
+        : undefined;
+  if (rawExcerpt !== undefined) payload.excerpt = rawExcerpt;
+  if (body.category !== undefined) payload.category = body.category;
+
+  const rawCategoryId = body.categoryId ?? body.category_id;
+  if (rawCategoryId !== undefined) {
+    payload.category_id =
+      rawCategoryId === "" || rawCategoryId === null
+        ? null
+        : Number(rawCategoryId) || null;
+  }
+  const rawExamId = body.examId ?? body.exam_id;
+  if (rawExamId !== undefined) {
+    payload.exam_id =
+      rawExamId === "" || rawExamId === null ? null : Number(rawExamId) || null;
+  }
+  const rawImageAssetId = body.imageAssetId ?? body.image_asset_id;
+  if (rawImageAssetId !== undefined) {
+    payload.image_asset_id =
+      rawImageAssetId === "" || rawImageAssetId === null
+        ? null
+        : Number(rawImageAssetId) || null;
+  }
+
+  const rawDate = body.publishedAt ?? body.published_at ?? body.date;
+  if (rawDate !== undefined) {
+    payload.published_at = rawDate === "" ? null : rawDate;
+  } else if (!existing) {
+    payload.published_at = new Date().toISOString();
+  }
+
+  const rawFeatured =
+    body.isFeatured ??
+    body.is_featured ??
+    body.isImportant ??
+    body.is_important;
+  if (rawFeatured !== undefined) {
+    payload.is_featured = Boolean(rawFeatured);
+  }
+
+  const rawActive = body.isActive ?? body.is_active;
+  if (rawActive !== undefined) {
+    payload.is_active = Boolean(rawActive);
+  } else if (!existing) {
+    payload.is_active = true;
+  }
+
+  const existingMeta =
+    existing &&
+    typeof existing.metadata === "object" &&
+    existing.metadata !== null
+      ? existing.metadata
+      : {};
+  const bodyMeta =
+    typeof body.metadata === "object" && body.metadata !== null
+      ? body.metadata
+      : {};
+  const nextMeta = { ...existingMeta, ...bodyMeta };
+  if (body.tags !== undefined) {
+    nextMeta.tags = Array.isArray(body.tags)
+      ? body.tags
+      : typeof body.tags === "string"
+        ? body.tags
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean)
+        : [];
+  }
+  if (body.source !== undefined) nextMeta.source = body.source;
+  if (body.language !== undefined) nextMeta.language = body.language || "en";
+  payload.metadata = nextMeta;
+
+  if (!existing && userId) {
+    payload.author_id = userId;
+  }
+  return payload;
+};
+
 router.get("/current-affairs", async (req, res) => {
   try {
-    const articles = await dbHelpers.find("currentAffairs", { isActive: true });
+    const includeInactive = req.query.includeInactive !== "false";
+    const rows = await dbHelpers.find(
+      "currentAffairs",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const articles = (rows || [])
+      .filter((a) => !a.isDeleted && !a.is_deleted)
+      .map(formatCurrentAffairsRow);
     res.json({ success: true, data: articles });
   } catch (error) {
     res
@@ -74,11 +213,22 @@ router.get("/current-affairs", async (req, res) => {
 
 router.post("/current-affairs", async (req, res) => {
   try {
-    const article = await dbHelpers.insertOne("currentAffairs", {
-      ...req.body,
-      createdAt: new Date().toISOString(),
-    });
-    res.status(201).json({ success: true, data: article });
+    const title = String(req.body?.title || "").trim();
+    if (!title) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Article title is required" });
+    }
+    const payload = buildCurrentAffairsPayload(
+      { ...req.body, title },
+      null,
+      req.user?.id,
+    );
+    payload.created_at = new Date().toISOString();
+    const article = await dbHelpers.insertOne("currentAffairs", payload);
+    res
+      .status(201)
+      .json({ success: true, data: formatCurrentAffairsRow(article) });
   } catch (error) {
     res
       .status(500)
@@ -88,16 +238,32 @@ router.post("/current-affairs", async (req, res) => {
 
 router.put("/current-affairs/:id", async (req, res) => {
   try {
+    if (req.body?.title !== undefined && !String(req.body.title).trim()) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Article title cannot be empty" });
+    }
+    const existing =
+      typeof dbHelpers.findById === "function"
+        ? await dbHelpers.findById("currentAffairs", req.params.id)
+        : null;
+    if (typeof dbHelpers.findById === "function" && !existing) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Article not found" });
+    }
+    const payload = buildCurrentAffairsPayload(req.body, existing);
+    payload.updated_at = new Date().toISOString();
     const updated = await dbHelpers.updateById(
       "currentAffairs",
       req.params.id,
-      { ...req.body, updatedAt: new Date().toISOString() },
+      payload,
     );
     if (!updated)
       return res
         .status(404)
         .json({ success: false, message: "Article not found" });
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: formatCurrentAffairsRow(updated) });
   } catch (error) {
     res
       .status(500)

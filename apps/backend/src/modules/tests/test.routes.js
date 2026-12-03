@@ -35,8 +35,10 @@ import {
   SUBJECT_TO_SECTION,
   fetchTestSectionLimits,
   fetchTestQuestions,
-  fetchAttemptSnapshotQuestions,
+  fetchPinnedAttemptQuestions,
+  areAttemptQuestionsPinned,
   saveAttemptQuestionSnapshots,
+  prepareAttemptQuestions,
   findAttemptByIdentifier,
   findSeriesByIdentifier,
   getTestSeriesId,
@@ -47,6 +49,7 @@ import {
   sanitizeQuestionForAttempt,
   normalizeOptionIndex,
   getQuestionId,
+  getQuestionOptionIds,
   getCorrectOption,
   fetchTestCommunityQuestionStats,
   getRankAndPercentile,
@@ -537,6 +540,21 @@ router.get("/:testId", optionalAuth, async (req, res) => {
   }
 });
 
+const resolveOwnedTestAttempt = async (identifier, user, test) => {
+  const attempt = await findAttemptByIdentifier(identifier);
+  if (!attempt) return { status: 404, message: "Attempt not found" };
+  if (
+    !idsMatch(attempt.userId ?? attempt.user_id, user.id) &&
+    user.role !== "admin"
+  ) {
+    return { status: 403, message: "Not authorized to access this attempt" };
+  }
+  if (!idsMatch(attempt.testId ?? attempt.test_id, getInternalId(test))) {
+    return { status: 400, message: "Attempt does not belong to this test" };
+  }
+  return { attempt };
+};
+
 // @route   GET /api/tests/:testId/questions
 // @desc    Get test questions (for taking test)
 // @access  Private
@@ -616,9 +634,35 @@ router.get("/:testId/questions", protect, async (req, res) => {
       }
     }
 
-    let rawQuestions = [];
+    let attempt;
+    if (req.query.attemptId !== undefined) {
+      if (
+        typeof req.query.attemptId !== "string" ||
+        !req.query.attemptId.trim()
+      ) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid attempt ID" });
+      }
+      const resolved = await resolveOwnedTestAttempt(
+        req.query.attemptId,
+        req.user,
+        test,
+      );
+      if (!resolved.attempt) {
+        return res
+          .status(resolved.status)
+          .json({ success: false, message: resolved.message });
+      }
+      attempt = resolved.attempt;
+    }
+
+    let rawQuestions;
+    let questionsPinned = false;
     try {
-      rawQuestions = await fetchTestQuestions(test);
+      const frozen = attempt ? await fetchPinnedAttemptQuestions(attempt) : [];
+      questionsPinned = areAttemptQuestionsPinned(frozen);
+      rawQuestions = frozen.length ? frozen : await fetchTestQuestions(test);
     } catch (qErr) {
       console.error("Error fetching questions for test:", qErr.message);
       return res.status(404).json({
@@ -628,19 +672,14 @@ router.get("/:testId/questions", protect, async (req, res) => {
       });
     }
 
-    const questions = (rawQuestions || [])
-      .map(sanitizeQuestionForAttempt)
-      .sort((a, b) => {
-        const left = Number(a.questionNumber ?? a.question_number ?? 0);
-        const right = Number(b.questionNumber ?? b.question_number ?? 0);
-        return left - right;
-      });
+    const questions = rawQuestions.map(sanitizeQuestionForAttempt);
 
     const questionsWithAssets = await enrichQuestionsWithImageAssets(questions);
 
     res.json({
       success: true,
       count: questionsWithAssets.length,
+      questionsPinned,
       data: questionsWithAssets,
     });
   } catch (error) {
@@ -722,18 +761,14 @@ router.post("/:testId/start", protect, async (req, res) => {
       startSettled = true;
       try {
         await startClient.query(commit ? "COMMIT" : "ROLLBACK");
-      } catch {
-        // Best-effort finalize: commit/rollback failure still releases below.
-      }
-      try {
+      } finally {
         startClient.release();
-      } catch {
-        // Best-effort release: pool reclaims the client on its own.
       }
     };
     let startEventPayload = null;
     let attempt = null;
     let wasResumed = false;
+    let questionsPinned = false;
     try {
       await startClient.query("BEGIN");
       // RLS identity for this request's transaction (no-op outside requests).
@@ -970,6 +1005,29 @@ router.post("/:testId/start", protect, async (req, res) => {
         }
       }
 
+      if (startEventPayload) {
+        const attemptDbId = getInternalId(attempt);
+        const questions = prepareAttemptQuestions(
+          await fetchTestQuestions(test, startClient),
+          test,
+          attemptDbId,
+        );
+        await saveAttemptQuestionSnapshots(
+          startClient,
+          attemptDbId,
+          questions,
+          {
+            jsonContent:
+              (test.contentSource ?? test.content_source) === "json-file",
+          },
+        );
+        questionsPinned = questions.length > 0;
+      } else {
+        questionsPinned = areAttemptQuestionsPinned(
+          await fetchPinnedAttemptQuestions(attempt, startClient),
+        );
+      }
+
       await finalizeStartTxn(true);
     } catch (startTxnErr) {
       await finalizeStartTxn(false);
@@ -1017,6 +1075,7 @@ router.post("/:testId/start", protect, async (req, res) => {
         sectionTimers: attempt.sectionTimers || {},
         currentSection: attempt.currentSection || null,
         questions: test.totalQuestions,
+        questionsPinned,
       },
     });
   } catch (error) {
@@ -1255,15 +1314,27 @@ router.put("/:testId/submit", protect, async (req, res) => {
       }
     }
 
-    const questions = await fetchTestQuestions(test);
-    const submittedAnswers = await normalizeSubmittedAnswers(answers);
+    const resolved = await resolveOwnedTestAttempt(attemptId, req.user, test);
+    if (!resolved.attempt) {
+      return res
+        .status(resolved.status)
+        .json({ success: false, message: resolved.message });
+    }
+    const frozen = await fetchPinnedAttemptQuestions(resolved.attempt);
+    const questions = frozen.length ? frozen : await fetchTestQuestions(test);
+    const jsonContent =
+      (test.contentSource ?? test.content_source) === "json-file";
+    const submittedAnswers = jsonContent
+      ? Array.isArray(answers)
+        ? answers
+        : []
+      : await normalizeSubmittedAnswers(answers);
 
     let correct = 0;
     let wrong = 0;
     let unattempted = 0;
 
-    const totalQuestions =
-      Number(test.totalQuestions ?? questions.length ?? 0) || questions.length;
+    const totalQuestions = questions.length || Number(test.totalQuestions ?? 0);
 
     // In SSC and standard test prep: default is 2 marks per question, negative mark is 0.5 per question (0.25 of marksPerQuestion)
     const testMarksPerQ = Number(
@@ -1276,8 +1347,11 @@ router.put("/:testId/submit", protect, async (req, res) => {
           ? Number(test.totalMarks) / totalQuestions
           : 2;
     const totalMarks =
-      Number(test.totalMarks ?? totalQuestions * marksPerQuestion) ||
-      totalQuestions * 2;
+      questions.reduce(
+        (sum, question) =>
+          sum + resolveQuestionMarks(question, { marksPerQuestion }).positive,
+        0,
+      ) || Number(test.totalMarks ?? totalQuestions * marksPerQuestion);
 
     const rawTestNeg =
       test.negativeMarking ?? test.negativeMarks ?? test.negative_marks;
@@ -1301,7 +1375,19 @@ router.put("/:testId/submit", protect, async (req, res) => {
             Number(entry.questionIndex) === idx,
         );
       }
-      const selectedOption = normalizeOptionIndex(answer?.selectedOption);
+      const optionIds = getQuestionOptionIds(question);
+      const resolveOptionId = (id) => {
+        const position = optionIds.indexOf(id);
+        return position >= 0 ? position : -2;
+      };
+      let selectedOption = normalizeOptionIndex(answer?.selectedOption);
+      if (Array.isArray(answer?.selectedOptionIds)) {
+        selectedOption = answer.selectedOptionIds.map(resolveOptionId);
+        answer.selectedOption = selectedOption;
+      } else if (typeof answer?.selectedOptionId === "string") {
+        selectedOption = resolveOptionId(answer.selectedOptionId);
+        answer.selectedOption = selectedOption;
+      }
       const correctOption = normalizeOptionIndex(getCorrectOption(question));
 
       const { positive, negative } = resolveQuestionMarks(question, {
@@ -1481,7 +1567,9 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
       const targetAttemptId = result?.id || existingAttempt?.id;
       if (targetAttemptId) {
-        await saveAttemptQuestionSnapshots(client, targetAttemptId, questions);
+        await saveAttemptQuestionSnapshots(client, targetAttemptId, questions, {
+          jsonContent,
+        });
       }
 
       // Persist to results table for analytics, public leaderboards, and
@@ -1726,6 +1814,18 @@ router.get(
         });
       }
 
+      const status = String(attempt.status ?? "").toLowerCase();
+      const completed =
+        ["completed", "submitted"].includes(status) ||
+        ((attempt.isCompleted ?? attempt.is_completed) === true &&
+          !["abandoned", "in_progress"].includes(status));
+      if (!completed && req.user.role !== "admin") {
+        return res.status(403).json({
+          success: false,
+          message: "Complete this attempt before viewing its results",
+        });
+      }
+
       // Resolve the test from URL param (could be numeric ID, _id, or slug)
       const testFromUrl = await findTestByIdentifier(
         req.params.testId,
@@ -1752,7 +1852,7 @@ router.get(
       const test =
         testFromUrl || (await findTestByIdentifier(attempt.testId, dbHelpers));
 
-      const snapshotQuestions = await fetchAttemptSnapshotQuestions(attempt.id);
+      const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
       const questions =
         snapshotQuestions.length > 0
           ? snapshotQuestions
@@ -1796,6 +1896,7 @@ router.get(
         rankData,
         communityStats,
       );
+      result.questionsPinned = areAttemptQuestionsPinned(snapshotQuestions);
       const series = await findSeriesByIdentifier(
         test.seriesId || test.series_id,
       );
@@ -1817,6 +1918,7 @@ router.get(
             correct_option: undefined,
             correctAnswer: undefined,
             correct_answer: undefined,
+            correct: undefined,
             explanation: undefined,
             solutions: undefined,
           }));
@@ -1893,7 +1995,11 @@ router.get(
           new Date(b.submittedAt || b.createdAt || 0) -
           new Date(a.submittedAt || a.createdAt || 0),
       );
-      const attempt = combined[0];
+      const latest = combined[0];
+      const linkedAttemptId = latest?.attemptId ?? latest?.attempt_id;
+      const attempt =
+        matchingAttempts.find((row) => idsMatch(row.id, linkedAttemptId)) ??
+        latest;
 
       if (!attempt) {
         return res.status(404).json({
@@ -1902,8 +2008,10 @@ router.get(
         });
       }
 
-      const [questions, rankData, communityStats] = await Promise.all([
-        fetchTestQuestions(test),
+      const [snapshotQuestions, rankData, communityStats] = await Promise.all([
+        fetchPinnedAttemptQuestions(
+          linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
+        ),
         getRankAndPercentile(
           numericTestId || test._id || test.id || req.params.testId,
           attempt,
@@ -1914,6 +2022,9 @@ router.get(
           numericTestId || test._id || test.id || req.params.testId,
         ),
       ]);
+      const questions = snapshotQuestions.length
+        ? snapshotQuestions
+        : await fetchTestQuestions(test);
       const result = buildResultPayload(
         test,
         attempt,
@@ -1922,6 +2033,7 @@ router.get(
         rankData,
         communityStats,
       );
+      result.questionsPinned = areAttemptQuestionsPinned(snapshotQuestions);
       const series = await findSeriesByIdentifier(
         test.seriesId || test.series_id,
       );

@@ -31,7 +31,9 @@ export default function CurrentAffairs() {
     setLoading(true);
     setError(null);
     try {
-      const dateStr = selectedDate.toISOString().split("T")[0];
+      const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
+      const day = String(selectedDate.getDate()).padStart(2, "0");
+      const dateStr = `${selectedDate.getFullYear()}-${month}-${day}`;
       const response = await api.get(`/api/current-affairs?date=${dateStr}`, {
         signal,
       });
@@ -40,7 +42,7 @@ export default function CurrentAffairs() {
         const items = (response.data.data || []).map((a) => ({
           ...a,
           _id: a.id || a._id,
-          content: a.description || a.content || "",
+          content: a.excerpt || a.description || a.content || "",
         }));
         setArticles(items);
       }

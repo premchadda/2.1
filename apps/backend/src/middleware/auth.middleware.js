@@ -101,7 +101,7 @@ export async function invalidateSessionCache(sessionId) {
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
-      redis.del(`session:${sessionId}`).catch((err) => {
+      await redis.del(`session:${sessionId}`).catch((err) => {
         console.warn("[Auth] Redis invalidateSessionCache error:", err.message);
       });
     }
@@ -519,7 +519,9 @@ export const protect = async (req, res, next) => {
     const userPromise = (async () => {
       let u = await getCachedUser(decoded.id);
       if (!u) {
-        u = await dbHelpers.findById("users", decoded.id);
+        u = await runWithRequestIdentity({ userId: decoded.id }, () =>
+          dbHelpers.findById("users", decoded.id),
+        );
       }
       return u;
     })().catch((err) => {
@@ -541,9 +543,13 @@ export const protect = async (req, res, next) => {
       } else {
         // Cache miss — fall back to DB and hydrate cache.
         try {
-          const sessionCheck = await dbHelpers.pool.query(
-            "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-            [String(decoded.sessionId)],
+          const sessionCheck = await runWithRequestIdentity(
+            { userId: decoded.id },
+            () =>
+              dbHelpers.pool.query(
+                "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id::text = $1",
+                [String(decoded.sessionId)],
+              ),
           );
           if (sessionCheck.rows.length === 0) {
             await setCachedSession(
@@ -694,7 +700,9 @@ export const protect = async (req, res, next) => {
     // Server-side session expiry (idle + absolute) for all sessions.
     // enforceSessionExpiry() is fail-closed: any DB/lookup error returns 503.
     try {
-      await enforceSessionExpiry(decoded, req.user);
+      await runWithRequestIdentity({ userId: decoded.id }, () =>
+        enforceSessionExpiry(decoded, req.user),
+      );
     } catch (expiryErr) {
       if (expiryErr && expiryErr.sessionExpired) {
         return res.status(401).json({
@@ -827,9 +835,13 @@ export const requireImageAuth = async (req, res, next) => {
         }
       } else {
         try {
-          const sessionCheck = await dbHelpers.pool.query(
-            "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-            [String(decoded.sessionId)],
+          const sessionCheck = await runWithRequestIdentity(
+            { userId: decoded.id },
+            () =>
+              dbHelpers.pool.query(
+                "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
+                [String(decoded.sessionId)],
+              ),
           );
           if (
             sessionCheck.rows.length === 0 ||
@@ -878,7 +890,9 @@ export const requireImageAuth = async (req, res, next) => {
     // user rejects the asset request.
     const imgUser =
       (await getCachedUser(decoded.id)) ||
-      (await dbHelpers.findById("users", decoded.id));
+      (await runWithRequestIdentity({ userId: decoded.id }, () =>
+        dbHelpers.findById("users", decoded.id),
+      ));
     if (!imgUser) {
       return res
         .status(401)
@@ -963,9 +977,13 @@ export const optionalAuth = async (req, res, next) => {
           if (!session.isActive) sessionValid = false;
         } else {
           try {
-            const sessionCheck = await dbHelpers.pool.query(
-              "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-              [String(decoded.sessionId)],
+            const sessionCheck = await runWithRequestIdentity(
+              { userId: decoded.id },
+              () =>
+                dbHelpers.pool.query(
+                  "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
+                  [String(decoded.sessionId)],
+                ),
             );
             if (
               sessionCheck.rows.length === 0 ||
@@ -1011,7 +1029,9 @@ export const optionalAuth = async (req, res, next) => {
 
       const user =
         (await getCachedUser(decoded.id)) ||
-        (await dbHelpers.findById("users", decoded.id));
+        (await runWithRequestIdentity({ userId: decoded.id }, () =>
+          dbHelpers.findById("users", decoded.id),
+        ));
       const isVerified = user
         ? (user.isEmailVerified ?? user.emailVerified ?? false)
         : false;
