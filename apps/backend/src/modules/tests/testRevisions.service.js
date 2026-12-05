@@ -18,7 +18,7 @@ const PLACEMENT_SELECT = `
          q.question_type, q.question_format, q.directions, q.directions_hi,
          q.option_ids, q.correct_option_ids, q.correct_option,
          q.correct_answer, q.passage_id, q.version,
-         q.image_asset_id, q.image_url, q.subject_id, q.chapter_id,
+         q.image_asset_id, q.image AS image_url, q.subject_id, q.chapter_id,
          q.topic_id, q.subtopic_id,
          qv.id AS question_version_id,
          pv.id AS passage_version_id,
