@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, CheckCircle, Plus, X } from "lucide-react";
 import { moveOption } from "./questionOptionEdits";
+import RichQuestionField from "./RichQuestionField";
 
 // Option Editor Component
 export const OptionEditor = ({
@@ -108,17 +109,18 @@ export const OptionEditor = ({
               <span className="text-sm font-medium text-gray-500 dark:text-gray-400 w-6">
                 {labels[index]}
               </span>
-              <input
-                type="text"
-                aria-label={`Option ${labels[index]}`}
+              <RichQuestionField
+                compact
+                id={`option-${index}`}
+                label={`Option ${labels[index]}`}
+                ariaLabel={`Option ${labels[index]}`}
                 value={option}
-                onChange={(e) => {
+                placeholder={`Option ${labels[index]}`}
+                onChange={(value) => {
                   const newOptions = [...options];
-                  newOptions[index] = e.target.value;
+                  newOptions[index] = value;
                   onChange(newOptions);
                 }}
-                className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                placeholder={`Option ${labels[index]}`}
               />
               {canReorder && (
                 <div className="flex gap-1 text-gray-500">

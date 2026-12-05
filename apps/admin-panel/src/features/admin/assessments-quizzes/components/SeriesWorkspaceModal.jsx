@@ -54,6 +54,9 @@ export default function SeriesWorkspaceModal({
   setSubCategoryLevel2,
   setSubCategoryLevel3,
   setSubCategoryLevel4,
+  categoryLevelOptions = null,
+  categoryPath = [],
+  onCategoryPathChange = null,
   setSelectedTestSubCategoryId,
   seriesTests = [],
   getCategoryTestCount,
@@ -89,6 +92,30 @@ export default function SeriesWorkspaceModal({
   questions = [],
 }) {
   const [subcatCompactView, setSubcatCompactView] = useState(false);
+
+  const handleSelectDeepLevel = (levelIndex, catId, isSelected) => {
+    if (onCategoryPathChange) {
+      const base = (Array.isArray(categoryPath) ? categoryPath : []).map(
+        String,
+      );
+      const nextPath = isSelected
+        ? base.slice(0, levelIndex)
+        : [...base.slice(0, levelIndex), catId];
+      onCategoryPathChange(nextPath);
+      setSelectedTest?.(null);
+      return;
+    }
+    setSelectedTestSubCategoryId?.(
+      isSelected
+        ? subCategoryLevel4 ||
+            subCategoryLevel3 ||
+            subCategoryLevel2 ||
+            subCategoryLevel1 ||
+            "all"
+        : catId,
+    );
+    setSelectedTest?.(null);
+  };
 
   if (!isOpen || !selectedSeries) return null;
 
@@ -396,6 +423,48 @@ export default function SeriesWorkspaceModal({
                 })}
               </div>
             )}
+
+            {/* Deeper levels (5 and beyond) */}
+            {Array.isArray(categoryLevelOptions) &&
+              categoryLevelOptions.slice(4).map((options, offset) => {
+                const levelIndex = offset + 4;
+                if (!options.length) return null;
+                return (
+                  <div
+                    key={levelIndex}
+                    className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pb-1 flex-nowrap"
+                  >
+                    {options.map((cat) => {
+                      const catId = getEntityId(cat) || "";
+                      const isSelected =
+                        String(categoryPath[levelIndex] || "") ===
+                        String(catId);
+                      const count = getCategoryTestCount
+                        ? getCategoryTestCount(catId)
+                        : 0;
+                      return (
+                        <button
+                          key={catId}
+                          type="button"
+                          onClick={() =>
+                            handleSelectDeepLevel(levelIndex, catId, isSelected)
+                          }
+                          className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                            isSelected
+                              ? "bg-indigo-600 text-white font-bold"
+                              : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                          }`}
+                        >
+                          {getCategoryLabel
+                            ? getCategoryLabel(cat)
+                            : cat?.name || catId}{" "}
+                          ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
           </div>
         </div>
 

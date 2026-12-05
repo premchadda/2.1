@@ -91,6 +91,21 @@ export const testsAPI = {
     need(id, "Test ID is required");
     return apiClient.post(`/admin/tests/${enc(id)}/shuffle-preview`, data);
   },
+  getRevisions: (id) => {
+    need(id, "Test ID is required");
+    return apiClient.get(`/admin/tests/${enc(id)}/revisions`);
+  },
+  getRevision: (id, revisionId) => {
+    need(id, "Test ID is required");
+    need(revisionId, "Revision ID is required");
+    return apiClient.get(
+      `/admin/tests/${enc(id)}/revisions/${enc(revisionId)}`,
+    );
+  },
+  createRevision: (id) => {
+    need(id, "Test ID is required");
+    return apiClient.post(`/admin/tests/${enc(id)}/revisions`, {});
+  },
   attachQuestions: (testId, data) => {
     need(testId, "Test ID is required");
     return apiClient

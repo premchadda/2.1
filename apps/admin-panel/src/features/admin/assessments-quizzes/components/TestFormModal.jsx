@@ -15,7 +15,6 @@ import { getSeriesId } from "./questionHelpers.js";
 import {
   coerceArray,
   getEntityId,
-  idsEqual,
   normalizeKey,
 } from "../../../../shared/utils/questionHelpers";
 import {
@@ -50,6 +49,13 @@ const TEST_CATEGORY_TABS = [
 ];
 
 // ─── Cascading Category Dropdown ────────────────────────────────────────────
+const MAX_CASCADE_DEPTH = 10;
+
+const getCategoryParentId = (category) =>
+  category?.parentId ?? category?.parent_id ?? "";
+
+const getCategoryKey = (category) => String(getEntityId(category) || "");
+
 export const CascadingCategorySelect = ({
   allSubCategories = [],
   flatTestCategories = [],
@@ -57,136 +63,143 @@ export const CascadingCategorySelect = ({
   onChange,
 }) => {
   const subCatIdSet = useMemo(
-    () => new Set(allSubCategories.map((c) => String(getEntityId(c) || ""))),
+    () => new Set(allSubCategories.map(getCategoryKey).filter(Boolean)),
     [allSubCategories],
   );
 
-  const levels = useMemo(() => {
-    if (!value) return ["", "", "", ""];
-    const path = getCategoryPath(String(value), flatTestCategories);
-    const inSubs = path.filter((p) =>
-      subCatIdSet.has(String(getEntityId(p) || "")),
-    );
-    return [
-      inSubs[0] ? String(getEntityId(inSubs[0]) || "") : "",
-      inSubs[1] ? String(getEntityId(inSubs[1]) || "") : "",
-      inSubs[2] ? String(getEntityId(inSubs[2]) || "") : "",
-      inSubs[3] ? String(getEntityId(inSubs[3]) || "") : "",
-    ];
-  }, [value, flatTestCategories, subCatIdSet]);
+  const categoryLookup = useMemo(() => {
+    const lookup = new Map();
+    [...flatTestCategories, ...allSubCategories].forEach((category) => {
+      const id = getCategoryKey(category);
+      if (id && !lookup.has(id)) lookup.set(id, category);
+    });
+    return lookup;
+  }, [allSubCategories, flatTestCategories]);
 
-  const opts1 = useMemo(() => {
-    return allSubCategories.filter((c) => c._depth === 1);
+  const childrenByParent = useMemo(() => {
+    const map = new Map();
+    allSubCategories.forEach((category) => {
+      const id = getCategoryKey(category);
+      if (!id) return;
+      const parentId = String(getCategoryParentId(category) ?? "");
+      if (!map.has(parentId)) map.set(parentId, []);
+      map.get(parentId).push(category);
+    });
+    return map;
   }, [allSubCategories]);
 
-  const opts2 = useMemo(() => {
-    if (!levels[0]) return [];
-    return allSubCategories.filter(
-      (c) => c._depth === 2 && idsEqual(c.parentId, levels[0]),
-    );
-  }, [allSubCategories, levels]);
+  const topLevelOptions = useMemo(() => {
+    const roots = allSubCategories.filter((category) => {
+      const parentId = String(getCategoryParentId(category) ?? "");
+      return !parentId || !subCatIdSet.has(parentId);
+    });
+    // A fully cyclic dataset has no root; fall back to every row so the
+    // cascade stays usable instead of rendering nothing.
+    return roots.length > 0 ? roots : allSubCategories;
+  }, [allSubCategories, subCatIdSet]);
 
-  const opts3 = useMemo(() => {
-    if (!levels[1]) return [];
-    return allSubCategories.filter(
-      (c) => c._depth === 3 && idsEqual(c.parentId, levels[1]),
-    );
-  }, [allSubCategories, levels]);
+  // Ancestor ids for the current value, root -> leaf. `visited` is the cycle
+  // guard: a parent chain that loops back terminates instead of hanging.
+  const levels = useMemo(() => {
+    const ids = [];
+    const visited = new Set();
+    let currentId = String(value ?? "");
+    while (currentId) {
+      if (visited.has(currentId)) break;
+      visited.add(currentId);
+      const category = categoryLookup.get(currentId);
+      if (!category) break;
+      if (subCatIdSet.has(currentId)) ids.unshift(currentId);
+      currentId = String(getCategoryParentId(category) ?? "");
+    }
+    return ids;
+  }, [value, categoryLookup, subCatIdSet]);
 
-  const opts4 = useMemo(() => {
-    if (!levels[2]) return [];
-    return allSubCategories.filter(
-      (c) => c._depth === 4 && idsEqual(c.parentId, levels[2]),
-    );
-  }, [allSubCategories, levels]);
+  // One select per level actually present on the selected branch, capped at
+  // MAX_CASCADE_DEPTH. A level's options are the children of the level above,
+  // so any branch depth the data has can be navigated.
+  const selectLevels = useMemo(() => {
+    const result = [];
+    let options = topLevelOptions;
+    for (
+      let index = 0;
+      index < MAX_CASCADE_DEPTH && options.length > 0;
+      index += 1
+    ) {
+      const selectedId = levels[index] || "";
+      result.push({ index, options, selectedId });
+      if (!selectedId) break;
+      options = childrenByParent.get(selectedId) || [];
+    }
+    return result;
+  }, [topLevelOptions, childrenByParent, levels]);
 
-  const handleSelect = (depthIndex, selectedId) => {
+  const handleSelect = (levelIndex, selectedId) => {
     if (!selectedId) {
-      const fallback = depthIndex > 0 ? levels[depthIndex - 1] : "";
-      onChange(fallback);
+      onChange(levelIndex > 0 ? levels[levelIndex - 1] || "" : "");
       return;
     }
     onChange(selectedId);
   };
+
+  const pathLabel = useMemo(() => {
+    const fromFlat = getCategoryPathLabel(
+      String(value ?? ""),
+      flatTestCategories,
+    );
+    if (fromFlat && fromFlat !== "Not linked") return fromFlat;
+    return (
+      levels
+        .map((id) => categoryLookup.get(id))
+        .map((category) => category?.label || category?.name || category?.slug)
+        .filter(Boolean)
+        .join(" / ") || fromFlat
+    );
+  }, [value, flatTestCategories, levels, categoryLookup]);
 
   const selectCls =
     "w-full px-2.5 py-2 sm:py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg text-xs outline-none focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-800 dark:text-white transition-all";
 
   return (
     <div className="space-y-2">
-      <div>
-        <select
-          aria-label="Levels"
-          value={levels[0]}
-          onChange={(e) => handleSelect(0, e.target.value)}
-          className={selectCls}
+      {selectLevels.map(({ index, options, selectedId }) => (
+        <div
+          key={index}
+          className={
+            index === 0
+              ? "space-y-1.5"
+              : "border-l-2 border-indigo-200 dark:border-indigo-800 space-y-1.5"
+          }
+          style={
+            index === 0
+              ? undefined
+              : { paddingLeft: `${Math.min(index, 8) * 12}px` }
+          }
         >
-          <option value="">-- Select Subcategory (Level 1) --</option>
-          {opts1.map((cat) => (
-            <option key={getEntityId(cat)} value={getEntityId(cat)}>
-              {cat.label || cat.name}
+          <select
+            aria-label={`Subcategory level ${index + 1}`}
+            value={selectedId}
+            onChange={(e) => handleSelect(index, e.target.value)}
+            className={selectCls}
+          >
+            <option value="">
+              {`-- Select Subcategory (Level ${index + 1}) --`}
             </option>
-          ))}
-        </select>
-      </div>
-
-      {levels[0] && opts2.length > 0 && (
-        <div className="pl-3 border-l-2 border-indigo-200 dark:border-indigo-800 space-y-1.5">
-          <select
-            aria-label="Levels"
-            value={levels[1]}
-            onChange={(e) => handleSelect(1, e.target.value)}
-            className={selectCls}
-          >
-            <option value="">-- Select Child Subcategory (Level 2) --</option>
-            {opts2.map((cat) => (
-              <option key={getEntityId(cat)} value={getEntityId(cat)}>
-                {cat.label || cat.name}
-              </option>
-            ))}
+            {options.map((cat) => {
+              const id = getCategoryKey(cat);
+              return (
+                <option key={id} value={id}>
+                  {cat.label || cat.name || id}
+                </option>
+              );
+            })}
           </select>
         </div>
-      )}
-
-      {levels[1] && opts3.length > 0 && (
-        <div className="pl-6 border-l-2 border-indigo-300 dark:border-indigo-700 space-y-1.5">
-          <select
-            aria-label="Levels"
-            value={levels[2]}
-            onChange={(e) => handleSelect(2, e.target.value)}
-            className={selectCls}
-          >
-            <option value="">-- Select Sub-child (Level 3) --</option>
-            {opts3.map((cat) => (
-              <option key={getEntityId(cat)} value={getEntityId(cat)}>
-                {cat.label || cat.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      {levels[2] && opts4.length > 0 && (
-        <div className="pl-9 border-l-2 border-indigo-400 dark:border-indigo-600 space-y-1.5">
-          <select
-            aria-label="Levels"
-            value={levels[3]}
-            onChange={(e) => handleSelect(3, e.target.value)}
-            className={selectCls}
-          >
-            <option value="">-- Select Deep Child (Level 4) --</option>
-            {opts4.map((cat) => (
-              <option key={getEntityId(cat)} value={getEntityId(cat)}>
-                {cat.label || cat.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      ))}
 
       {value && (
         <p className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-          ✓ {getCategoryPathLabel(String(value), flatTestCategories)}
+          ✓ {pathLabel}
         </p>
       )}
     </div>
@@ -1144,6 +1157,84 @@ export default function TestFormModal({
                         />
 
                         <span className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-200 group-hover:text-gray-900 dark:group-hover:text-white transition-colors select-none">
+                          {label}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="timing-mode"
+                        className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1"
+                      >
+                        Timing Mode
+                      </label>
+                      <select
+                        id="timing-mode"
+                        value={formData.timingMode || ""}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            timingMode: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                      >
+                        <option value="">Auto (use Sectional Timing)</option>
+                        <option value="overall">Overall (one timer)</option>
+                        <option value="sectional">Sectional</option>
+                        <option value="part">Part-wise</option>
+                        <option value="module">Module-wise</option>
+                        <option value="session">Session-wise</option>
+                        <option value="mixed">Mixed</option>
+                        <option value="untimed">Untimed (practice)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="navigation-mode"
+                        className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1"
+                      >
+                        Navigation
+                      </label>
+                      <select
+                        id="navigation-mode"
+                        value={formData.navigationMode || "free"}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            navigationMode: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                      >
+                        <option value="free">Free (back and forward)</option>
+                        <option value="forward_only">Forward only</option>
+                        <option value="locked">Locked (no revisits)</option>
+                      </select>
+                    </div>
+                    {[
+                      ["sectionTimeShared", "Share section time"],
+                      ["autoSubmit", "Auto-submit expired sections"],
+                    ].map(([key, label]) => (
+                      <label
+                        key={key}
+                        className="flex items-center gap-2.5 cursor-pointer bg-gray-50 hover:bg-gray-100 dark:bg-gray-750 dark:hover:bg-gray-700 p-2.5 rounded-xl border border-gray-200 dark:border-gray-700 transition-all"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(formData[key])}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              [key]: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer shrink-0"
+                        />
+                        <span className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-200 select-none">
                           {label}
                         </span>
                       </label>

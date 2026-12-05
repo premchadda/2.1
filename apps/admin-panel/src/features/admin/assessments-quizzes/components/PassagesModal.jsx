@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import {
@@ -14,10 +14,12 @@ import {
 import { toast } from "react-hot-toast";
 import { adminAPI } from "../../../../shared/lib/dataService";
 import { confirmOnce } from "../../../../shared/components/common/ConfirmModal";
+import { clozeBlankToken, nextClozeBlankKey } from "@trstprep/shared-config";
 
 const DEFAULT_PASSAGE_FORM = {
   title: "",
   content: "",
+  contentHi: "",
   subjectId: "",
   chapterId: "",
   topicId: "",
@@ -43,6 +45,24 @@ export default function PassagesModal({
   const [editingId, setEditingId] = useState(null);
   const [showEditor, setShowEditor] = useState(false);
   const [formData, setFormData] = useState(DEFAULT_PASSAGE_FORM);
+  const contentRef = useRef(null);
+
+  const insertClozeBlank = () => {
+    const field = contentRef.current;
+    const token = clozeBlankToken(nextClozeBlankKey(formData.content));
+    if (field) {
+      const start = field.selectionStart || 0;
+      const end = field.selectionEnd || 0;
+      field.setRangeText(token, start, end, "end");
+      field.focus();
+      setFormData((previous) => ({ ...previous, content: field.value }));
+    } else {
+      setFormData((previous) => ({
+        ...previous,
+        content: previous.content + " " + token,
+      }));
+    }
+  };
 
   const loadPassages = useCallback(async () => {
     try {
@@ -90,6 +110,7 @@ export default function PassagesModal({
     setFormData({
       title: p.title || "",
       content: p.content || "",
+      contentHi: p.contentHi ?? p.content_hi ?? "",
       subjectId:
         (p.subjectId ?? p.subject_id)
           ? String(p.subjectId ?? p.subject_id)
@@ -115,6 +136,7 @@ export default function PassagesModal({
     const payload = {
       title: formData.title.trim() || null,
       content: formData.content.trim(),
+      contentHi: formData.contentHi?.trim() || null,
       subjectId: formData.subjectId
         ? Number(formData.subjectId) || formData.subjectId
         : null,
@@ -333,6 +355,7 @@ export default function PassagesModal({
                   </span>
                 </div>
                 <textarea
+                  ref={contentRef}
                   id="passage-content"
                   required
                   rows={7}
@@ -344,6 +367,35 @@ export default function PassagesModal({
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white leading-relaxed"
                 />
               </div>
+              <div className="flex items-center justify-between mt-3 mb-1">
+                <label
+                  htmlFor="passage-content-hi"
+                  className="block text-xs font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Passage Content (Hindi)
+                </label>
+                <button
+                  type="button"
+                  onClick={insertClozeBlank}
+                  className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-400"
+                >
+                  + Insert cloze blank
+                </button>
+              </div>
+              <textarea
+                id="passage-content-hi"
+                rows={5}
+                value={formData.contentHi ?? ""}
+                onChange={(e) =>
+                  setFormData({ ...formData, contentHi: e.target.value })
+                }
+                placeholder="इस गद्यांश का हिंदी संस्करण..."
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white leading-relaxed"
+              />
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                Use one {"{{blank:N}}"} token per cloze blank; blanks are
+                registered automatically on save.
+              </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>

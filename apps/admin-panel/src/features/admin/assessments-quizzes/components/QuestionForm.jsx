@@ -26,6 +26,29 @@ import {
   sectionValueMatches,
 } from "./questionHelpers.js";
 
+// Authoring format is independent of the response type (mcq/msq/numeric/...):
+// a cloze or error-detection question usually still uses a single-answer MCQ.
+const QUESTION_FORMATS = [
+  { value: "", label: "Standard" },
+  { value: "cloze", label: "Cloze test" },
+  { value: "comprehension", label: "Reading comprehension" },
+  { value: "error_detection", label: "Error detection" },
+  { value: "sentence_improvement", label: "Sentence improvement" },
+  { value: "voice", label: "Active/passive voice" },
+  { value: "narration", label: "Direct/indirect speech" },
+  { value: "synonym_antonym", label: "Synonym / antonym" },
+  { value: "idiom", label: "Idiom / phrase" },
+  { value: "one_word_substitution", label: "One-word substitution" },
+  { value: "fill_in_blanks", label: "Fill in the blanks" },
+  { value: "spelling", label: "Spelling" },
+  { value: "sentence_arrangement", label: "Sentence arrangement (PQRS)" },
+  { value: "paragraph_arrangement", label: "Paragraph arrangement" },
+  { value: "data_interpretation", label: "Data interpretation" },
+  { value: "puzzle_set", label: "Puzzle / seating arrangement" },
+  { value: "matching", label: "Matching" },
+  { value: "assertion_reason", label: "Assertion–reason" },
+];
+
 export default function QuestionForm({
   isOpen,
   onClose,
@@ -194,6 +217,22 @@ export default function QuestionForm({
             {/* Content Tab */}
             {activeTab === "content" && (
               <div className="space-y-6">
+                <RichQuestionField
+                  id="question-directions"
+                  label="Directions"
+                  value={formData.directions ?? ""}
+                  onChange={(directions) =>
+                    setFormData((previous) => ({ ...previous, directions }))
+                  }
+                />
+                <RichQuestionField
+                  id="question-directions-hindi"
+                  label="Directions (Hindi)"
+                  value={formData.directionsHi ?? ""}
+                  onChange={(directionsHi) =>
+                    setFormData((previous) => ({ ...previous, directionsHi }))
+                  }
+                />
                 <RichQuestionField
                   id="question-text"
                   label="Question Text"
@@ -561,18 +600,19 @@ export default function QuestionForm({
                     </label>
                     <div className="space-y-2">
                       {formData.options.map((_, i) => (
-                        <input
+                        <RichQuestionField
+                          compact
                           key={i}
-                          type="text"
-                          aria-label={`Option ${i < 26 ? String.fromCharCode(65 + i) : i + 1} (Hindi)`}
+                          id={`option-hi-${i}`}
+                          label={`Option ${i < 26 ? String.fromCharCode(65 + i) : i + 1} (Hindi)`}
+                          ariaLabel={`Option ${i < 26 ? String.fromCharCode(65 + i) : i + 1} (Hindi)`}
                           value={formData.optionsHi?.[i] ?? ""}
-                          onChange={(e) => {
+                          placeholder="Hindi option"
+                          onChange={(value) => {
                             const newOptsHi = [...(formData.optionsHi || [])];
-                            newOptsHi[i] = e.target.value;
+                            newOptsHi[i] = value;
                             setFormData({ ...formData, optionsHi: newOptsHi });
                           }}
-                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                          placeholder="Hindi option"
                         />
                       ))}
                     </div>
@@ -601,7 +641,33 @@ export default function QuestionForm({
             {/* Metadata Tab */}
             {activeTab === "metadata" && (
               <div className="space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                  <div>
+                    <label
+                      htmlFor="question-format"
+                      className="block text-sm font-medium text-gray-700 mb-2"
+                    >
+                      Question Format
+                    </label>
+                    <select
+                      id="question-format"
+                      value={formData.questionFormat || ""}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          questionFormat: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {QUESTION_FORMATS.map((f) => (
+                        <option key={f.value} value={f.value}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div>
                     <label
                       htmlFor="difficulty"

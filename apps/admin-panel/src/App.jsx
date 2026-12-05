@@ -65,6 +65,9 @@ const ExamInfoManager = lazy(
 const StagesManager = lazy(
   () => import("./features/admin/exams-categories/StagesManager"),
 );
+const StageConfiguration = lazy(
+  () => import("./features/admin/exams-categories/StageConfiguration"),
+);
 const TagConfigsManager = lazy(
   () => import("./features/admin/exams-categories/TagConfigsManager"),
 );
@@ -259,6 +262,10 @@ function App() {
             <Route path="exam-info" element={<ExamInfoManager />} />
             <Route path="exam-info/:examId" element={<ExamInfoManager />} />
             <Route path="stages" element={<StagesManager />} />
+            <Route
+              path="stage-configuration"
+              element={<StageConfiguration />}
+            />
 
             <Route path="users" element={<UsersPermissions />} />
             <Route path="sessions" element={<ActiveSessionsManager />} />

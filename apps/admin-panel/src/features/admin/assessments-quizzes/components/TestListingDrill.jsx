@@ -20,6 +20,9 @@ export default function TestListingDrill({
   setSubCategoryLevel2,
   setSubCategoryLevel3,
   setSubCategoryLevel4,
+  categoryLevelOptions = null,
+  categoryPath = [],
+  onCategoryPathChange = null,
   setSelectedTestSubCategoryId,
   seriesTests = [],
   getCategoryTestCount,
@@ -30,11 +33,33 @@ export default function TestListingDrill({
   selectedSeries = null,
 }) {
   const handleClearAllSubCategories = () => {
+    if (onCategoryPathChange) {
+      onCategoryPathChange([]);
+      return;
+    }
     setSubCategoryLevel1?.("");
     setSubCategoryLevel2?.("");
     setSubCategoryLevel3?.("");
     setSubCategoryLevel4?.("");
     setSelectedTestSubCategoryId?.("all");
+  };
+
+  const handleSelectDeepLevel = (levelIndex, catId, isSelected) => {
+    if (onCategoryPathChange) {
+      const base = (Array.isArray(categoryPath) ? categoryPath : []).map(
+        String,
+      );
+      const nextPath = isSelected
+        ? base.slice(0, levelIndex)
+        : [...base.slice(0, levelIndex), catId];
+      onCategoryPathChange(nextPath);
+      return;
+    }
+    setSelectedTestSubCategoryId?.(
+      isSelected
+        ? subCategoryLevel3 || subCategoryLevel2 || subCategoryLevel1 || "all"
+        : catId,
+    );
   };
 
   const handleSelectLevel1 = (catId, isSelected) => {
@@ -196,6 +221,50 @@ export default function TestListingDrill({
               })}
             </div>
           )}
+
+          {/* Deeper levels (4 and beyond) */}
+          {Array.isArray(categoryLevelOptions) &&
+            categoryLevelOptions.slice(3).map((options, offset) => {
+              const levelIndex = offset + 3;
+              if (!options.length) return null;
+              return (
+                <div
+                  key={levelIndex}
+                  className="flex items-center gap-2 flex-wrap pt-2 border-t border-gray-100"
+                >
+                  <span className="text-xs font-bold text-gray-400 uppercase tracking-wider mr-2">
+                    Level {levelIndex + 1}:
+                  </span>
+                  {options.map((cat) => {
+                    const catId = getEntityId(cat) || "";
+                    const isSelected =
+                      String(categoryPath[levelIndex] || "") === String(catId);
+                    const count = getCategoryTestCount
+                      ? getCategoryTestCount(catId)
+                      : 0;
+                    return (
+                      <button
+                        key={catId}
+                        type="button"
+                        onClick={() =>
+                          handleSelectDeepLevel(levelIndex, catId, isSelected)
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                          isSelected
+                            ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                            : "bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100"
+                        }`}
+                      >
+                        {getCategoryLabel
+                          ? getCategoryLabel(cat)
+                          : cat?.name || catId}{" "}
+                        ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
         </div>
       )}
 

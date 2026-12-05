@@ -78,6 +78,9 @@ const DEFAULT_SECTION_FORM = {
   section_code: "",
   is_qualifying: false,
   exam_alias: "",
+  parent_id: "",
+  component_level: "section",
+  code: "",
 };
 
 const sectionAliasMapRef = { current: {} };
@@ -986,6 +989,12 @@ function SectionsManager({ testId: propTestId } = {}) {
       section_code: norm.section_code,
       is_qualifying: norm.is_qualifying,
       exam_alias: norm.exam_alias || "",
+      parent_id:
+        norm.parent_id != null && norm.parent_id !== ""
+          ? String(norm.parent_id)
+          : "",
+      component_level: norm.component_level || "section",
+      code: norm.code || "",
     });
     setEditingId(norm.id);
     setErrors({});
@@ -1055,6 +1064,9 @@ function SectionsManager({ testId: propTestId } = {}) {
         section_code: formData.section_code || null,
         is_qualifying: Boolean(formData.is_qualifying),
         exam_alias: formData.exam_alias || null,
+        parent_id: formData.parent_id ? Number(formData.parent_id) : null,
+        component_level: formData.component_level || "section",
+        code: formData.code || null,
       };
 
       if (editingId) {
@@ -3009,6 +3021,132 @@ function SectionsManager({ testId: propTestId } = {}) {
                         />
                       </div>
                     </div>
+                  </div>
+
+                  {/* Hierarchy Card */}
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 dark:bg-gray-800/40 p-5 space-y-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-white dark:bg-gray-800 shadow-sm ring-1 ring-slate-200">
+                        <Layers className="w-4 h-4 text-slate-600" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                          Hierarchy
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Optional: nest this component under a paper, session,
+                          section, part or module.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="component-level"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Level
+                        </label>
+                        <select
+                          id="component-level"
+                          value={formData.component_level || "section"}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              component_level: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                        >
+                          <option value="paper">Paper</option>
+                          <option value="session">Session</option>
+                          <option value="section">Section</option>
+                          <option value="part">Part</option>
+                          <option value="module">Module</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="parent-section"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Parent
+                        </label>
+                        <select
+                          id="parent-section"
+                          value={formData.parent_id || ""}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              parent_id: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                        >
+                          <option value="">No parent (root)</option>
+                          {sections
+                            .filter((s) => {
+                              if (
+                                editingId &&
+                                String(s.id) === String(editingId)
+                              )
+                                return false;
+                              if (formData.test_id)
+                                return (
+                                  String(s.test_id || "") ===
+                                  String(formData.test_id)
+                                );
+                              return (
+                                String(s.test_series_id || "") ===
+                                  String(formData.test_series_id || "") &&
+                                String(s.stage_id || "") ===
+                                  String(formData.stage_id || "")
+                              );
+                            })
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.path || s.name} (
+                                {s.component_level || "section"})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="section-code"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Code
+                        </label>
+                        <input
+                          id="section-code"
+                          type="text"
+                          value={formData.code || ""}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              code: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                          placeholder="P1-A-ENG"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Path:{" "}
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        {[
+                          sections.find(
+                            (s) =>
+                              String(s.id) === String(formData.parent_id || ""),
+                          )?.path,
+                          formData.name,
+                        ]
+                          .filter(Boolean)
+                          .join(" / ") || "Root section"}
+                      </span>
+                    </p>
                   </div>
 
                   {/* Section Linking Card */}

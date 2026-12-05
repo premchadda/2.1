@@ -138,6 +138,14 @@ export const adminNavConfig = {
           badge: null,
         },
         {
+          id: "stage-configuration",
+          name: "Stage Configuration",
+          path: "/admin/stage-configuration",
+          icon: Settings,
+          description: "Pattern, syllabus, series and versions per stage",
+          badge: null,
+        },
+        {
           id: "categories",
           name: "Test Categories",
           path: "/admin/categories",

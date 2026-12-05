@@ -6,6 +6,7 @@ import { Badge as _Badge } from "./Badge";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
 import MathRenderer from "../../../../shared/components/MathRenderer";
 import { isSafeImageUrl } from "../../../../shared/lib/sanitizeHtml.js";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import QuestionRelationships from "./QuestionRelationships";
 
 export default function QuestionPreviewDrawer({
@@ -108,12 +109,38 @@ export default function QuestionPreviewDrawer({
 
           {/* Question Content */}
           <div className="space-y-3.5">
+            {previewQuestion.passage && (
+              <div className="bg-amber-50/70 dark:bg-amber-950/20 rounded-2xl p-4 border border-amber-200/80 dark:border-amber-900/50 space-y-2">
+                <h4 className="text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">
+                  {previewQuestion.passageTitle || "Passage"}
+                </h4>
+                <div className="text-sm text-gray-900 dark:text-white leading-relaxed max-h-72 overflow-y-auto">
+                  <MathRenderer
+                    content={renderClozeBlanks(previewQuestion.passage)}
+                  />
+                </div>
+              </div>
+            )}
+            {previewQuestion.directions && (
+              <div className="bg-indigo-50/70 dark:bg-indigo-950/20 rounded-2xl p-4 border border-indigo-200/80 dark:border-indigo-900/50 space-y-2">
+                <h4 className="text-[11px] font-bold text-indigo-500 dark:text-indigo-400 uppercase tracking-wider">
+                  Directions
+                </h4>
+                <div className="text-sm text-gray-900 dark:text-white leading-relaxed">
+                  <MathRenderer
+                    content={renderClozeBlanks(previewQuestion.directions)}
+                  />
+                </div>
+              </div>
+            )}
             <div className="bg-gray-50/70 dark:bg-gray-850/60 rounded-2xl p-4 border border-gray-200/80 dark:border-gray-800 space-y-2">
               <h4 className="text-[11px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                 Question Text
               </h4>
               <div className="text-sm font-semibold text-gray-900 dark:text-white leading-relaxed">
-                <MathRenderer content={previewQuestion.questionText} />
+                <MathRenderer
+                  content={renderClozeBlanks(previewQuestion.questionText)}
+                />
               </div>
               {previewQuestion.imageUrl &&
                 isSafeImageUrl(previewQuestion.imageUrl) && (

@@ -32,6 +32,7 @@ import {
   X,
   Radio,
   BookOpen,
+  History,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { adminAPI } from "../../../shared/lib/dataService";
@@ -46,6 +47,7 @@ import {
   getCategoryLabel,
   getCategoryPath,
   getCategoryPathLabel,
+  buildCategoryLevelOptions,
   getTestCategoryRecord,
   getTestStageIds,
   isTestCategoryEligible,
@@ -92,6 +94,7 @@ const toIsoOrNull = (val) => {
   return Number.isNaN(d.getTime()) ? String(val).trim() : d.toISOString();
 };
 import TestFormModal from "./components/TestFormModal";
+import TestRevisionsDrawer from "./components/TestRevisionsDrawer";
 import {
   validateForm,
   testSchema,
@@ -151,6 +154,10 @@ const DEFAULT_TEST_FORM = {
   negativeMarking: 0.5,
   difficulty: "medium",
   hasSectionalTiming: true,
+  timingMode: "",
+  navigationMode: "free",
+  autoSubmit: true,
+  sectionTimeShared: false,
   isPro: false,
   isComingSoon: false,
   isLive: false,
@@ -783,12 +790,43 @@ function TestsManager() {
   const [selectedSeries, setSelectedSeries] = useState(null);
   const [selectedTestSubCategoryId, setSelectedTestSubCategoryId] =
     useState("all");
-  // Cascading subcategory levels
-  const [subCategoryLevel1, setSubCategoryLevel1] = useState(""); // Top level (Year Based, Exam Based)
-  const [subCategoryLevel2, setSubCategoryLevel2] = useState(""); // Second level (2025, 2024)
-  const [subCategoryLevel3, setSubCategoryLevel3] = useState(""); // Third level (if needed)
-  const [subCategoryLevel4, setSubCategoryLevel4] = useState(""); // Fourth level (if needed)
+  // Cascading subcategory path (arbitrary depth; level1..4 are derived
+  // views kept for the many existing consumers in this file).
+  const [subCategoryPath, setSubCategoryPath] = useState([]);
+  const subCategoryLevel1 = subCategoryPath[0] || "";
+  const subCategoryLevel2 = subCategoryPath[1] || "";
+  const subCategoryLevel3 = subCategoryPath[2] || "";
+  const subCategoryLevel4 = subCategoryPath[3] || "";
+  const setSubCategoryLevel1 = useCallback((value) => {
+    setSubCategoryPath(value ? [String(value)] : []);
+  }, []);
+  const setSubCategoryLevel2 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 1), String(value)] : prev.slice(0, 1),
+    );
+  }, []);
+  const setSubCategoryLevel3 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 2), String(value)] : prev.slice(0, 2),
+    );
+  }, []);
+  const setSubCategoryLevel4 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 3), String(value)] : prev.slice(0, 3),
+    );
+  }, []);
+  const handleCategoryLevelSelect = useCallback(
+    (levelIndex, catId, isSelected) => {
+      const nextPath = isSelected
+        ? subCategoryPath.slice(0, levelIndex)
+        : [...subCategoryPath.slice(0, levelIndex), String(catId)];
+      setSubCategoryPath(nextPath);
+      setSelectedTestSubCategoryId(nextPath[nextPath.length - 1] || "all");
+    },
+    [subCategoryPath],
+  );
   const [showForm, setShowForm] = useState(false);
+  const [revisionsTest, setRevisionsTest] = useState(null);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState(DEFAULT_TEST_FORM);
@@ -1082,90 +1120,30 @@ function TestsManager() {
   ]);
 
   // Cascading subcategory dropdowns - get children for each level
-  const subCategoryOptionsLevel1 = useMemo(() => {
+  const categoryLevelOptions = useMemo(() => {
     if (!activeTestCategoryRecord) return [];
     const rootId = String(getEntityId(activeTestCategoryRecord) || "");
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") === rootId &&
-          cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [activeTestCategoryRecord, flatTestCategories]);
+    return buildCategoryLevelOptions(
+      flatTestCategories,
+      rootId,
+      subCategoryPath,
+    );
+  }, [activeTestCategoryRecord, flatTestCategories, subCategoryPath]);
 
-  const subCategoryOptionsLevel2 = useMemo(() => {
-    if (!subCategoryLevel1) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel1) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel1, flatTestCategories]);
-
-  const subCategoryOptionsLevel3 = useMemo(() => {
-    if (!subCategoryLevel2) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel2) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel2, flatTestCategories]);
-
-  const subCategoryOptionsLevel4 = useMemo(() => {
-    if (!subCategoryLevel3) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel3) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel3, flatTestCategories]);
+  const subCategoryOptionsLevel1 = categoryLevelOptions[0] || [];
+  const subCategoryOptionsLevel2 = categoryLevelOptions[1] || [];
+  const subCategoryOptionsLevel3 = categoryLevelOptions[2] || [];
+  const subCategoryOptionsLevel4 = categoryLevelOptions[3] || [];
 
   // Compute the final selectedTestSubCategoryId from cascading levels
   const _cascadingSelectedSubCategoryId = useMemo(() => {
-    return (
-      subCategoryLevel4 ||
-      subCategoryLevel3 ||
-      subCategoryLevel2 ||
-      subCategoryLevel1 ||
-      "all"
-    );
-  }, [
-    subCategoryLevel1,
-    subCategoryLevel2,
-    subCategoryLevel3,
-    subCategoryLevel4,
-  ]);
+    return subCategoryPath[subCategoryPath.length - 1] || "all";
+  }, [subCategoryPath]);
 
   // Sync cascading selection with selectedTestSubCategoryId
   useEffect(() => {
     if (selectedTestSubCategoryId === "all") {
-      setSubCategoryLevel1("");
-      setSubCategoryLevel2("");
-      setSubCategoryLevel3("");
-      setSubCategoryLevel4("");
+      setSubCategoryPath([]);
     } else if (selectedTestSubCategoryId) {
       // Find the category and build its path
       const cat = flatTestCategories.find((c) =>
@@ -1178,10 +1156,9 @@ function TestsManager() {
           selectedTestSubCategoryId,
           flatTestCategories,
         );
-        if (path.length >= 1) setSubCategoryLevel1(getEntityId(path[0]) || "");
-        if (path.length >= 2) setSubCategoryLevel2(getEntityId(path[1]) || "");
-        if (path.length >= 3) setSubCategoryLevel3(getEntityId(path[2]) || "");
-        if (path.length >= 4) setSubCategoryLevel4(getEntityId(path[3]) || "");
+        setSubCategoryPath(
+          path.map((node) => String(getEntityId(node) || "")).filter(Boolean),
+        );
       }
     }
   }, [selectedTestSubCategoryId, flatTestCategories]);
@@ -2073,6 +2050,17 @@ function TestsManager() {
         test.sectionalTiming ??
         true,
       ),
+      timingMode: test.timingPolicy?.mode || test.timing_config?.mode || "",
+      navigationMode:
+        test.timingPolicy?.navigationMode ||
+        test.timing_config?.navigationMode ||
+        "free",
+      autoSubmit:
+        test.timingPolicy?.autoSubmit ?? test.timing_config?.autoSubmit ?? true,
+      sectionTimeShared: Boolean(
+        test.timingPolicy?.sectionTimeShared ??
+        test.timing_config?.sectionTimeShared,
+      ),
       isPro: Boolean(test.isPro || test.is_pro),
       isComingSoon: Boolean(test.isComingSoon || test.is_coming_soon),
       isLive: Boolean(test.isLive || test.is_live),
@@ -2263,7 +2251,16 @@ function TestsManager() {
         passingMarks: Number(data.passingMarks) || 0,
         negativeMarking: Number(data.negativeMarking) || 0,
         difficulty: data.difficulty,
-        hasSectionalTiming: Boolean(data.hasSectionalTiming),
+        hasSectionalTiming:
+          data.timingMode === "overall" || data.timingMode === "untimed"
+            ? false
+            : Boolean(data.hasSectionalTiming),
+        timingPolicy: {
+          ...(data.timingMode ? { mode: data.timingMode } : {}),
+          navigationMode: data.navigationMode || "free",
+          autoSubmit: data.autoSubmit !== false,
+          sectionTimeShared: Boolean(data.sectionTimeShared),
+        },
         isPro: Boolean(data.isPro),
         isComingSoon: Boolean(data.isComingSoon),
         isLive: Boolean(data.isLive),
@@ -3585,6 +3582,46 @@ function TestsManager() {
                           })}
                         </div>
                       )}
+
+                    {/* Deeper levels (5 and beyond) */}
+                    {categoryLevelOptions.slice(4).map((options, offset) => {
+                      const levelIndex = offset + 4;
+                      if (!options.length) return null;
+                      return (
+                        <div
+                          key={levelIndex}
+                          className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pb-1 flex-nowrap pt-1.5 border-t border-gray-100 dark:border-gray-800"
+                        >
+                          {options.map((cat) => {
+                            const catId = getEntityId(cat) || "";
+                            const isSelected =
+                              String(subCategoryPath[levelIndex] || "") ===
+                              String(catId);
+                            const count = getCategoryTestCount(catId);
+                            return (
+                              <button
+                                key={catId}
+                                type="button"
+                                onClick={() =>
+                                  handleCategoryLevelSelect(
+                                    levelIndex,
+                                    catId,
+                                    isSelected,
+                                  )
+                                }
+                                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-all ${
+                                  isSelected
+                                    ? "bg-indigo-600 text-white font-bold"
+                                    : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                                }`}
+                              >
+                                {getCategoryLabel(cat)} ({count})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <span className="text-xs sm:text-sm font-medium text-amber-600 dark:text-amber-400 px-2">
@@ -4255,6 +4292,15 @@ function TestsManager() {
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
+                                    onClick={() => setRevisionsTest(test)}
+                                    title="Revision History"
+                                    aria-label={`Open revision history for ${test.title || testId}`}
+                                    className="p-2 rounded-xl border transition cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:text-indigo-600 dark:hover:text-indigo-400"
+                                  >
+                                    <History className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     disabled={actionBusyId === testId}
                                     onClick={() =>
                                       handleOpenShufflePreview(test)
@@ -4376,6 +4422,13 @@ function TestsManager() {
           onImported={fetchData}
         />
       </Suspense>
+
+      {revisionsTest && (
+        <TestRevisionsDrawer
+          test={revisionsTest}
+          onClose={() => setRevisionsTest(null)}
+        />
+      )}
 
       {deleteTarget &&
         typeof document !== "undefined" &&

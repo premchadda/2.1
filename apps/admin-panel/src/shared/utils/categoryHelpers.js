@@ -61,6 +61,49 @@ export const getCategoryPathLabel = (categoryId, flatCategories = []) => {
   return path.map((cat) => getCategoryLabel(cat)).join(" / ") || "Not linked";
 };
 
+/** Maximum drill-down depth rendered by category cascades. */
+export const MAX_CATEGORY_CASCADE_DEPTH = 10;
+
+/** Sorted active children of parentId in a flat category list. */
+export const getCategoryChildren = (flatCategories = [], parentId) => {
+  if (parentId === null || parentId === undefined || parentId === "") return [];
+  return (Array.isArray(flatCategories) ? flatCategories : [])
+    .filter(
+      (cat) =>
+        String(cat.parentId || cat.parent_id || "") === String(parentId) &&
+        cat.isActive !== false,
+    )
+    .sort(
+      (a, b) =>
+        (a.displayOrder || a.display_order || a.order || 0) -
+        (b.displayOrder || b.display_order || b.order || 0),
+    );
+};
+
+/**
+ * Options for every visible drill level under rootId, following the
+ * selected path. Level 0 is the children of the root; level N is the
+ * children of selectedPath[N-1]. Stops at the first empty level or the
+ * cascade depth cap, so arbitrarily deep trees render as many rows as
+ * the selected branch actually has.
+ */
+export const buildCategoryLevelOptions = (
+  flatCategories = [],
+  rootId,
+  selectedPath = [],
+) => {
+  const levels = [];
+  let parentId = rootId;
+  for (let depth = 0; depth < MAX_CATEGORY_CASCADE_DEPTH; depth++) {
+    if (parentId === null || parentId === undefined || parentId === "") break;
+    const options = getCategoryChildren(flatCategories, parentId);
+    if (!options.length) break;
+    levels.push(options);
+    parentId = selectedPath[depth];
+  }
+  return levels;
+};
+
 export const getSeriesStageScopes = (category) =>
   category?.seriesStageScopes !== undefined
     ? category.seriesStageScopes

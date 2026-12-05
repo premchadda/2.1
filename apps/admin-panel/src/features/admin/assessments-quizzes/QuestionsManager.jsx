@@ -27,7 +27,10 @@ import {
   normalizeKey,
   buildCategorySelectionRefs,
 } from "../../../shared/utils/questionHelpers";
-import { getCategoryLabel } from "../../../shared/utils/categoryHelpers.js";
+import {
+  getCategoryLabel,
+  buildCategoryLevelOptions,
+} from "../../../shared/utils/categoryHelpers.js";
 
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 
@@ -94,6 +97,9 @@ import {
 const DEFAULT_FORM_DATA = {
   questionText: "",
   questionTextHi: "",
+  directions: "",
+  directionsHi: "",
+  questionFormat: "",
   type: "mcq",
   category: "mock-tests",
   subject: "",
@@ -189,10 +195,36 @@ function QuestionsManager() {
   const [selectedTest, setSelectedTest] = useState(null);
   const [selectedTestSubCategoryId, setSelectedTestSubCategoryId] =
     useState("all");
-  const [subCategoryLevel1, setSubCategoryLevel1] = useState("");
-  const [subCategoryLevel2, setSubCategoryLevel2] = useState("");
-  const [subCategoryLevel3, setSubCategoryLevel3] = useState("");
-  const [subCategoryLevel4, setSubCategoryLevel4] = useState("");
+  const [subCategoryPath, setSubCategoryPath] = useState([]);
+  const subCategoryLevel1 = subCategoryPath[0] || "";
+  const subCategoryLevel2 = subCategoryPath[1] || "";
+  const subCategoryLevel3 = subCategoryPath[2] || "";
+  const subCategoryLevel4 = subCategoryPath[3] || "";
+  const setSubCategoryLevel1 = useCallback((value) => {
+    setSubCategoryPath(value ? [String(value)] : []);
+  }, []);
+  const setSubCategoryLevel2 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 1), String(value)] : prev.slice(0, 1),
+    );
+  }, []);
+  const setSubCategoryLevel3 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 2), String(value)] : prev.slice(0, 2),
+    );
+  }, []);
+  const setSubCategoryLevel4 = useCallback((value) => {
+    setSubCategoryPath((prev) =>
+      value ? [...prev.slice(0, 3), String(value)] : prev.slice(0, 3),
+    );
+  }, []);
+  const handleCategoryPathChange = useCallback((nextPath) => {
+    const clean = (Array.isArray(nextPath) ? nextPath : [])
+      .map(String)
+      .filter(Boolean);
+    setSubCategoryPath(clean);
+    setSelectedTestSubCategoryId(clean[clean.length - 1] || "all");
+  }, []);
   const [showTestForm, setShowTestForm] = useState(false);
   const [editingTestId, setEditingTestId] = useState(null);
   const [testFormData, setTestFormData] = useState(DEFAULT_TEST_FORM);
@@ -798,73 +830,30 @@ function QuestionsManager() {
       );
   }, [activeTestCategoryRecord, flatTestCategories]);
 
-  const subCategoryOptionsLevel1 = useMemo(() => {
+  const categoryLevelOptions = useMemo(() => {
     if (!activeTestCategoryRecord) return [];
     const rootId = String(getEntityId(activeTestCategoryRecord) || "");
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") === rootId &&
-          cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [activeTestCategoryRecord, flatTestCategories]);
+    return buildCategoryLevelOptions(
+      flatTestCategories,
+      rootId,
+      subCategoryPath,
+    );
+  }, [activeTestCategoryRecord, flatTestCategories, subCategoryPath]);
 
-  const subCategoryOptionsLevel2 = useMemo(() => {
-    if (!subCategoryLevel1) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel1) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel1, flatTestCategories]);
-
-  const subCategoryOptionsLevel3 = useMemo(() => {
-    if (!subCategoryLevel2) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel2) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel2, flatTestCategories]);
-
-  const subCategoryOptionsLevel4 = useMemo(() => {
-    if (!subCategoryLevel3) return [];
-    return flatTestCategories
-      .filter(
-        (cat) =>
-          String(cat.parentId || cat.parent_id || "") ===
-            String(subCategoryLevel3) && cat.isActive !== false,
-      )
-      .sort(
-        (a, b) =>
-          (a.displayOrder || a.display_order || 0) -
-          (b.displayOrder || b.display_order || 0),
-      );
-  }, [subCategoryLevel3, flatTestCategories]);
+  const subCategoryOptionsLevel1 = useMemo(
+    () => categoryLevelOptions[0] || [],
+    [categoryLevelOptions],
+  );
+  const subCategoryOptionsLevel2 = categoryLevelOptions[1] || [];
+  const subCategoryOptionsLevel3 = categoryLevelOptions[2] || [];
+  const subCategoryOptionsLevel4 = categoryLevelOptions[3] || [];
 
   useEffect(() => {
     if (subCategoryOptionsLevel1.length === 1 && !subCategoryLevel1) {
       const singleId = String(getEntityId(subCategoryOptionsLevel1[0]) || "");
       setSubCategoryLevel1(singleId);
     }
-  }, [subCategoryOptionsLevel1, subCategoryLevel1]);
+  }, [subCategoryOptionsLevel1, subCategoryLevel1, setSubCategoryLevel1]);
 
   const getCategoryTestCount = (categoryId) => {
     if (!categoryId || categoryId === "all") return seriesTests.length;
@@ -1070,7 +1059,14 @@ function QuestionsManager() {
     setSelectedIds([]);
     resetTestForm();
     setShowTestBulkUpload(false);
-  }, [selectedSeries, activeCategory]);
+  }, [
+    selectedSeries,
+    activeCategory,
+    setSubCategoryLevel1,
+    setSubCategoryLevel2,
+    setSubCategoryLevel3,
+    setSubCategoryLevel4,
+  ]);
 
   const testsBySeriesId = useMemo(() => {
     const map = new Map();
@@ -1449,6 +1445,10 @@ function QuestionsManager() {
       ...DEFAULT_FORM_DATA,
       ...normalizedQ,
       questionTextHi: normalizedQ.questionTextHi || "",
+      directions: normalizedQ.directions || "",
+      directionsHi: normalizedQ.directionsHi ?? normalizedQ.directions_hi ?? "",
+      questionFormat:
+        normalizedQ.questionFormat ?? normalizedQ.question_format ?? "",
       options: paddedOptions,
       optionsHi: normalizedQ.optionsHi || [],
       optionIds: getChoiceOptionIds(normalizedQ),
@@ -1551,6 +1551,9 @@ function QuestionsManager() {
       const payload = {
         questionText: data.questionText,
         questionTextHi: data.questionTextHi || "",
+        directions: data.directions || "",
+        directionsHi: data.directionsHi || "",
+        questionFormat: data.questionFormat || "",
         type: data.type,
         category: data.category || activeCategory,
         categoryId: activeTestCategoryRecord
@@ -2561,6 +2564,9 @@ function QuestionsManager() {
             setSubCategoryLevel2={setSubCategoryLevel2}
             setSubCategoryLevel3={setSubCategoryLevel3}
             setSubCategoryLevel4={setSubCategoryLevel4}
+            categoryLevelOptions={categoryLevelOptions}
+            categoryPath={subCategoryPath}
+            onCategoryPathChange={handleCategoryPathChange}
             setSelectedTestSubCategoryId={setSelectedTestSubCategoryId}
             seriesTests={seriesTests}
             getCategoryTestCount={getCategoryTestCount}
@@ -2623,6 +2629,9 @@ function QuestionsManager() {
           setSubCategoryLevel2={setSubCategoryLevel2}
           setSubCategoryLevel3={setSubCategoryLevel3}
           setSubCategoryLevel4={setSubCategoryLevel4}
+          categoryLevelOptions={categoryLevelOptions}
+          categoryPath={subCategoryPath}
+          onCategoryPathChange={handleCategoryPathChange}
           setSelectedTestSubCategoryId={setSelectedTestSubCategoryId}
           seriesTests={seriesTests}
           getCategoryTestCount={getCategoryTestCount}
