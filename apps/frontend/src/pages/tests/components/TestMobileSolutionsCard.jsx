@@ -9,6 +9,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 import MathRenderer from "../../../shared/components/MathRenderer";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
 import { getLocalizedField } from "../../../shared/lib/language";
 import {
   isAttemptAnswerBlank,
@@ -632,6 +634,22 @@ export default function TestMobileSolutionsCard({
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 line-clamp-2 leading-snug">
                       {item.preview}
                     </p>
+                    {item.q.passage && (
+                      <PassagePanel
+                        passage={item.q.passage}
+                        passageHi={item.q.passageHi ?? item.q.passage_hi}
+                        language={language}
+                        title={item.q.passageTitle}
+                        defaultOpen={false}
+                        className="mt-2"
+                      />
+                    )}
+                    <QuestionDirections
+                      directions={item.q.directions}
+                      directionsHi={item.q.directionsHi ?? item.q.directions_hi}
+                      language={language}
+                      className="mt-2"
+                    />
                   </div>
 
                   <span className="text-slate-400 dark:text-slate-500 shrink-0 mt-1">

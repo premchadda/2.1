@@ -307,16 +307,26 @@ function TestInterface() {
       const questionSectionNames = [
         ...new Set(initialQuestions.map((q) => q.section || "General")),
       ];
+      const timingPolicy = preloadedTest.timingPolicy || null;
+      const policySectional =
+        timingPolicy &&
+        timingPolicy.mode !== "untimed" &&
+        Boolean(timingPolicy.hasSectionalTiming);
       const useSectionalTimer =
         sectionalTimerParam === "on" ||
         (sectionalTimerParam !== "off" &&
-          Boolean(
-            preloadedTest.hasSectionalTiming ||
-            preloadedTest.has_sectional_timing ||
-            preloadedTest.sectionalTiming ||
-            preloadedTest.enableSectionalTiming,
-          ));
-      const sectionTimeLimits = {};
+          (policySectional ||
+            Boolean(
+              preloadedTest.hasSectionalTiming ||
+              preloadedTest.has_sectional_timing ||
+              preloadedTest.sectionalTiming ||
+              preloadedTest.enableSectionalTiming,
+            )));
+      const sectionTimeLimits = {
+        ...(useSectionalTimer && timingPolicy?.sectionAllotments
+          ? timingPolicy.sectionAllotments
+          : {}),
+      };
       if (useSectionalTimer) {
         const fallbackMinutes =
           (Number(preloadedTest.duration) || 60) /
@@ -346,8 +356,11 @@ function TestInterface() {
           // fallbackMinutes is an unrounded division (duration / sectionCount),
           // so `finalMinutes * 60` can be fractional (e.g. 771.4285714) and the
           // formatter would then render "12:51.428571428571". Round to whole
-          // seconds at the source.
-          sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
+          // seconds at the source. Policy allotments (already keyed by id and
+          // name) take precedence over the local fallback.
+          if (sectionTimeLimits[sectionName] === undefined) {
+            sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
+          }
         });
       }
       return {
@@ -599,6 +612,13 @@ function TestInterface() {
   const sections = useMemo(() => {
     return Array.from(new Set(questions.map((q) => q.section || "General")));
   }, [questions]);
+
+  // Server-enforced navigation policy (forward-only / locked papers).
+  const timingPolicy = test?.timingPolicy || null;
+  const allowBackwardNavigation =
+    reviewMode ||
+    !timingPolicy ||
+    timingPolicy.allowBackwardNavigation !== false;
 
   // Adaptive difficulty for the current question's topic
   const currentTopicId =
@@ -2127,13 +2147,43 @@ function TestInterface() {
     ],
   );
 
+  // Server-authoritative timing: record section starts with the server so
+  // deadlines/elapsed are measured server-side at submit (fire-and-forget;
+  // failures never block answering).
+  const recordSectionStart = useCallback(
+    (section) => {
+      if (reviewMode || !attemptId || !section) return;
+      apiClient
+        .post(
+          `/api/tests/${testId}/attempts/${attemptId}/sections/${encodeURIComponent(section)}/start`,
+          {},
+        )
+        .catch(() => {});
+    },
+    [reviewMode, attemptId, testId],
+  );
+
+  useEffect(() => {
+    if (attemptId && currentSection) recordSectionStart(currentSection);
+    // Only on attempt initialization; section changes record via changeSection.
+  }, [attemptId, currentSection, recordSectionStart]);
+
   const changeSection = (section) => {
+    if (!allowBackwardNavigation) {
+      const from = sections.indexOf(currentSection);
+      const to = sections.indexOf(section);
+      if (from >= 0 && to >= 0 && to < from) {
+        toast.error("Backward navigation is disabled for this test.");
+        return;
+      }
+    }
     const targetRemaining = getSectionTimeRemaining(section);
     if (targetRemaining !== null && targetRemaining <= 0) {
       toast.error(`The section "${section}" has expired.`);
       return;
     }
     setCurrentSection(section);
+    recordSectionStart(section);
     // Find first question of this section (prefer matching filter in review mode)
     let targetIdx = -1;
     if (reviewMode && isReviewFilterActive(reviewFilter)) {
@@ -2278,6 +2328,7 @@ function TestInterface() {
       }
       return;
     }
+    if (!allowBackwardNavigation) return;
     if (currentQuestion > 0) {
       goToQuestion(currentQuestion - 1);
     }

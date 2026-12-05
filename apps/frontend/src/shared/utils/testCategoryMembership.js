@@ -29,6 +29,13 @@
  * rows underneath it.
  */
 
+/**
+ * Hard ceiling for taxonomy navigation. The taxonomy is recursive in the
+ * database, so every walker in the UI shares one cap instead of assuming a
+ * fixed number of levels.
+ */
+export const MAX_CATEGORY_DEPTH = 10;
+
 const asId = (value) => {
   if (value === null || value === undefined || value === "") return null;
   const numeric = Number(value);
@@ -136,14 +143,14 @@ const sortCategories = (a, b) =>
  * @param {Array}    opts.tests       the test list being displayed
  * @param {Function} opts.isLiveItem  test => transient live test/quiz
  * @param {Function} opts.isFreeTest  test => free (non-pro) test
- * @param {number}   [opts.maxDepth]
+ * @param {number}   [opts.maxDepth] navigation cap, defaults to MAX_CATEGORY_DEPTH
  */
 export function buildCategoryTree({
   categories,
   tests,
   isLiveItem = () => false,
   isFreeTest = () => false,
-  maxDepth = 4,
+  maxDepth = MAX_CATEGORY_DEPTH,
 }) {
   const index = buildCategoryIndex(categories);
 
@@ -176,43 +183,53 @@ export function buildCategoryTree({
     return { total, free, live };
   };
 
-  const buildNodes = (parentId, level) => {
+  // `ancestors` is a cycle guard: a malformed row whose parent points back
+  // into its own subtree would otherwise recurse until the depth cap hid it.
+  const buildNodes = (parentId, level, ancestors = new Set()) => {
     if (level > maxDepth) return [];
-    return [...getChildren(index, parentId)].sort(sortCategories).map((cat) => {
-      const id = getCategoryId(cat);
-      const children = buildNodes(id, level + 1);
-      const stats = subtreeStats(id);
-      const node = {
-        id: String(id),
-        scopeId: String(id),
-        key: cat.slug || String(id),
-        label: cat.name,
-        level,
-        children,
-        count: stats.total,
-        free: stats.free,
-        live: stats.live > 0,
-        displayOrder: cat.displayOrder ?? cat.display_order ?? 0,
-      };
-      if (children.length > 0) {
-        node.children = [
-          {
-            id: "all",
-            scopeId: String(id),
-            key: "all",
-            label: "All",
-            level: level + 1,
-            children: [],
-            count: stats.total - stats.live,
-            free: stats.free,
-            live: false,
-            isSynthetic: true,
-          },
-          ...children,
-        ];
-      }
-      return node;
-    });
+    return [...getChildren(index, parentId)]
+      .filter((cat) => {
+        const id = getCategoryId(cat);
+        return id && !ancestors.has(id);
+      })
+      .sort(sortCategories)
+      .map((cat) => {
+        const id = getCategoryId(cat);
+        const lineage = new Set(ancestors);
+        lineage.add(id);
+        const children = buildNodes(id, level + 1, lineage);
+        const stats = subtreeStats(id);
+        const node = {
+          id: String(id),
+          scopeId: String(id),
+          key: cat.slug || String(id),
+          label: cat.name,
+          level,
+          children,
+          count: stats.total,
+          free: stats.free,
+          live: stats.live > 0,
+          displayOrder: cat.displayOrder ?? cat.display_order ?? 0,
+        };
+        if (children.length > 0) {
+          node.children = [
+            {
+              id: "all",
+              scopeId: String(id),
+              key: "all",
+              label: "All",
+              level: level + 1,
+              children: [],
+              count: stats.total - stats.live,
+              free: stats.free,
+              live: false,
+              isSynthetic: true,
+            },
+            ...children,
+          ];
+        }
+        return node;
+      });
   };
 
   return { roots: buildNodes(null, 1), index };
@@ -236,18 +253,26 @@ export function resolveSelectedNode({
   activeSubCategory,
   activeThirdCategory,
   activeFourthCategory,
+  path,
 }) {
   if (!Array.isArray(roots) || roots.length === 0) return null;
-  if (!activeMainCategory) return null;
 
-  let node = roots.find((r) => r.key === activeMainCategory) ?? null;
+  // `path` is the unbounded form (root key first). The four named arguments
+  // remain supported so existing callers and tests keep their contract.
+  const keys = Array.isArray(path)
+    ? path
+    : [
+        activeMainCategory,
+        activeSubCategory,
+        activeThirdCategory,
+        activeFourthCategory,
+      ];
+  if (!keys[0]) return null;
+
+  let node = roots.find((r) => r.key === keys[0]) ?? null;
   if (!node) node = roots[0];
 
-  for (const key of [
-    activeSubCategory,
-    activeThirdCategory,
-    activeFourthCategory,
-  ]) {
+  for (const key of keys.slice(1)) {
     if (!key || key === "all") break;
     const next = findChildByKey(node, key);
     if (!next) break;

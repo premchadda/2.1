@@ -135,6 +135,17 @@ vi.mock("../shared/components/MathRenderer", () => ({
   default: ({ text }) => <span>{text}</span>,
 }));
 
+// Isolate the result page from the chart section's render cost; the
+// section's own behaviour is covered by its component tests.
+vi.mock("../pages/tests/components/DistributionChartsSection", () => ({
+  default: () => (
+    <div data-testid="distribution-charts-section">
+      <h3>Marks Distribution</h3>
+      <h3>Question Distribution</h3>
+    </div>
+  ),
+}));
+
 vi.mock("../shared/lib/sanitizeHtml", () => ({
   default: (html) => html,
 }));

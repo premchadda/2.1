@@ -60,6 +60,7 @@ import {
 import {
   buildCategoryTree,
   createMembershipMatcher,
+  MAX_CATEGORY_DEPTH,
   resolveSelectedNode,
 } from "../../shared/utils/testCategoryMembership";
 import { getTestAccessType } from "../../shared/utils/entitlement";
@@ -123,11 +124,9 @@ function TestDetails() {
   const [showDropdownMenu, setShowDropdownMenu] = useState(false);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
 
-  // Enhanced state for two-level navigation
-  const [activeMainCategory, setActiveMainCategory] = useState(null);
-  const [activeSubCategory, setActiveSubCategory] = useState(null);
-  const [activeThirdCategory, setActiveThirdCategory] = useState(null);
-  const [activeFourthCategory, setActiveFourthCategory] = useState(null);
+  // Category navigation is a path of selected keys, root first. The
+  // taxonomy is recursive, so depth is bounded only by MAX_CATEGORY_DEPTH.
+  const [categoryPath, setCategoryPath] = useState([]);
   const [activeStage, setActiveStage] = useState("all"); // 'all' or stage-slug
   const [series, setSeries] = useState(null);
   const [tests, setTests] = useState([]);
@@ -628,45 +627,24 @@ function TestDetails() {
     return map;
   }, [categoryTreeState]);
 
-  // Get available 3rd-level subcategories ONLY when a specific 2nd-level subcategory is selected
-  const availableThirdCategories = useMemo(() => {
-    if (
-      !activeMainCategory ||
-      activeSubCategory === "all" ||
-      !activeSubCategory
-    ) {
-      return [];
+  // One tab row per selected level plus the next level of children. This
+  // replaces the four hard-coded layers, so a taxonomy deeper than four keeps
+  // rendering instead of silently stopping.
+  const categoryLevels = useMemo(() => {
+    const levels = [];
+    let node = categoryPath[0] ? computedCategories[categoryPath[0]] : null;
+    if (!node) return levels;
+    for (let depth = 1; depth < MAX_CATEGORY_DEPTH; depth += 1) {
+      const options = node.children ?? [];
+      if (!options.length) break;
+      const selected = categoryPath[depth] ?? "all";
+      levels.push({ depth, parent: node, options, selected });
+      const next = options.find((c) => c.key === selected);
+      if (!next) break;
+      node = next;
     }
-    const mainNode = computedCategories[activeMainCategory];
-    const subChildren = mainNode?.children || [];
-    const selectedSub = subChildren.find((s) => s.key === activeSubCategory);
-    return selectedSub?.children || [];
-  }, [computedCategories, activeMainCategory, activeSubCategory]);
-
-  // Get available 4th-level subcategories ONLY when a specific 3rd-level category is selected
-  const availableFourthCategories = useMemo(() => {
-    if (
-      !activeMainCategory ||
-      activeSubCategory === "all" ||
-      activeThirdCategory === "all" ||
-      !activeThirdCategory
-    ) {
-      return [];
-    }
-    const mainNode = computedCategories[activeMainCategory];
-    const subChildren = mainNode?.children || [];
-    const selectedSub = subChildren.find((s) => s.key === activeSubCategory);
-    if (!selectedSub?.children) return [];
-    const selectedThird = selectedSub.children.find(
-      (t) => t.key === activeThirdCategory,
-    );
-    return selectedThird?.children || [];
-  }, [
-    computedCategories,
-    activeMainCategory,
-    activeSubCategory,
-    activeThirdCategory,
-  ]);
+    return levels;
+  }, [computedCategories, categoryPath]);
 
   // The deepest node selected in the category navigation, resolved against the
   // tree that produced the tab counts — so the filtered list and the counts
@@ -680,18 +658,9 @@ function TestDetails() {
   const activeCategoryNode = useMemo(() => {
     return resolveSelectedNode({
       roots: categoryTreeState.roots,
-      activeMainCategory,
-      activeSubCategory,
-      activeThirdCategory,
-      activeFourthCategory,
+      path: categoryPath,
     });
-  }, [
-    categoryTreeState.roots,
-    activeMainCategory,
-    activeSubCategory,
-    activeThirdCategory,
-    activeFourthCategory,
-  ]);
+  }, [categoryTreeState.roots, categoryPath]);
 
   const testBelongsToActiveCategory = useMemo(() => {
     if (!categoryTreeState.index) return () => false;
@@ -912,106 +881,55 @@ function TestDetails() {
     return null;
   }, [user, attemptRows, series, filteredTests, categoryResumeTest]);
 
-  // Handle category changes with reset for deeper levels
-  const handleMainCategoryChange = (key) => {
-    setActiveMainCategory(key);
-    setActiveSubCategory("all");
-    setActiveThirdCategory("all");
-    setActiveFourthCategory("all");
+  // Selecting a tab truncates the path at that level, so choosing a new
+  // parent resets every deeper selection (the old per-level handlers did the
+  // same thing with four fixed state variables).
+  const handleCategoryPathChange = (depth, key) => {
+    setCategoryPath((prev) => [...prev.slice(0, depth), key]);
     setAnimateKey((prev) => prev + 1);
   };
-
-  const handleSubCategoryChange = (key) => {
-    setActiveSubCategory(key);
-    setActiveThirdCategory("all");
-    setActiveFourthCategory("all");
-    setAnimateKey((prev) => prev + 1);
-  };
-
-  const handleThirdCategoryChange = (key) => {
-    setActiveThirdCategory(key);
-    setActiveFourthCategory("all");
-    setAnimateKey((prev) => prev + 1);
-  };
-
-  const handleFourthCategoryChange = (key) => {
-    setActiveFourthCategory(key);
-    setAnimateKey((prev) => prev + 1);
-  };
-
-  // Set initial active category when data loads
-  useEffect(() => {
-    const keys = Object.keys(computedCategories);
-    if (keys.length > 0 && !keys.includes(activeMainCategory)) {
-      setActiveMainCategory(keys[0]);
-    }
-  }, [computedCategories]);
 
   // Use computed categories for navigation
   const _categoriesData = computedCategories;
 
-  // Enhanced category synchronization useEffect
+  // Keep the selected path valid as the tree is rebuilt (tests list changes,
+  // a category is deactivated, etc.) and publish the header counts.
   useEffect(() => {
-    if (Object.keys(computedCategories).length > 0) {
-      // 1. Set initial Main Category if none selected
-      if (!activeMainCategory || !computedCategories[activeMainCategory]) {
-        const firstKey = Object.keys(computedCategories)[0];
-        setActiveMainCategory(firstKey);
-        setActiveSubCategory("all");
-        setActiveThirdCategory("all");
-        setActiveFourthCategory("all");
-        return;
+    if (Object.keys(computedCategories).length === 0) return;
+
+    const rootKeys = Object.keys(computedCategories);
+    setCategoryPath((prev) => {
+      if (!prev.length || !computedCategories[prev[0]]) return [rootKeys[0]];
+      const next = [prev[0]];
+      let node = computedCategories[prev[0]];
+      for (
+        let depth = 1;
+        depth < prev.length && depth < MAX_CATEGORY_DEPTH;
+        depth += 1
+      ) {
+        const child = node.children?.find((c) => c.key === prev[depth]);
+        if (!child) break;
+        next.push(prev[depth]);
+        node = child;
       }
+      const unchanged =
+        next.length === prev.length && next.every((k, i) => k === prev[i]);
+      return unchanged ? prev : next;
+    });
 
-      const mainNode = computedCategories[activeMainCategory];
-
-      // 2. Validate SubCategory
-      if (activeSubCategory !== "all") {
-        const subNode = mainNode.children?.find(
-          (c) => c.key === activeSubCategory,
-        );
-        if (!subNode) {
-          setActiveSubCategory("all");
-          setActiveThirdCategory("all");
-          setActiveFourthCategory("all");
-        } else {
-          // 3. Validate Third Category
-          if (activeThirdCategory !== "all") {
-            const thirdNode = subNode.children?.find(
-              (c) => c.key === activeThirdCategory,
-            );
-            if (!thirdNode) {
-              setActiveThirdCategory("all");
-              setActiveFourthCategory("all");
-            } else {
-              // 4. Validate Fourth Category
-              if (activeFourthCategory !== "all") {
-                const fourthNode = thirdNode.children?.find(
-                  (c) => c.key === activeFourthCategory,
-                );
-                if (!fourthNode) {
-                  setActiveFourthCategory("all");
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Header "Types" chips are read straight off the same tree the tabs and the
-      // filtered list use. The previous implementation re-derived exclusive
-      // per-root counts with its own name/slug fallback, so the chips could
-      // disagree with both the tab labels and the rows underneath them.
-      const counts = Object.values(computedCategories)
-        .map((node) => ({
-          name: node.label,
-          count: node.count || 0,
-          displayOrder: node.displayOrder ?? 0,
-        }))
-        .filter((cat) => cat.count > 0)
-        .sort((a, b) => a.displayOrder - b.displayOrder);
-      setCategoryCounts(counts);
-    }
+    // Header "Types" chips are read straight off the same tree the tabs and the
+    // filtered list use. The previous implementation re-derived exclusive
+    // per-root counts with its own name/slug fallback, so the chips could
+    // disagree with both the tab labels and the rows underneath them.
+    const counts = Object.values(computedCategories)
+      .map((node) => ({
+        name: node.label,
+        count: node.count || 0,
+        displayOrder: node.displayOrder ?? 0,
+      }))
+      .filter((cat) => cat.count > 0)
+      .sort((a, b) => a.displayOrder - b.displayOrder);
+    setCategoryCounts(counts);
   }, [computedCategories]);
 
   // Fetch series, tests, and metadata from API
@@ -1284,16 +1202,7 @@ function TestDetails() {
   // Reset to page 1 whenever filters or the series itself change
   useEffect(() => {
     setCurrentPage(1);
-  }, [
-    activeMainCategory,
-    activeSubCategory,
-    activeThirdCategory,
-    activeFourthCategory,
-    activeStage,
-    seriesId,
-    series?.id,
-    series?._id,
-  ]);
+  }, [categoryPath, activeStage, seriesId, series?.id, series?._id]);
 
   const hasProPass = user?.hasProPass || false;
   const isAdmin = user?.role === "admin";
@@ -2074,9 +1983,9 @@ function TestDetails() {
                     .map((catKey) => (
                       <button
                         key={catKey}
-                        onClick={() => handleMainCategoryChange(catKey)}
+                        onClick={() => handleCategoryPathChange(0, catKey)}
                         className={`flex-1 min-w-max px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 sm:shrink ${
-                          activeMainCategory === catKey
+                          categoryPath[0] === catKey
                             ? "bg-white dark:bg-gray-800 text-brand-start shadow-sm"
                             : "text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-200/50 dark:hover:bg-gray-700/50"
                         }`}
@@ -2086,7 +1995,7 @@ function TestDetails() {
                         </span>
                         <span
                           className={`inline-flex items-center justify-center shrink-0 min-w-[20px] text-xs font-black px-1.5 py-0.5 rounded-md sm:rounded-lg ${
-                            activeMainCategory === catKey
+                            categoryPath[0] === catKey
                               ? "bg-brand-start/10 text-brand-start"
                               : "bg-gray-200/60 dark:bg-gray-600/60 text-gray-500 dark:text-gray-400"
                           }`}
@@ -2098,85 +2007,57 @@ function TestDetails() {
                 </div>
               </div>
 
-              {/* Layer 2 - Sub-Category Tabs */}
-              {computedCategories[activeMainCategory]?.children?.length > 0 && (
-                <div className="flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-2.5 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/40 dark:bg-gray-800/20">
-                  {computedCategories[activeMainCategory].children.map(
-                    (subcat) => (
+              {/* Deeper category levels, rendered from the selected path. There is
+                  no fixed number of layers: each row is the children of the
+                  previous selection, bounded by MAX_CATEGORY_DEPTH. */}
+              {categoryLevels.map((level) => (
+                <div
+                  key={`category-level-${level.depth}`}
+                  role="group"
+                  aria-label={`${level.parent.label} subcategories`}
+                  className={`flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-2.5 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60 ${
+                    level.depth === 1
+                      ? "bg-gray-50/40 dark:bg-gray-800/20"
+                      : "bg-gray-50/20 dark:bg-gray-800/10"
+                  }`}
+                >
+                  {level.options.map((option) => {
+                    const isActive = level.selected === option.key;
+                    return (
                       <button
-                        key={subcat.key}
-                        onClick={() => handleSubCategoryChange(subcat.key)}
+                        key={option.key}
+                        type="button"
+                        onClick={() =>
+                          handleCategoryPathChange(level.depth, option.key)
+                        }
+                        aria-pressed={isActive}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 cursor-pointer ${
-                          activeSubCategory === subcat.key
-                            ? "bg-brand-start text-white shadow-2xs"
+                          isActive
+                            ? level.depth === 1
+                              ? "bg-brand-start text-white shadow-2xs"
+                              : level.depth === 2
+                                ? "bg-indigo-600 text-white shadow-2xs"
+                                : "bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-2xs"
                             : "bg-gray-100 dark:bg-gray-700/60 text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700"
                         }`}
                       >
-                        {subcat.label}
-                        {subcat.count > 0 && (
+                        {option.label}
+                        {option.count > 0 && (
                           <span
                             className={`ml-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-black ${
-                              activeSubCategory === subcat.key
+                              isActive
                                 ? "bg-white/20 text-white"
                                 : "bg-gray-200/70 dark:bg-gray-600 text-gray-500 dark:text-gray-300"
                             }`}
                           >
-                            {subcat.count}
+                            {option.count}
                           </span>
                         )}
                       </button>
-                    ),
-                  )}
+                    );
+                  })}
                 </div>
-              )}
-
-              {/* Layer 3 - Third Category Tabs */}
-              {availableThirdCategories.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto no-scrollbar py-2 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/20 dark:bg-gray-800/10">
-                  {availableThirdCategories.map((third) => (
-                    <button
-                      key={third.key}
-                      onClick={() => handleThirdCategoryChange(third.key)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 cursor-pointer ${
-                        activeThirdCategory === third.key
-                          ? "bg-indigo-600 text-white shadow-2xs"
-                          : "bg-gray-50 dark:bg-gray-900/60 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"
-                      }`}
-                    >
-                      {third.label}
-                      {third.count > 0 && (
-                        <span className="ml-1 text-[10px] font-black opacity-75">
-                          ({third.count})
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Layer 4 - Fourth Category Tabs */}
-              {availableFourthCategories.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto no-scrollbar py-2 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60">
-                  {availableFourthCategories.map((fourth) => (
-                    <button
-                      key={fourth.key}
-                      onClick={() => handleFourthCategoryChange(fourth.key)}
-                      className={`px-2.5 py-1 rounded-xl text-xs font-bold uppercase tracking-wider whitespace-nowrap transition-all flex-shrink-0 cursor-pointer ${
-                        activeFourthCategory === fourth.key
-                          ? "bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-2xs"
-                          : "bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200/80 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600"
-                      }`}
-                    >
-                      {fourth.label}
-                      {fourth.count > 0 && (
-                        <span className="ml-1 opacity-70 text-[10px] font-black">
-                          {fourth.count}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
+              ))}
 
               {/* Tests - Single Column Layout with Animation (Limit 5 per page) */}
               <div className="py-3 px-2 sm:px-3">

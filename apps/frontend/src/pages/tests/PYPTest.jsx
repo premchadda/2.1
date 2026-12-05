@@ -16,6 +16,9 @@ import { getLocalizedField } from "../../shared/lib/language";
 import { sanitizeHtml } from "../../shared/lib/htmlSanitizer.js";
 import { formatTime } from "../../shared/lib/format.js";
 import MathRenderer from "../../shared/components/MathRenderer";
+import PassagePanel from "../../shared/components/PassagePanel";
+import QuestionDirections from "../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import Telemetry from "../../shared/lib/telemetry";
 import { toast } from "react-hot-toast";
 import {
@@ -546,8 +549,23 @@ const PYPTest = () => {
               )}
             </div>
 
+            <PassagePanel
+              key={question.passageId ?? "passage"}
+              passage={question.passage}
+              passageHi={question.passageHi ?? question.passage_hi}
+              title={question.passageTitle}
+              defaultOpen
+            />
+
+            <QuestionDirections
+              directions={question.directions}
+              directionsHi={question.directionsHi ?? question.directions_hi}
+            />
+
             <h2 className="test-question-title">
-              <MathRenderer text={sanitizeHtml(questionText)} />
+              <MathRenderer
+                text={sanitizeHtml(renderClozeBlanks(questionText))}
+              />
             </h2>
 
             <div className="test-options">

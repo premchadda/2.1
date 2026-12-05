@@ -23,6 +23,9 @@ import {
 } from "lucide-react";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../shared/components/MathRenderer";
+import PassagePanel from "../../shared/components/PassagePanel";
+import QuestionDirections from "../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import { apiClient } from "../../shared/lib/dataService";
 
 export default function TestReview() {
@@ -80,6 +83,12 @@ export default function TestReview() {
             const questions = (rawData.questions || []).map((q, idx) => ({
               id: q.id || q._id || idx,
               question: q.text || q.questionText || q.question || "",
+              passage: q.passage ?? q.passageText ?? null,
+              passageHi: q.passageHi ?? q.passage_hi ?? null,
+              passageTitle: q.passageTitle ?? null,
+              passageId: q.passageId ?? q.passage_id ?? null,
+              directions: q.directions ?? null,
+              directionsHi: q.directionsHi ?? q.directions_hi ?? null,
               options: q.options || [],
               correctOption:
                 q.correctOption ??
@@ -587,8 +596,25 @@ export default function TestReview() {
                       ` • ${q.communityStats.correctPercentage}% answered correctly`}
                   </span>
                 </div>
+                {(q.passage || q.passageText) && (
+                  <PassagePanel
+                    passage={q.passage ?? q.passageText}
+                    passageHi={q.passageHi ?? q.passage_hi}
+                    title={q.passageTitle}
+                    defaultOpen
+                    collapsible={false}
+                    className="mb-3"
+                  />
+                )}
+                <QuestionDirections
+                  directions={q.directions}
+                  directionsHi={q.directionsHi ?? q.directions_hi}
+                  className="mb-3"
+                />
                 <div className="text-sm font-medium text-gray-900 mb-3">
-                  <MathRenderer content={q.text || q.questionText || ""} />
+                  <MathRenderer
+                    content={renderClozeBlanks(q.text || q.questionText || "")}
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-2 mb-3 text-xs">
                   {q.options?.map((opt, optIdx) => {
@@ -1035,11 +1061,27 @@ export default function TestReview() {
                   )}
                 </div>
 
+                {/* Shared Passage */}
+                <PassagePanel
+                  key={currentQuestion.passageId ?? "passage"}
+                  passage={currentQuestion.passage}
+                  passageHi={currentQuestion.passageHi}
+                  title={currentQuestion.passageTitle}
+                  defaultOpen={false}
+                />
+
+                <QuestionDirections
+                  directions={currentQuestion.directions}
+                  directionsHi={currentQuestion.directionsHi}
+                />
+
                 {/* Question Text */}
                 <div className="bg-white dark:bg-gray-800 p-5 sm:p-6 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-xs">
                   <div className="text-gray-900 dark:text-white text-base sm:text-lg leading-relaxed font-medium">
                     <MathRenderer
-                      text={sanitizeHtml(currentQuestion.question)}
+                      text={sanitizeHtml(
+                        renderClozeBlanks(currentQuestion.question),
+                      )}
                     />
                   </div>
                 </div>

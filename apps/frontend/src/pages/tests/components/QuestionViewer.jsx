@@ -21,6 +21,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import SocraticHintModal from "./SocraticHintModal";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import DifficultyBadge from "../../../shared/components/common/DifficultyBadge";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
@@ -205,6 +208,15 @@ export default function QuestionViewer({
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-3 md:p-5 mb-3 border border-gray-100 dark:border-gray-700 flex-1">
+      <PassagePanel
+        key={currentQ?.passageId ?? currentQ?.passage_id ?? "passage"}
+        passage={currentQ?.passage ?? currentQ?.passageText}
+        passageHi={currentQ?.passageHi ?? currentQ?.passage_hi}
+        passageUnavailable={Boolean(currentQ?.passageUnavailable)}
+        language={language}
+        title={currentQ?.passageTitle}
+        defaultOpen={!reviewMode}
+      />
       {/* Question Info Header - One Row Only */}
       <div className="flex items-center justify-between gap-1.5 sm:gap-2 mb-3 sm:mb-4 border-b border-gray-100 dark:border-gray-700 pb-2.5 sm:pb-3 min-w-0 flex-nowrap">
         {/* Left: Q.No + Negative Marking + Question Timer */}
@@ -213,6 +225,15 @@ export default function QuestionViewer({
           <span className="bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-full text-xs font-bold shrink-0">
             Q.{currentQuestion + 1}
           </span>
+
+          {(currentQ?.sectionPath || currentQ?.section_path) && (
+            <span
+              className="hidden sm:inline-block max-w-[220px] truncate text-[10px] sm:text-[11px] font-medium text-gray-500 dark:text-gray-400 shrink-0"
+              title={currentQ.sectionPath || currentQ.section_path}
+            >
+              {currentQ.sectionPath || currentQ.section_path}
+            </span>
+          )}
 
           {adaptiveLevel && (
             <DifficultyBadge
@@ -393,6 +414,13 @@ export default function QuestionViewer({
         </div>
       </div>
 
+      {/* Directions (separate from the question stem) */}
+      <QuestionDirections
+        directions={currentQ?.directions}
+        directionsHi={currentQ?.directionsHi ?? currentQ?.directions_hi}
+        language={language}
+      />
+
       {/* Question Text */}
       <div className="prose max-w-none mb-5 w-full overflow-hidden">
         {/* Previous-year paper source — exam name year stage date shift (review mode only) */}
@@ -441,7 +469,9 @@ export default function QuestionViewer({
         >
           {currentQ?.text ? (
             <MathRenderer
-              text={sanitizeHtml(getLocalizedField(currentQ.text, language))}
+              text={sanitizeHtml(
+                renderClozeBlanks(getLocalizedField(currentQ.text, language)),
+              )}
             />
           ) : (
             "Loading question..."

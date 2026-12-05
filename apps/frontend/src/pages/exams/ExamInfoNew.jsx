@@ -1388,6 +1388,72 @@ function ExamInfoNew() {
                       <Layout className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                       Exam Pattern &amp; Syllabus
                     </h2>
+                    {(() => {
+                      const pattern =
+                        examData?.examPattern || examData?.exam_pattern;
+                      const tiers = Array.isArray(pattern?.tiers)
+                        ? pattern.tiers
+                        : [];
+                      if (!tiers.length) return null;
+                      return (
+                        <div className="space-y-4 mb-4">
+                          {tiers.map((tier, index) => (
+                            <div
+                              key={index}
+                              className="bg-gray-50 dark:bg-gray-800 rounded-lg p-4"
+                            >
+                              <h4 className="font-semibold text-gray-900 dark:text-white mb-2">
+                                {tier.name || `Tier ${tier.tier ?? index + 1}`}
+                              </h4>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+                                {tier.subjects && (
+                                  <div>
+                                    <span className="text-gray-500 dark:text-gray-400">
+                                      Subjects:
+                                    </span>
+                                    <p className="font-medium">
+                                      {Array.isArray(tier.subjects)
+                                        ? tier.subjects.join(", ")
+                                        : tier.subjects}
+                                    </p>
+                                  </div>
+                                )}
+                                {tier.totalMarks && (
+                                  <div>
+                                    <span className="text-gray-500 dark:text-gray-400">
+                                      Total Marks:
+                                    </span>
+                                    <p className="font-medium">
+                                      {tier.totalMarks}
+                                    </p>
+                                  </div>
+                                )}
+                                {tier.duration && (
+                                  <div>
+                                    <span className="text-gray-500 dark:text-gray-400">
+                                      Duration:
+                                    </span>
+                                    <p className="font-medium">
+                                      {tier.duration} mins
+                                    </p>
+                                  </div>
+                                )}
+                                {tier.negativeMarking && (
+                                  <div>
+                                    <span className="text-gray-500 dark:text-gray-400">
+                                      Negative Marking:
+                                    </span>
+                                    <p className="font-medium">
+                                      {tier.negativeMarking}
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                     {examData?.syllabus ? (
                       <div className="prose prose-indigo max-w-none">
                         <pre className="whitespace-pre-wrap font-sans text-sm text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-900 rounded-xl p-4 border border-gray-100 dark:border-gray-700">

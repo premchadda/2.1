@@ -366,3 +366,70 @@ describe("same-name siblings stay distinct", () => {
     expect(pypSectional.count).toBe(1);
   });
 });
+
+describe("recursive taxonomies", () => {
+  // Root plus eleven descendants: deeper than the old hard-coded four levels
+  // and deeper than the shared ten-level navigation cap.
+  const chain = Array.from({ length: 12 }, (_, i) => ({
+    id: i + 1,
+    name: `L${i + 1}`,
+    slug: `l${i + 1}`,
+    parentId: i === 0 ? null : i,
+    displayOrder: i,
+  }));
+
+  const deepestLevel = (roots) => {
+    let node = roots[0];
+    let level = 1;
+    while (node) {
+      const next = node.children?.find((c) => !c.isSynthetic);
+      if (!next) break;
+      node = next;
+      level += 1;
+    }
+    return level;
+  };
+
+  it("renders up to MAX_CATEGORY_DEPTH levels by default", () => {
+    const { roots } = buildCategoryTree({ categories: chain, tests: [] });
+    expect(deepestLevel(roots)).toBe(10);
+  });
+
+  it("honours an explicit maxDepth override", () => {
+    const { roots } = buildCategoryTree({
+      categories: chain,
+      tests: [],
+      maxDepth: 3,
+    });
+    expect(deepestLevel(roots)).toBe(3);
+  });
+
+  it("resolves a deepest selected id through an unbounded path", () => {
+    const { roots, index } = buildCategoryTree({
+      categories: chain,
+      tests: [{ id: "t", testCategoryId: 6, type: "Pro" }],
+    });
+    const node = resolveSelectedNode({
+      roots,
+      path: ["l1", "l2", "l3", "l4", "l5", "l6"],
+    });
+    expect(node.key).toBe("l6");
+    expect(
+      createMembershipMatcher({ index, node })({ testCategoryId: 6 }),
+    ).toBe(true);
+  });
+
+  it("keeps one node per id when rows repeat", () => {
+    // The tree walker also carries an ancestor guard for parent-chain cycles;
+    // duplicate ids are the malformed shape this index can actually receive.
+    const { roots } = buildCategoryTree({
+      categories: [
+        { id: 1, name: "Root", slug: "root", parentId: null },
+        { id: 1, name: "Root again", slug: "root-again", parentId: 1 },
+      ],
+      tests: [],
+    });
+    expect(roots).toHaveLength(1);
+    expect(roots[0].children).toEqual([]);
+  });
+});

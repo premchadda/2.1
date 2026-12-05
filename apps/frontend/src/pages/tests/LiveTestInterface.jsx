@@ -11,6 +11,9 @@ import { useAuth } from "../../shared/providers/AuthContext";
 import { clearDashboardCache } from "../../shared/lib/dashboardCache";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import MathRenderer from "../../shared/components/MathRenderer";
+import PassagePanel from "../../shared/components/PassagePanel";
+import QuestionDirections from "../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import { formatTime } from "../../shared/lib/format.js";
 import { getErrorStatus } from "../../shared/lib/apiClient.js";
 import {
@@ -722,8 +725,23 @@ const LiveTestInterface = () => {
               )}
             </div>
 
+            <PassagePanel
+              key={question.passageId ?? "passage"}
+              passage={question.passage}
+              passageHi={question.passageHi ?? question.passage_hi}
+              title={question.passageTitle}
+              defaultOpen
+            />
+
+            <QuestionDirections
+              directions={question.directions}
+              directionsHi={question.directionsHi ?? question.directions_hi}
+            />
+
             <h2 className="test-question-title">
-              <MathRenderer text={sanitizeHtml(question.text)} />
+              <MathRenderer
+                text={sanitizeHtml(renderClozeBlanks(question.text || ""))}
+              />
             </h2>
 
             {question.type === "mcq" && (

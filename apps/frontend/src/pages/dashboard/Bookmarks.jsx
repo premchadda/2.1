@@ -26,6 +26,8 @@ import { getSubjectEmoji } from "../../shared/config";
 import { getVideoUrl } from "../study/studyMaterialUtils";
 import { toast } from "react-hot-toast";
 import MathRenderer from "../../shared/components/MathRenderer";
+import PassagePanel from "../../shared/components/PassagePanel";
+import QuestionDirections from "../../shared/components/QuestionDirections";
 import QuestionDetailModal from "./components/QuestionDetailModal";
 
 // Bookmark ids already warned about an unknown itemType (module scope so the
@@ -803,6 +805,26 @@ export default function Bookmarks() {
                                     </span>
                                   )}
                                 </div>
+
+                                {item.passage && (
+                                  <PassagePanel
+                                    passage={item.passage}
+                                    passageHi={
+                                      item.passageHi ?? item.passage_hi
+                                    }
+                                    title={item.passageTitle}
+                                    defaultOpen={false}
+                                    className="mt-2"
+                                  />
+                                )}
+
+                                <QuestionDirections
+                                  directions={item.directions}
+                                  directionsHi={
+                                    item.directionsHi ?? item.directions_hi
+                                  }
+                                  className="mt-2"
+                                />
 
                                 <div
                                   className="text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors line-clamp-2 leading-relaxed"

@@ -3,6 +3,8 @@ import { Layers, Clock } from "lucide-react";
 export default function SectionWiseScorecard({
   sectionRef,
   subjectBreakdown = {},
+  sectionPathRollup = [],
+  sectionSubjectRollup = [],
   subjectAccuracies = [],
   formatScoreValue,
   formatTime,
@@ -58,6 +60,81 @@ export default function SectionWiseScorecard({
             {Object.keys(subjectBreakdown).length} Sections
           </span>
         </div>
+
+        {/* Part / module rollup (only when section paths are nested) */}
+        {sectionPathRollup?.some((row) => row.depth > 0) && (
+          <div className="px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800">
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">
+              Paper / Part rollup
+            </h4>
+            <ul className="space-y-1.5">
+              {sectionPathRollup.map((row) => {
+                const attempted = row.correct + row.wrong;
+                const accuracy =
+                  attempted > 0
+                    ? Math.round((row.correct / attempted) * 100)
+                    : 0;
+                return (
+                  <li
+                    key={row.path}
+                    className="flex items-center gap-2 text-xs sm:text-sm"
+                    style={{ paddingLeft: `${row.depth * 14}px` }}
+                  >
+                    <span className="font-semibold text-slate-800 dark:text-gray-100 truncate">
+                      {row.label}
+                    </span>
+                    <span className="ml-auto tabular-nums text-slate-500 dark:text-gray-400 whitespace-nowrap">
+                      {formatScoreValue
+                        ? formatScoreValue(row.score)
+                        : row.score}
+                      {"/" + row.maxScore}
+                      {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
+        {/* Combined section x subject breakdown */}
+        {sectionSubjectRollup?.some((row) => row.depth > 0) && (
+          <div className="px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800">
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">
+              Section × Subject
+            </h4>
+            <ul className="space-y-1.5">
+              {sectionSubjectRollup.map((row) => {
+                const attempted = row.correct + row.wrong;
+                const accuracy =
+                  attempted > 0
+                    ? Math.round((row.correct / attempted) * 100)
+                    : 0;
+                return (
+                  <li
+                    key={row.path + "::" + row.subject}
+                    className="flex items-center gap-2 text-xs sm:text-sm"
+                    style={{ paddingLeft: `${row.depth * 14}px` }}
+                  >
+                    <span className="font-semibold text-slate-800 dark:text-gray-100 truncate">
+                      {row.label}
+                      <span className="ml-1.5 font-normal text-slate-500 dark:text-gray-400">
+                        {row.subject}
+                      </span>
+                    </span>
+                    <span className="ml-auto tabular-nums text-slate-500 dark:text-gray-400 whitespace-nowrap">
+                      {formatScoreValue
+                        ? formatScoreValue(row.score)
+                        : row.score}
+                      {"/" + row.maxScore}
+                      {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* Mobile / Narrow Tablet Card View (< md) */}
         <div className="md:hidden p-3 space-y-2.5">

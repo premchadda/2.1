@@ -10,6 +10,9 @@ import { practiceAPI } from "../../../shared/lib/practiceAPI";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
 import { formatTime } from "../../../shared/lib/format.js";
 import MathRenderer from "../../../shared/components/MathRenderer";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import DifficultyBadge from "../../../shared/components/common/DifficultyBadge";
 import { toast } from "react-hot-toast";
 import {
@@ -494,10 +497,29 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
             );
           })()}
 
+          <PassagePanel
+            key={currentQ.passageId ?? "passage"}
+            passage={currentQ.passage}
+            passageHi={currentQ.passageHi ?? currentQ.passage_hi}
+            language={preferredLang}
+            title={currentQ.passageTitle}
+            defaultOpen
+          />
+
+          <QuestionDirections
+            directions={currentQ.directions}
+            directionsHi={currentQ.directionsHi ?? currentQ.directions_hi}
+            language={preferredLang}
+          />
+
           {/* Question Body */}
           <div className="text-slate-900 dark:text-white font-medium text-sm md:text-base leading-relaxed">
             <MathRenderer
-              content={sanitizeHtml(currentQ.questionText || currentQ.question)}
+              content={sanitizeHtml(
+                renderClozeBlanks(
+                  currentQ.questionText || currentQ.question || "",
+                ),
+              )}
             />
           </div>
 

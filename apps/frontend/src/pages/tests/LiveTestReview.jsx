@@ -11,6 +11,9 @@ import {
 import { api } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../shared/components/MathRenderer";
+import PassagePanel from "../../shared/components/PassagePanel";
+import QuestionDirections from "../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 
 export default function LiveTestReview() {
   const { liveTestId } = useParams();
@@ -229,7 +232,24 @@ export default function LiveTestReview() {
           </div>
 
           <div className="text-slate-800 text-sm sm:text-base font-semibold mb-5 leading-relaxed">
-            <MathRenderer text={sanitizeHtml(currentQuestion.text || "")} />
+            <PassagePanel
+              key={currentQuestion.passageId ?? "passage"}
+              passage={currentQuestion.passage}
+              passageHi={
+                currentQuestion.passageHi ?? currentQuestion.passage_hi
+              }
+              title={currentQuestion.passageTitle}
+              defaultOpen={false}
+            />
+            <QuestionDirections
+              directions={currentQuestion.directions}
+              directionsHi={
+                currentQuestion.directionsHi ?? currentQuestion.directions_hi
+              }
+            />
+            <MathRenderer
+              text={sanitizeHtml(renderClozeBlanks(currentQuestion.text || ""))}
+            />
           </div>
 
           <div className="space-y-2">

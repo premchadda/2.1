@@ -231,6 +231,155 @@ const buildSubjectBreakdown = (result) => {
   return breakdown;
 };
 
+/**
+ * Part/module analytics: roll every question up through each prefix of its
+ * section path (e.g. "Paper-I / Part A / English" contributes to all three
+ * nodes), so results can be read at paper, part and section level alike.
+ */
+const resultMarkDefaults = (result) => {
+  const defaultMarks = Number(
+    result.positiveMarks ??
+      result.positive_marks ??
+      result.marksPerQuestion ??
+      result.marks_per_question ??
+      2,
+  );
+  const defaultNeg = Number(
+    result.negativeMarks ??
+      result.negative_marks ??
+      (defaultMarks === 2
+        ? 0.5
+        : defaultMarks === 1
+          ? 0.33
+          : defaultMarks * 0.25),
+  );
+  return { defaultMarks, defaultNeg };
+};
+
+const questionSubjectLabel = (q) => {
+  const raw =
+    q.subject ?? q.subjectName ?? q.subject_name ?? q.subjectId ?? q.subject_id;
+  if (raw && typeof raw === "object") return raw.name || raw.label || "General";
+  return raw ? String(raw) : "General";
+};
+
+export const buildSectionPathRollup = (result) => {
+  if (!result?.questions) return [];
+  const { defaultMarks, defaultNeg } = resultMarkDefaults(result);
+  const rows = new Map();
+  const ensure = (pathKey, label, depth) => {
+    if (!rows.has(pathKey)) {
+      rows.set(pathKey, {
+        path: pathKey,
+        label,
+        depth,
+        total: 0,
+        correct: 0,
+        wrong: 0,
+        unattempted: 0,
+        score: 0,
+        maxScore: 0,
+        timeSpent: 0,
+      });
+    }
+    return rows.get(pathKey);
+  };
+  result.questions.forEach((q) => {
+    const rawPath =
+      q.sectionPath || q.section_path || q.section || q.subject || "General";
+    const segments = String(rawPath)
+      .split(" / ")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parts = segments.length ? segments : ["General"];
+    const qMarks = Number(q.marks) > 0 ? Number(q.marks) : defaultMarks;
+    const qNeg = Number.isFinite(Number(q.negativeMarks ?? q.negative_marks))
+      ? Number(q.negativeMarks ?? q.negative_marks)
+      : defaultNeg;
+    const qTime = Number(q.timeTaken || q.timeSpent || 0);
+    for (let i = 0; i < parts.length; i++) {
+      const row = ensure(parts.slice(0, i + 1).join(" / "), parts[i], i);
+      row.total++;
+      row.maxScore += qMarks;
+      row.timeSpent += qTime;
+      if (isSkippedQuestion(q)) row.unattempted++;
+      else if (isCorrectQuestion(q)) {
+        row.correct++;
+        row.score += qMarks;
+      } else {
+        row.wrong++;
+        row.score -= qNeg;
+      }
+    }
+  });
+  return [...rows.values()];
+};
+
+/**
+ * Combined academic × assessment analytics: every path prefix crossed with
+ * the question's academic subject, mirroring the admin section-paths/subjects
+ * endpoint so student and admin views agree.
+ */
+export const buildSectionSubjectRollup = (result) => {
+  if (!result?.questions) return [];
+  const { defaultMarks, defaultNeg } = resultMarkDefaults(result);
+  const rows = new Map();
+  const ensure = (pathKey, label, depth, subject) => {
+    const key = pathKey + "::" + subject;
+    if (!rows.has(key)) {
+      rows.set(key, {
+        path: pathKey,
+        label,
+        depth,
+        subject,
+        total: 0,
+        correct: 0,
+        wrong: 0,
+        unattempted: 0,
+        score: 0,
+        maxScore: 0,
+        timeSpent: 0,
+      });
+    }
+    return rows.get(key);
+  };
+  result.questions.forEach((q) => {
+    const rawPath =
+      q.sectionPath || q.section_path || q.section || q.subject || "General";
+    const segments = String(rawPath)
+      .split(" / ")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parts = segments.length ? segments : ["General"];
+    const subject = questionSubjectLabel(q);
+    const qMarks = Number(q.marks) > 0 ? Number(q.marks) : defaultMarks;
+    const qNeg = Number.isFinite(Number(q.negativeMarks ?? q.negative_marks))
+      ? Number(q.negativeMarks ?? q.negative_marks)
+      : defaultNeg;
+    const qTime = Number(q.timeTaken || q.timeSpent || 0);
+    for (let i = 0; i < parts.length; i++) {
+      const row = ensure(
+        parts.slice(0, i + 1).join(" / "),
+        parts[i],
+        i,
+        subject,
+      );
+      row.total++;
+      row.maxScore += qMarks;
+      row.timeSpent += qTime;
+      if (isSkippedQuestion(q)) row.unattempted++;
+      else if (isCorrectQuestion(q)) {
+        row.correct++;
+        row.score += qMarks;
+      } else {
+        row.wrong++;
+        row.score -= qNeg;
+      }
+    }
+  });
+  return [...rows.values()];
+};
+
 function TestResult() {
   const routeParams = useParams();
   const testId = routeParams.testId;
@@ -610,6 +759,16 @@ function TestResult() {
 
   const subjectBreakdown = useMemo(
     () => buildSubjectBreakdown(result),
+    [result],
+  );
+
+  const sectionPathRollup = useMemo(
+    () => buildSectionPathRollup(result),
+    [result],
+  );
+
+  const sectionSubjectRollup = useMemo(
+    () => buildSectionSubjectRollup(result),
     [result],
   );
 
@@ -1533,6 +1692,8 @@ function TestResult() {
               {/* ── Section 2: Section-Wise Scorecard ── */}
               <SectionWiseScorecard
                 subjectBreakdown={subjectBreakdown}
+                sectionPathRollup={sectionPathRollup}
+                sectionSubjectRollup={sectionSubjectRollup}
                 subjectAccuracies={subjectAccuracies}
                 formatScoreValue={formatScoreValue}
                 formatTime={formatDuration}

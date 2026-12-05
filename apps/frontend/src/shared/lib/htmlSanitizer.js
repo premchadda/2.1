@@ -89,6 +89,12 @@ export const sanitizeHtml = (html) => {
       "blockquote",
       "sub",
       "sup",
+      // Authoring formatting (underline, highlight, strikethrough)
+      "u",
+      "mark",
+      "s",
+      "del",
+      "ins",
       // KaTeX, MathML & Math SVG Elements
       "math",
       "mrow",
@@ -128,6 +134,9 @@ export const sanitizeHtml = (html) => {
       "title",
       "target",
       "rel",
+      "colspan",
+      "rowspan",
+      "start",
       "aria-hidden",
       "aria-label",
       "role",

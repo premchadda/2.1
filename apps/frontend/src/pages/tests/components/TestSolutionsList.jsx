@@ -14,6 +14,9 @@ import {
   Check,
 } from "lucide-react";
 import MathRenderer from "../../../shared/components/MathRenderer";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
+import { renderClozeBlanks } from "@trstprep/shared-config";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
 import { getLocalizedField } from "../../../shared/lib/language";
 import {
@@ -535,16 +538,32 @@ export default function TestSolutionsList({
                         </div>
                       </div>
 
+                      <PassagePanel
+                        passage={q.passage ?? q.passageText}
+                        passageHi={q.passageHi ?? q.passage_hi}
+                        language={language}
+                        title={q.passageTitle}
+                        defaultOpen={false}
+                      />
+
+                      <QuestionDirections
+                        directions={q.directions}
+                        directionsHi={q.directionsHi ?? q.directions_hi}
+                        language={language}
+                      />
+
                       {/* Question Text Body */}
                       <div className="text-sm sm:text-base font-bold text-gray-900 dark:text-gray-100 leading-relaxed break-words">
                         <MathRenderer
                           text={sanitizeHtml(
-                            getLocalizedField(q.text, language) ||
-                              (typeof q.text === "object"
-                                ? q.text?.en
-                                : q.text) ||
-                              q.questionText ||
-                              "",
+                            renderClozeBlanks(
+                              getLocalizedField(q.text, language) ||
+                                (typeof q.text === "object"
+                                  ? q.text?.en
+                                  : q.text) ||
+                                q.questionText ||
+                                "",
+                            ),
                           )}
                         />
                       </div>
