@@ -352,12 +352,158 @@ export default function AdminAnalytics() {
 
   if (loading && !hasAnyData) {
     return (
-      <div className="p-6 sm:p-8 flex items-center justify-center min-h-[60vh]">
-        <div className="text-center">
-          <div className="w-10 h-10 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
-          <p className="text-xs font-bold text-gray-500">
-            Loading analytics & realtime metrics...
-          </p>
+      <div
+        className="p-3 sm:p-4 max-w-7xl mx-auto space-y-3.5"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading analytics and realtime metrics"
+      >
+        <div className="flex items-center justify-between gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="skeleton-enhanced w-8 h-8 rounded-xl shrink-0"
+              aria-hidden="true"
+            />
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <div
+                  className="skeleton-enhanced h-5 w-40 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced h-4 w-12 rounded-full"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="skeleton-enhanced hidden sm:block h-3 w-72 rounded"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div
+              className="skeleton-enhanced h-8 w-44 rounded-2xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-8 w-24 rounded-xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-8 w-28 rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 sm:gap-3">
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={`kpi-primary-${i}`}
+              className="bg-white dark:bg-gray-900 rounded-2xl p-3 sm:p-4 border border-gray-100 dark:border-gray-800 shadow-xs space-y-2.5"
+            >
+              <div className="flex items-center justify-between">
+                <div
+                  className="skeleton-enhanced h-3 w-20 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced w-7 h-7 rounded-xl"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="skeleton-enhanced h-6 sm:h-7 w-20 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-3 w-16 rounded"
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 sm:gap-3">
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={`kpi-secondary-${i}`}
+              className="bg-white dark:bg-gray-900 rounded-2xl p-3 sm:p-4 border border-gray-100 dark:border-gray-800 shadow-xs space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <div
+                  className="skeleton-enhanced h-3 w-20 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced w-7 h-7 rounded-xl"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="skeleton-enhanced h-6 w-16 rounded"
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+          {[0, 1].map((chart) => (
+            <div
+              key={chart}
+              className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs p-4 sm:p-5 border border-gray-100 dark:border-gray-800 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div
+                  className="skeleton-enhanced h-4 w-36 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced h-4 w-16 rounded-full"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="skeleton-enhanced h-[280px] w-full rounded-xl"
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs p-4 sm:p-5 border border-gray-100 dark:border-gray-800 space-y-3">
+            <div
+              className="skeleton-enhanced h-4 w-28 rounded"
+              aria-hidden="true"
+            />
+            <div className="space-y-2.5">
+              {[0, 1, 2, 3].map((row) => (
+                <div
+                  key={row}
+                  className="skeleton-enhanced h-10 w-full rounded-xl"
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          </div>
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs p-4 sm:p-5 border border-gray-100 dark:border-gray-800 lg:col-span-2 space-y-3">
+            <div
+              className="skeleton-enhanced h-4 w-40 rounded"
+              aria-hidden="true"
+            />
+            <div className="space-y-2">
+              {[0, 1, 2, 3].map((row) => (
+                <div
+                  key={row}
+                  className="skeleton-enhanced h-11 w-full rounded-xl"
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     );

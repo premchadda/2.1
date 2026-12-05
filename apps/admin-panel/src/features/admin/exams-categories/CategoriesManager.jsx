@@ -90,11 +90,25 @@ const SERIES_CATEGORY_PATH_FIELDS = [
 const TEST_CATEGORY_FIELDS = ["categoryId", "category", "category_id"];
 const TEST_CATEGORY_PATH_FIELDS = ["categoryPathIds", "category_path_ids"];
 
-const getCategoryLinkedSeriesIds = (category) => [
-  ...normalizeIdList(category.testSeriesId),
-  ...normalizeIdList(category.test_series_id),
-  ...normalizeIdList(category.test_series_ids),
-];
+const getCategoryLinkedSeriesIds = (category) => {
+  const scopes = getSeriesStageScopes(category);
+  if (Array.isArray(scopes)) {
+    return [
+      ...new Set(
+        scopes.flatMap((pair) =>
+          normalizeIdList(pair?.seriesId ?? pair?.series_id),
+        ),
+      ),
+    ];
+  }
+  return [
+    ...new Set([
+      ...normalizeIdList(category.testSeriesId),
+      ...normalizeIdList(category.test_series_id),
+      ...normalizeIdList(category.test_series_ids),
+    ]),
+  ];
+};
 
 /** Ids of node + all descendants (prevent choosing self/descendant as parent). */
 function getDescendantIdSet(rootId, flatCategories) {
@@ -927,8 +941,14 @@ export default function CategoriesManager() {
       }
     }
 
+    const hasActiveScopes = Array.isArray(formData.seriesStageScopes);
+    const {
+      testSeriesId: _legacySeriesId,
+      stageIds: _legacyStageIds,
+      ...baseFormData
+    } = formData;
     const payload = {
-      ...formData,
+      ...(hasActiveScopes ? baseFormData : formData),
       name: formData.name.trim(),
       slug: formData.slug.trim(),
       parentId: parentCategory?._id || parentCategory?.id || null,
@@ -1133,28 +1153,45 @@ export default function CategoriesManager() {
     const pid = normParentId(cat.parentId);
     const siblings = categories
       .filter((c) => normParentId(c.parentId) === pid)
-      .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+      .sort((a, b) => {
+        const oa = Number(a.displayOrder ?? a.display_order ?? 0);
+        const ob = Number(b.displayOrder ?? b.display_order ?? 0);
+        if (oa !== ob) return oa - ob;
+        return Number(a._id ?? a.id ?? 0) - Number(b._id ?? b.id ?? 0);
+      });
     const idx = siblings.findIndex((c) =>
       isSameEntityId(c._id ?? c.id, cat._id ?? cat.id),
     );
     const j = direction === "up" ? idx - 1 : idx + 1;
     if (idx < 0 || j < 0 || j >= siblings.length) return;
-    const a = siblings[idx];
-    const b = siblings[j];
 
-    // If both siblings have identical or missing displayOrder, normalize to their array indices
-    let oa = Number(a.displayOrder);
-    let ob = Number(b.displayOrder);
-    if (isNaN(oa) || isNaN(ob) || oa === ob) {
-      oa = idx;
-      ob = j;
-    }
+    const reordered = [...siblings];
+    [reordered[idx], reordered[j]] = [reordered[j], reordered[idx]];
+
+    const updates = reordered
+      .map((item, targetOrder) => ({ item, targetOrder }))
+      .filter(({ item, targetOrder }) => {
+        const current = Number(item.displayOrder ?? item.display_order);
+        const isMoved =
+          isSameEntityId(
+            item._id ?? item.id,
+            siblings[idx]._id ?? siblings[idx].id,
+          ) ||
+          isSameEntityId(
+            item._id ?? item.id,
+            siblings[j]._id ?? siblings[j].id,
+          );
+        return isMoved || Number.isNaN(current) || current !== targetOrder;
+      });
 
     try {
-      await Promise.all([
-        adminAPI.updateTestCategory(a._id || a.id, { displayOrder: ob }),
-        adminAPI.updateTestCategory(b._id || b.id, { displayOrder: oa }),
-      ]);
+      await Promise.all(
+        updates.map(({ item, targetOrder }) =>
+          adminAPI.updateTestCategory(item._id || item.id, {
+            displayOrder: targetOrder,
+          }),
+        ),
+      );
       showToast("Category order updated");
       await fetchAllData();
     } catch (error) {
@@ -1361,22 +1398,36 @@ export default function CategoriesManager() {
   const orphanStats = useMemo(() => {
     const stagesLinkedToSeries = new Set();
     testSeries.forEach((series) => {
-      if (Array.isArray(series.stages)) {
-        series.stages.forEach((stageId) => {
-          stagesLinkedToSeries.add(String(stageId));
-        });
-      }
+      normalizeIdList(series.stages || series.stageIds).forEach((stageId) => {
+        stagesLinkedToSeries.add(String(stageId));
+      });
     });
 
     const orphanedCategories = categories.filter((c) => {
+      const scopes = getSeriesStageScopes(c);
+      if (Array.isArray(scopes)) {
+        if (scopes.length === 0) return true;
+        const hasScopedLink = scopes.some(
+          (pair) =>
+            pair?.seriesId != null ||
+            pair?.series_id != null ||
+            (pair?.stageId != null &&
+              stagesLinkedToSeries.has(String(pair.stageId))) ||
+            (pair?.stage_id != null &&
+              stagesLinkedToSeries.has(String(pair.stage_id))),
+        );
+        return !hasScopedLink;
+      }
+
       // If directly linked to any test series, it is not orphaned
       const directSeries = getCategoryLinkedSeriesIds(c);
       if (directSeries.length > 0) return false;
 
       // If linked to test series via stages, it is not orphaned
-      const hasLinkedStage =
-        Array.isArray(c.stageIds) &&
-        c.stageIds.some((stageId) => stagesLinkedToSeries.has(String(stageId)));
+      const stageList = normalizeIdList(c.stageIds ?? c.stage_ids);
+      const hasLinkedStage = stageList.some((stageId) =>
+        stagesLinkedToSeries.has(String(stageId)),
+      );
       if (hasLinkedStage) return false;
 
       return true;
@@ -1421,11 +1472,74 @@ export default function CategoriesManager() {
       setImporting(true);
       const parsed = JSON.parse(importJsonText);
       const list = Array.isArray(parsed) ? parsed : parsed.categories;
-      if (!Array.isArray(list)) {
-        throw new Error("Invalid JSON format. Expected array of categories.");
+      if (!Array.isArray(list) || list.length === 0) {
+        throw new Error(
+          "Invalid JSON format. Expected non-empty array of categories.",
+        );
       }
 
       const MAX_DEPTH = 10;
+      const existingSlugs = new Set(
+        categories
+          .map((c) =>
+            String(c.slug || "")
+              .trim()
+              .toLowerCase(),
+          )
+          .filter(Boolean),
+      );
+      const seenImportSlugs = new Set();
+
+      const validateImportTree = (nodes, depth = 0, path = "root") => {
+        if (depth > MAX_DEPTH) {
+          throw new Error(
+            `Category tree depth at ${path} exceeds maximum allowed level (${MAX_DEPTH})`,
+          );
+        }
+        nodes.forEach((node, index) => {
+          const nodePath = `${path}[${index}]`;
+          if (!node || typeof node !== "object" || Array.isArray(node)) {
+            throw new Error(`Invalid category entry at ${nodePath}.`);
+          }
+          const name = typeof node.name === "string" ? node.name.trim() : "";
+          const slug = typeof node.slug === "string" ? node.slug.trim() : "";
+          if (!name) {
+            throw new Error(`Missing required "name" at ${nodePath}.`);
+          }
+          if (!slug) {
+            throw new Error(
+              `Missing required "slug" for "${name}" at ${nodePath}.`,
+            );
+          }
+          const slugKey = slug.toLowerCase();
+          if (seenImportSlugs.has(slugKey)) {
+            throw new Error(`Duplicate slug "${slug}" in import JSON.`);
+          }
+          if (existingSlugs.has(slugKey)) {
+            throw new Error(
+              `Slug "${slug}" already exists in categories. Resolve duplicates before importing.`,
+            );
+          }
+          seenImportSlugs.add(slugKey);
+
+          if (node.children !== undefined && !Array.isArray(node.children)) {
+            throw new Error(
+              `Invalid "children" array for "${name}" at ${nodePath}.`,
+            );
+          }
+          if (Array.isArray(node.children) && node.children.length > 0) {
+            validateImportTree(
+              node.children,
+              depth + 1,
+              `${nodePath}(${slug})`,
+            );
+          }
+        });
+      };
+
+      // Validate full tree before executing any API mutations
+      validateImportTree(list);
+
       const importNode = async (node, parentId = null, depth = 0) => {
         if (depth > MAX_DEPTH) {
           throw new Error(
@@ -1433,23 +1547,26 @@ export default function CategoriesManager() {
           );
         }
 
+        const scopes = getSeriesStageScopes(node);
         const payload = {
-          name: node.name,
-          slug: node.slug,
+          name: node.name.trim(),
+          slug: node.slug.trim(),
           icon: node.icon || "",
           description: node.description || "",
           examCategoryId: node.examCategoryId || null,
-          stageIds: node.stageIds || [],
-          seriesStageScopes: getSeriesStageScopes(node),
-          displayOrder: node.displayOrder || 0,
+          seriesStageScopes: scopes,
+          displayOrder: Number(node.displayOrder) || 0,
           isActive: node.isActive !== false,
           parentId,
-          testSeriesId:
+        };
+        if (scopes === null) {
+          payload.stageIds = node.stageIds || [];
+          payload.testSeriesId =
             node.testSeriesId ||
             node.test_series_id ||
             node.test_series_ids ||
-            [],
-        };
+            [];
+        }
         const created = await adminAPI.createTestCategory(payload);
         count++;
         if (Array.isArray(node.children) && node.children.length > 0) {
@@ -1489,10 +1606,111 @@ export default function CategoriesManager() {
 
   if (loading) {
     return (
-      <div className="p-4 sm:p-6 flex items-center justify-center min-h-[300px]">
-        <div className="flex items-center gap-3 text-indigo-600 dark:text-indigo-400 text-sm">
-          <RefreshCw className="w-5 h-5 animate-spin" />
-          <span>Loading categories...</span>
+      <div
+        className="p-2.5 sm:p-4 md:p-6 max-w-full overflow-x-hidden space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading categories"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div
+                className="skeleton-enhanced h-7 w-44 rounded-lg"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-5 w-16 rounded-full"
+                aria-hidden="true"
+              />
+            </div>
+            <div
+              className="skeleton-enhanced h-4 w-72 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-10 w-full sm:w-44 rounded-xl shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="border-b border-gray-200 dark:border-gray-700 flex gap-4 sm:gap-6 pb-2.5 overflow-hidden">
+          {[110, 140, 115, 120, 110, 85].map((w, idx) => (
+            <div
+              key={idx}
+              className="skeleton-enhanced h-5 rounded shrink-0"
+              style={{ width: `${w}px` }}
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+
+        <div
+          className="skeleton-enhanced h-10 w-full rounded-xl"
+          aria-hidden="true"
+        />
+
+        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xs border border-gray-200 dark:border-gray-700 overflow-hidden">
+          <div className="bg-gray-50/80 dark:bg-gray-900/60 px-3 sm:px-4 py-2.5 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+            <div
+              className="skeleton-enhanced h-3.5 w-32 rounded"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-3.5 w-14 rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="divide-y divide-gray-100 dark:divide-gray-700/60">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className={`p-3 sm:p-4 flex items-center justify-between gap-3 ${row === 2 ? "pl-8 sm:pl-12 bg-gray-50/40 dark:bg-gray-900/30" : ""}`}
+              >
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                  <div
+                    className="skeleton-enhanced w-5 h-5 rounded shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-lg shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="skeleton-enhanced h-4 w-40 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-4 w-16 rounded-full"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div
+                      className="skeleton-enhanced h-3 w-28 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-lg"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-lg"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-lg"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );

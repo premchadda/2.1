@@ -5,20 +5,154 @@ import { Trophy, Crown, Sparkles, Users, Search } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService";
 import { getAvatarGradient } from "@trstprep/shared-config";
 
+export const normalizeLeaderboardPayload = (res, result, isProUser = false) => {
+  let rawList = [];
+  if (res?.data?.data) {
+    rawList = res.data.data;
+  } else if (Array.isArray(res?.data)) {
+    rawList = res.data;
+  }
+
+  if (rawList.length > 0 && rawList[0]?.rankings) {
+    rawList = rawList[0].rankings;
+  }
+
+  const normalized = (rawList || []).map((entry, idx) => {
+    const entryRank = entry.rank || idx + 1;
+    const entryPercentile = entry.percentile
+      ? parseFloat(entry.percentile).toFixed(1)
+      : rawList.length > 1
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(
+                ((rawList.length - entryRank) / (rawList.length - 1)) * 100,
+              ),
+            ),
+          ).toFixed(1)
+        : null;
+    return {
+      rank: entryRank,
+      name: entry.name || entry.userName || `Student #${entryRank}`,
+      score: parseFloat(entry.score ?? 0),
+      percentile: entryPercentile,
+      accuracy:
+        entry.accuracy !== undefined && entry.accuracy !== null
+          ? Math.round(entry.accuracy)
+          : null,
+      timeSpent: entry.timeSpent ?? entry.timeTaken ?? null,
+      isCurrentUser:
+        entry.isCurrentUser ||
+        (result?.rank &&
+          (entry.rank === result.rank || entry.score === result?.score)),
+      isPro: entry.isPro || false,
+    };
+  });
+
+  if (normalized.length === 0 && result) {
+    const userRank = result.rank || 1;
+    const userTotal = result.totalParticipants || 1;
+    const calcPercentile = result.percentile
+      ? parseFloat(result.percentile).toFixed(1)
+      : userTotal > 1
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(((userTotal - userRank) / (userTotal - 1)) * 100),
+            ),
+          ).toFixed(1)
+        : null;
+    return [
+      {
+        rank: userRank,
+        name: "You",
+        score: parseFloat(result.score || 0),
+        percentile: calcPercentile,
+        accuracy:
+          result.accuracy !== undefined && result.accuracy !== null
+            ? Math.round(result.accuracy)
+            : result.totalQuestions > 0
+              ? Math.round(
+                  ((result.correct || 0) / result.totalQuestions) * 100,
+                )
+              : null,
+        timeSpent: result.timeSpent || result.timeTaken || 0,
+        isCurrentUser: true,
+        isPro: isProUser,
+      },
+    ];
+  }
+
+  const hasUser = normalized.some((e) => e.isCurrentUser);
+  if (!hasUser && result && result.score !== undefined) {
+    const userScore = parseFloat(result.score || 0);
+    const userRank = result.rank || normalized.length + 1;
+    const userTotal = result.totalParticipants || normalized.length + 1;
+    const calcPercentile = result.percentile
+      ? parseFloat(result.percentile).toFixed(1)
+      : userTotal > 1
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(((userTotal - userRank) / (userTotal - 1)) * 100),
+            ),
+          ).toFixed(1)
+        : null;
+    normalized.push({
+      rank: userRank,
+      name: "You",
+      score: userScore,
+      percentile: calcPercentile,
+      accuracy:
+        result.accuracy !== undefined && result.accuracy !== null
+          ? Math.round(result.accuracy)
+          : result.totalQuestions > 0
+            ? Math.round(((result.correct || 0) / result.totalQuestions) * 100)
+            : null,
+      timeSpent: result.timeSpent || 0,
+      isCurrentUser: true,
+      isPro: isProUser,
+    });
+    normalized.sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : a.rank - b.rank,
+    );
+    normalized.forEach((item, idx) => {
+      item.rank = idx + 1;
+    });
+  }
+
+  return normalized;
+};
+
 export default function TestLeaderboardTab({
   testId,
   seriesId,
   result,
   isProUser = false,
   sectionRef,
+  prefetchedEntries,
+  prefetchedLoading,
 }) {
-  const [leaderboardData, setLeaderboardData] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [leaderboardData, setLeaderboardData] = useState(
+    () => prefetchedEntries || [],
+  );
+  const [loading, setLoading] = useState(() =>
+    prefetchedEntries !== undefined ? Boolean(prefetchedLoading) : true,
+  );
   const [_error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState("all"); // 'all' | 'top10'
 
   useEffect(() => {
+    if (prefetchedEntries !== undefined) {
+      setLeaderboardData(prefetchedEntries);
+      setLoading(Boolean(prefetchedLoading));
+      return undefined;
+    }
+
     let isMounted = true;
     const fetchLeaderboard = async () => {
       try {
@@ -45,138 +179,7 @@ export default function TestLeaderboardTab({
 
         if (!isMounted) return;
 
-        let rawList = [];
-        if (res?.data?.data) {
-          rawList = res.data.data;
-        } else if (Array.isArray(res?.data)) {
-          rawList = res.data;
-        }
-
-        // If response is populated leaderboards array with nested rankings
-        if (rawList.length > 0 && rawList[0]?.rankings) {
-          rawList = rawList[0].rankings;
-        }
-
-        // Normalize rankings array
-        const normalized = (rawList || []).map((entry, idx) => {
-          const entryRank = entry.rank || idx + 1;
-          const entryPercentile = entry.percentile
-            ? parseFloat(entry.percentile).toFixed(1)
-            : rawList.length > 1
-              ? Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    // (N - rank) / (N - 1): rank 1 → 100th percentile, last
-                    // rank → 0th — the previous (N - rank)/N gave rank 1 of 2
-                    // a nonsensical 50%ile.
-                    Math.round(
-                      ((rawList.length - entryRank) / (rawList.length - 1)) *
-                        100,
-                    ),
-                  ),
-                ).toFixed(1)
-              : null;
-          return {
-            rank: entryRank,
-            name: entry.name || entry.userName || `Student #${entryRank}`,
-            score: parseFloat(entry.score ?? 0),
-            percentile: entryPercentile,
-            accuracy:
-              entry.accuracy !== undefined && entry.accuracy !== null
-                ? Math.round(entry.accuracy)
-                : null,
-            timeSpent: entry.timeSpent ?? entry.timeTaken ?? null,
-            isCurrentUser:
-              entry.isCurrentUser ||
-              (result?.rank &&
-                (entry.rank === result.rank || entry.score === result?.score)),
-            isPro: entry.isPro || false,
-          };
-        });
-
-        // If no rankings were returned or current user is not present, construct from user result
-        if (normalized.length === 0 && result) {
-          const userRank = result.rank || 1;
-          const userTotal = result.totalParticipants || 1;
-          const calcPercentile = result.percentile
-            ? parseFloat(result.percentile).toFixed(1)
-            : userTotal > 1
-              ? Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    Math.round(
-                      ((userTotal - userRank) / (userTotal - 1)) * 100,
-                    ),
-                  ),
-                ).toFixed(1)
-              : null;
-          const userEntry = {
-            rank: userRank,
-            name: "You",
-            score: parseFloat(result.score || 0),
-            percentile: calcPercentile,
-            accuracy:
-              result.accuracy !== undefined && result.accuracy !== null
-                ? Math.round(result.accuracy)
-                : result.totalQuestions > 0
-                  ? Math.round(
-                      ((result.correct || 0) / result.totalQuestions) * 100,
-                    )
-                  : null,
-            timeSpent: result.timeSpent || result.timeTaken || 0,
-            isCurrentUser: true,
-            isPro: isProUser,
-          };
-          setLeaderboardData([userEntry]);
-        } else {
-          // Ensure current user entry is marked or injected
-          const hasUser = normalized.some((e) => e.isCurrentUser);
-          if (!hasUser && result && result.score !== undefined) {
-            const userScore = parseFloat(result.score || 0);
-            const userRank = result.rank || normalized.length + 1;
-            const userTotal = result.totalParticipants || normalized.length + 1;
-            const calcPercentile = result.percentile
-              ? parseFloat(result.percentile).toFixed(1)
-              : userTotal > 1
-                ? Math.max(
-                    0,
-                    Math.min(
-                      100,
-                      Math.round(
-                        ((userTotal - userRank) / (userTotal - 1)) * 100,
-                      ),
-                    ),
-                  ).toFixed(1)
-                : null;
-            const userItem = {
-              rank: userRank,
-              name: "You",
-              score: userScore,
-              percentile: calcPercentile,
-              accuracy:
-                result.accuracy !== undefined && result.accuracy !== null
-                  ? Math.round(result.accuracy)
-                  : result.totalQuestions > 0
-                    ? Math.round(
-                        ((result.correct || 0) / result.totalQuestions) * 100,
-                      )
-                    : null,
-              timeSpent: result.timeSpent || 0,
-              isCurrentUser: true,
-              isPro: isProUser,
-            };
-            normalized.push(userItem);
-            normalized.sort((a, b) =>
-              b.score !== a.score ? b.score - a.score : a.rank - b.rank,
-            );
-            normalized.forEach((item, idx) => {
-              item.rank = idx + 1;
-            });
-          }
-          setLeaderboardData(normalized);
-        }
+        setLeaderboardData(normalizeLeaderboardPayload(res, result, isProUser));
       } catch (err) {
         if (!isMounted) return;
         logger.error("Leaderboard fetch error:", err);
@@ -227,7 +230,14 @@ export default function TestLeaderboardTab({
     return () => {
       isMounted = false;
     };
-  }, [testId, seriesId, result, isProUser]);
+  }, [
+    testId,
+    seriesId,
+    result,
+    isProUser,
+    prefetchedEntries,
+    prefetchedLoading,
+  ]);
 
   const maxScore =
     result?.maxScore ||
@@ -508,9 +518,23 @@ export default function TestLeaderboardTab({
           {/* List Entries */}
           <div className="divide-y divide-gray-100 dark:divide-gray-700/60">
             {loading ? (
-              <div className="py-8 text-center text-gray-400">
-                <div className="w-8 h-8 border-3 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                <p className="text-xs">Loading leaderboard rankings...</p>
+              <div className="p-3 sm:p-4 space-y-2.5">
+                <span className="sr-only">Loading leaderboard rankings...</span>
+                {[1, 2, 3, 4, 5].map((i, idx) => (
+                  <div
+                    key={i}
+                    style={{ "--card-index": idx }}
+                    className="card-enter flex items-center gap-3 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/50"
+                  >
+                    <div className="w-7 h-7 rounded-lg skeleton-enhanced shrink-0" />
+                    <div className="w-8 h-8 rounded-full skeleton-enhanced shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="h-3.5 w-32 rounded skeleton-enhanced" />
+                      <div className="h-2.5 w-20 rounded skeleton-enhanced" />
+                    </div>
+                    <div className="h-6 w-14 rounded-lg skeleton-enhanced shrink-0" />
+                  </div>
+                ))}
               </div>
             ) : filteredList.length === 0 ? (
               <div className="py-10 text-center text-gray-400 px-4">

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../shared/providers/AuthContext";
@@ -26,7 +27,6 @@ import {
   BookOpen,
   ChevronRight,
   Sparkles,
-  Loader2,
 } from "lucide-react";
 import ExamReadinessGauge from "./components/ExamReadinessGauge";
 import RecommendationCard from "../../shared/components/RecommendationCard";
@@ -227,46 +227,60 @@ function PerformanceInsights() {
   }));
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-10 md:pb-8">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-24 md:pb-8">
+      <Helmet>
+        <title>Performance Insights | Trstprep</title>
+        <meta
+          name="description"
+          content="Detailed performance breakdown, exam readiness cutoff predictor, weak areas, and AI-powered study recommendations."
+        />
+      </Helmet>
+
       <AnimatedHero pageType="analysis" compact>
         <div className="flex items-center gap-3">
           <Link
             to="/dashboard"
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 transition-colors"
+            aria-label="Back to Dashboard"
+            className="min-w-[40px] min-h-[40px] w-10 h-10 flex items-center justify-center rounded-xl bg-white/15 dark:bg-white/10 hover:bg-white/25 dark:hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
           >
-            <ArrowLeft className="w-5 h-5 text-white" />
+            <ArrowLeft className="w-5 h-5 text-white" aria-hidden="true" />
           </Link>
-          <div>
-            <h1 className="text-2xl md:text-xl sm:text-2xl lg:text-3xl font-bold text-white">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
               Performance Insights
             </h1>
-            <p className="text-blue-100 text-sm mt-1">
+            <p className="text-blue-100 text-xs sm:text-sm mt-0.5 sm:mt-1">
               Detailed analysis of your preparation progress
             </p>
           </div>
         </div>
       </AnimatedHero>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-4 relative z-20">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 -mt-4 relative z-20">
         {/* Timeframe Filter */}
         <ScrollReveal>
-          <Card variant="elevated" size="md" className="mb-6">
+          <Card variant="elevated" size="md" className="mb-5 sm:mb-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <BarChart3 className="w-5 h-5 text-brand-start" />
+                <BarChart3
+                  className="w-5 h-5 text-brand-start shrink-0"
+                  aria-hidden="true"
+                />
                 <span className="font-semibold text-gray-900 dark:text-white">
                   Overview
                 </span>
               </div>
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {timeframeOptions.map((tf) => (
                   <button
                     key={tf}
+                    type="button"
+                    aria-pressed={timeframe === tf}
                     onClick={() => setTimeframe(tf)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                    className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-start ${
                       timeframe === tf
                         ? "bg-brand-start text-white"
-                        : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"
+                        : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
                     }`}
                   >
                     {tf}
@@ -279,20 +293,23 @@ function PerformanceInsights() {
 
         {/* Candidate Exam Readiness & Cutoff Predictor (Wave 19) */}
         <ScrollReveal>
-          <ExamReadinessGauge className="mb-6" />
+          <ExamReadinessGauge className="mb-5 sm:mb-6" />
         </ScrollReveal>
 
         {(errorPerf || errorWeak || errorRecs) && (
           <Card
             variant="elevated"
             size="md"
-            className="mb-6 border-red-200 dark:border-red-800"
+            className="mb-5 sm:mb-6 border-red-200 dark:border-red-800"
           >
             <div
               role="alert"
               className="flex items-start gap-3 bg-red-50 dark:bg-red-900/10 rounded-xl p-3"
             >
-              <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+              <AlertTriangle
+                className="w-5 h-5 text-red-500 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
               <div className="min-w-0">
                 <p className="text-sm font-bold text-red-700 dark:text-red-300">
                   Some insights failed to load
@@ -314,38 +331,58 @@ function PerformanceInsights() {
         )}
 
         {/* Stats Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4 mb-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4 mb-5 sm:mb-6">
           {overviewStats.map((stat, i) => (
             <ScrollReveal key={stat.label} delay={i * 0.03}>
-              <Card variant="elevated" size="md" hover>
-                <div className="flex items-center gap-2 mb-2">
+              <Card
+                variant="elevated"
+                size="md"
+                hover
+                style={{ "--card-index": i }}
+                className="card-enter h-full motion-reduce:transition-none"
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
                   <div
-                    className={`w-8 h-8 rounded-lg ${stat.bg} flex items-center justify-center`}
+                    className={`w-8 h-8 rounded-lg ${stat.bg} flex items-center justify-center shrink-0`}
                   >
-                    <stat.icon className={`w-4 h-4 ${stat.color}`} />
+                    <stat.icon
+                      className={`w-4 h-4 ${stat.color}`}
+                      aria-hidden="true"
+                    />
                   </div>
                   {stat.change && (
                     <span
-                      className={`text-xs font-medium ${stat.trend === "up" ? "text-green-600" : stat.trend === "down" ? "text-red-600" : "text-gray-500"}`}
+                      className={`text-xs font-medium font-mono tabular-nums ${stat.trend === "up" ? "text-green-600 dark:text-green-400" : stat.trend === "down" ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-slate-400"}`}
                     >
                       {stat.trend === "up" && (
-                        <TrendingUp className="w-3 h-3 inline" />
+                        <TrendingUp
+                          className="w-3 h-3 inline mr-0.5"
+                          aria-hidden="true"
+                        />
                       )}
                       {stat.trend === "down" && (
-                        <TrendingDown className="w-3 h-3 inline" />
+                        <TrendingDown
+                          className="w-3 h-3 inline mr-0.5"
+                          aria-hidden="true"
+                        />
                       )}
                       {stat.change}
                     </span>
                   )}
                 </div>
-                <p className="text-2xl font-bold text-gray-900 dark:text-white">
+                <p className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white font-mono tabular-nums">
                   {isLoading ? (
-                    <span className="inline-block w-12 h-6 bg-gray-100 dark:bg-gray-700 rounded animate-pulse" />
+                    <span
+                      role="status"
+                      aria-busy="true"
+                      aria-label={`Loading ${stat.label}`}
+                      className="inline-block w-12 h-6 rounded skeleton-enhanced align-middle"
+                    />
                   ) : (
                     stat.value
                   )}
                 </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
+                <p className="text-xs text-gray-500 dark:text-slate-400">
                   {stat.label}
                 </p>
               </Card>
@@ -353,48 +390,61 @@ function PerformanceInsights() {
           ))}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 mb-5 sm:mb-6">
           {/* Subject Breakdown */}
           <div className="lg:col-span-7">
             <ScrollReveal>
               <Card variant="elevated" className="h-full">
                 <div className="flex items-center justify-between mb-4">
                   <h2 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                    <PieChart className="w-4 h-4 text-brand-start" />
+                    <PieChart
+                      className="w-4 h-4 text-brand-start shrink-0"
+                      aria-hidden="true"
+                    />
                     Subject-wise Performance
                   </h2>
                 </div>
                 {loadingPerf ? (
-                  <LoadingPlaceholder />
+                  <LoadingPlaceholder variant="subjects" />
                 ) : subjectBreakdown.length > 0 ? (
                   <div className="space-y-4">
-                    {subjectBreakdown.map((subject) => (
-                      <div key={subject.name}>
-                        <div className="flex items-center justify-between mb-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {subjectBreakdown.map((subject, idx) => (
+                      <div
+                        key={subject.name}
+                        style={{ "--card-index": idx }}
+                        className="card-enter"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-sm font-medium text-gray-700 dark:text-gray-200 truncate">
                               {subject.name}
                             </span>
-                            <span className="text-xs text-gray-400">
+                            <span className="text-xs text-gray-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
                               ({subject.tests} tests)
                             </span>
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <span
-                              className={`text-sm font-bold ${subject.accuracy >= 70 ? "text-green-600" : subject.accuracy >= 50 ? "text-amber-600" : "text-red-600"}`}
+                              className={`text-sm font-bold font-mono tabular-nums ${subject.accuracy >= 70 ? "text-green-600 dark:text-green-400" : subject.accuracy >= 50 ? "text-amber-600 dark:text-amber-400" : "text-red-600 dark:text-red-400"}`}
                             >
                               {subject.accuracy}%
                             </span>
                             {subject.trend === "up" ? (
-                              <TrendingUp className="w-3.5 h-3.5 text-green-500" />
+                              <TrendingUp
+                                className="w-3.5 h-3.5 text-green-500"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <TrendingDown className="w-3.5 h-3.5 text-red-500" />
+                              <TrendingDown
+                                className="w-3.5 h-3.5 text-red-500"
+                                aria-hidden="true"
+                              />
                             )}
                           </div>
                         </div>
                         <div className="h-2 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
                           <div
-                            className={`h-full rounded-full bg-gradient-to-r ${subject.color} transition-all duration-500`}
+                            className={`h-full rounded-full bg-gradient-to-r ${subject.color} transition-all duration-500 motion-reduce:transition-none`}
                             style={{ width: `${subject.accuracy}%` }}
                           />
                         </div>
@@ -417,21 +467,25 @@ function PerformanceInsights() {
               <Card variant="elevated" className="h-full">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-red-500" />
+                    <AlertTriangle
+                      className="w-4 h-4 text-red-500 shrink-0"
+                      aria-hidden="true"
+                    />
                     Areas to Improve
                   </h3>
                 </div>
                 {loadingWeak ? (
-                  <LoadingPlaceholder />
+                  <LoadingPlaceholder variant="weak" />
                 ) : weakAreas.length > 0 ? (
                   <div className="space-y-3">
-                    {weakAreas.map((area) => (
+                    {weakAreas.map((area, idx) => (
                       <div
                         key={area.topic}
-                        className="p-3 bg-red-50 dark:bg-red-900/10 rounded-xl border border-red-100 dark:border-red-800"
+                        style={{ "--card-index": idx }}
+                        className="card-enter p-3 bg-red-50 dark:bg-red-900/15 rounded-xl border border-red-100 dark:border-red-800/70"
                       >
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-medium text-sm text-gray-900 dark:text-white">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="font-medium text-sm text-gray-900 dark:text-white break-words">
                             {area.topic}
                           </span>
                           <Badge
@@ -443,17 +497,17 @@ function PerformanceInsights() {
                             {area.priority}
                           </Badge>
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+                        <p className="text-xs text-gray-600 dark:text-slate-400 mb-2 font-mono tabular-nums">
                           {area.subject} · {area.attempts} attempts
                         </p>
                         <div className="flex items-center gap-2">
                           <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-red-500 rounded-full transition-all"
+                              className="h-full bg-red-500 rounded-full transition-all motion-reduce:transition-none"
                               style={{ width: `${area.accuracy}%` }}
                             />
                           </div>
-                          <span className="text-xs font-bold text-red-600">
+                          <span className="text-xs font-bold text-red-600 dark:text-red-400 font-mono tabular-nums">
                             {area.accuracy}%
                           </span>
                         </div>
@@ -462,8 +516,11 @@ function PerformanceInsights() {
                   </div>
                 ) : (
                   <div className="text-center py-8">
-                    <CheckCircle className="w-10 h-10 text-green-300 mx-auto mb-2" />
-                    <p className="text-sm text-gray-400">
+                    <CheckCircle
+                      className="w-10 h-10 text-green-400 dark:text-green-500 mx-auto mb-2"
+                      aria-hidden="true"
+                    />
+                    <p className="text-sm text-gray-500 dark:text-slate-400">
                       No weak areas detected. Keep practicing!
                     </p>
                   </div>
@@ -475,22 +532,27 @@ function PerformanceInsights() {
 
         {/* AI Recommendations */}
         <ScrollReveal delay={0.15}>
-          <Card variant="elevated" className="mb-6">
-            <div className="flex items-center gap-2 mb-4">
-              <Sparkles className="w-5 h-5 text-amber-500" />
-              <h3 className="font-bold text-gray-900 dark:text-white">
-                Smart Recommendations
-              </h3>
-              <p className="text-[10px] text-gray-400 dark:text-gray-500 -ml-0.5">
+          <Card variant="elevated" className="mb-5 sm:mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <Sparkles
+                  className="w-5 h-5 text-amber-500 shrink-0"
+                  aria-hidden="true"
+                />
+                <h3 className="font-bold text-gray-900 dark:text-white">
+                  Smart Recommendations
+                </h3>
+                <Badge variant="primary" size="xs">
+                  AI-Powered
+                </Badge>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-slate-400 w-full sm:w-auto">
                 Why we recommend: each card cites the accuracy and attempt data
                 behind it.
               </p>
-              <Badge variant="primary" size="xs">
-                AI-Powered
-              </Badge>
             </div>
             {loadingRecs ? (
-              <LoadingPlaceholder />
+              <LoadingPlaceholder variant="recs" />
             ) : recs.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {recs.map((rec) => (
@@ -518,7 +580,7 @@ function PerformanceInsights() {
 
         {/* Accordion Details */}
         <ScrollReveal delay={0.2}>
-          <Card variant="elevated" className="mb-6">
+          <Card variant="elevated" className="mb-6 p-0 sm:p-2 overflow-hidden">
             {[
               {
                 key: "accuracy",
@@ -544,32 +606,45 @@ function PerformanceInsights() {
                   perfData?.consistencyNote ||
                   `Your current streak is ${streakData?.current || 0} days (best: ${streakData?.longest || 0}). Attempt tests regularly to build momentum.`,
               },
-            ].map((section) => (
-              <div
-                key={section.key}
-                className="border-b border-gray-100 dark:border-gray-700 last:border-b-0"
-              >
-                <button
-                  onClick={() => toggleSection(section.key)}
-                  className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
+            ].map((section) => {
+              const isOpen = expandedSection === section.key;
+              return (
+                <div
+                  key={section.key}
+                  className="border-b border-gray-100 dark:border-gray-700 last:border-b-0"
                 >
-                  <div className="flex items-center gap-3">
-                    <section.icon className="w-4 h-4 text-brand-start" />
-                    <span className="font-medium text-gray-900 dark:text-white text-sm">
-                      {section.title}
-                    </span>
-                  </div>
-                  <ChevronRight
-                    className={`w-4 h-4 text-gray-400 transition-transform ${expandedSection === section.key ? "rotate-90" : ""}`}
-                  />
-                </button>
-                {expandedSection === section.key && (
-                  <div className="px-4 pb-4 text-sm text-gray-600 dark:text-gray-400 ml-9">
-                    {section.content}
-                  </div>
-                )}
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-controls={`insight-panel-${section.key}`}
+                    onClick={() => toggleSection(section.key)}
+                    className="w-full min-h-[44px] flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-start"
+                  >
+                    <div className="flex items-center gap-3">
+                      <section.icon
+                        className="w-4 h-4 text-brand-start shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium text-gray-900 dark:text-white text-sm">
+                        {section.title}
+                      </span>
+                    </div>
+                    <ChevronRight
+                      className={`w-4 h-4 text-gray-400 dark:text-slate-400 transition-transform motion-reduce:transition-none ${isOpen ? "rotate-90" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {isOpen && (
+                    <div
+                      id={`insight-panel-${section.key}`}
+                      className="px-4 pb-4 text-sm text-gray-600 dark:text-slate-300 pl-11 animate-fadeIn motion-reduce:animate-none"
+                    >
+                      {section.content}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </Card>
         </ScrollReveal>
       </div>
@@ -577,22 +652,94 @@ function PerformanceInsights() {
   );
 }
 
-function LoadingPlaceholder() {
+function LoadingPlaceholder({ variant = "subjects" }) {
+  if (variant === "recs") {
+    return (
+      <div
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading recommendations"
+      >
+        <span className="sr-only">Loading recommendations...</span>
+        {[1, 2, 3].map((item) => (
+          <div
+            key={item}
+            aria-hidden="true"
+            className="p-4 rounded-xl border border-gray-100 dark:border-gray-700/70 space-y-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0" />
+              <div className="h-4 w-32 rounded skeleton-enhanced" />
+            </div>
+            <div className="h-3 w-full rounded skeleton-enhanced" />
+            <div className="h-3 w-4/5 rounded skeleton-enhanced" />
+            <div className="h-7 w-24 rounded-lg skeleton-enhanced pt-1" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (variant === "weak") {
+    return (
+      <div
+        className="space-y-3"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading areas to improve"
+      >
+        <span className="sr-only">Loading weak areas...</span>
+        {[1, 2, 3].map((item) => (
+          <div
+            key={item}
+            aria-hidden="true"
+            className="p-3 rounded-xl border border-gray-100 dark:border-gray-700/70 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-4 w-36 rounded skeleton-enhanced" />
+              <div className="h-4 w-14 rounded-full skeleton-enhanced" />
+            </div>
+            <div className="h-3 w-28 rounded skeleton-enhanced" />
+            <div className="h-1.5 w-full rounded-full skeleton-enhanced" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-center justify-center py-8">
-      <Loader2 className="w-6 h-6 text-brand-start animate-spin" />
+    <div
+      className="space-y-4"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading performance breakdown"
+    >
+      <span className="sr-only">Loading performance breakdown...</span>
+      {[1, 2, 3, 4].map((row) => (
+        <div key={row} aria-hidden="true" className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <div className="h-3.5 w-36 rounded skeleton-enhanced" />
+            <div className="h-3.5 w-10 rounded skeleton-enhanced" />
+          </div>
+          <div className="h-2 w-full rounded-full skeleton-enhanced" />
+        </div>
+      ))}
     </div>
   );
 }
 
 function EmptyHint({ icon: Icon, message }) {
   return (
-    <div className="text-center py-10">
-      <Icon className="w-10 h-10 text-gray-200 dark:text-gray-600 mx-auto mb-3" />
-      <p className="text-sm text-gray-400">{message}</p>
+    <div className="text-center py-8">
+      <Icon
+        className="w-10 h-10 text-gray-300 dark:text-gray-600 mx-auto mb-3"
+        aria-hidden="true"
+      />
+      <p className="text-sm text-gray-500 dark:text-slate-400">{message}</p>
       <Link
         to="/test-series"
-        className="mt-3 inline-block text-brand-start font-bold text-sm hover:underline"
+        className="mt-3 inline-flex items-center min-h-[40px] px-3 rounded-lg text-brand-start font-bold text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-start"
       >
         Start practicing →
       </Link>

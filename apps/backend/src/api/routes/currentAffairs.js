@@ -50,39 +50,71 @@ router.get("/:id", async (req, res, next) => {
   }
 });
 
+async function resolveCaId(idOrSlug) {
+  if (/^\d+$/.test(String(idOrSlug))) {
+    return parseInt(idOrSlug, 10);
+  }
+  const { rows } = await dbHelpers.query(
+    `SELECT id FROM current_affairs
+     WHERE slug = $1 AND is_active = true AND is_deleted IS DISTINCT FROM true
+     LIMIT 1`,
+    [idOrSlug],
+  );
+  return rows[0]?.id ?? null;
+}
+
+function parseCaQuestions(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 /**
  * GET /api/current-affairs/:id/quiz
  * Get quiz for current affairs article
  */
 router.get("/:id/quiz", auth, async (req, res) => {
   try {
-    const { id } = req.params;
+    const caId = await resolveCaId(req.params.id);
+    if (!caId) {
+      return res.status(404).json({ success: false, error: "Quiz not found" });
+    }
 
     const result = await dbHelpers.query(
-      `SELECT id, ca_id, questions, created_at FROM ca_quizzes 
-       WHERE ca_id = $1 AND is_active = true LIMIT 1`,
-      [id],
+      `SELECT id, ca_id, title, quiz_date, total_questions, questions, created_at
+       FROM ca_quizzes
+       WHERE ca_id = $1 AND is_active = true AND is_deleted IS DISTINCT FROM true
+       ORDER BY id DESC
+       LIMIT 1`,
+      [caId],
     );
 
     const quiz = result.rows[0];
+    if (!quiz) {
+      return res.status(404).json({ success: false, error: "Quiz not found" });
+    }
 
     // SECURITY: Sanitize questions to remove correct answers before sending to client
-    if (quiz.questions) {
-      try {
-        const questions =
-          typeof quiz.questions === "string"
-            ? JSON.parse(quiz.questions)
-            : quiz.questions;
-        if (Array.isArray(questions)) {
-          quiz.questions = questions.map((q) => {
-            const { correctAnswer, correct_answer, explanation, ...safeQ } = q;
-            return safeQ;
-          });
-        }
-      } catch (e) {
-        console.error("Error parsing CA Quiz questions:", e);
-      }
-    }
+    const questions = parseCaQuestions(quiz.questions);
+    quiz.questions = questions.map((q) => {
+      if (!q || typeof q !== "object") return q;
+      const {
+        correctAnswer: _ca,
+        correct_answer: _cas,
+        correctOption: _co,
+        correct_option: _cos,
+        explanation: _exp,
+        ...safeQ
+      } = q;
+      return safeQ;
+    });
 
     res.json({ success: true, data: quiz });
   } catch (error) {
@@ -98,29 +130,50 @@ router.get("/:id/quiz", auth, async (req, res) => {
  */
 router.post("/:id/quiz/attempt", protect, async (req, res) => {
   try {
-    const { id } = req.params;
+    const caId = await resolveCaId(req.params.id);
+    if (!caId) {
+      return res.status(404).json({ success: false, error: "Quiz not found" });
+    }
+
     const userId = req.user.id;
-    const { answers } = req.body;
+    const answers = req.body?.answers ?? {};
 
     // Get quiz questions
     const quizResult = await dbHelpers.query(
-      `SELECT questions FROM ca_quizzes WHERE ca_id = $1`,
-      [id],
+      `SELECT id, questions FROM ca_quizzes
+       WHERE ca_id = $1 AND is_active = true AND is_deleted IS DISTINCT FROM true
+       ORDER BY id DESC
+       LIMIT 1`,
+      [caId],
     );
 
     if (quizResult.rows.length === 0) {
       return res.status(404).json({ success: false, error: "Quiz not found" });
     }
 
-    const questions = JSON.parse(quizResult.rows[0].questions);
+    const questions = parseCaQuestions(quizResult.rows[0].questions);
+    if (questions.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Quiz has no questions" });
+    }
+
     let correctCount = 0;
     const questionResults = [];
 
     questions.forEach((question, index) => {
-      const isCorrect = answers[index] === question.correctAnswer;
+      const expected =
+        question?.correctAnswer ??
+        question?.correct_answer ??
+        question?.correctOption ??
+        question?.correct_option;
+      const given = Array.isArray(answers)
+        ? answers[index]
+        : (answers?.[index] ?? answers?.[question?.id]);
+      const isCorrect = expected !== undefined && given === expected;
       if (isCorrect) correctCount++;
       questionResults.push({
-        questionId: question.id,
+        questionId: question?.id ?? index + 1,
         isCorrect,
       });
     });
@@ -132,7 +185,7 @@ router.post("/:id/quiz/attempt", protect, async (req, res) => {
       `INSERT INTO ca_quiz_attempts (user_id, ca_id, answers, correct_count, percentage, created_at)
        VALUES ($1, $2, $3, $4, $5, NOW())
        RETURNING id, correct_count, percentage`,
-      [userId, id, JSON.stringify(answers), correctCount, percentage],
+      [userId, caId, JSON.stringify(answers), correctCount, percentage],
     );
 
     res.json({

@@ -1298,10 +1298,14 @@ function TestDetails() {
   const hasProPass = user?.hasProPass || false;
   const isAdmin = user?.role === "admin";
 
-  // Loading state
+  // Loading state — mirror full-width hero, category tabs + test cards, and sidebar
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-transparent">
+      <div
+        aria-busy="true"
+        aria-label="Loading Test Series"
+        className="relative min-h-screen bg-[#F5F7FB] dark:bg-slate-950 overflow-hidden"
+      >
         <Helmet>
           <title>
             {series?.title
@@ -1313,19 +1317,140 @@ function TestDetails() {
             content="View test details, enroll, and start practicing on Trstprep."
           />
         </Helmet>
-        <div className="flex flex-col items-center justify-center p-8 max-w-md w-full animate-fade-in text-center space-y-4">
-          <div className="relative flex items-center justify-center">
-            <div className="w-14 h-14 rounded-full border-4 border-indigo-500/20 border-t-indigo-600 animate-spin"></div>
-            <div className="absolute w-8 h-8 rounded-full bg-indigo-500/20 animate-ping"></div>
-            <div className="absolute w-3.5 h-3.5 rounded-full bg-indigo-600"></div>
+        <span className="sr-only">Loading Test Series...</span>
+
+        {/* Subtle Small Dot-Matrix Background */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgba(100,116,139,0.22)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
+        />
+
+        <div className="relative z-10 mx-auto px-2 sm:px-4 lg:px-4 pb-6 pt-2 md:pt-0">
+          {/* Hero Skeleton */}
+          <div className="bg-white/90 dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 mb-6 shadow-sm">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 md:gap-6">
+              <div className="flex-1 min-w-0 space-y-3">
+                <div className="flex items-center gap-2">
+                  <div className="h-5 w-20 rounded-full skeleton-enhanced" />
+                  <div className="h-5 w-24 rounded-full skeleton-enhanced" />
+                </div>
+                <div className="h-7 sm:h-8 w-3/4 max-w-lg rounded-lg skeleton-enhanced" />
+                <div className="h-4 w-full max-w-xl rounded skeleton-enhanced" />
+                <div className="flex flex-wrap gap-2.5 pt-1">
+                  <div className="h-7 w-24 rounded-lg skeleton-enhanced" />
+                  <div className="h-7 w-24 rounded-lg skeleton-enhanced" />
+                  <div className="h-7 w-28 rounded-lg skeleton-enhanced" />
+                </div>
+              </div>
+              <div className="w-full md:w-56 shrink-0 space-y-2.5">
+                <div className="h-10 w-full rounded-xl skeleton-enhanced" />
+                <div className="h-14 w-full rounded-2xl skeleton-enhanced hidden md:block" />
+              </div>
+            </div>
           </div>
-          <div>
-            <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 tracking-wide">
-              Loading Test Series...
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-              Preparing tests, categories & performance insights
-            </p>
+
+          {/* Main Content + Right Sidebar Skeleton */}
+          <div className="flex flex-col lg:flex-row gap-6">
+            {/* Tests Column Skeleton */}
+            <div className="flex-1 min-w-0 space-y-5">
+              {/* Recommendations Row Skeleton */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[1, 2].map((i, idx) => (
+                  <div
+                    key={i}
+                    style={{ "--card-index": idx }}
+                    className="card-enter bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm"
+                  >
+                    <div className="flex justify-between items-center">
+                      <div className="h-5 w-20 rounded-md skeleton-enhanced" />
+                      <div className="h-4 w-14 rounded skeleton-enhanced" />
+                    </div>
+                    <div className="h-5 w-4/5 rounded skeleton-enhanced" />
+                    <div className="flex gap-3">
+                      <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                      <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                      <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                    </div>
+                    <div className="h-9 w-full rounded-xl skeleton-enhanced" />
+                  </div>
+                ))}
+              </div>
+
+              {/* Tabs & Test List Container Skeleton */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="p-2.5 bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200/70 dark:border-slate-800 flex gap-2 overflow-hidden">
+                  {[1, 2, 3, 4].map((tab) => (
+                    <div
+                      key={tab}
+                      className="h-9 flex-1 min-w-[90px] rounded-xl skeleton-enhanced"
+                    />
+                  ))}
+                </div>
+                <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-slate-800 flex gap-2 overflow-hidden">
+                  {[1, 2, 3].map((pill) => (
+                    <div
+                      key={pill}
+                      className="h-7 w-24 rounded-xl skeleton-enhanced shrink-0"
+                    />
+                  ))}
+                </div>
+                <div className="p-3.5 sm:p-5 space-y-3">
+                  {[1, 2, 3, 4].map((row, idx) => (
+                    <div
+                      key={row}
+                      style={{ "--card-index": idx }}
+                      className="card-enter bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/75 dark:border-slate-700/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="h-4 w-14 rounded-md skeleton-enhanced" />
+                          <div className="h-4 w-16 rounded-md skeleton-enhanced" />
+                        </div>
+                        <div className="h-5 w-3/4 max-w-md rounded skeleton-enhanced" />
+                        <div className="flex gap-3">
+                          <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                          <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                          <div className="h-3.5 w-20 rounded skeleton-enhanced" />
+                        </div>
+                      </div>
+                      <div className="h-9 w-full sm:w-28 rounded-xl skeleton-enhanced shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Sidebar Skeleton (Desktop) */}
+            <div className="hidden lg:block w-80 flex-shrink-0 space-y-6">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="h-5 w-36 rounded skeleton-enhanced" />
+                  <div className="h-3 w-28 rounded skeleton-enhanced" />
+                </div>
+                <div className="p-4 space-y-3">
+                  {[1, 2, 3].map((item, idx) => (
+                    <div
+                      key={item}
+                      style={{ "--card-index": idx }}
+                      className="card-enter flex items-center gap-3 p-2 rounded-xl bg-slate-50/70 dark:bg-slate-800/40"
+                    >
+                      <div className="w-7 h-7 rounded-md skeleton-enhanced shrink-0" />
+                      <div className="w-8 h-8 rounded-full skeleton-enhanced shrink-0" />
+                      <div className="flex-1 space-y-1.5">
+                        <div className="h-3.5 w-24 rounded skeleton-enhanced" />
+                        <div className="h-2.5 w-14 rounded skeleton-enhanced" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-4 space-y-3">
+                <div className="h-5 w-40 rounded skeleton-enhanced" />
+                <div className="h-16 w-full rounded-xl skeleton-enhanced" />
+                <div className="h-16 w-full rounded-xl skeleton-enhanced" />
+              </div>
+            </div>
           </div>
         </div>
       </div>

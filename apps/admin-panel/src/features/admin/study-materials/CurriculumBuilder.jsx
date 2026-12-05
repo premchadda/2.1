@@ -25,7 +25,6 @@ import {
   Download,
   ExternalLink,
   Check,
-  Loader2,
   ArrowUp,
   ArrowDown,
 } from "lucide-react";
@@ -43,9 +42,14 @@ const HIERARCHY_TABS = [
     desc: "Root subjects for curriculum hierarchy",
   },
   {
+    id: "parts",
+    label: "Parts",
+    desc: "Top-level parts inside subjects or study materials",
+  },
+  {
     id: "units",
     label: "Units",
-    desc: "Sub-divisions within subjects",
+    desc: "Sub-divisions within subjects or parts",
   },
   { id: "chapters", label: "Chapters", desc: "Main content containers" },
   { id: "topics", label: "Topics", desc: "Granular topics inside chapters" },
@@ -210,7 +214,7 @@ const normalizeText = (value) =>
     .trim();
 const includesAny = (text, patterns) => patterns.some((p) => text.includes(p));
 
-function CurriculumBuilder() {
+function CurriculumBuilder({ initialTab = "chapters" }) {
   const navigate = useNavigate();
   const [data, setData] = useState({
     subjects: [],
@@ -223,7 +227,13 @@ function CurriculumBuilder() {
   const [loading, setLoading] = useState(true);
   // Load failure state — surfaced in an error panel with Retry (not silent).
   const [loadError, setLoadError] = useState(null);
-  const [activeTab, setActiveTab] = useState("chapters");
+  const [activeTab, setActiveTab] = useState(initialTab);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Toast via react-hot-toast (CU-03 fix)
   const showToast = useCallback((message, type = "success") => {
@@ -311,6 +321,9 @@ function CurriculumBuilder() {
     description: "",
     icon: "",
     parentId: "",
+    partId: "",
+    order: 0,
+    isActive: true,
   });
   const [chapterView, setChapterView] = useState({
     open: false,
@@ -869,11 +882,13 @@ function CurriculumBuilder() {
   // Handle form actions
   const handleAction = (tabId, existingItem = null) => {
     let defaultParent = "";
+    let defaultPartId = "";
     if (existingItem) {
       if (tabId === "parts") defaultParent = getPartSubjectId(existingItem);
-      if (tabId === "units")
-        defaultParent =
-          getUnitSubjectId(existingItem) || getUnitPartId(existingItem);
+      if (tabId === "units") {
+        defaultParent = getUnitSubjectId(existingItem) || "";
+        defaultPartId = getUnitPartId(existingItem) || "";
+      }
       if (tabId === "chapters")
         defaultParent =
           getChapterUnitId(existingItem) || getChapterSubjectId(existingItem);
@@ -893,7 +908,12 @@ function CurriculumBuilder() {
       slug: existingItem?.slug || "",
       description: existingItem?.description || "",
       icon: existingItem?.icon || "",
-      parentId: defaultParent || "",
+      parentId: defaultParent ? String(defaultParent) : "",
+      partId: defaultPartId ? String(defaultPartId) : "",
+      order: getOrderIndex(existingItem) || 0,
+      isActive: existingItem
+        ? (existingItem.isActive ?? existingItem.is_active ?? true) !== false
+        : true,
     });
     setModalConfig({ tabId, item: existingItem });
   };
@@ -926,20 +946,26 @@ function CurriculumBuilder() {
     }
 
     let url = "";
+    const parsedOrder = Number(formData.order);
+    const normalizedOrder = Number.isFinite(parsedOrder) ? parsedOrder : 0;
     const payload = {
       slug: formData.slug,
       description: formData.description,
       icon: formData.icon,
+      isActive: formData.isActive !== false,
+      orderIndex: normalizedOrder,
+      order: normalizedOrder,
     };
 
     if (tabId === "subjects") {
       url = "/admin/subjects";
       payload.name = formData.name;
-      payload.isActive = true;
+      payload.sortOrder = normalizedOrder;
     } else if (tabId === "parts") {
       url = "/admin/subject-parts";
       payload.name = formData.name;
       payload.subjectId = formData.parentId;
+      payload.displayOrder = normalizedOrder;
       if (!payload.subjectId) {
         showToast("Please select a Subject.", "error");
         return;
@@ -947,6 +973,10 @@ function CurriculumBuilder() {
     } else if (tabId === "units") {
       url = "/admin/units";
       payload.name = formData.name;
+
+      const selectedPart = formData.partId
+        ? data.parts.find((p) => entityMatchesOwnId(p, formData.partId))
+        : null;
 
       const parentSub = data.subjects.find(
         (s) =>
@@ -956,17 +986,27 @@ function CurriculumBuilder() {
           s.public_id === formData.parentId,
       );
 
+      const fallbackPartSubId = selectedPart
+        ? getPartSubjectId(selectedPart)
+        : null;
       const targetSubId = parentSub?.id
         ? Number(parentSub.id)
         : !isNaN(formData.parentId) && formData.parentId !== ""
           ? Number(formData.parentId)
-          : null;
+          : fallbackPartSubId
+            ? Number(fallbackPartSubId)
+            : null;
 
-      if (!targetSubId) {
+      if (!targetSubId && !selectedPart) {
         showToast("Please select a Subject.", "error");
         return;
       }
       payload.subjectId = targetSubId;
+      payload.partId = selectedPart
+        ? Number(getEntityId(selectedPart)) || getEntityId(selectedPart)
+        : formData.partId
+          ? Number(formData.partId) || formData.partId
+          : null;
     } else if (tabId === "chapters") {
       url = "/admin/chapters";
       payload.title = formData.name;
@@ -1232,7 +1272,8 @@ function CurriculumBuilder() {
     // Determine parent key for sibling grouping
     const getParentKey = (it) => {
       if (tabId === "parts") return String(getPartSubjectId(it) || "");
-      if (tabId === "units") return String(getUnitPartId(it) || "");
+      if (tabId === "units")
+        return String(getUnitPartId(it) || getUnitSubjectId(it) || "");
       if (tabId === "chapters")
         return String(getChapterUnitId(it) || getChapterSubjectId(it) || "");
       if (tabId === "topics") return String(getTopicChapterId(it) || "");
@@ -1464,41 +1505,131 @@ function CurriculumBuilder() {
   if (loading)
     return (
       <div
-        className="min-h-[420px] p-4 sm:p-8 flex items-center justify-center"
+        className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden"
         role="status"
-        aria-live="polite"
+        aria-busy="true"
         aria-label="Loading curriculum builder"
       >
-        <div className="w-full max-w-md rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-5 py-8 sm:px-8 sm:py-10 text-center shadow-sm">
-          <div className="relative mx-auto mb-5 w-16 h-16 flex items-center justify-center">
-            <div className="absolute inset-0 rounded-2xl bg-indigo-100 dark:bg-indigo-950/50 animate-ping opacity-60" />
-            <div className="relative w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Loader2
-                className="w-7 h-7 text-white animate-spin"
+        {/* Top subject selector header */}
+        <div className="p-3 sm:p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 flex flex-row items-center justify-between gap-2 sm:gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div
+              className="skeleton-enhanced h-5 sm:h-6 w-48 sm:w-64 rounded"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-3 sm:h-4 w-56 sm:w-80 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-10 md:h-14 w-36 sm:w-44 md:w-[300px] rounded-xl md:rounded-2xl shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        {/* Hierarchy tabs strip */}
+        <div className="mx-3 sm:mx-4 mt-3 sm:mt-4 p-1.5 bg-gray-100 dark:bg-gray-800/80 rounded-2xl border border-gray-200/60 dark:border-gray-700/60 flex items-center gap-2 overflow-hidden">
+          {[92, 76, 100, 84, 100, 128].map((w, idx) => (
+            <div
+              key={idx}
+              className="skeleton-enhanced h-8 rounded-xl shrink-0"
+              style={{ width: `${w}px` }}
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+
+        {/* Workspace body: action header + grouped curriculum tree */}
+        <div className="p-3 sm:p-4 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <div
+                className="skeleton-enhanced h-5 w-32 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-3.5 w-60 max-w-full rounded"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <div
+                className="skeleton-enhanced h-8 w-28 rounded-lg"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-8 w-28 rounded-lg"
                 aria-hidden="true"
               />
             </div>
           </div>
-          <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
-            Loading curriculum builder
-          </h2>
-          <p className="mt-1.5 text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-            Preparing your subjects, chapters, topics, and subtopics...
-          </p>
-          <div className="mt-6 grid grid-cols-5 gap-2" aria-hidden="true">
-            {["w-3/5", "w-4/5", "w-2/5", "w-full", "w-3/4"].map(
-              (width, index) => (
-                <div
-                  key={index}
-                  className="h-1.5 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden"
-                >
+
+          <div className="space-y-3">
+            {[0, 1, 2].map((groupIdx) => (
+              <div
+                key={groupIdx}
+                className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden"
+              >
+                <div className="px-4 py-3 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="skeleton-enhanced w-4 h-4 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-5 h-5 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-44 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
                   <div
-                    className={`${width} h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 animate-pulse`}
-                    style={{ animationDelay: `${index * 120}ms` }}
+                    className="skeleton-enhanced h-5 w-16 rounded-full"
+                    aria-hidden="true"
                   />
                 </div>
-              ),
-            )}
+                {groupIdx < 2 && (
+                  <div className="p-2.5 space-y-2 bg-white dark:bg-gray-800">
+                    {[0, 1].map((rowIdx) => (
+                      <div
+                        key={rowIdx}
+                        className="border border-gray-100 dark:border-gray-700 rounded-lg p-3 flex items-center justify-between bg-gray-50 dark:bg-gray-900/50"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className="skeleton-enhanced w-10 h-10 rounded-lg shrink-0"
+                            aria-hidden="true"
+                          />
+                          <div className="space-y-1.5 min-w-0 flex-1">
+                            <div
+                              className="skeleton-enhanced h-4 w-48 max-w-full rounded"
+                              aria-hidden="true"
+                            />
+                            <div
+                              className="skeleton-enhanced h-3 w-32 rounded"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div
+                            className="skeleton-enhanced w-7 h-7 rounded-lg"
+                            aria-hidden="true"
+                          />
+                          <div
+                            className="skeleton-enhanced w-7 h-7 rounded-lg"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -1625,7 +1756,11 @@ function CurriculumBuilder() {
 
   const getResourceTitle = (item, tabId) => {
     if (tabId === "tests" && item.__type === "topicTest") {
-      return `Test Link #${item.testId || item.test_id || getEntityId(item)}`;
+      return (
+        item.title ||
+        item.name ||
+        `Test Link #${item.testId || item.test_id || getEntityId(item)}`
+      );
     }
     return item.title || item.name || item.slug || "Untitled";
   };
@@ -1640,7 +1775,8 @@ function CurriculumBuilder() {
 
   const getResourceMeta = (item, tabId) => {
     const tags = [];
-    if (tabId === "videos" && item.duration) tags.push(`${item.duration} min`);
+    if (tabId === "videos" && item.duration)
+      tags.push(`${Math.round(Number(item.duration) / 60)}m`);
     if ((tabId === "pdfs" || tabId === "notes") && item.pages)
       tags.push(`${item.pages} pages`);
     if ((tabId === "pdfs" || tabId === "notes") && item.fileSize)
@@ -2290,6 +2426,7 @@ function CurriculumBuilder() {
           // Count badge per tab — updates when Target Subject filter applied
           const countMap = {
             subjects: filteredSubjects.length,
+            parts: filteredParts.length,
             units: filteredUnits.length,
             chapters: filteredChapters.length,
             topics: filteredTopics.length,
@@ -2337,7 +2474,9 @@ function CurriculumBuilder() {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {activeTab === "subjects" && (
               <button
-                onClick={() => navigate("/admin/study-materials")}
+                onClick={() =>
+                  navigate("/admin/study-materials?tab=curriculum")
+                }
                 className="flex items-center gap-1 sm:gap-2 px-2.5 sm:px-3 py-1.5 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-200 text-xs sm:text-sm font-medium whitespace-nowrap"
                 title="Open full Study Materials page"
               >
@@ -2558,7 +2697,7 @@ function CurriculumBuilder() {
 
                             {/* Actions */}
                             {!["hierarchy"].includes(activeTab) && (
-                              <div className="flex gap-1.5 opacity-0 group-hover/item:opacity-100 transition px-2">
+                              <div className="flex gap-1.5 opacity-100 sm:opacity-0 sm:group-hover/item:opacity-100 sm:focus-within:opacity-100 transition px-2">
                                 {activeTab === "chapters" && (
                                   <button
                                     type="button"
@@ -2606,6 +2745,7 @@ function CurriculumBuilder() {
                                 )}
                                 <button
                                   type="button"
+                                  aria-label={`Edit ${item.name || item.title || "item"}`}
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     handleAction(activeTab, item);
@@ -2616,6 +2756,7 @@ function CurriculumBuilder() {
                                 </button>
                                 <button
                                   type="button"
+                                  aria-label={`Delete ${item.name || item.title || "item"}`}
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     handleDelete(activeTab, item);
@@ -2665,6 +2806,7 @@ function CurriculumBuilder() {
         handleSave={handleSave}
         HIERARCHY_TABS={HIERARCHY_TABS}
         subjects={data.subjects}
+        parts={data.parts}
         units={data.units}
         chapters={data.chapters}
         topics={data.topics}

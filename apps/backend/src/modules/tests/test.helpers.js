@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
-import { resolveAssetAccessUrl } from "../../infrastructure/storage/storageProvider.js";
+import * as assetStorage from "../../infrastructure/storage/storageProvider.js";
 import { nullIfEmpty } from "../../services/core/common.js";
 import { rankPredictionService } from "../../services/core/index.js";
 import { idsMatch } from "../../shared/utils/db-utils.js";
@@ -11,13 +11,30 @@ import {
 } from "../../shared/utils/identifier-utils.js";
 import { getPublicResponseId } from "../../shared/utils/public-id-response.js";
 import { readTestContentByPath } from "../../services/import/testContentStorage.js";
-import { normalizeScorerOption } from "../../shared/utils/scoreAttempt.js";
+import {
+  getQuestionResponseType,
+  getQuestionType,
+  getStoredResponseKey,
+  normalizeScorerOption,
+} from "../../shared/utils/scoreAttempt.js";
 import {
   testQuestionPlacementFilter,
   testQuestionPlacementJoin,
   testQuestionNumber,
   testQuestionDisplayOrder,
+  testQuestionSectionId,
 } from "./questionPlacements.js";
+
+import {
+  getQuestionOptionIds,
+  getQuestionOptions,
+  getQuestionSourceIdentity,
+  sanitizeOptions,
+} from "../questions/questionOptionIdentity.js";
+
+export { getQuestionOptionIds, getQuestionOptions, sanitizeOptions };
+
+const { resolveAssetAccessUrl } = assetStorage;
 
 // Per-section timer validation (anti-tampering)
 // Allowed slack (seconds) on top of a section's allotted time to absorb latency/rounding.
@@ -77,8 +94,7 @@ export const fetchTestSectionLimits = async (testId) => {
 
 // Fetch questions for a specific test from DB directly (avoids full-table scan)
 export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
-  const sectionId = `COALESCE(tq.section_id,
-    CASE WHEN q.test_id = $1 THEN q.section_id END)`;
+  const sectionId = testQuestionSectionId;
   const result = await db.query(
     `SELECT q.*,
             ${testQuestionNumber} AS question_number,
@@ -164,7 +180,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         marks: q.marks,
         negativeMarks: q.negativeMarks,
         negative_marks: q.negativeMarks,
-        type: q.type,
+        type: getQuestionType(q),
         section: section.name,
         subjectId: q.subjectId,
         subject_id: q.subjectId,
@@ -350,32 +366,6 @@ export const fetchPinnedAttemptQuestions = async (attempt, db) => {
 const hashSnapshotValue = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-const getQuestionSourceIdentity = (question) => {
-  const source = question.sourceConfig ?? question.source_config;
-  return source?.officialPaperId && source?.officialQuestionId
-    ? [source.officialPaperId, source.officialQuestionId]
-    : [question.publicId ?? question.public_id ?? getQuestionId(question)];
-};
-
-// IDs refer to option content within a question. Reordering options preserves their IDs.
-export const getQuestionOptionIds = (question) => {
-  if (Array.isArray(question.optionIds)) return question.optionIds;
-  const questionIdentity = getQuestionSourceIdentity(question);
-  const repeated = new Map();
-  const options = getQuestionOptions(question);
-  const displayed = options.length
-    ? options
-    : (question.optionsHi ?? question.options_hi ?? []);
-  return (Array.isArray(displayed) ? sanitizeOptions(displayed) : []).map(
-    (option) => {
-      const content = JSON.stringify(option);
-      const occurrence = repeated.get(content) ?? 0;
-      repeated.set(content, occurrence + 1);
-      return hashSnapshotValue([questionIdentity, content, occurrence]);
-    },
-  );
-};
-
 const getQuestionRevisionIds = (question) => {
   const identity = getQuestionSourceIdentity(question);
   const optionIds = getQuestionOptionIds(question);
@@ -387,12 +377,8 @@ const getQuestionRevisionIds = (question) => {
   const answer = getCorrectOption(question);
   const normalized = normalizeScorerOption(answer);
   const positions = Array.isArray(normalized) ? normalized : [normalized];
-  const type = String(
-    question.questionType ?? question.question_type ?? question.type ?? "",
-  ).toLowerCase();
-  const isChoice = !["numeric", "numerical", "descriptive", "integer"].includes(
-    type,
-  );
+  const type = getQuestionType(question);
+  const isChoice = getQuestionResponseType(question) === "choice";
   const key =
     isChoice &&
     positions.every((index) => Number.isInteger(index) && optionIds[index])
@@ -447,11 +433,7 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
 
   if (!(test.shuffleOptions ?? test.shuffle_options)) return ordered;
   return ordered.map((question) => {
-    const type = String(
-      question.questionType ?? question.question_type ?? question.type ?? "",
-    ).toLowerCase();
-    if (["numeric", "numerical", "descriptive", "integer"].includes(type))
-      return question;
+    if (getQuestionResponseType(question) !== "choice") return question;
     const en = getQuestionOptions(question);
     const hi = question.optionsHi ?? question.options_hi;
     const optionCount = en.length || hi?.length || 0;
@@ -478,12 +460,16 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
     const correctOption = Array.isArray(normalized) ? answerKey : answerKey[0];
     const optionsHi = hi?.length ? order.map((index) => hi[index]) : hi;
     const optionIds = getQuestionOptionIds(question);
+    const source = question.sourceConfig ?? question.source_config;
     return {
       ...question,
       options: en.length ? order.map((index) => en[index]) : en,
       optionsHi,
       options_hi: optionsHi,
       correctOption,
+      ...(getStoredResponseKey(question) !== undefined
+        ? { sourceConfig: { ...source, correctAnswerValue: correctOption } }
+        : {}),
       optionIds: order.map((index) => optionIds[index]),
     };
   });
@@ -501,6 +487,27 @@ export const saveAttemptQuestionSnapshots = async (
     [attemptId],
   );
   if (existing.rows?.length) return;
+
+  const imageIds = [
+    ...new Set(
+      questions
+        .map((question) =>
+          Number(question.imageAssetId ?? question.image_asset_id),
+        )
+        .filter((id) => Number.isInteger(id) && id > 0 && id <= 2147483647),
+    ),
+  ];
+  const imageVersions = new Map();
+  if (imageIds.length) {
+    const { rows } = await client.query(
+      `SELECT id, url, jsonb_build_object('provider', metadata->>'provider', 'storageKey', metadata->>'storageKey',
+         'assetId', metadata->>'assetId', 'versionId', metadata->>'versionId', 'sha256', metadata->>'sha256') AS metadata
+       FROM assets WHERE id = ANY($1::int[]) AND is_active = true
+         AND metadata ? 'versionId'`,
+      [imageIds],
+    );
+    for (const asset of rows) imageVersions.set(Number(asset.id), asset);
+  }
 
   // Keep one statement as well as one transaction, even for multi-question papers.
   const snapshotRows = questions.map((q, index) => {
@@ -524,7 +531,7 @@ export const saveAttemptQuestionSnapshots = async (
       question_version_id: q.questionVersionId ?? q.question_version_id ?? null,
       question_number: q.questionNumber ?? q.question_number ?? index + 1,
       text: getQuestionText(q) || q.question || "",
-      options: q.options ?? q.options_json ?? [],
+      options: getQuestionOptions(q),
       correct_answer:
         Number.isInteger(legacyAnswer) &&
         legacyAnswer >= -2147483648 &&
@@ -536,8 +543,7 @@ export const saveAttemptQuestionSnapshots = async (
       negative_marks:
         q.negativeMarks ?? q.negative_marks ?? q.negativeMarking ?? 0,
       difficulty: q.difficulty || "medium",
-      question_type:
-        q.questionType || q.question_type || q.type || "single_correct",
+      question_type: getQuestionType(q),
       section: q.section || q.subject || q.section_name || null,
       section_id: Number(q.sectionId ?? q.section_id) || null,
       order_index: index,
@@ -547,12 +553,28 @@ export const saveAttemptQuestionSnapshots = async (
         sourceQuestionId: id,
         publicQuestionId: q.publicId ?? q.public_id ?? null,
         publicQuestionIdUuid: q.publicIdUuid ?? q.public_id_uuid ?? null,
+        provenance: {
+          sourceIdentity: getQuestionSourceIdentity(q),
+          officialRevision:
+            (q.sourceConfig ?? q.source_config)?.officialRevision ?? null,
+          taxonomy: Object.fromEntries(
+            ["subject", "chapter", "topic", "subtopic"].map((level) => [
+              level,
+              q[`${level}Id`] ?? q[`${level}_id`] ?? null,
+            ]),
+          ),
+          imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
+          portableMedia:
+            (q.sourceConfig ?? q.source_config)?.portableMedia ?? null,
+        },
         answerKey,
         optionIds: getQuestionOptionIds(q),
         questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
         optionsHi: q.optionsHi ?? q.options_hi ?? null,
         explanationHi: q.explanationHi ?? q.explanation_hi ?? null,
         imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
+        versionedImageAsset:
+          imageVersions.get(Number(q.imageAssetId ?? q.image_asset_id)) ?? null,
         imageUrl: q.imageUrl ?? q.image_url ?? q.image ?? null,
       },
     };
@@ -606,12 +628,24 @@ export const getTestSeriesId = (source = {}) =>
   source.series_id ??
   null;
 
-export const normalizeSubmittedAnswers = async (answers) => {
+export const normalizeSubmittedAnswers = async (answers, questions = null) => {
   if (!Array.isArray(answers)) {
     return [];
   }
 
   const cache = new Map();
+  if (questions) {
+    for (const question of questions) {
+      const id = getQuestionId(question);
+      for (const alias of [
+        id,
+        question.publicId ?? question.public_id,
+        question.publicIdUuid ?? question.public_id_uuid,
+      ]) {
+        if (alias != null && id != null) cache.set(String(alias), id);
+      }
+    }
+  }
 
   return Promise.all(
     answers.map(async (entry) => {
@@ -625,6 +659,9 @@ export const normalizeSubmittedAnswers = async (answers) => {
       }
 
       const cacheKey = String(rawQuestionId);
+      if (questions) {
+        return { ...entry, questionId: cache.get(cacheKey) ?? rawQuestionId };
+      }
       if (!cache.has(cacheKey)) {
         cache.set(cacheKey, findQuestionByIdentifier(rawQuestionId));
       }
@@ -636,18 +673,6 @@ export const normalizeSubmittedAnswers = async (answers) => {
       };
     }),
   );
-};
-
-export const sanitizeOptions = (options) => {
-  if (!Array.isArray(options)) return options;
-  return options.map((option) => {
-    if (!option || typeof option !== "object" || Array.isArray(option)) {
-      return option;
-    }
-
-    const { isCorrect, is_correct, correct, ...safeOption } = option;
-    return safeOption;
-  });
 };
 
 export const publishEvent = async (eventName, payload) => {
@@ -736,7 +761,10 @@ export const enrichQuestionsWithImageAssets = async (questions) => {
       question.imageAssetId || question.image_asset_id,
     );
     const imageUrl = imageAssetId
-      ? assetMap.get(imageAssetId) || null
+      ? assetMap.get(imageAssetId) ||
+        question.imageUrl ||
+        question.image_url ||
+        null
       : question.imageUrl ||
         question.image_url ||
         question.questionImageUrl ||
@@ -751,6 +779,38 @@ export const enrichQuestionsWithImageAssets = async (questions) => {
     };
   });
 };
+
+export async function refreshPinnedQuestionImages(questions) {
+  const unique = new Map();
+  for (const question of questions) {
+    const asset = question.metadata?.versionedImageAsset;
+    if (asset?.id) unique.set(asset.id, asset);
+  }
+  if (!unique.size) return enrichQuestionsWithImageAssets(questions);
+
+  const signed = new Map();
+  const assets = [...unique.values()];
+  // Keep bounded parallelism when many figures need object-store signatures.
+  for (let offset = 0; offset < assets.length; offset += 8) {
+    const batch = assets.slice(offset, offset + 8);
+    const resolved = await Promise.allSettled(
+      batch.map((asset) => assetStorage.resolveFreshAssetAccessUrl(asset)),
+    );
+    resolved.forEach((entry, index) => {
+      signed.set(
+        batch[index].id,
+        entry.status === "fulfilled" ? entry.value : null,
+      );
+    });
+  }
+  const fallback = await enrichQuestionsWithImageAssets(questions);
+  return fallback.map((question) => {
+    const asset = question.metadata?.versionedImageAsset;
+    return asset?.id
+      ? { ...question, imageUrl: signed.get(asset.id) ?? null }
+      : question;
+  });
+}
 
 export const sanitizeQuestionForAttempt = (question) => {
   const {
@@ -783,6 +843,7 @@ export const sanitizeQuestionForAttempt = (question) => {
 
   return {
     ...safeQuestion,
+    questionType: getQuestionType(question),
     optionIds: getQuestionOptionIds(question),
     options: sanitizeOptions(safeQuestion.options),
     optionsHi: sanitizeOptions(safeQuestion.optionsHi),
@@ -816,16 +877,9 @@ export const getQuestionText = (question) => {
   );
 };
 
-export const getQuestionOptions = (question) => {
-  if (Array.isArray(question?.options)) return question.options;
-  if (question?.options && typeof question.options === "object") {
-    return question.options.en || [];
-  }
-  return [];
-};
-
 export const getCorrectOption = (question) => {
   return (
+    getStoredResponseKey(question) ??
     question?.correctOption ??
     question?.correct_option ??
     question?.correct_option_id ??
@@ -862,22 +916,73 @@ export const getUserAnswerForQuestion = (attempt, question, index) => {
 };
 
 /**
- * Aggregates crowd/community statistics across all completed attempts for a test.
- * Computes: attempts, correct count, accuracy % (correctPercentage), and avg time.
+ * Aggregates crowd/community statistics across recent completed attempts for a test.
+ * Bounded to the latest 120 completed attempts + cached for 60s so result endpoints
+ * stay fast without dragging multi-megabyte JSONB answer blobs across the WAN.
  */
+const COMMUNITY_STATS_TTL_MS = 60_000;
+const COHORT_RANK_TTL_MS = 15_000;
+const MAX_RESULT_CACHE_ENTRIES = 200;
+const communityStatsCache = new Map();
+const cohortRankCache = new Map();
+
+const shouldBypassResultCache = () =>
+  process.env.NODE_ENV === "test" || Boolean(process.env.JEST_WORKER_ID);
+
+export const clearTestHelperResultCaches = () => {
+  communityStatsCache.clear();
+  cohortRankCache.clear();
+};
+
+const getBoundedCache = (cache, key) => {
+  if (shouldBypassResultCache()) return null;
+  const entry = cache.get(key);
+  if (entry && entry.expiresAt > Date.now()) {
+    return entry.value;
+  }
+  if (entry) cache.delete(key);
+  return null;
+};
+
+const setBoundedCache = (cache, key, value, ttlMs) => {
+  if (shouldBypassResultCache()) return;
+  if (cache.size >= MAX_RESULT_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+};
+
 export const fetchTestCommunityQuestionStats = async (testId) => {
   if (!testId) return {};
+  const cacheKey = String(testId);
+  const cached = getBoundedCache(communityStatsCache, cacheKey);
+  if (cached !== null) {
+    return cached;
+  }
+
   try {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
     const { rows } = await pool.query(
       `SELECT answers FROM attempts 
-       WHERE test_id = $1 AND (is_completed = true OR LOWER(status) IN ('completed', 'submitted')) 
-         AND answers IS NOT NULL`,
+       WHERE test_id = $1
+         AND (is_completed = true OR status IN ('completed', 'submitted', 'Completed', 'Submitted'))
+         AND answers IS NOT NULL
+       ORDER BY COALESCE(submitted_at, created_at) DESC NULLS LAST, id DESC
+       LIMIT 120`,
       [testId],
     );
 
-    if (!rows || rows.length === 0) return {};
+    if (!rows || rows.length === 0) {
+      setBoundedCache(
+        communityStatsCache,
+        cacheKey,
+        {},
+        COMMUNITY_STATS_TTL_MS,
+      );
+      return {};
+    }
 
     const statsMap = {};
     for (const row of rows) {
@@ -898,10 +1003,12 @@ export const fetchTestCommunityQuestionStats = async (testId) => {
           };
         }
         const hasAttempted =
-          ans.selectedOption !== null &&
-          ans.selectedOption !== undefined &&
-          ans.selectedOption !== -1 &&
-          ans.selectedOption !== "";
+          ans.isUnattempted === false ||
+          (ans.isUnattempted === undefined &&
+            ans.selectedOption !== null &&
+            ans.selectedOption !== undefined &&
+            ans.selectedOption !== -1 &&
+            ans.selectedOption !== "");
         if (hasAttempted) {
           statsMap[key].attempts++;
           if (ans.isCorrect === true || ans.is_correct === true) {
@@ -927,6 +1034,12 @@ export const fetchTestCommunityQuestionStats = async (testId) => {
           s.timeCount > 0 ? Math.round(s.totalTime / s.timeCount) : null,
       };
     }
+    setBoundedCache(
+      communityStatsCache,
+      cacheKey,
+      compiled,
+      COMMUNITY_STATS_TTL_MS,
+    );
     return compiled;
   } catch (err) {
     console.warn(
@@ -961,40 +1074,75 @@ export const getRankAndPercentile = async (
 
   // Targeted SQL query instead of loading ALL completed attempts into memory.
   // Fetch only the attempts for THIS test, sorted by score DESC, time_spent ASC.
-  let testAttempts = [];
-  try {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    const { rows } = await pool.query(
-      `SELECT a.id, a.user_id, a.test_id, a.score, a.time_spent, a.time_spent_seconds, a.status, a.is_completed,
-              COALESCE(u.category, 'UR') as user_category
-       FROM attempts a
-       LEFT JOIN users u ON u.id = a.user_id
-       WHERE a.test_id = $1 AND (a.is_completed = true OR LOWER(a.status) IN ('completed', 'submitted'))
-       ORDER BY COALESCE(a.score, 0)::numeric DESC, COALESCE(a.time_spent, a.time_spent_seconds, 999999) ASC`,
-      [testId],
-    );
-    testAttempts = rows.map((row) => ({
-      id: row.id,
-      _id: row.id,
-      userId: row.user_id,
-      testId: row.test_id,
-      test_id: row.test_id,
-      category: row.user_category || "UR",
-      score: Number(row.score || 0),
-      timeSpent: row.time_spent || row.time_spent_seconds,
-    }));
-  } catch {
-    // Fallback to dbHelpers.find scoped to this test if direct pool query fails
-    const scopedAttempts = await dbHelpers.find("attempts", { testId });
-    testAttempts = (scopedAttempts || []).filter(
-      (a) =>
-        (a.isCompleted === true ||
-          ["completed", "submitted"].includes(
-            String(a.status).toLowerCase(),
-          )) &&
-        (idsMatch(a.testId, testId) || idsMatch(a.test_id, testId)),
-    );
+  const cohortKey = String(testId);
+  let testAttempts = getBoundedCache(cohortRankCache, cohortKey);
+
+  if (!testAttempts) {
+    try {
+      const { pool } =
+        await import("../../infrastructure/database/postgres-helpers.js");
+      const { rows } = await pool.query(
+        `SELECT a.id, a.user_id, a.test_id, a.score,
+                COALESCE(a.time_spent, a.total_time_spent) AS time_spent,
+                a.status, a.is_completed,
+                NULLIF(to_jsonb(a)->>'accuracy', '')::numeric AS accuracy,
+                COALESCE(
+                  NULLIF(to_jsonb(a)->>'correct', '')::int,
+                  NULLIF(to_jsonb(a)->>'correct_answers', '')::int
+                ) AS correct_count,
+                COALESCE(
+                  NULLIF(to_jsonb(a)->>'wrong', '')::int,
+                  NULLIF(to_jsonb(a)->>'wrong_answers', '')::int
+                ) AS wrong_count,
+                COALESCE(u.category, 'UR') as user_category
+         FROM attempts a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.test_id = $1 AND (a.is_completed = true OR a.status IN ('completed', 'submitted', 'Completed', 'Submitted'))
+         ORDER BY COALESCE(a.score, 0)::numeric DESC, COALESCE(a.time_spent, a.total_time_spent, 999999) ASC`,
+        [testId],
+      );
+      testAttempts = rows.map((row) => ({
+        id: row.id,
+        _id: row.id,
+        userId: row.user_id,
+        testId: row.test_id,
+        test_id: row.test_id,
+        category: row.user_category || "UR",
+        score: Number(row.score || 0),
+        timeSpent: row.time_spent,
+        accuracy:
+          row.accuracy !== null &&
+          row.accuracy !== undefined &&
+          !Number.isNaN(Number(row.accuracy))
+            ? Number(row.accuracy)
+            : null,
+        correct:
+          row.correct_count !== null && row.correct_count !== undefined
+            ? Number(row.correct_count)
+            : null,
+        wrong:
+          row.wrong_count !== null && row.wrong_count !== undefined
+            ? Number(row.wrong_count)
+            : null,
+      }));
+      setBoundedCache(
+        cohortRankCache,
+        cohortKey,
+        testAttempts,
+        COHORT_RANK_TTL_MS,
+      );
+    } catch {
+      // Fallback to dbHelpers.find scoped to this test if direct pool query fails
+      const scopedAttempts = await dbHelpers.find("attempts", { testId });
+      testAttempts = (scopedAttempts || []).filter(
+        (a) =>
+          (a.isCompleted === true ||
+            ["completed", "submitted"].includes(
+              String(a.status).toLowerCase(),
+            )) &&
+          (idsMatch(a.testId, testId) || idsMatch(a.test_id, testId)),
+      );
+    }
   }
 
   // Get best attempt per user (using string keys to avoid number/string mismatch)
@@ -1125,6 +1273,71 @@ export const getRankAndPercentile = async (
     liveCohortScores: liveScores,
     examCategory,
   });
+  const examPrior = rankPredictionService.getExamPrior(examCategory);
+
+  const normalizeEntryMetric = (entry) => {
+    const rawCorr =
+      entry.correct ?? entry.correct_answers ?? entry.correctAnswers;
+    const rawWrg = entry.wrong ?? entry.wrong_answers ?? entry.wrongAnswers;
+    const corr =
+      rawCorr !== null &&
+      rawCorr !== undefined &&
+      !Number.isNaN(Number(rawCorr))
+        ? Number(rawCorr)
+        : null;
+    const wrg =
+      rawWrg !== null && rawWrg !== undefined && !Number.isNaN(Number(rawWrg))
+        ? Number(rawWrg)
+        : null;
+    const rawAcc =
+      entry.accuracy !== null &&
+      entry.accuracy !== undefined &&
+      !Number.isNaN(Number(entry.accuracy))
+        ? Number(entry.accuracy)
+        : corr !== null && wrg !== null && corr + wrg > 0
+          ? Number(((corr / (corr + wrg)) * 100).toFixed(1))
+          : null;
+    const rawTimeVal =
+      entry.timeSpent ?? entry.time_spent ?? entry.time_spent_seconds;
+    const tSpent =
+      rawTimeVal !== null &&
+      rawTimeVal !== undefined &&
+      !Number.isNaN(Number(rawTimeVal)) &&
+      Number(rawTimeVal) < 999999
+        ? Number(rawTimeVal)
+        : null;
+    return {
+      score: Number(entry.score ?? 0),
+      accuracy: rawAcc,
+      correct: corr,
+      wrong: wrg,
+      timeSpent: tSpent,
+    };
+  };
+
+  const normalizedCohort = bestAttempts.map(normalizeEntryMetric);
+  const avgField = (field) => {
+    const vals = normalizedCohort
+      .map((item) => item[field])
+      .filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+    if (vals.length === 0) return null;
+    return Number((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(1));
+  };
+
+  const comparisonStats =
+    normalizedCohort.length > 0
+      ? {
+          cohortCount: normalizedCohort.length,
+          topper: normalizedCohort[0],
+          average: {
+            score: avgField("score") ?? 0,
+            accuracy: avgField("accuracy"),
+            correct: avgField("correct"),
+            wrong: avgField("wrong"),
+            timeSpent: avgField("timeSpent"),
+          },
+        }
+      : null;
 
   // Category Cutoff resolution - real database data only
   const configuredCatCutoffs =
@@ -1197,6 +1410,17 @@ export const getRankAndPercentile = async (
     predictedRank: null, // Only show real user rank, never synthetic AIR
     isCalibrated: calibrated.isCalibrated,
     cutoffData,
+    comparisonStats,
+    rankPredictor: {
+      predictedAllIndiaRank: calibrated.predictedAllIndiaRank ?? null,
+      parametricPercentile: calibrated.parametricPercentile ?? null,
+      empiricalPercentile: calibrated.empiricalPercentile ?? null,
+      cohortSize: calibrated.cohortSize ?? totalParticipants,
+      nationalApplicants: examPrior?.nationalApplicants ?? 1500000,
+      meanRatio: examPrior?.meanRatio ?? 0.52,
+      stdRatio: examPrior?.stdRatio ?? 0.15,
+      totalMarks,
+    },
   };
 };
 
@@ -1228,7 +1452,7 @@ export const buildResultPayload = (
         found &&
         found.selectedOption !== undefined &&
         found.selectedOption !== null
-          ? Number(found.selectedOption)
+          ? found.selectedOption
           : null,
       isCorrect: found ? Boolean(found.isCorrect) : false,
     };
@@ -1301,7 +1525,9 @@ export const buildResultPayload = (
       id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
       text: getQuestionText(q),
       questionText: getQuestionText(q),
+      imageUrl: q.imageUrl ?? q.image_url ?? null,
       questionNumber: q.questionNumber ?? q.question_number ?? idx + 1,
+      questionType: getQuestionType(q),
       optionIds: getQuestionOptionIds(q),
       options: getQuestionOptions(q),
       correctOption: resolvedCorrect,
@@ -1311,6 +1537,9 @@ export const buildResultPayload = (
       userAnswer,
       section: q.section || q.subject || "General",
       subject: q.subject || q.section || "General",
+      topic: q.topic || q.topicName || null,
+      chapter: q.chapter || q.chapterName || null,
+      subtopic: q.subtopic || null,
       difficulty: q.difficulty || "Medium",
       explanation: q.explanation || "",
       marks: qMarks,
@@ -1387,6 +1616,8 @@ export const buildResultPayload = (
     predictedRank: rankData?.predictedRank || null,
     isCalibrated: Boolean(rankData?.isCalibrated),
     cutoffData: rankData?.cutoffData || null,
+    comparisonStats: rankData?.comparisonStats || null,
+    rankPredictor: rankData?.rankPredictor || null,
     categoryRank: rankData?.cutoffData?.categoryRank || null,
     categoryParticipants: rankData?.cutoffData?.categoryParticipants || null,
     sectionTimers: attempt?.sectionTimers || {},

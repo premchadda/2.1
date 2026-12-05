@@ -14,6 +14,17 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import Test from "../../data/models/test/Test.js";
 import TestTemplate from "../../data/models/test/TestTemplate.js";
 
+import {
+  appendTestQuestionPlacements,
+  retireTestQuestionPlacements,
+  syncTestPlacementStats,
+  testQuestionDisplayOrder,
+  testQuestionNumber,
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+  testQuestionSectionId,
+} from "./questionPlacements.js";
+
 const testBuilderService = {
   /**
    * Create a new test from scratch.
@@ -153,7 +164,8 @@ const testBuilderService = {
 
       // Get questions count
       const questionCount = await client.query(
-        `SELECT COUNT(*) as count FROM test_questions WHERE test_id = $1`,
+        `SELECT COUNT(*) as count FROM questions q
+         ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter}`,
         [test.id],
       );
 
@@ -323,106 +335,51 @@ const testBuilderService = {
    * Link questions to a test.
    */
   async linkQuestions(testId, questionIds) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    const id = (await Test.findByIdentifier(testId))?.id;
+    if (!id) throw new Error("Test not found");
 
-    try {
-      await client.query("BEGIN");
-
-      for (let i = 0; i < questionIds.length; i++) {
-        await client.query(
-          `INSERT INTO test_questions (test_id, question_id, question_number)
-           VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-          [testId, questionIds[i], i + 1],
-        );
-      }
-
-      // Update test stats
-      await client.query(
-        `UPDATE tests SET
-          total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-          total_marks = (SELECT COALESCE(SUM(q.marks), 0) FROM test_questions tq JOIN questions q ON q.id = tq.question_id WHERE tq.test_id = $1),
-          updated_at = NOW()
-         WHERE id = $1`,
-        [testId],
-      );
-
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
+    await dbHelpers.withTransaction(async (client) => {
+      await appendTestQuestionPlacements(client, id, questionIds);
+      await syncTestPlacementStats(client, id);
+    });
   },
 
   /**
    * Unlink questions from a test.
    */
   async unlinkQuestions(testId, questionIds = null) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    const id = (await Test.findByIdentifier(testId))?.id;
+    if (!id) throw new Error("Test not found");
 
-    try {
-      await client.query("BEGIN");
-
-      if (questionIds && Array.isArray(questionIds)) {
-        for (const qId of questionIds) {
-          await client.query(
-            `DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2`,
-            [testId, qId],
-          );
-        }
-      } else {
-        await client.query(`DELETE FROM test_questions WHERE test_id = $1`, [
-          testId,
-        ]);
-      }
-
-      // Update test stats
-      await client.query(
-        `UPDATE tests SET
-          total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-          total_marks = (SELECT COALESCE(SUM(q.marks), 0) FROM test_questions tq JOIN questions q ON q.id = tq.question_id WHERE tq.test_id = $1),
-          updated_at = NOW()
-         WHERE id = $1`,
-        [testId],
-      );
-
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
+    await dbHelpers.withTransaction(async (client) => {
+      await retireTestQuestionPlacements(client, id, questionIds);
+      await syncTestPlacementStats(client, id);
+    });
   },
 
   /**
    * Get questions for a test.
    */
   async getQuestions(testId) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    const id = (await Test.findByIdentifier(testId))?.id;
+    if (!id) throw new Error("Test not found");
 
-    try {
-      const result = await client.query(
-        `SELECT q.*, tq.question_number, tq.section_id, tq.marks as junction_marks,
-                ts.name as section_name
-         FROM test_questions tq
-         JOIN questions q ON q.id = tq.question_id
-         LEFT JOIN test_sections ts ON ts.id = tq.section_id
-         WHERE tq.test_id = $1
-         ORDER BY tq.question_number`,
-        [testId],
-      );
-      return result.rows;
-    } finally {
-      client.release();
-    }
+    const { rows } = await dbHelpers.pool.query(
+      `SELECT q.*, ${testQuestionNumber} AS question_number,
+              ${testQuestionDisplayOrder} AS order_index,
+              ${testQuestionSectionId} AS section_id,
+              COALESCE(tq.marks, q.marks) AS marks,
+              COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+              tq.marks AS junction_marks, ts.name AS section_name
+       FROM questions q
+       ${testQuestionPlacementJoin}
+       LEFT JOIN test_sections ts ON ts.id = ${testQuestionSectionId}
+         AND (ts.test_id IS NULL OR ts.test_id = $1)
+       WHERE ${testQuestionPlacementFilter}
+       ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
+      [id],
+    );
+    return rows;
   },
 
   /**

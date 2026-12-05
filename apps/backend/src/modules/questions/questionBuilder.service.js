@@ -14,6 +14,13 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import Question from "../../data/models/question/Question.js";
 import { isValidDifficulty, DIFFICULTY_KEYS } from "./difficultyConfig.js";
+import { getQuestionOptionIds } from "./questionOptionIdentity.js";
+import {
+  getQuestionResponseType,
+  getQuestionType,
+  getStoredResponseKey,
+  isMultipleChoiceKey,
+} from "../../shared/utils/scoreAttempt.js";
 
 const questionBuilderService = {
   /**
@@ -257,6 +264,7 @@ const questionBuilderService = {
       const nextVersion = versionResult.rows[0].next_version;
 
       const answer =
+        getStoredResponseKey(questionData) ??
         questionData.correctOption ??
         questionData.correct_option ??
         questionData.correctAnswer ??
@@ -282,6 +290,7 @@ const questionBuilderService = {
         options_hi: questionData.optionsHi ?? questionData.options_hi ?? null,
         explanation_hi:
           questionData.explanationHi ?? questionData.explanation_hi ?? null,
+        option_ids: getQuestionOptionIds(questionData),
       };
 
       await client.query(
@@ -311,10 +320,7 @@ const questionBuilderService = {
           questionData.marks || 1,
           questionData.negativeMarks ?? questionData.negative_marks ?? 0.5,
           questionData.difficulty || "medium",
-          questionData.questionType ||
-            questionData.question_type ||
-            questionData.type ||
-            "mcq",
+          getQuestionType(questionData),
           userId,
           JSON.stringify(versionMetadata),
         ],
@@ -522,6 +528,26 @@ const questionBuilderService = {
       };
       const versionMeta = parseJsonField(version.metadata);
       const versionSnap = parseJsonField(version.snapshot);
+      const source = {
+        ...parseJsonField(current.sourceConfig ?? current.source_config),
+      };
+      // Old versions have no stable IDs. Restore content-derived IDs until
+      // the next edit rather than applying today's IDs to historical options.
+      delete source.questionOptionIdentity;
+      if (Array.isArray(versionMeta.option_ids)) {
+        source.questionOptionIdentity = {
+          version: 1,
+          ids: versionMeta.option_ids,
+        };
+      }
+      const storedAnswer = Object.hasOwn(versionMeta, "correct_answer_value")
+        ? versionMeta.correct_answer_value
+        : version.correct_answer;
+      const isChoice =
+        getQuestionResponseType(version) === "choice" &&
+        !isMultipleChoiceKey(version);
+      delete source.correctAnswerValue;
+      if (!isChoice) source.correctAnswerValue = storedAnswer;
 
       const restoredTextHi =
         version.question_text_hi ??
@@ -557,6 +583,7 @@ const questionBuilderService = {
            negative_marks = $8,
            difficulty = $9,
            question_type = $10,
+           source_config = $12,
            updated_at = NOW()
          WHERE id = $11
          RETURNING *`,
@@ -567,15 +594,20 @@ const questionBuilderService = {
             ? version.options
             : JSON.stringify(version.options || []),
           restoredOptionsHi,
-          Object.hasOwn(versionMeta, "correct_answer_value")
-            ? versionMeta.correct_answer_value
-            : version.correct_answer,
+          isChoice
+            ? storedAnswer
+            : Number.isInteger(storedAnswer) &&
+                storedAnswer >= -2147483648 &&
+                storedAnswer <= 2147483647
+              ? storedAnswer
+              : null,
           version.explanation,
           version.marks,
           version.negative_marks,
           version.difficulty,
           version.question_type,
           questionId,
+          JSON.stringify(source),
         ],
       );
 

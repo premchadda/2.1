@@ -470,14 +470,14 @@
 }
 
 .skeleton-enhanced {
-    background: linear-gradient(90deg, #f0f0f0 0%, #e0e0e0 50%, #f0f0f0 100%);
+    background: linear-gradient(90deg, #eef2f7 0%, #e2e8f0 50%, #eef2f7 100%);
     background-size: 200% 100%;
     animation: shimmerEnhanced 1.5s ease-in-out infinite;
-    border-radius: 4px;
+    border-radius: 6px;
 }
 
 .dark .skeleton-enhanced {
-    background: linear-gradient(90deg, #2a2a2a 0%, #3a3a3a 50%, #2a2a2a 100%);
+    background: linear-gradient(90deg, #1e293b 0%, #334155 50%, #1e293b 100%);
     background-size: 200% 100%;
 }
 
@@ -553,6 +553,51 @@
     border-radius: 16px;
     padding: 1.5rem;
     border: 1px solid #e5e7eb;
+}
+
+/* Staggered Card Entrance & Hover Lift */
+@keyframes cardEnter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 14px, 0) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.card-enter {
+    animation: cardEnter 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--card-index, 0) * 55ms);
+}
+
+.card-hover-lift {
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s ease;
+}
+
+@media (hover: hover) {
+    .card-hover-lift:hover {
+        transform: translate3d(0, -3px, 0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .card-enter {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
+    }
+
+    .card-hover-lift:hover {
+        transform: none !important;
+    }
+
+    .skeleton,
+    .skeleton-enhanced,
+    .animate-shimmer {
+        animation: none !important;
+    }
 }
 
 /* Loading Overlay */

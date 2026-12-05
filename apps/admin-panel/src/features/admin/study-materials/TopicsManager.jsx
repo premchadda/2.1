@@ -18,19 +18,34 @@ import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 export default function TopicsManager() {
   const [topics, setTopics] = useState([]);
   const [chapters, setChapters] = useState([]);
+  const [units, setUnits] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [exams, setExams] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedExam, setSelectedExam] = useState("All");
+  const [selectedSubject, setSelectedSubject] = useState("All");
+  const [selectedUnit, setSelectedUnit] = useState("All");
   const [selectedChapter, setSelectedChapter] = useState("All");
   const [showForm, setShowForm] = useState(false);
   const [editingTopic, setEditingTopic] = useState(null);
   const [formData, setFormData] = useState({
     name: "",
+    slug: "",
     description: "",
     icon: "📚",
+    subjectId: "",
     chapterId: "",
     order: 0,
     isActive: true,
   });
+
+  const slugifyTopicName = (value = "") =>
+    String(value)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
 
   useEffect(() => {
     fetchData();
@@ -39,16 +54,35 @@ export default function TopicsManager() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [topicsRes, chaptersRes] = await Promise.all([
-        apiClient.get("/admin/topics"),
-        apiClient.get("/admin/chapters"),
-      ]);
+      const [topicsRes, chaptersRes, unitsRes, subjectsRes, examsRes] =
+        await Promise.allSettled([
+          apiClient.get("/admin/topics"),
+          apiClient.get("/admin/chapters"),
+          apiClient.get("/admin/units"),
+          apiClient.get("/admin/subjects"),
+          apiClient.get("/admin/exams"),
+        ]);
 
-      if (topicsRes.data?.success) {
-        setTopics(topicsRes.data.data);
+      if (topicsRes.status === "fulfilled" && topicsRes.value?.data?.success) {
+        setTopics(topicsRes.value.data.data || []);
       }
-      if (chaptersRes.data?.success) {
-        setChapters(chaptersRes.data.data);
+      if (
+        chaptersRes.status === "fulfilled" &&
+        chaptersRes.value?.data?.success
+      ) {
+        setChapters(chaptersRes.value.data.data || []);
+      }
+      if (unitsRes.status === "fulfilled" && unitsRes.value?.data?.success) {
+        setUnits(unitsRes.value.data.data || []);
+      }
+      if (
+        subjectsRes.status === "fulfilled" &&
+        subjectsRes.value?.data?.success
+      ) {
+        setSubjects(subjectsRes.value.data.data || []);
+      }
+      if (examsRes.status === "fulfilled" && examsRes.value?.data?.success) {
+        setExams(examsRes.value.data.data || []);
       }
     } catch (error) {
       logger.error("Failed to fetch data:", error);
@@ -68,8 +102,31 @@ export default function TopicsManager() {
     }
   };
 
+  const getSubjectId = (subject) => subject?.id ?? subject?._id ?? "";
+
+  const getUnitId = (unit) => unit?.id ?? unit?._id ?? "";
+
+  const getExamId = (exam) => exam?.id ?? exam?._id ?? "";
+
   const getChapterId = (chapter) =>
     chapter?._id ?? chapter?.id ?? chapter?.public_id ?? "";
+
+  const resolveChapterSubjectId = (chapterId, fallbackSubjectId = "") => {
+    if (fallbackSubjectId) return fallbackSubjectId;
+    const ch = chapters.find((c) => chapterMatchesId(c, chapterId));
+    if (!ch) return "";
+    const direct =
+      ch.subjectId ??
+      ch.subject_id ??
+      ch.studyMaterialId ??
+      ch.study_material_id ??
+      ch.subject;
+    if (direct) return direct;
+    const unitId = ch.unitId ?? ch.unit_id;
+    if (!unitId) return "";
+    const unit = units.find((u) => String(getUnitId(u)) === String(unitId));
+    return unit?.subjectId ?? unit?.subject_id ?? "";
+  };
 
   const chapterMatchesId = (chapter, targetId) => {
     if (
@@ -101,12 +158,26 @@ export default function TopicsManager() {
       return;
     }
     try {
+      const resolvedSubjectId = resolveChapterSubjectId(
+        formData.chapterId,
+        formData.subjectId,
+      );
+      const resolvedSlug =
+        (formData.slug || "").trim() || slugifyTopicName(formData.name);
       const payload = {
         name: formData.name,
+        slug: resolvedSlug,
         description: formData.description,
         icon: formData.icon,
         chapterId: formData.chapterId,
         chapter_id: formData.chapterId,
+        ...(resolvedSubjectId
+          ? {
+              subjectId: resolvedSubjectId,
+              subject_id: resolvedSubjectId,
+              subject: resolvedSubjectId,
+            }
+          : {}),
         order: formData.order,
         orderIndex: formData.order,
         isActive: formData.isActive,
@@ -145,12 +216,20 @@ export default function TopicsManager() {
   };
 
   const handleEdit = (topic) => {
+    const chId = topic.chapterId ?? topic.chapter_id ?? "";
+    const subId =
+      topic.subjectId ??
+      topic.subject_id ??
+      resolveChapterSubjectId(chId) ??
+      "";
     setEditingTopic(topic);
     setFormData({
       name: topic.name || "",
+      slug: topic.slug || "",
       description: topic.description || "",
       icon: topic.icon || "📚",
-      chapterId: topic.chapterId ?? topic.chapter_id ?? "",
+      subjectId: subId ? String(subId) : "",
+      chapterId: chId ? String(chId) : "",
       order: topic.order ?? topic.orderIndex ?? topic.order_index ?? 0,
       isActive:
         topic.isActive !== undefined
@@ -166,8 +245,10 @@ export default function TopicsManager() {
     setEditingTopic(null);
     setFormData({
       name: "",
+      slug: "",
       description: "",
       icon: "📚",
+      subjectId: "",
       chapterId: "",
       order: 0,
       isActive: true,
@@ -175,27 +256,291 @@ export default function TopicsManager() {
     setShowForm(false);
   };
 
+  const subjectMatchesExam = (subject, examId) => {
+    if (examId === "All") return true;
+    const examObj = exams.find(
+      (ex) => String(getExamId(ex)) === String(examId),
+    );
+    const examSubjectIds = (
+      examObj?.subjectIds ||
+      examObj?.subject_ids ||
+      examObj?.subjects ||
+      []
+    ).map((id) => String(id?.id ?? id?._id ?? id));
+    const subId = String(getSubjectId(subject));
+    if (examSubjectIds.includes(subId)) return true;
+    const subExamIds = [
+      subject.examId,
+      subject.exam_id,
+      subject.categoryId,
+      subject.category_id,
+      ...(Array.isArray(subject.examIds) ? subject.examIds : []),
+      ...(Array.isArray(subject.exam_ids) ? subject.exam_ids : []),
+    ]
+      .filter((v) => v !== null && v !== undefined && v !== "")
+      .map(String);
+    if (subExamIds.includes(String(examId))) return true;
+    if (
+      examObj?.categoryId &&
+      subExamIds.includes(String(examObj.categoryId))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const filteredSubjectsForFilter =
+    selectedExam === "All"
+      ? subjects
+      : subjects.filter((sub) => subjectMatchesExam(sub, selectedExam));
+
+  const filteredUnitsForFilter = units.filter((unit) => {
+    const unitSubId = String(unit.subjectId ?? unit.subject_id ?? "");
+    if (selectedSubject !== "All") {
+      return unitSubId === String(selectedSubject);
+    }
+    if (selectedExam !== "All") {
+      return filteredSubjectsForFilter.some(
+        (sub) => String(getSubjectId(sub)) === unitSubId,
+      );
+    }
+    return true;
+  });
+
+  const chapterMatchesCascade = (chapter) => {
+    const chUnitId = String(chapter.unitId ?? chapter.unit_id ?? "");
+    const chSubId = String(
+      resolveChapterSubjectId(getChapterId(chapter)) || "",
+    );
+    const chExamId = String(chapter.examId ?? chapter.exam_id ?? "");
+    if (selectedUnit !== "All" && chUnitId !== String(selectedUnit)) {
+      return false;
+    }
+    if (selectedSubject !== "All" && chSubId !== String(selectedSubject)) {
+      return false;
+    }
+    if (selectedExam !== "All") {
+      const subObj = subjects.find((s) => String(getSubjectId(s)) === chSubId);
+      const matchesSubExam = subObj
+        ? subjectMatchesExam(subObj, selectedExam)
+        : false;
+      if (!matchesSubExam && chExamId !== String(selectedExam)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const filteredChaptersForFilter = chapters.filter(chapterMatchesCascade);
+
+  const modalFilteredChapters = formData.subjectId
+    ? chapters.filter((c) => {
+        const chSubId = String(resolveChapterSubjectId(getChapterId(c)) || "");
+        return !chSubId || chSubId === String(formData.subjectId);
+      })
+    : chapters;
+
   const filteredTopics = topics.filter((topic) => {
-    const matchesSearch = (topic.name || "")
-      .toLowerCase()
-      .includes(searchQuery.toLowerCase());
+    const searchLower = searchQuery.toLowerCase();
+    const matchesSearch =
+      (topic.name || "").toLowerCase().includes(searchLower) ||
+      (topic.slug || "").toLowerCase().includes(searchLower);
+    const topicChId = topic.chapterId ?? topic.chapter_id ?? "";
+    const topicCh = chapters.find((c) => chapterMatchesId(c, topicChId));
     const matchesChapter =
       selectedChapter === "All" ||
-      String(topic.chapterId ?? topic.chapter_id ?? "") ===
-        String(selectedChapter) ||
-      (() => {
-        const ch = chapters.find((c) => chapterMatchesId(c, selectedChapter));
-        return ch
-          ? chapterMatchesId(ch, topic.chapterId ?? topic.chapter_id)
-          : false;
-      })();
-    return matchesSearch && matchesChapter;
+      String(topicChId) === String(selectedChapter) ||
+      (topicCh ? chapterMatchesId(topicCh, selectedChapter) : false);
+    if (!matchesSearch || !matchesChapter) return false;
+    if (
+      selectedUnit !== "All" ||
+      selectedSubject !== "All" ||
+      selectedExam !== "All"
+    ) {
+      if (topicCh) return chapterMatchesCascade(topicCh);
+      const topicSubId = String(topic.subjectId ?? topic.subject_id ?? "");
+      if (selectedUnit !== "All") return false;
+      if (selectedSubject !== "All")
+        return topicSubId === String(selectedSubject);
+      if (selectedExam !== "All") {
+        const subObj = subjects.find(
+          (s) => String(getSubjectId(s)) === topicSubId,
+        );
+        return subObj ? subjectMatchesExam(subObj, selectedExam) : false;
+      }
+    }
+    return true;
   });
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        className="p-3 sm:p-5 lg:p-6 space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading topics"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 sm:gap-4">
+          <div className="space-y-2">
+            <div
+              className="skeleton-enhanced h-3 w-32 rounded"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-7 w-52 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-4 w-48 rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-10 w-full sm:w-32 rounded-xl"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-3 sm:p-4">
+          <div className="flex flex-col md:flex-row gap-2.5 sm:gap-3">
+            <div
+              className="skeleton-enhanced h-10 flex-1 rounded-xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-10 w-full md:w-64 rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
+          <div className="hidden md:block">
+            <div className="grid grid-cols-12 gap-4 p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900">
+              <div
+                className="col-span-5 skeleton-enhanced h-4 w-24 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="col-span-3 skeleton-enhanced h-4 w-20 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="col-span-1 skeleton-enhanced h-4 w-12 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="col-span-1 skeleton-enhanced h-4 w-14 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="col-span-2 skeleton-enhanced h-4 w-16 ml-auto rounded"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="divide-y divide-gray-100 dark:divide-gray-700">
+              {[0, 1, 2, 3, 4, 5].map((row) => (
+                <div
+                  key={row}
+                  className="grid grid-cols-12 gap-4 p-4 items-center"
+                >
+                  <div className="col-span-5 flex items-center gap-3">
+                    <div
+                      className="skeleton-enhanced w-8 h-8 rounded-lg shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1.5 flex-1">
+                      <div
+                        className="skeleton-enhanced h-4 w-40 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-56 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div className="col-span-3">
+                    <div
+                      className="skeleton-enhanced h-4 w-32 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="col-span-1">
+                    <div
+                      className="skeleton-enhanced h-4 w-8 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="col-span-1">
+                    <div
+                      className="skeleton-enhanced h-6 w-16 rounded-full"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="col-span-2 flex justify-end gap-2">
+                    <div
+                      className="skeleton-enhanced w-8 h-8 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-8 h-8 rounded-lg"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="md:hidden p-2.5 space-y-2.5">
+            {[0, 1, 2, 3].map((card) => (
+              <div
+                key={card}
+                className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/60 p-3 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="skeleton-enhanced w-9 h-9 rounded-xl shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1.5">
+                      <div
+                        className="skeleton-enhanced h-4 w-32 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-24 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div
+                    className="skeleton-enhanced h-5 w-14 rounded-full"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t border-gray-200/80 dark:border-gray-700">
+                  <div
+                    className="skeleton-enhanced h-3.5 w-16 rounded"
+                    aria-hidden="true"
+                  />
+                  <div className="flex gap-1.5">
+                    <div
+                      className="skeleton-enhanced w-9 h-9 rounded-xl"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-9 h-9 rounded-xl"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -227,8 +572,8 @@ export default function TopicsManager() {
 
       {/* Filters */}
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-3 sm:p-4">
-        <div className="flex flex-col md:flex-row gap-2.5 sm:gap-3">
-          <div className="relative flex-1 min-w-0">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+          <div className="relative min-w-0 sm:col-span-2 lg:col-span-1">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 w-5 h-5" />
             <input
               type="text"
@@ -236,17 +581,77 @@ export default function TopicsManager() {
               placeholder="Search topics..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-10 pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
+              className="w-full min-h-10 pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
             />
           </div>
+          <select
+            aria-label="Exam"
+            value={selectedExam}
+            onChange={(e) => {
+              setSelectedExam(e.target.value);
+              setSelectedSubject("All");
+              setSelectedUnit("All");
+              setSelectedChapter("All");
+            }}
+            className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+          >
+            <option value="All">All Exams</option>
+            {exams.map((exam) => {
+              const id = getExamId(exam);
+              return (
+                <option key={id} value={id}>
+                  {exam.title || exam.name}
+                </option>
+              );
+            })}
+          </select>
+          <select
+            aria-label="Subject"
+            value={selectedSubject}
+            onChange={(e) => {
+              setSelectedSubject(e.target.value);
+              setSelectedUnit("All");
+              setSelectedChapter("All");
+            }}
+            className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+          >
+            <option value="All">All Subjects</option>
+            {filteredSubjectsForFilter.map((sub) => {
+              const id = getSubjectId(sub);
+              return (
+                <option key={id} value={id}>
+                  {sub.name || sub.title}
+                </option>
+              );
+            })}
+          </select>
+          <select
+            aria-label="Unit"
+            value={selectedUnit}
+            onChange={(e) => {
+              setSelectedUnit(e.target.value);
+              setSelectedChapter("All");
+            }}
+            className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+          >
+            <option value="All">All Units</option>
+            {filteredUnitsForFilter.map((unit) => {
+              const id = getUnitId(unit);
+              return (
+                <option key={id} value={id}>
+                  {unit.title || unit.name}
+                </option>
+              );
+            })}
+          </select>
           <select
             aria-label="Chapter"
             value={selectedChapter}
             onChange={(e) => setSelectedChapter(e.target.value)}
-            className="w-full md:w-64 min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+            className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
           >
             <option value="All">All Chapters</option>
-            {chapters.map((chapter) => {
+            {filteredChaptersForFilter.map((chapter) => {
               const id = getChapterId(chapter);
               return (
                 <option key={id} value={id}>
@@ -290,7 +695,7 @@ export default function TopicsManager() {
                   </div>
                   <div className="col-span-3">
                     <span className="text-sm text-gray-600 dark:text-gray-400">
-                      {getChapterName(topic.chapterId)}
+                      {getChapterName(topic.chapterId ?? topic.chapter_id)}
                     </span>
                   </div>
                   <div className="col-span-1">
@@ -357,7 +762,7 @@ export default function TopicsManager() {
                           {topic.name}
                         </h3>
                         <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                          {getChapterName(topic.chapterId)}
+                          {getChapterName(topic.chapterId ?? topic.chapter_id)}
                         </p>
                       </div>
                     </div>
@@ -438,52 +843,126 @@ export default function TopicsManager() {
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="topic-name"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Topic Name *
-                    </label>
-                    <input
-                      id="topic-name"
-                      type="text"
-                      required
-                      value={formData.name}
-                      onChange={(e) =>
-                        setFormData({ ...formData, name: e.target.value })
-                      }
-                      className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                      placeholder="e.g., Number System"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="topic-name"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Topic Name *
+                      </label>
+                      <input
+                        id="topic-name"
+                        type="text"
+                        required
+                        value={formData.name}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setFormData((prev) => {
+                            const shouldSyncSlug =
+                              !editingTopic &&
+                              (!prev.slug ||
+                                prev.slug === slugifyTopicName(prev.name));
+                            return {
+                              ...prev,
+                              name: nextName,
+                              ...(shouldSyncSlug
+                                ? { slug: slugifyTopicName(nextName) }
+                                : {}),
+                            };
+                          });
+                        }}
+                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
+                        placeholder="e.g., Number System"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="topic-slug"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Slug
+                      </label>
+                      <input
+                        id="topic-slug"
+                        type="text"
+                        value={formData.slug}
+                        onChange={(e) =>
+                          setFormData({ ...formData, slug: e.target.value })
+                        }
+                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none font-mono text-sm"
+                        placeholder="e.g., number-system"
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="chapter"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Chapter *
-                    </label>
-                    <select
-                      id="chapter"
-                      required
-                      value={formData.chapterId}
-                      onChange={(e) =>
-                        setFormData({ ...formData, chapterId: e.target.value })
-                      }
-                      className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                    >
-                      <option value="">Select chapter...</option>
-                      {chapters.map((chapter) => {
-                        const id = getChapterId(chapter);
-                        return (
-                          <option key={id} value={id}>
-                            {chapter.title || chapter.name}
-                          </option>
-                        );
-                      })}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="topic-subject"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Subject (Optional Filter / Link)
+                      </label>
+                      <select
+                        id="topic-subject"
+                        value={formData.subjectId}
+                        onChange={(e) => {
+                          const nextSub = e.target.value;
+                          setFormData((prev) => ({
+                            ...prev,
+                            subjectId: nextSub,
+                          }));
+                        }}
+                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
+                      >
+                        <option value="">Auto from Chapter / None</option>
+                        {subjects.map((sub) => {
+                          const id = getSubjectId(sub);
+                          return (
+                            <option key={id} value={id}>
+                              {sub.name || sub.title}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="chapter"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Chapter *
+                      </label>
+                      <select
+                        id="chapter"
+                        required
+                        value={formData.chapterId}
+                        onChange={(e) => {
+                          const nextChapterId = e.target.value;
+                          const derivedSub =
+                            resolveChapterSubjectId(nextChapterId);
+                          setFormData((prev) => ({
+                            ...prev,
+                            chapterId: nextChapterId,
+                            subjectId: derivedSub
+                              ? String(derivedSub)
+                              : prev.subjectId,
+                          }));
+                        }}
+                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
+                      >
+                        <option value="">Select chapter...</option>
+                        {modalFilteredChapters.map((chapter) => {
+                          const id = getChapterId(chapter);
+                          return (
+                            <option key={id} value={id}>
+                              {chapter.title || chapter.name}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   </div>
 
                   <div>

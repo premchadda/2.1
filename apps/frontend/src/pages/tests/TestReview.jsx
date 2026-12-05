@@ -269,12 +269,192 @@ export default function TestReview() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-gray-900">
-        <div className="flex flex-col items-center gap-3">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
-          <p className="text-sm font-bold text-gray-600 dark:text-gray-300">
-            Loading Solution & Review...
-          </p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading Solution & Review"
+        className="flex flex-col h-screen bg-slate-50 dark:bg-gray-900 fixed inset-0 z-50"
+      >
+        <span className="sr-only">Loading Solution &amp; Review...</span>
+
+        {/* Top Header Skeleton */}
+        <header className="bg-slate-900 text-white border-b border-slate-800 h-16 flex items-center justify-between px-4 sm:px-6 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-lg skeleton-enhanced opacity-25 dark:opacity-80 shrink-0"
+            />
+            <div className="space-y-1.5 min-w-0">
+              <div
+                aria-hidden="true"
+                className="h-4 w-44 sm:w-64 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-2.5 w-36 rounded skeleton-enhanced opacity-20 dark:opacity-70 hidden sm:block"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div
+              aria-hidden="true"
+              className="h-8 w-28 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+            <div
+              aria-hidden="true"
+              className="h-8 w-24 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80 hidden sm:block"
+            />
+            <div
+              aria-hidden="true"
+              className="h-8 w-24 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80 hidden lg:block"
+            />
+          </div>
+        </header>
+
+        {/* Sub-header Filter Tabs Skeleton */}
+        <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-hidden py-0.5">
+            {[1, 2, 3, 4].map((tab) => (
+              <div
+                key={tab}
+                aria-hidden="true"
+                className="h-7 w-24 rounded-lg skeleton-enhanced shrink-0"
+              />
+            ))}
+          </div>
+          <div
+            aria-hidden="true"
+            className="h-4 w-28 rounded skeleton-enhanced hidden sm:block"
+          />
+        </div>
+
+        {/* Main Content + Navigator Sidebar */}
+        <div className="flex flex-1 overflow-hidden relative">
+          <div className="flex-1 flex flex-col bg-slate-50 dark:bg-gray-900 overflow-hidden w-full">
+            {/* Section Banner Skeleton */}
+            <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 sm:px-8 py-2.5 flex justify-between items-center">
+              <div
+                aria-hidden="true"
+                className="h-5 w-36 rounded-md skeleton-enhanced"
+              />
+              <div className="flex items-center gap-2">
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-28 rounded-lg skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-7 w-7 rounded-lg skeleton-enhanced"
+                />
+              </div>
+            </div>
+
+            {/* Question & Solution Body Skeleton */}
+            <div className="p-4 sm:p-8 flex-1 overflow-hidden">
+              <div className="w-full max-w-none space-y-6">
+                <div className="flex items-center gap-3 bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-200 dark:border-gray-700">
+                  <div
+                    aria-hidden="true"
+                    className="w-10 h-10 rounded-xl skeleton-enhanced shrink-0"
+                  />
+                  <div className="space-y-1.5 flex-1">
+                    <div
+                      aria-hidden="true"
+                      className="h-3 w-32 rounded skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-5 w-44 rounded-full skeleton-enhanced"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-gray-800 p-5 sm:p-6 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-2.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-full rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-5/6 rounded skeleton-enhanced"
+                  />
+                </div>
+
+                <div className="space-y-3">
+                  {[1, 2, 3, 4].map((opt) => (
+                    <div
+                      key={opt}
+                      className="p-4 rounded-2xl border-2 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex items-center gap-3.5"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="w-8 h-8 rounded-xl skeleton-enhanced shrink-0"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-4 flex-1 max-w-md rounded skeleton-enhanced"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-indigo-50/70 dark:bg-indigo-900/20 border border-indigo-200/80 dark:border-indigo-800/60 p-5 sm:p-6 rounded-2xl space-y-2.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-52 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-4 w-full rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-4 w-4/5 rounded skeleton-enhanced"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Navigation Footer Skeleton */}
+            <div className="border-t border-gray-200 dark:border-gray-700 p-4 bg-white dark:bg-gray-800 flex justify-between items-center shrink-0">
+              <div
+                aria-hidden="true"
+                className="h-10 w-40 rounded-xl skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-10 w-40 rounded-xl skeleton-enhanced"
+              />
+            </div>
+          </div>
+
+          {/* Navigator Sidebar Skeleton */}
+          <aside className="hidden md:block w-80 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 space-y-4 shrink-0">
+            <div className="border-b border-gray-100 dark:border-gray-700 pb-3">
+              <div
+                aria-hidden="true"
+                className="h-4 w-40 rounded skeleton-enhanced"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {[1, 2, 3].map((legend) => (
+                <div
+                  key={legend}
+                  aria-hidden="true"
+                  className="h-4 rounded skeleton-enhanced"
+                />
+              ))}
+            </div>
+            <div className="grid grid-cols-5 gap-2">
+              {Array.from({ length: 25 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="h-9 rounded-xl skeleton-enhanced"
+                />
+              ))}
+            </div>
+          </aside>
         </div>
       </div>
     );

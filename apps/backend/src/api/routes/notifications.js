@@ -29,35 +29,43 @@ router.get("/", protect, async (req, res) => {
       const { pool } =
         await import("../../infrastructure/database/postgres-helpers.js");
 
+      const isUnreadOnly = unreadOnly === "true";
+      const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+      const safeOffset = Math.max(0, offset || 0);
       let whereClause = "WHERE user_id = $1 AND is_active = true";
       const params = [String(req.user.id)];
 
-      if (unreadOnly === "true") {
+      if (isUnreadOnly) {
         whereClause += " AND is_read = false";
       }
 
-      const countResult = await pool.query(
-        `SELECT COUNT(*)::int as total FROM notifications ${whereClause}`,
-        params,
-      );
-      total = countResult.rows[0]?.total || 0;
-
-      const { rows } = await pool.query(
+      const listPromise = pool.query(
         `SELECT id, title, message, type, is_read, created_at,
-                action_url AS link_url, metadata
+                action_url AS link_url, metadata,
+                COUNT(*) OVER()::int AS _total_count
          FROM notifications
          ${whereClause}
          ORDER BY created_at DESC
          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, parseInt(limit), offset],
+        [...params, parsedLimit, safeOffset],
       );
-      notifications = rows;
 
-      const unreadResult = await pool.query(
-        `SELECT COUNT(*)::int as count FROM notifications WHERE user_id = $1 AND is_active = true AND is_read = false`,
-        [String(req.user.id)],
-      );
-      unreadCount = unreadResult.rows[0]?.count || 0;
+      // Run paginated fetch + unread badge count concurrently (or reuse _total_count when unreadOnly=true)
+      const unreadPromise = isUnreadOnly
+        ? Promise.resolve(null)
+        : pool.query(
+            `SELECT COUNT(*)::int as count FROM notifications WHERE user_id = $1 AND is_active = true AND is_read = false`,
+            [String(req.user.id)],
+          );
+
+      const [{ rows }, unreadResult] = await Promise.all([
+        listPromise,
+        unreadPromise,
+      ]);
+
+      total = rows[0]?._total_count || 0;
+      notifications = rows.map(({ _total_count, ...row }) => row);
+      unreadCount = isUnreadOnly ? total : unreadResult?.rows[0]?.count || 0;
     } catch (sqlError) {
       console.warn(
         "Notifications raw SQL failed, falling back to ORM:",
@@ -106,29 +114,17 @@ router.get("/", protect, async (req, res) => {
           .map(Number);
         if (numericIds.length > 0) {
           const testsRes = await pool.query(
-            `SELECT id, series_id FROM tests WHERE id = ANY($1::int[]) LIMIT 200`,
+            `SELECT t.id AS test_id, ts.slug AS series_slug
+             FROM tests t
+             INNER JOIN test_series ts ON ts.id = t.series_id
+             WHERE t.id = ANY($1::int[])
+             LIMIT 200`,
             [numericIds],
           );
-          const sIds = [
-            ...new Set(
-              (testsRes.rows || []).map((r) => r.series_id).filter(Boolean),
-            ),
-          ]
-            .map(Number)
-            .filter((n) => Number.isInteger(n));
-          const slugBySeriesId = new Map();
-          if (sIds.length > 0) {
-            const seriesRes = await pool.query(
-              `SELECT id, slug FROM test_series WHERE id = ANY($1::int[]) LIMIT 200`,
-              [sIds],
-            );
-            (seriesRes.rows || []).forEach((r) => {
-              if (r.slug) slugBySeriesId.set(String(r.id), r.slug);
-            });
-          }
           (testsRes.rows || []).forEach((r) => {
-            const sSlug = slugBySeriesId.get(String(r.series_id));
-            if (sSlug) seriesSlugByTestId.set(String(r.id), sSlug);
+            if (r.series_slug) {
+              seriesSlugByTestId.set(String(r.test_id), r.series_slug);
+            }
           });
         }
       } catch {

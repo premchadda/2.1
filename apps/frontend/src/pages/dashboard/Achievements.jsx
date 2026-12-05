@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { Helmet } from "react-helmet-async";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
 import { toast } from "react-hot-toast";
@@ -114,24 +115,45 @@ export default function Achievements() {
     }
   };
 
+  const getRarityBorder = (category) => {
+    switch (category) {
+      case "milestone":
+        return "border-gray-300 dark:border-gray-600";
+      case "streak":
+        return "border-orange-400 dark:border-orange-700";
+      case "performance":
+        return "border-purple-400 dark:border-purple-700";
+      case "subject":
+        return "border-blue-400 dark:border-blue-700";
+      case "special":
+        return "border-pink-400 dark:border-pink-700";
+      case "improvement":
+        return "border-green-400 dark:border-green-700";
+      case "engagement":
+        return "border-cyan-400 dark:border-cyan-700";
+      default:
+        return "border-gray-300 dark:border-gray-600";
+    }
+  };
+
   const getRarityColor = (category) => {
     switch (category) {
       case "milestone":
-        return "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300 border-gray-300";
+        return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600";
       case "streak":
-        return "bg-orange-100 text-orange-600 dark:bg-orange-900 dark:text-orange-300 border-orange-400";
+        return "bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border-orange-400 dark:border-orange-700";
       case "performance":
-        return "bg-purple-100 text-purple-600 dark:bg-purple-900 dark:text-purple-300 border-purple-400";
+        return "bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-400 dark:border-purple-700";
       case "subject":
-        return "bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300 border-blue-400";
+        return "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-400 dark:border-blue-700";
       case "special":
-        return "bg-pink-100 text-pink-600 dark:bg-pink-900 dark:text-pink-300 border-pink-400";
+        return "bg-pink-100 text-pink-700 dark:bg-pink-950/60 dark:text-pink-300 border-pink-400 dark:border-pink-700";
       case "improvement":
-        return "bg-green-100 text-green-600 dark:bg-green-900 dark:text-green-300 border-green-400";
+        return "bg-green-100 text-green-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-green-400 dark:border-emerald-700";
       case "engagement":
-        return "bg-cyan-100 text-cyan-600 dark:bg-cyan-900 dark:text-cyan-300 border-cyan-400";
+        return "bg-cyan-100 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-400 dark:border-cyan-700";
       default:
-        return "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300 border-gray-300";
+        return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600";
     }
   };
 
@@ -140,26 +162,38 @@ export default function Achievements() {
   const lockedBadges = achievementsList.filter((b) => !b.earned);
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-8">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-6 sm:py-8 pb-24 md:pb-10">
+      <Helmet>
+        <title>Achievements | Trstprep</title>
+        <meta
+          name="description"
+          content="Track your milestones, study streaks, and earned badges across mock tests and practice drills."
+        />
+      </Helmet>
+
       <div className="container mx-auto px-4 max-w-5xl">
         {/* Header */}
-        <div className="text-center mb-12">
-          <div className="inline-flex items-center justify-center w-20 h-20 bg-gradient-to-r from-yellow-400 to-orange-500 rounded-full mb-4">
-            <Trophy className="w-10 h-10 text-white" />
+        <div className="text-center mb-6 sm:mb-8">
+          <div className="inline-flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 bg-gradient-to-r from-yellow-400 to-orange-500 rounded-full mb-3 sm:mb-4 shadow-md">
+            <Trophy
+              className="w-8 h-8 sm:w-10 sm:h-10 text-white"
+              aria-hidden="true"
+            />
           </div>
           <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-gray-900 dark:text-white mb-2">
             Achievements
           </h1>
-          <p className="text-gray-600 dark:text-gray-400">
+          <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400">
             Track your progress and earn badges as you learn
           </p>
 
           {user && (
             <div className="mt-4 flex justify-center gap-2">
               <button
+                type="button"
                 onClick={checkNewAchievements}
                 disabled={checking}
-                className="px-4 py-2 bg-brand-start text-white rounded-lg hover:opacity-90 transition disabled:opacity-50"
+                className="min-h-[44px] px-5 py-2.5 bg-brand-start text-white rounded-xl font-semibold text-sm hover:opacity-90 transition motion-reduce:transition-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-start focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900"
               >
                 {checking ? "Checking..." : "Check for New Achievements"}
               </button>
@@ -169,12 +203,21 @@ export default function Achievements() {
 
         {/* Error Message */}
         {error && (
-          <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-center gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
-            <p className="text-red-700 dark:text-red-300">{error}</p>
+          <div
+            role="alert"
+            className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex flex-wrap items-center gap-3"
+          >
+            <AlertTriangle
+              className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0"
+              aria-hidden="true"
+            />
+            <p className="text-sm text-red-700 dark:text-red-300 flex-1 min-w-0">
+              {error}
+            </p>
             <button
-              onClick={fetchAchievements}
-              className="ml-auto text-sm text-red-600 dark:text-red-400 hover:underline"
+              type="button"
+              onClick={() => fetchAchievements()}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg text-sm font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
             >
               Retry
             </button>
@@ -183,66 +226,76 @@ export default function Achievements() {
 
         {/* Stats Overview */}
         {user && !loading && (
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-8 sm:mb-12">
-            <div className="bg-white dark:bg-gray-800 p-6 rounded-xl text-center">
-              <Target className="w-8 h-8 text-brand-start mx-auto mb-2" />
-              <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white">
-                {summary.earned}
-              </p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Badges Earned
-              </p>
-            </div>
-            <div className="bg-white dark:bg-gray-800 p-6 rounded-xl text-center">
-              <Star className="w-8 h-8 text-yellow-500 mx-auto mb-2" />
-              <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white">
-                {summary.total}
-              </p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Total Badges
-              </p>
-            </div>
-            <div className="bg-white dark:bg-gray-800 p-6 rounded-xl text-center">
-              <Zap className="w-8 h-8 text-orange-500 mx-auto mb-2" />
-              <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white">
-                {summary.percentage}%
-              </p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Completion
-              </p>
-            </div>
-            <div className="bg-white dark:bg-gray-800 p-6 rounded-xl text-center">
-              <Crown className="w-8 h-8 text-purple-500 mx-auto mb-2" />
-              <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white">
-                {earnedBadges.length}
-              </p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Unlocked
-              </p>
-            </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8">
+            {[
+              {
+                icon: Target,
+                color: "text-brand-start",
+                value: summary.earned,
+                label: "Badges Earned",
+              },
+              {
+                icon: Star,
+                color: "text-yellow-500",
+                value: summary.total,
+                label: "Total Badges",
+              },
+              {
+                icon: Zap,
+                color: "text-orange-500",
+                value: `${summary.percentage}%`,
+                label: "Completion",
+              },
+              {
+                icon: Crown,
+                color: "text-purple-500",
+                value: earnedBadges.length,
+                label: "Unlocked",
+              },
+            ].map((stat, idx) => (
+              <div
+                key={stat.label}
+                style={{ "--card-index": idx }}
+                className="card-enter bg-white dark:bg-gray-800 p-4 sm:p-5 rounded-xl text-center border border-gray-200/80 dark:border-gray-700 shadow-sm"
+              >
+                <stat.icon
+                  className={`w-7 h-7 sm:w-8 sm:h-8 ${stat.color} mx-auto mb-2`}
+                  aria-hidden="true"
+                />
+                <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white font-mono tabular-nums">
+                  {stat.value}
+                </p>
+                <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+                  {stat.label}
+                </p>
+              </div>
+            ))}
           </div>
         )}
 
         {/* Login Required */}
         {!user && (
-          <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-xl mb-6">
-            <Award className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
+          <div className="text-center py-6 sm:py-8 px-4 bg-white dark:bg-gray-800 rounded-xl border border-gray-200/80 dark:border-gray-700 mb-6">
+            <Award
+              className="w-14 h-14 text-gray-300 dark:text-gray-600 mx-auto mb-3"
+              aria-hidden="true"
+            />
             <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
               Sign in to track achievements
             </h2>
-            <p className="text-gray-600 dark:text-gray-400 mb-6">
+            <p className="text-sm text-gray-600 dark:text-gray-400 mb-5">
               Create an account to earn badges and certificates as you learn.
             </p>
-            <div className="flex gap-4 justify-center">
+            <div className="flex flex-wrap gap-3 justify-center">
               <Link
                 to="/login"
-                className="px-6 py-2 bg-brand-start text-white rounded-lg hover:opacity-90 transition"
+                className="min-h-[44px] inline-flex items-center justify-center px-6 py-2.5 bg-brand-start text-white rounded-xl font-semibold text-sm hover:opacity-90 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-start focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
               >
                 Sign In
               </Link>
               <Link
                 to="/signup"
-                className="px-6 py-2 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600 transition"
+                className="min-h-[44px] inline-flex items-center justify-center px-6 py-2.5 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-xl font-semibold text-sm hover:bg-gray-300 dark:hover:bg-gray-600 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-start"
               >
                 Sign Up
               </Link>
@@ -252,11 +305,44 @@ export default function Achievements() {
 
         {/* Loading State */}
         {loading && (
-          <div className="text-center py-8">
-            <div className="w-16 h-16 border-4 border-brand-start border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-            <p className="text-gray-600 dark:text-gray-400">
-              Loading achievements...
-            </p>
+          <div role="status" aria-busy="true" aria-label="Loading achievements">
+            <span className="sr-only">Loading achievements...</span>
+
+            {/* Stats Summary Strip Skeleton */}
+            <div
+              aria-hidden="true"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8"
+            >
+              {[1, 2, 3, 4].map((stat) => (
+                <div
+                  key={stat}
+                  className="bg-white dark:bg-gray-800 p-4 sm:p-5 rounded-xl flex flex-col items-center gap-2 border border-gray-100 dark:border-gray-700"
+                >
+                  <div className="w-8 h-8 rounded-full skeleton-enhanced" />
+                  <div className="h-7 w-12 rounded skeleton-enhanced" />
+                  <div className="h-3.5 w-20 rounded skeleton-enhanced" />
+                </div>
+              ))}
+            </div>
+
+            {/* Badge Card Grid Skeleton */}
+            <div aria-hidden="true" className="mb-6 sm:mb-8">
+              <div className="h-7 w-48 rounded-lg skeleton-enhanced mb-5" />
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((badge) => (
+                  <div
+                    key={badge}
+                    className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex flex-col items-center gap-2"
+                  >
+                    <div className="w-10 h-10 rounded-full skeleton-enhanced" />
+                    <div className="h-4 w-20 rounded skeleton-enhanced" />
+                    <div className="h-3 w-full rounded skeleton-enhanced" />
+                    <div className="w-full h-1.5 rounded-full skeleton-enhanced mt-1" />
+                    <div className="h-3 w-14 rounded skeleton-enhanced" />
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -265,18 +351,28 @@ export default function Achievements() {
           <>
             {/* Earned Badges */}
             {earnedBadges.length > 0 && (
-              <div className="mb-12">
-                <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
-                  <Medal className="w-6 h-6 text-yellow-500" />
-                  Earned Badges ({earnedBadges.length})
+              <div className="mb-6 sm:mb-8">
+                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white mb-4 sm:mb-5 flex items-center gap-2">
+                  <Medal
+                    className="w-6 h-6 text-yellow-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Earned Badges (
+                    <span className="font-mono tabular-nums">
+                      {earnedBadges.length}
+                    </span>
+                    )
+                  </span>
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
-                  {earnedBadges.map((badge) => (
+                  {earnedBadges.map((badge, idx) => (
                     <div
                       key={badge.id}
-                      className={`bg-white dark:bg-gray-800 p-4 rounded-xl text-center border-2 ${getRarityColor(badge.category)}`}
+                      style={{ "--card-index": idx }}
+                      className={`card-enter bg-white dark:bg-gray-800 p-4 rounded-xl text-center border-2 shadow-sm ${getRarityBorder(badge.category)}`}
                     >
-                      <div className="text-2xl sm:text-3xl lg:text-4xl mb-2">
+                      <div className="text-2xl sm:text-3xl mb-2">
                         {badge.icon}
                       </div>
                       <h3 className="font-semibold text-gray-900 dark:text-white text-sm">
@@ -292,12 +388,12 @@ export default function Achievements() {
                             style={{ width: "100%" }}
                           ></div>
                         </div>
-                        <p className="text-xs text-green-600 dark:text-green-400 mt-1">
+                        <p className="text-xs text-green-600 dark:text-green-400 mt-1 font-medium">
                           Completed
                         </p>
                       </div>
                       {badge.earnedAt && (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 font-mono tabular-nums">
                           {new Date(badge.earnedAt).toLocaleDateString(
                             "en-IN",
                             { day: "numeric", month: "short" },
@@ -312,24 +408,34 @@ export default function Achievements() {
 
             {/* Locked Badges */}
             {lockedBadges.length > 0 && (
-              <div className="mb-12">
-                <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
-                  <Star className="w-6 h-6 text-gray-400" />
-                  Locked Badges ({lockedBadges.length})
+              <div className="mb-6 sm:mb-8">
+                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white mb-4 sm:mb-5 flex items-center gap-2">
+                  <Star
+                    className="w-6 h-6 text-gray-400 dark:text-gray-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Locked Badges (
+                    <span className="font-mono tabular-nums">
+                      {lockedBadges.length}
+                    </span>
+                    )
+                  </span>
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
-                  {lockedBadges.map((badge) => (
+                  {lockedBadges.map((badge, idx) => (
                     <div
                       key={badge.id}
-                      className="bg-gray-100 dark:bg-gray-800 p-4 rounded-xl text-center border-2 border-dashed border-gray-300 dark:border-gray-600"
+                      style={{ "--card-index": idx }}
+                      className="card-enter bg-gray-100 dark:bg-gray-800/80 p-4 rounded-xl text-center border-2 border-dashed border-gray-300 dark:border-gray-600"
                     >
-                      <div className="text-2xl sm:text-3xl lg:text-4xl mb-2 opacity-50 grayscale">
+                      <div className="text-2xl sm:text-3xl mb-2 opacity-50 grayscale">
                         {badge.icon}
                       </div>
-                      <h3 className="font-semibold text-gray-600 dark:text-gray-400 text-sm">
+                      <h3 className="font-semibold text-gray-700 dark:text-gray-300 text-sm">
                         {badge.title}
                       </h3>
-                      <p className="text-xs text-gray-400 dark:text-gray-500 mt-1 line-clamp-2">
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">
                         {badge.description}
                       </p>
                       <div className="mt-2">
@@ -339,14 +445,14 @@ export default function Achievements() {
                             style={{ width: `${badge.progress || 0}%` }}
                           ></div>
                         </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
                           {badge.requirement?.count
                             ? `${badge.currentValue || 0} / ${badge.requirement.count}`
                             : `${badge.currentValue || 0} earned`}
                         </p>
                       </div>
                       <span
-                        className={`inline-block text-xs px-2 py-0.5 rounded-full mt-2 ${getRarityColor(badge.category)}`}
+                        className={`inline-block text-xs px-2 py-0.5 rounded-full mt-2 border ${getRarityColor(badge.category)}`}
                       >
                         {badge.category}
                       </span>
@@ -359,34 +465,41 @@ export default function Achievements() {
             {/* Recent Achievements */}
             {summary.recentAchievements &&
               summary.recentAchievements.length > 0 && (
-                <div className="mb-12">
-                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
-                    <GraduationCap className="w-6 h-6 text-brand-start" />
-                    Recent Achievements
+                <div className="mb-6 sm:mb-8">
+                  <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white mb-4 sm:mb-5 flex items-center gap-2">
+                    <GraduationCap
+                      className="w-6 h-6 text-brand-start shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>Recent Achievements</span>
                   </h2>
-                  <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                     {summary.recentAchievements
                       .slice(0, 3)
                       .map((achievement, index) => (
                         <div
                           key={index}
-                          className="bg-white dark:bg-gray-800 rounded-xl overflow-hidden shadow-md"
+                          style={{ "--card-index": index }}
+                          className="card-enter bg-white dark:bg-gray-800 rounded-xl overflow-hidden shadow-md border border-gray-200/80 dark:border-gray-700"
                         >
                           <div className="bg-gradient-to-r from-brand-start to-brand-end p-4">
-                            <div className="text-xl sm:text-2xl lg:text-3xl mb-2">
+                            <div className="text-2xl sm:text-3xl mb-2">
                               {achievement.icon}
                             </div>
                             <h3 className="text-white font-bold text-lg">
                               {achievement.title}
                             </h3>
                           </div>
-                          <div className="p-6">
-                            <p className="text-gray-600 dark:text-gray-400 text-sm mb-4">
+                          <div className="p-5">
+                            <p className="text-gray-600 dark:text-gray-300 text-sm mb-4">
                               {achievement.description}
                             </p>
                             <div className="flex items-center justify-between">
-                              <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                                <Calendar className="w-3 h-3" />
+                              <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 font-mono tabular-nums">
+                                <Calendar
+                                  className="w-3 h-3"
+                                  aria-hidden="true"
+                                />
                                 {achievement.earnedAt
                                   ? new Date(
                                       achievement.earnedAt,
@@ -397,7 +510,7 @@ export default function Achievements() {
                                     })
                                   : "Recently"}
                               </span>
-                              <span className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded-full">
+                              <span className="text-xs px-2.5 py-1 bg-green-100 dark:bg-emerald-950/60 text-green-700 dark:text-emerald-300 rounded-full font-semibold">
                                 Earned
                               </span>
                             </div>

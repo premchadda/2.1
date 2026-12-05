@@ -2,6 +2,15 @@ import { BaseRepository } from "../../infrastructure/repository/base.repository.
 
 import { qb, snakeToCamel } from "../../infrastructure/database/qb.js";
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const isValidUuid = (val) =>
+  typeof val === "string" && UUID_REGEX.test(val.trim());
+
+const toInt32Option = (val) =>
+  Number.isInteger(val) && val >= -2147483648 && val <= 2147483647 ? val : null;
+
 export class AttemptRepository extends BaseRepository {
   constructor() {
     super("attempts");
@@ -41,37 +50,51 @@ export class AttemptRepository extends BaseRepository {
 
     // PERF FIX (H12): batch all answers into a single multi-row INSERT instead
     // of one round-trip per answer (previously ~100 queries for a 100-question
-    // test). Each row contributes 8 parameters.
-    const COLS_PER_ROW = 8;
+    // test). Each row contributes 10 parameters.
+    const COLS_PER_ROW = 10;
     const params = [];
     const groups = answers.map((ans, idx) => {
       const b = idx * COLS_PER_ROW;
-      const selectedOptionId =
-        ans.selectedOptionId ??
-        ans.selectedOption ??
-        ans.selected_option_id ??
-        ans.selected_option ??
-        null;
+      const rawOptionId =
+        ans.selectedOptionId ?? ans.selected_option_id ?? null;
+      const rawOptionIndex = ans.selectedOption ?? ans.selected_option ?? null;
+      const fallbackRaw = rawOptionId ?? rawOptionIndex ?? null;
+
+      // selected_option_id is uuid in PostgreSQL; never bind an integer to it.
+      const optionUuid = isValidUuid(rawOptionId)
+        ? rawOptionId.trim()
+        : isValidUuid(rawOptionIndex)
+          ? rawOptionIndex.trim()
+          : null;
+      const legacyOption =
+        toInt32Option(rawOptionIndex) ?? toInt32Option(rawOptionId);
+
+      const metadata =
+        optionUuid === null && legacyOption === null && fallbackRaw !== null
+          ? { responseValue: fallbackRaw }
+          : {};
       const timeSpentVal = ans.timeSpent ?? ans.time_spent ?? 0;
       params.push(
         attemptId,
         ans.questionId,
-        selectedOptionId,
+        optionUuid,
+        legacyOption,
         ans.isCorrect ?? ans.is_correct ?? null,
         timeSpentVal,
         ans.visits ?? 0,
         ans.markedForReview ?? ans.is_marked_for_review ?? false,
         ans.isUnattempted ?? ans.is_unattempted ?? false,
+        JSON.stringify(metadata),
       );
-      // selected_option reuses $selectedOptionId; time_spent_seconds reuses $timeSpent.
-      return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, NOW())`;
+      // time_spent_seconds reuses $timeSpent.
+      return `($${b + 1}, $${b + 2}, $${b + 3}::uuid, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}::jsonb, NOW())`;
     });
 
     await exec(
       `INSERT INTO attempt_answers
         (attempt_id, question_id, selected_option_id, selected_option,
          is_correct, time_spent, time_spent_seconds,
-         visits_count, is_marked_for_review, is_unattempted, created_at)
+         visits_count, is_marked_for_review, is_unattempted, metadata, created_at)
        VALUES ${groups.join(", ")}`,
       params,
     );
@@ -112,10 +135,16 @@ export class AttemptRepository extends BaseRepository {
   }
 
   async getAnswers(attemptId) {
-    return this.queryRaw(
+    const answers = await this.queryRaw(
       "SELECT id, attempt_id, question_id, selected_option_id, selected_option, is_correct, is_unattempted, is_marked_for_review, time_spent, time_spent_seconds, visits_count, section, metadata, created_at, updated_at FROM attempt_answers WHERE attempt_id = $1 ORDER BY id",
       [attemptId],
     );
+    return answers.map((answer) => {
+      const response = answer.metadata?.responseValue;
+      return response === undefined
+        ? answer
+        : { ...answer, selectedOption: response, selected_option: response };
+    });
   }
 
   async getSectionScores(attemptId) {

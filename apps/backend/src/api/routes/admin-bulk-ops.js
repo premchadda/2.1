@@ -1,10 +1,15 @@
 import express from "express";
-import {
-  dbHelpers,
-  pool,
-} from "../../infrastructure/database/postgres-helpers.js";
+import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  appendTestQuestionPlacements,
+  retireTestQuestionPlacements,
+  syncTestPlacementStats,
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+} from "../../modules/tests/questionPlacements.js";
 
 const router = express.Router();
 
@@ -12,6 +17,14 @@ router.use(protect);
 router.use(admin);
 
 const MAX_BULK_IDS = 200;
+const isInternalId = (value) =>
+  Number.isInteger(value) && value > 0 && value <= 2147483647;
+const invalidatePlacementCaches = () =>
+  Promise.allSettled([
+    invalidateResponseCache("admin-questions-stats"),
+    invalidateResponseCache("admin-tests-list"),
+    invalidateResponseCache("tests-list-v2"),
+  ]);
 
 const TEST_SERIES_ALLOWED_UPDATE_FIELDS = new Set([
   "name",
@@ -67,18 +80,57 @@ router.post("/test-series/bulk-operation", async (req, res) => {
           );
           if (updateResult) updatedCount++;
         }
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("tests-series-v3"),
+          invalidateResponseCache("tests-list-v2"),
+        ]);
         break;
 
-      case "bulk-delete":
-        for (const id of seriesIds) {
-          const deleted = await dbHelpers.softDelete(
-            "testSeries",
-            id,
-            req.user?.id,
-          );
-          if (deleted) updatedCount++;
-        }
+      case "bulk-delete": {
+        const runTx =
+          typeof dbHelpers.withTransaction === "function"
+            ? dbHelpers.withTransaction.bind(dbHelpers)
+            : async (cb) => cb(dbHelpers.pool);
+        updatedCount = await runTx(async (client) => {
+          let deletedCount = 0;
+          for (const id of seriesIds) {
+            const deleted = await dbHelpers.softDelete(
+              "testSeries",
+              id,
+              req.user?.id,
+              client,
+            );
+            if (deleted) {
+              const resolvedId = Number(deleted._id ?? deleted.id ?? id);
+              if (Number.isInteger(resolvedId) && resolvedId > 0) {
+                await client.query(
+                  `UPDATE tests
+                   SET _orphaned = true,
+                       _deleted_series_id = $1,
+                       orphaned_at = NOW(),
+                       status = 'draft',
+                       is_live = false,
+                       updated_at = NOW()
+                   WHERE series_id = $1 AND is_active = true`,
+                  [resolvedId],
+                );
+              }
+              deletedCount++;
+            }
+          }
+          return deletedCount;
+        });
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("admin-tests-orphaned"),
+          invalidateResponseCache("admin-tests-list"),
+          invalidateResponseCache("tests-list-v2"),
+          invalidateResponseCache("tests-tag-v2"),
+          invalidateResponseCache("tests-series-v3"),
+        ]);
         break;
+      }
 
       case "bulk-toggle-active":
         for (const id of seriesIds) {
@@ -90,6 +142,10 @@ router.post("/test-series/bulk-operation", async (req, res) => {
             updatedCount++;
           }
         }
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("tests-series-v3"),
+        ]);
         break;
 
       case "bulk-toggle-pro":
@@ -102,6 +158,10 @@ router.post("/test-series/bulk-operation", async (req, res) => {
             updatedCount++;
           }
         }
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("tests-series-v3"),
+        ]);
         break;
 
       case "bulk-add-stages": {
@@ -117,6 +177,10 @@ router.post("/test-series/bulk-operation", async (req, res) => {
             updatedCount++;
           }
         }
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("tests-series-v3"),
+        ]);
         break;
       }
 
@@ -135,6 +199,10 @@ router.post("/test-series/bulk-operation", async (req, res) => {
             updatedCount++;
           }
         }
+        await Promise.allSettled([
+          invalidateResponseCache("admin-test-series-list"),
+          invalidateResponseCache("tests-series-v3"),
+        ]);
         break;
       }
 
@@ -263,41 +331,88 @@ router.post("/questions/bulk-reorder", async (req, res) => {
       });
     }
 
-    // Validate all questions exist and belong to the specified test
-    const placeholders = questionOrder.map((_, i) => `$${i + 1}`).join(",");
-    const questionIds = questionOrder.map((q) => q.questionId || q.id);
-
-    // If testId is provided, validate questions belong to it
-    if (testId) {
-      const validResult = await pool.query(
-        `SELECT id FROM questions WHERE id IN (${placeholders}) AND test_id = $${placeholders.length + 1} AND is_active = true`,
-        [...questionIds, testId],
-      );
-      const validIds = new Set(validResult.rows.map((r) => String(r.id)));
-      const invalidIds = questionIds.filter((id) => !validIds.has(String(id)));
-      if (invalidIds.length > 0) {
-        return res.status(400).json({
-          success: false,
-          message: `${invalidIds.length} questions not found in the specified test`,
-          data: { invalidIds },
-        });
-      }
+    const questionIds = questionOrder.map((item) =>
+      Number(item?.questionId ?? item?.id),
+    );
+    const positions = questionOrder.map((item, index) =>
+      Number(item?.orderIndex ?? item?.order ?? index + 1),
+    );
+    const targetTest = testId == null ? null : Number(testId);
+    if (
+      !questionIds.every(isInternalId) ||
+      new Set(questionIds).size !== questionIds.length ||
+      !positions.every(
+        (position) =>
+          Number.isInteger(position) && position >= 0 && position < 2147483647,
+      ) ||
+      new Set(positions).size !== positions.length ||
+      (targetTest !== null && !isInternalId(targetTest))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid question IDs, test ID or order positions",
+      });
     }
 
-    // Update order for each question
-    const updatePromises = questionOrder.map((item, index) => {
-      const questionId = item.questionId || item.id;
-      const orderIndex = item.orderIndex ?? item.order ?? index + 1;
-      const questionNumber = questionOrder.length - index;
+    const invalidIds = await dbHelpers.withTransaction(async (client) => {
+      if (targetTest !== null) {
+        await client.query("SELECT id FROM tests WHERE id = $1 FOR UPDATE", [
+          targetTest,
+        ]);
+      }
+      const { rows } =
+        targetTest === null
+          ? await client.query(
+              `SELECT q.id FROM questions q WHERE q.id = ANY($1::int[])
+             AND q.is_active AND NOT COALESCE(q.is_deleted, false)
+             AND q.test_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id)`,
+              [questionIds],
+            )
+          : await client.query(
+              `SELECT q.id FROM questions q ${testQuestionPlacementJoin}
+           WHERE q.id = ANY($2::int[]) AND ${testQuestionPlacementFilter}`,
+              [targetTest, questionIds],
+            );
+      const present = new Set(rows.map(({ id }) => id));
+      const missing = questionIds.filter((id) => !present.has(id));
+      if (missing.length) return missing;
 
-      return pool.query(
-        `UPDATE questions SET question_number = $1, order_index = $2 WHERE id = $3`,
-        [questionNumber, orderIndex, questionId],
-      );
+      if (targetTest === null) {
+        await client.query(
+          `UPDATE questions q SET question_number = ordering.position
+           FROM unnest($1::int[], $2::int[]) AS ordering(id, position) WHERE q.id = ordering.id`,
+          [questionIds, positions],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO test_questions (test_id, question_id, order_index, question_number, section_id, marks, negative_marks)
+           SELECT $1, q.id, ordering.position, ordering.position,
+                  CASE WHEN q.test_id = $1 THEN q.section_id END, q.marks, q.negative_marks
+           FROM unnest($2::int[], $3::int[]) AS ordering(id, position)
+           JOIN questions q ON q.id = ordering.id
+           ON CONFLICT (test_id, question_id) DO UPDATE
+           SET order_index = EXCLUDED.order_index, question_number = EXCLUDED.question_number`,
+          [
+            targetTest,
+            questionIds,
+            positions.includes(0)
+              ? positions.map((position) => position + 1)
+              : positions,
+          ],
+        );
+      }
+      return [];
     });
+    if (invalidIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: `${invalidIds.length} questions do not belong to the selected scope`,
+        data: { invalidIds },
+      });
+    }
 
-    await Promise.all(updatePromises);
-
+    await invalidatePlacementCaches();
     res.json({
       success: true,
       message: `Reordered ${questionOrder.length} questions`,
@@ -320,52 +435,52 @@ router.post("/questions/:id/convert", async (req, res) => {
     // Determine target state
     const shouldBePractice = toPractice === true || toTest === false;
 
-    const updates = {
-      is_practice: shouldBePractice,
-      isPractice: shouldBePractice,
-    };
-
-    // If converting to test question, require testId
-    if (!shouldBePractice && testId) {
-      updates.test_id = testId;
-      updates.testId = testId;
+    const questionId = Number(id);
+    const targetTest = testId == null ? null : Number(testId);
+    if (
+      !isInternalId(questionId) ||
+      (targetTest !== null && !isInternalId(targetTest))
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid question or test ID" });
     }
 
-    // If converting to practice, clear testId (practice questions don't need testId)
-    if (shouldBePractice) {
-      updates.test_id = null;
-      updates.testId = null;
-    }
-
-    await dbHelpers.pool.query(
-      "UPDATE questions SET is_practice = $1, is_practice = $1 WHERE id = $2",
-      [shouldBePractice, id],
-    );
-
-    // Also update test_id if provided
-    if (testId !== undefined) {
-      await dbHelpers.pool.query(
-        "UPDATE questions SET test_id = $1 WHERE id = $2",
-        [shouldBePractice ? null : testId, id],
+    const result = await dbHelpers.withTransaction(async (client) => {
+      if (targetTest !== null) {
+        const target = await client.query(
+          "SELECT id FROM tests WHERE id = $1 AND NOT COALESCE(is_deleted, false) FOR UPDATE",
+          [targetTest],
+        );
+        if (!target.rows.length) return null;
+      }
+      const {
+        rows: [question],
+      } = await client.query(
+        `UPDATE questions SET is_practice = $1, updated_at = NOW()
+         WHERE id = $2 AND NOT COALESCE(is_deleted, false) RETURNING *`,
+        [shouldBePractice, questionId],
       );
-    }
+      if (!question || targetTest === null) return question;
+      const write = shouldBePractice
+        ? retireTestQuestionPlacements
+        : appendTestQuestionPlacements;
+      await write(client, targetTest, [questionId]);
+      await syncTestPlacementStats(client, targetTest);
+      return question;
+    });
 
-    // Fetch updated question
-    const result = await dbHelpers.pool.query(
-      "SELECT id, test_id, question_number, question_text, question_text_hi, options, options_hi, correct_option, marks, negative_marks, section, explanation, difficulty, image, is_active, created_at, updated_at, subject, chapter_id, topic, image_asset_id, series_id, category_id, sub_category_id, study_material_id, topic_id, quiz_id, public_id_uuid, public_id, category, type, status, tags, passage_id, chapter, is_practice, is_deleted, deleted_by, deleted_at, _orphaned, orphaned_at, _deleted_test_id, moderation_status, reviewed_by, reviewed_at, review_notes, submitted_for_review_at, submitted_by, external_question_id, language, solution_image_url, source, imported_from, section_id, subtopic_id, subject_id, estimated_time, explanation_hi, source_config, exam_category_ids, exam_ids, question_stage_ids, concept_ids, skill_ids, ai_generated, _deleted_series_id, created_by, correct_answer, question_type FROM questions WHERE id = $1",
-      [id],
-    );
-
-    if (result.rows.length === 0) {
+    if (!result) {
       return res
         .status(404)
-        .json({ success: false, message: "Question not found" });
+        .json({ success: false, message: "Question or test not found" });
     }
 
+    await invalidatePlacementCaches();
     res.json({
       success: true,
       message: `Question converted to ${shouldBePractice ? "practice" : "test"} question`,
-      data: result.rows[0],
+      data: result,
     });
   } catch (error) {
     logger.error("Question conversion error:", error);
@@ -418,12 +533,22 @@ router.post("/questions/bulk-convert", async (req, res) => {
 // ===== UNIFIED CONTENT VIEW: Chapter Resources =====
 router.get("/chapters/:id/resources", async (req, res) => {
   try {
-    const { id } = req.params;
+    const chapterId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(chapterId) || chapterId <= 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid chapter ID" });
+    }
 
-    // Fetch chapter
+    // Fetch chapter from physical table subject_chapters
     const chapterResult = await dbHelpers.pool.query(
-      "SELECT id, study_material_id, title, slug, description, icon, video_count, pdf_count, test_count, duration, order_index, is_active, created_at, updated_at, unit_id, stage_ids, public_id_uuid, public_id, is_deleted, deleted_by, deleted_at, subject_id, _orphaned FROM chapters WHERE id = $1",
-      [id],
+      `SELECT id, study_material_id, title, slug, description, icon, video_count,
+              pdf_count, test_count, duration, order_index, is_active, created_at,
+              updated_at, unit_id, stage_ids, public_id_uuid, public_id, is_deleted,
+              deleted_by, deleted_at, subject_id, _orphaned
+       FROM subject_chapters
+       WHERE id = $1 AND COALESCE(is_deleted, false) = false`,
+      [chapterId],
     );
 
     if (chapterResult.rows.length === 0) {
@@ -432,33 +557,109 @@ router.get("/chapters/:id/resources", async (req, res) => {
         .json({ success: false, message: "Chapter not found" });
     }
 
-    const chapter = chapterResult.rows[0];
-    const studyMaterialId =
-      chapter.study_material_id || chapter.studyMaterialId;
-
-    // Fetch videos for this chapter/study material
-    const videosResult = await dbHelpers.pool.query(
-      `SELECT id, study_material_id, chapter_id, title, slug, description, video_url, thumbnail, duration, order_index, is_pro, is_active, created_at, updated_at, display_order, topic_id, is_deleted, deleted_at, deleted_by, public_id_uuid, public_id FROM subject_videos WHERE study_material_id = $1 OR chapter_id = $1 ORDER BY created_at DESC`,
-      [studyMaterialId || id],
+    // Fetch ALL topics belonging to this chapter
+    const topicsResult = await dbHelpers.pool.query(
+      `SELECT id, name
+       FROM subject_topics
+       WHERE chapter_id = $1 AND COALESCE(is_deleted, false) = false
+       ORDER BY order_index ASC, id ASC`,
+      [chapterId],
     );
+    const topicIds = (topicsResult.rows || [])
+      .map((t) => Number(t.id))
+      .filter((tid) => Number.isInteger(tid) && tid > 0);
+    const topicNamesLower = [
+      ...new Set(
+        (topicsResult.rows || [])
+          .map((t) =>
+            String(t.name || "")
+              .trim()
+              .toLowerCase(),
+          )
+          .filter(Boolean),
+      ),
+    ];
 
-    // Fetch PDFs for this chapter/study material
-    const pdfsResult = await dbHelpers.pool.query(
-      `SELECT id, study_material_id, chapter_id, title, slug, description, pdf_url, file_size, pages, order_index, is_pro, is_active, created_at, updated_at, display_order, topic_id, is_deleted, deleted_at, deleted_by, thumbnail FROM subject_pdfs WHERE study_material_id = $1 OR chapter_id = $1 ORDER BY created_at DESC`,
-      [studyMaterialId || id],
-    );
+    // Fetch videos, PDFs, and topic tests belonging to this chapter or any of its topics
+    const [videosResult, pdfsResult, testsResult] = await Promise.all([
+      dbHelpers.pool.query(
+        `SELECT id, study_material_id, chapter_id, title, slug, description, video_url,
+                thumbnail, duration, order_index, is_pro, is_active, created_at, updated_at,
+                display_order, topic_id, is_deleted, deleted_at, deleted_by, public_id_uuid, public_id
+         FROM subject_videos
+         WHERE COALESCE(is_deleted, false) = false
+           AND (chapter_id = $1 OR (cardinality($2::int[]) > 0 AND topic_id = ANY($2::int[])))
+         ORDER BY COALESCE(display_order, order_index, 0) ASC, created_at DESC`,
+        [chapterId, topicIds],
+      ),
+      dbHelpers.pool.query(
+        `SELECT id, study_material_id, chapter_id, title, slug, description, pdf_url,
+                file_size, pages, order_index, is_pro, is_active, created_at, updated_at,
+                display_order, topic_id, is_deleted, deleted_at, deleted_by, thumbnail
+         FROM subject_pdfs
+         WHERE COALESCE(is_deleted, false) = false
+           AND (chapter_id = $1 OR (cardinality($2::int[]) > 0 AND topic_id = ANY($2::int[])))
+         ORDER BY COALESCE(display_order, order_index, 0) ASC, created_at DESC`,
+        [chapterId, topicIds],
+      ),
+      dbHelpers.pool.query(
+        `SELECT id, study_material_id, chapter_id, test_id, test_type, order_index,
+                is_active, created_at, display_order, topic_id, updated_at, is_deleted,
+                deleted_at, deleted_by
+         FROM topic_tests
+         WHERE COALESCE(is_deleted, false) = false
+           AND (chapter_id = $1 OR (cardinality($2::int[]) > 0 AND topic_id = ANY($2::int[])))
+         ORDER BY COALESCE(display_order, order_index, 0) ASC, created_at DESC`,
+        [chapterId, topicIds],
+      ),
+    ]);
 
-    // Fetch tests for this chapter
-    const testsResult = await dbHelpers.pool.query(
-      `SELECT id, study_material_id, chapter_id, test_id, test_type, order_index, is_active, created_at, display_order, topic_id, updated_at, is_deleted, deleted_at, deleted_by FROM topic_tests WHERE chapter_id = $1 ORDER BY created_at DESC`,
-      [id],
-    );
+    // Fetch quizzes linked via chapter_id, topic_id IN (...), or ALL topic names in this chapter
+    const hasQuizChapterId =
+      typeof dbHelpers.columnExists === "function"
+        ? await dbHelpers
+            .columnExists("quizzes", "chapter_id")
+            .catch(() => false)
+        : false;
+    const hasQuizTopicId =
+      typeof dbHelpers.columnExists === "function"
+        ? await dbHelpers.columnExists("quizzes", "topic_id").catch(() => false)
+        : false;
 
-    // Fetch quizzes related to this chapter's topic
-    const quizzesResult = await dbHelpers.pool.query(
-      `SELECT id, title, description, subject, topic, difficulty, question_ids, duration, passing_score, is_pro, is_active, "order", instructions, is_public, shuffle_questions, show_answers, created_by, deleted_at, created_at, updated_at, public_id_uuid, public_id, slug, category, total_questions, total_marks, status, metadata, question_count, is_deleted, deleted_by FROM quizzes WHERE topic = (SELECT name FROM subject_topics WHERE chapter_id = $1 LIMIT 1) LIMIT 50`,
-      [id],
-    );
+    const quizOrConditions = [];
+    const quizParams = [];
+    if (hasQuizChapterId) {
+      quizParams.push(chapterId);
+      quizOrConditions.push(`chapter_id = $${quizParams.length}`);
+    }
+    if (hasQuizTopicId && topicIds.length > 0) {
+      quizParams.push(topicIds);
+      quizOrConditions.push(`topic_id = ANY($${quizParams.length}::int[])`);
+    }
+    if (topicNamesLower.length > 0) {
+      quizParams.push(topicNamesLower);
+      quizOrConditions.push(
+        `LOWER(TRIM(COALESCE(topic, ''))) = ANY($${quizParams.length}::text[])`,
+      );
+    }
+
+    const quizzesResult =
+      quizOrConditions.length > 0
+        ? await dbHelpers.pool.query(
+            `SELECT id, title, description, subject, topic, difficulty, question_ids,
+                    duration, passing_score, is_pro, is_active, "order", instructions,
+                    is_public, shuffle_questions, show_answers, created_by, deleted_at,
+                    created_at, updated_at, public_id_uuid, public_id, slug, category,
+                    total_questions, total_marks, status, metadata, question_count,
+                    is_deleted, deleted_by
+             FROM quizzes
+             WHERE COALESCE(is_deleted, false) = false
+               AND (${quizOrConditions.join(" OR ")})
+             ORDER BY COALESCE("order", 0) ASC, id DESC
+             LIMIT 100`,
+            quizParams,
+          )
+        : { rows: [] };
 
     // Notes are PDFs with type='note' or keywords match
     const noteKeywords = [

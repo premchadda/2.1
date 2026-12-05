@@ -73,6 +73,8 @@ function getTypeBadge(table) {
   return TYPE_COLORS[table] || TYPE_COLORS.default;
 }
 
+const trashItemKey = (item) => JSON.stringify([item.table, String(item.id)]);
+
 export default function RecycleBin() {
   const [trashItems, setTrashItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -147,7 +149,7 @@ export default function RecycleBin() {
 
   const allFilteredSelected =
     filteredItems.length > 0 &&
-    filteredItems.every((it) => selectedIds.has(String(it.id)));
+    filteredItems.every((it) => selectedIds.has(trashItemKey(it)));
 
   const toggleSelect = (id) => {
     const sid = String(id);
@@ -162,16 +164,26 @@ export default function RecycleBin() {
   const toggleSelectAll = () => {
     if (allFilteredSelected) {
       const next = new Set(selectedIds);
-      filteredItems.forEach((it) => next.delete(String(it.id)));
+      filteredItems.forEach((it) => next.delete(trashItemKey(it)));
       setSelectedIds(next);
     } else {
       const next = new Set(selectedIds);
-      filteredItems.forEach((it) => next.add(String(it.id)));
+      filteredItems.forEach((it) => next.add(trashItemKey(it)));
       setSelectedIds(next);
     }
   };
 
   const clearSelection = () => setSelectedIds(new Set());
+
+  const removeSuccessfulItems = (keys) => {
+    setTrashItems((current) =>
+      current.filter((item) => !keys.has(trashItemKey(item))),
+    );
+    setSelectedIds(
+      (current) => new Set([...current].filter((key) => !keys.has(key))),
+    );
+    setShowActions({});
+  };
 
   const restoreItem = async (item) => {
     const table = item.table;
@@ -183,16 +195,8 @@ export default function RecycleBin() {
         toast.success(
           res.data.message || `"${item.name || item.type}" restored`,
         );
-        setTrashItems((prev) =>
-          prev.filter((i) => String(i.id) !== String(id)),
-        );
-        setSelectedIds((prev) => {
-          const n = new Set(prev);
-          n.delete(String(id));
-          return n;
-        });
-        setShowActions({});
-      }
+        removeSuccessfulItems(new Set([trashItemKey(item)]));
+      } else toast.error(res.data?.message || "Restore failed");
     } catch (error) {
       const msg =
         error?.response?.data?.message || error.message || "Restore failed";
@@ -217,67 +221,44 @@ export default function RecycleBin() {
       const res = await adminAPI.deleteTrashItem(item.id, item.table);
       if (res.data?.success) {
         toast.success(res.data.message || "Permanently deleted");
-        setTrashItems((prev) =>
-          prev.filter((i) => String(i.id) !== String(item.id)),
-        );
-        setSelectedIds((prev) => {
-          const n = new Set(prev);
-          n.delete(String(item.id));
-          return n;
-        });
-        setShowActions({});
-      }
+        removeSuccessfulItems(new Set([trashItemKey(item)]));
+      } else toast.error(res.data?.message || "Delete failed");
     } catch (error) {
       toast.error(error?.response?.data?.message || "Delete failed");
     }
   };
 
-  const handleBulkRestore = async () => {
-    if (selectedIds.size === 0) return;
-    const items = trashItems.filter((it) => selectedIds.has(String(it.id)));
-    let ok = 0;
-    for (const it of items) {
+  const runBulkAction = async (request, successVerb) => {
+    const items = trashItems.filter((item) =>
+      selectedIds.has(trashItemKey(item)),
+    );
+    const completed = new Set();
+    for (const item of items) {
       try {
-        await adminAPI.restoreTrashItem(it.id, it.table);
-        ok++;
+        const response = await request(item.id, item.table);
+        if (response.data?.success === true) completed.add(trashItemKey(item));
       } catch (e) {
-        logger.warn("Bulk restore item failed:", e?.message);
+        logger.warn("Recycle Bin bulk action failed:", e?.message);
       }
     }
-    if (ok) {
-      toast.success(`${ok} item(s) restored`);
-      setTrashItems((prev) =>
-        prev.filter((it) => !selectedIds.has(String(it.id))),
-      );
-      clearSelection();
-      setIsSelectMode(false);
-    } else toast.error("Bulk restore failed");
+    const failures = items.length - completed.size;
+    if (completed.size) {
+      removeSuccessfulItems(completed);
+      toast.success(`${completed.size} item(s) ${successVerb}`);
+    }
+    if (failures) toast.error(`${failures} item(s) failed and remain selected`);
+    else if (items.length) setIsSelectMode(false);
   };
+
+  const handleBulkRestore = () =>
+    runBulkAction(adminAPI.restoreTrashItem, "restored");
 
   const handleBulkDelete = () => {
     if (selectedIds.size === 0) return;
     setConfirmModal({
       open: true,
-      action: async () => {
-        const ids = [...selectedIds];
-        let ok = 0;
-        for (const it of trashItems.filter((x) => ids.includes(String(x.id)))) {
-          try {
-            await adminAPI.deleteTrashItem(it.id, it.table);
-            ok++;
-          } catch (e) {
-            logger.warn("Bulk delete item failed:", e?.message);
-          }
-        }
-        if (ok) {
-          toast.success(`${ok} item(s) permanently deleted`);
-          setTrashItems((prev) =>
-            prev.filter((it) => !selectedIds.has(String(it.id))),
-          );
-          clearSelection();
-          setIsSelectMode(false);
-        } else toast.error("Bulk delete failed");
-      },
+      action: () =>
+        runBulkAction(adminAPI.deleteTrashItem, "permanently deleted"),
       title: `Delete ${selectedIds.size} items permanently?`,
       message:
         "Selected items will be permanently deleted and cannot be recovered.",
@@ -589,12 +570,14 @@ export default function RecycleBin() {
             </button>
             <button
               onClick={handleBulkRestore}
+              aria-label="Restore selected items"
               className="inline-flex items-center gap-1 px-3 py-1.5 bg-white text-indigo-600 rounded-xl text-xs font-extrabold"
             >
               <ArchiveRestore className="w-3.5 h-3.5" /> Restore
             </button>
             <button
               onClick={handleBulkDelete}
+              aria-label="Delete selected items"
               className="inline-flex items-center gap-1 px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded-xl text-xs font-extrabold"
             >
               <X className="w-3.5 h-3.5" /> Delete
@@ -632,7 +615,7 @@ export default function RecycleBin() {
       ) : (
         <div className="space-y-2">
           {filteredItems.map((item) => {
-            const id = String(item.id);
+            const id = trashItemKey(item);
             const isSelected = selectedIds.has(id);
             const show = !!showActions[id];
             return (
@@ -647,7 +630,7 @@ export default function RecycleBin() {
                   {isSelectMode ? (
                     <input
                       type="checkbox"
-                      aria-label={`Select item ${item.title || id}`}
+                      aria-label={`Select item ${item.name || item.title || item.id}`}
                       checked={isSelected}
                       onChange={() => toggleSelect(id)}
                       onClick={(e) => e.stopPropagation()}
@@ -663,7 +646,9 @@ export default function RecycleBin() {
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 mb-1">
                       <h3 className="text-sm font-bold text-gray-900 dark:text-white truncate pr-1">
-                        {item.name || item.title || `Item ${id.slice(0, 8)}`}
+                        {item.name ||
+                          item.title ||
+                          `Item ${String(item.id).slice(0, 8)}`}
                       </h3>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${getTypeBadge(item.table)}`}

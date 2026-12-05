@@ -9,7 +9,7 @@ import {
   Trash2,
   FileText,
 } from "lucide-react";
-import { LoadingSpinner } from "./LoadingSpinner";
+import { QuestionCardListSkeleton } from "./LoadingSpinner";
 import { Badge } from "./Badge";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
@@ -140,12 +140,12 @@ export default function QuestionDetailList({
 
       {/* Questions Content */}
       {testQuestionsLoading && filteredTestQuestions.length === 0 ? (
-        <div className="bg-white rounded-xl border border-gray-200 p-6 sm:p-8 text-center flex flex-col items-center justify-center gap-3">
-          <LoadingSpinner />
-          <p className="text-sm font-medium text-gray-500">
-            Loading questions for this test...
-          </p>
-        </div>
+        <QuestionCardListSkeleton
+          count={4}
+          showBulkToolbar={true}
+          variant="detail"
+          label="Loading questions for this test..."
+        />
       ) : filteredTestQuestions.length > 0 ? (
         <div
           style={{
@@ -517,8 +517,11 @@ export default function QuestionDetailList({
                   >
                     {q.options.map((opt, oi) => {
                       const isCorrect = Array.isArray(q.correctOption)
-                        ? q.correctOption.includes(oi)
-                        : q.correctOption === oi;
+                        ? q.correctOption.some((v) => String(v) === String(oi))
+                        : q.correctOption !== null &&
+                          q.correctOption !== undefined &&
+                          q.correctOption !== "" &&
+                          String(q.correctOption) === String(oi);
 
                       return (
                         <div

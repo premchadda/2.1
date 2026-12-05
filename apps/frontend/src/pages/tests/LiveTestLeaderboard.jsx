@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
-import { Trophy, Medal, ArrowLeft, Loader2 } from "lucide-react";
+import { Trophy, Medal, ArrowLeft } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../shared/lib/dataService";
 import { useAuth } from "../../shared/providers/AuthContext";
@@ -127,9 +127,78 @@ export default function LiveTestLeaderboard() {
 
         <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm overflow-hidden">
           {isLoading ? (
-            <div className="py-8 text-center">
-              <Loader2 className="w-10 h-10 text-indigo-600 animate-spin mx-auto mb-4" />
-              <p className="text-slate-500">Loading leaderboard...</p>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading live test leaderboard"
+            >
+              <span className="sr-only">Loading leaderboard...</span>
+
+              {/* Top-3 Podium Cards Skeleton */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-5 border-b border-slate-100 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/20">
+                {[1, 2, 3].map((podium) => (
+                  <div
+                    key={podium}
+                    className="rounded-2xl border border-slate-200/70 dark:border-slate-700 bg-white dark:bg-slate-800/80 p-4 flex items-center gap-3"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="w-10 h-10 rounded-xl skeleton-enhanced shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div
+                        aria-hidden="true"
+                        className="h-4 w-24 rounded skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-16 rounded skeleton-enhanced"
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="h-5 w-14 rounded skeleton-enhanced shrink-0"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Leaderboard Table Rows Skeleton */}
+              <div className="divide-y divide-slate-100 dark:divide-slate-700">
+                {[1, 2, 3, 4, 5, 6].map((row) => (
+                  <div
+                    key={row}
+                    className="px-6 py-4 flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-4 min-w-0 flex-1">
+                      <div
+                        aria-hidden="true"
+                        className="w-11 h-11 rounded-2xl skeleton-enhanced shrink-0"
+                      />
+                      <div className="space-y-1.5 flex-1 max-w-xs">
+                        <div
+                          aria-hidden="true"
+                          className="h-4 w-36 rounded skeleton-enhanced"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="h-3 w-24 rounded skeleton-enhanced"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5 text-right shrink-0">
+                      <div
+                        aria-hidden="true"
+                        className="h-4 w-16 ml-auto rounded skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-20 ml-auto rounded skeleton-enhanced"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : isError ? (
             <div className="py-8 text-center">

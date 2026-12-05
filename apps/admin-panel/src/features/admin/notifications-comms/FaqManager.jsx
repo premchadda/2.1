@@ -161,7 +161,95 @@ export default function FaqManager() {
   }, {});
 
   if (loading) {
-    return <div className="p-6">Loading...</div>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading FAQs"
+        className="p-3 sm:p-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6">
+          <div className="space-y-2">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-7 w-40 rounded-lg"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-56 rounded"
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-28 rounded-lg"
+          />
+        </div>
+
+        {/* Stats Skeleton */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+          {Array.from({ length: 3 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border dark:border-gray-700 space-y-2"
+            >
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-14 rounded-md"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-3.5 w-24 rounded"
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* FAQ Category Groups Skeleton */}
+        <div className="space-y-6">
+          {Array.from({ length: 2 }).map((_, catIdx) => (
+            <div key={catIdx}>
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-5 w-36 rounded mb-3"
+              />
+              <div className="space-y-2">
+                {Array.from({ length: 3 }).map((__, rowIdx) => (
+                  <div
+                    key={rowIdx}
+                    className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 p-4 flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-14 rounded shrink-0"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-3/4 max-w-md rounded"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-6 rounded"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-6 rounded"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-5 w-5 rounded"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
   }
 
   return (

@@ -1,0 +1,376 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { HelmetProvider } from "react-helmet-async";
+import TestResult from "../pages/tests/TestResult";
+import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
+
+vi.mock("../shared/components/MathRenderer", () => ({
+  default: ({ text }) => <span>{text}</span>,
+}));
+
+const { mockGet } = vi.hoisted(() => ({
+  mockGet: vi.fn(),
+}));
+
+vi.mock("../shared/lib/dataService", () => ({
+  apiClient: {
+    get: mockGet,
+    post: vi.fn(() => Promise.resolve({ data: {} })),
+  },
+}));
+
+const renderTestResult = () =>
+  render(
+    <HelmetProvider>
+      <MemoryRouter
+        initialEntries={["/ssc-cgl/tests/test-123/result"]}
+        future={ROUTER_FUTURE_FLAGS}
+      >
+        <Routes>
+          <Route
+            path="/:seriesSlug/tests/:testId/result"
+            element={<TestResult />}
+          />
+        </Routes>
+      </MemoryRouter>
+    </HelmetProvider>,
+  );
+
+describe("TestResult Analysis View", () => {
+  it("renders full-layout skeleton while loading instead of spinner text screen", () => {
+    mockGet.mockImplementation(() => new Promise(() => {}));
+
+    const { container } = renderTestResult();
+    expect(screen.getByLabelText("Loading Test Result")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(container.querySelector(".skeleton-enhanced")).toBeTruthy();
+    expect(container.querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("renders streamlined layout with cutoff before rank in right column, no left sidebar/menus/removed sections, and no bottom PC leaderboard", async () => {
+    mockGet.mockImplementation((url) => {
+      if (url.includes("/api/subscriptions/status")) {
+        return Promise.resolve({ data: { isProUser: false } });
+      }
+      if (url.includes("/api/leaderboards")) {
+        return Promise.resolve({
+          data: {
+            data: [
+              {
+                rank: 1,
+                name: "Student #1",
+                score: 7.5,
+                percentile: 99.0,
+                accuracy: 95,
+                isCurrentUser: false,
+              },
+              {
+                rank: 2,
+                name: "You",
+                score: 5.5,
+                percentile: 72.0,
+                accuracy: 75,
+                isCurrentUser: true,
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes("/result")) {
+        return Promise.resolve({
+          data: {
+            data: {
+              id: "test-123",
+              testId: "test-123",
+              testTitle: "SSC CGL 2026 Tier 2 (Mains)",
+              score: 5.5,
+              maxScore: 8,
+              totalQuestions: 4,
+              totalMarks: 8,
+              correct: 3,
+              wrong: 1,
+              unattempted: 0,
+              accuracy: 75,
+              rank: 2,
+              totalParticipants: 2,
+              categoryRank: 1,
+              categoryParticipants: 1,
+              percentile: 72.0,
+              isCalibrated: true,
+              timeSpent: 95,
+              totalTime: 300,
+              comparisonStats: {
+                cohortCount: 2,
+                topper: {
+                  score: 7.5,
+                  accuracy: 95,
+                  correct: 4,
+                  wrong: 0,
+                  timeSpent: 80,
+                },
+                average: {
+                  score: 6.5,
+                  accuracy: 85,
+                  correct: 3.5,
+                  wrong: 0.5,
+                  timeSpent: 88,
+                },
+              },
+              rankPredictor: {
+                predictedAllIndiaRank: 12000,
+                nationalApplicants: 2800000,
+                meanRatio: 0.56,
+                stdRatio: 0.14,
+              },
+              cutoffData: {
+                userCategory: "UR",
+                hasCategoryCutoffs: true,
+                categoryCutoff: 4,
+                cutoffs: { UR: 4, OBC: 3.5 },
+                isCleared: true,
+                margin: 1.5,
+              },
+              questions: [
+                {
+                  id: "q1",
+                  text: "Easy correct Q",
+                  section: "Quantitative",
+                  topic: "Algebra",
+                  difficulty: "Easy",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: 0,
+                  correctAnswer: 0,
+                  timeTaken: 15,
+                },
+                {
+                  id: "q2",
+                  text: "Medium correct Q",
+                  section: "Quantitative",
+                  topic: "Geometry",
+                  difficulty: "Medium",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: 1,
+                  correctAnswer: 1,
+                  timeTaken: 30,
+                },
+                {
+                  id: "q3",
+                  text: "Hard wrong Q",
+                  section: "Reasoning",
+                  topic: "Puzzles",
+                  difficulty: "Hard",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: 0,
+                  correctAnswer: 2,
+                  timeTaken: 40,
+                },
+                {
+                  id: "q4",
+                  text: "Easy skipped or right Q",
+                  section: "Reasoning",
+                  topic: "Syllogism",
+                  difficulty: "Easy",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: 3,
+                  correctAnswer: 3,
+                  timeTaken: 10,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { container } = renderTestResult();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Overall Performance Summary"),
+      ).toBeInTheDocument();
+    });
+
+    // Only the right desktop column renders as <aside>; no left sidebar and no quick-jump menu nav
+    const asides = container.querySelectorAll("aside");
+    expect(asides).toHaveLength(1);
+    expect(
+      screen.queryByRole("navigation", { name: "Result sections" }),
+    ).not.toBeInTheDocument();
+
+    // Right column scrolls naturally with page and renders Cutoff Status BEFORE Your Rank / Top Rankers
+    const rightCol = screen.getByTestId("desktop-right-column");
+    const cutoffInRight = within(rightCol).getByText("Cutoff Status");
+    const rankSidebarInRight =
+      within(rightCol).getByTestId("right-rank-sidebar");
+    expect(
+      cutoffInRight.compareDocumentPosition(rankSidebarInRight) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(rightCol).getAllByText("Category: UR")).toHaveLength(1);
+    expect(
+      within(rightCol).getByText("Cleared UR Cutoff!"),
+    ).toBeInTheDocument();
+    expect(within(rightCol).getByText("OBC")).toBeInTheDocument();
+    expect(within(rightCol).getByText("Top Rankers")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        within(rightCol).getAllByText("Student #1").length,
+      ).toBeGreaterThan(0);
+    });
+
+    // Always renders 10 rank slots even with < 10 participants (2 filled + 8 open slots)
+    const rankSlots = within(rightCol).getAllByTestId("rank-slot-row");
+    expect(rankSlots).toHaveLength(10);
+    expect(rankSlots[0]).toHaveAttribute("data-slot-status", "filled");
+    expect(rankSlots[1]).toHaveAttribute("data-slot-status", "filled");
+    expect(rankSlots[2]).toHaveAttribute("data-slot-status", "empty");
+    expect(within(rightCol).getByText("Rank #10 Open")).toBeInTheDocument();
+    expect(within(rightCol).getAllByText("— / 8")).toHaveLength(8);
+
+    // Marks Distribution & Question Distribution sit inside right column AFTER Top Rankers
+    const distInRight = within(rightCol).getByTestId(
+      "distribution-charts-section",
+    );
+    expect(
+      rankSidebarInRight.compareDocumentPosition(distInRight) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(distInRight).getByText("Marks Distribution"),
+    ).toBeInTheDocument();
+    expect(
+      within(distInRight).getByText("Question Distribution"),
+    ).toBeInTheDocument();
+
+    // Mobile distributions wrapper exists on < lg screens
+    const mobileDist = screen.getByTestId("mobile-distributions-wrapper");
+    expect(mobileDist.className).toContain("lg:hidden");
+    expect(
+      within(mobileDist).getByText("Marks Distribution"),
+    ).toBeInTheDocument();
+    expect(
+      within(mobileDist).getByText("Question Distribution"),
+    ).toBeInTheDocument();
+
+    // Mobile Cutoff slot sits directly after Overall Performance Summary
+    const mobileCutoff = screen.getByTestId("mobile-cutoff-wrapper");
+    expect(mobileCutoff.className).toContain("lg:hidden");
+    expect(within(mobileCutoff).getAllByText("Category: UR")).toHaveLength(1);
+
+    // Bottom leaderboard container is hidden initially and stays lg:hidden when mobile tab 3 is selected
+    const mobileLeaderboard = screen.getByTestId("mobile-leaderboard-wrapper");
+    expect(mobileLeaderboard.className).toBe("hidden");
+    fireEvent.click(screen.getByTestId("tab-leaderboard"));
+    expect(mobileLeaderboard.className).toBe("lg:hidden");
+    fireEvent.click(screen.getByTestId("tab-analysis"));
+
+    // Attempted out-of button in Overall Performance Summary
+    const attemptedBtn = screen.getByTestId("kpi-attempted-btn");
+    expect(attemptedBtn).toHaveTextContent("Attempted");
+    expect(attemptedBtn).toHaveTextContent("4/4");
+
+    // Removed sections are not rendered
+    expect(
+      screen.queryByText("Solutions & Explanations"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Mistake Notebook")).not.toBeInTheDocument();
+    expect(screen.queryByText("Re-Practice Mistakes")).not.toBeInTheDocument();
+    expect(screen.queryByText("Reattempt Full Test")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Marks Impact & Difficulty Analysis"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Time & Speed Analysis")).not.toBeInTheDocument();
+
+    // Section-Wise Scorecard, Weaknesses & Strengths, Rank Predictor, Compare with Topper rendered
+    const scorecardHeading = screen.getByText("Section-Wise Scorecard");
+    expect(scorecardHeading).toBeInTheDocument();
+    const scorecardCard = scorecardHeading.closest("div.rounded-2xl");
+    const mobileRows = within(scorecardCard).getAllByTestId(
+      "mobile-scorecard-metrics-row",
+    );
+    expect(mobileRows.length).toBeGreaterThan(0);
+    expect(mobileRows[0].className).toContain("flex");
+    expect(mobileRows[0].className).toContain("whitespace-nowrap");
+    expect(mobileRows[0]).toHaveTextContent("Right");
+    expect(mobileRows[0]).toHaveTextContent("Wrong");
+
+    const scorecardTable = scorecardCard?.querySelector("table");
+    expect(scorecardTable).not.toBeNull();
+    expect(scorecardTable.className).toContain("table");
+    expect(scorecardTable.className).toContain("w-full");
+    for (const colLabel of [
+      "Section",
+      "Score",
+      "Attempted",
+      "Correct",
+      "Wrong",
+      "Skipped",
+      "Accuracy",
+      "Time",
+    ]) {
+      expect(within(scorecardTable).getByText(colLabel)).toBeInTheDocument();
+    }
+
+    expect(screen.getByText("Your Weaknesses & Strengths")).toBeInTheDocument();
+    expect(
+      screen.getByRole("tab", { name: /Weak Chapters/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Puzzles")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Strong Chapters/i }));
+    expect(screen.getByText("Algebra")).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("heading", { name: "Rank Predictor" }),
+    ).toBeInTheDocument();
+    const slider = screen.getByLabelText(
+      "Simulate target score for rank prediction",
+    );
+    const markerDot = screen.getByTestId("rank-predictor-marker");
+    expect(markerDot.className).not.toContain("duration-150");
+
+    // Instant update via direct touch/pointer position on bar track AND range input events
+    const sliderTrack = slider.parentElement;
+    sliderTrack.getBoundingClientRect = () => ({
+      left: 0,
+      width: 200,
+      right: 200,
+      top: 0,
+      height: 20,
+      bottom: 20,
+    });
+    fireEvent.pointerDown(slider, {
+      button: 0,
+      pointerType: "mouse",
+      clientX: 150,
+    });
+    expect(screen.getByText("Target Score")).toBeInTheDocument();
+    expect(slider).toHaveValue("6");
+
+    fireEvent.input(slider, { target: { value: "7.5" } });
+    expect(slider).toHaveValue("7.5");
+
+    const compareHeading = screen.getByText("Compare with Topper");
+    expect(compareHeading).toBeInTheDocument();
+    const compareCard = compareHeading.closest("section");
+    const compareTable = compareCard?.querySelector("table");
+    expect(compareTable).not.toBeNull();
+    expect(compareTable.className).toContain("table");
+    expect(compareTable.className).toContain("w-full");
+    expect(screen.getAllByText("Topper").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Cohort Avg").length).toBeGreaterThan(0);
+  });
+});

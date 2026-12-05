@@ -372,11 +372,181 @@ export default function RolePermissionsManager({
 
   if (loading) {
     return (
-      <div className="p-6 flex items-center justify-center min-h-96">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-500">Loading roles and permissions...</p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading roles and permissions"
+        className="p-3 sm:p-4 max-w-7xl mx-auto space-y-3.5"
+      >
+        {/* Top bar skeleton */}
+        <div className="flex items-center justify-between gap-2.5 flex-wrap">
+          <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-gray-800/90 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-700/80">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-8 w-20 rounded-xl"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-8 w-36 rounded-xl"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-8 w-20 rounded-xl"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-8 w-24 rounded-xl"
+            />
+          </div>
         </div>
+
+        {/* Sub-tabs skeleton */}
+        <div className="inline-flex items-center gap-1 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl w-fit">
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-7 w-24 rounded-lg"
+          />
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-7 w-36 rounded-lg"
+          />
+        </div>
+
+        {activeTab === "permissions" ? (
+          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 dark:border-gray-700">
+                    <th className="px-4 py-3 text-left">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-24 rounded"
+                      />
+                    </th>
+                    {Array.from({ length: 4 }).map((_, idx) => (
+                      <th key={idx} className="px-4 py-3 text-center">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-20 rounded mx-auto"
+                        />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {Array.from({ length: 8 }).map((_, rowIdx) => (
+                    <tr
+                      key={rowIdx}
+                      className="border-b border-gray-100 dark:border-gray-700/50"
+                    >
+                      <td className="px-4 py-2.5">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-28 rounded"
+                        />
+                      </td>
+                      {Array.from({ length: 4 }).map((__, colIdx) => (
+                        <td key={colIdx} className="px-4 py-2.5 text-center">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced w-4 h-4 rounded-full mx-auto"
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Role sidebar cards */}
+            <div className="lg:col-span-5 space-y-3">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced w-10 h-10 rounded-lg shrink-0"
+                    />
+                    <div className="space-y-2 flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-28 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-14 rounded"
+                        />
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3 w-48 max-w-full rounded"
+                      />
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {Array.from({ length: 4 }).map((__, pIdx) => (
+                          <div
+                            key={pIdx}
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-16 rounded"
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-7 w-7 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-7 w-7 rounded"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Permissions matrix grid preview */}
+            <div className="lg:col-span-7 bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 space-y-3">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-4 w-40 rounded"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-2"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-4 w-24 rounded"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {Array.from({ length: 4 }).map((__, bIdx) => (
+                        <div
+                          key={bIdx}
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-5 w-12 rounded"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

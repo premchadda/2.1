@@ -196,8 +196,90 @@ export default function SubscriptionPlansManager() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading subscription plans"
+        className="p-6"
+      >
+        {/* Header Skeleton */}
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-6 h-6 rounded-lg"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-64 rounded-lg"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-52 rounded"
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-28 rounded-lg"
+          />
+        </div>
+
+        {/* Plans Grid Skeleton */}
+        <div className="grid md:grid-cols-3 gap-6">
+          {Array.from({ length: 3 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 rounded-2xl border-2 border-gray-200 dark:border-gray-700 p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-6 w-32 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-6 w-16 rounded"
+                />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-9 w-24 rounded-md"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-4 w-16 rounded"
+                />
+              </div>
+              <ul className="space-y-2.5 pt-1">
+                {Array.from({ length: 5 }).map((__, fIdx) => (
+                  <li key={fIdx} className="flex items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced w-5 h-5 rounded-full shrink-0"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-4 flex-1 rounded"
+                    />
+                  </li>
+                ))}
+              </ul>
+              <div className="flex gap-2 pt-2">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-10 flex-1 rounded-lg"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-10 w-10 rounded-lg"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }

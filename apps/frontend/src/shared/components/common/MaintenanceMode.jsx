@@ -5,7 +5,6 @@ import {
   RefreshCw,
   Home,
   Mail,
-  Loader2,
   Eye,
   X,
   AlertTriangle,
@@ -32,15 +31,69 @@ export default function MaintenanceMode({ children }) {
   if (isLoading) {
     return (
       <div
-        className="min-h-screen flex items-center justify-center gap-2 bg-slate-950 text-white"
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
         role="status"
+        aria-busy="true"
         aria-label="Checking system status"
       >
-        <Loader2
-          className="w-6 h-6 animate-spin text-violet-400"
-          aria-hidden="true"
-        />
-        <span className="text-sm text-slate-300">Checking system status…</span>
+        <span className="sr-only">Checking system status…</span>
+        <header className="bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0"
+                aria-hidden="true"
+              />
+              <div
+                className="h-5 w-24 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="flex items-center gap-3">
+              <div
+                className="hidden sm:block h-4 w-20 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-8 w-24 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+        </header>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+          <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3">
+            <div
+              className="h-6 w-56 max-w-full rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-4 w-80 max-w-full rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {[1, 2, 3].map((item) => (
+              <div
+                key={`maint-skel-${item}`}
+                className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3"
+              >
+                <div
+                  className="h-4 w-2/3 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div
+                  className="h-3.5 w-full rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div
+                  className="h-3.5 w-4/5 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }

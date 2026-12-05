@@ -11,6 +11,7 @@ import AdminLayout from "./shared/components/AdminLayout";
 import ProtectedRoute from "./shared/components/ProtectedRoute";
 import { GlobalConfirmHost } from "./shared/components/common/ConfirmModal";
 import ErrorBoundary from "./shared/components/common/ErrorBoundary";
+import { PageSkeleton } from "./shared/components/common/LoadingSkeleton";
 
 const Login = lazy(() => import("./features/admin/auth/Login"));
 const AdminDashboard = lazy(
@@ -156,16 +157,10 @@ const TwoFactorManager = lazy(
   () => import("./features/admin/system-settings/TwoFactorManager"),
 );
 
-const PageSkeleton = () => (
-  <div className="min-h-screen flex items-center justify-center bg-gray-50">
-    <div className="text-center">
-      <div className="relative">
-        <div className="w-20 h-20 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin"></div>
-      </div>
-      <p className="text-gray-600 font-medium mt-6 animate-pulse">Loading...</p>
-    </div>
-  </div>
-);
+function PracticeRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={`/admin/practice-questions${search || ""}`} replace />;
+}
 
 function App() {
   const location = useLocation();
@@ -317,6 +312,7 @@ function App() {
               path="practice-questions"
               element={<PracticeQuestionsManager />}
             />
+            <Route path="practice" element={<PracticeRedirect />} />
 
             <Route path="promotions" element={<PromotionManager />} />
             <Route path="coupons" element={<CouponsManager />} />

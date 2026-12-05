@@ -57,6 +57,115 @@ const resolveExamId = async (raw) => {
   return rows.length ? rows[0].id : undefined;
 };
 
+const validateFlexibleIdOrSlug = (label) => (val) => {
+  if (typeof val === "number") {
+    return Number.isInteger(val) && val > 0
+      ? true
+      : `${label} must be a positive integer`;
+  }
+  if (typeof val === "string") {
+    return val.trim().length <= 100
+      ? true
+      : `${label} must be at most 100 characters`;
+  }
+  return `${label} must be a valid ID or slug`;
+};
+
+const resolveExamCategory = async (rawCategory, rawExamCategoryId) => {
+  const hasCat =
+    rawCategory !== undefined &&
+    rawCategory !== null &&
+    String(rawCategory).trim() !== "";
+  const hasEcId =
+    rawExamCategoryId !== undefined &&
+    rawExamCategoryId !== null &&
+    String(rawExamCategoryId).trim() !== "";
+  if (!hasCat && !hasEcId)
+    return { category: undefined, examCategoryId: undefined };
+
+  const allCategories = await dbHelpers.find("examCategories", {
+    includeInactive: true,
+  });
+  const activeCategories = allCategories.filter(
+    (c) => c.isActive !== false && c.is_active !== false,
+  );
+
+  const matchIn = (list, needle) => {
+    const text = String(needle).trim();
+    const lower = text.toLowerCase();
+    return list.find(
+      (c) =>
+        String(c.id) === text ||
+        String(c.categoryId || "").toLowerCase() === lower ||
+        String(c.slug || "").toLowerCase() === lower ||
+        String(c.label || "").toLowerCase() === lower,
+    );
+  };
+
+  let matchedEc = null;
+  if (hasEcId) {
+    matchedEc =
+      matchIn(activeCategories, rawExamCategoryId) ||
+      matchIn(allCategories, rawExamCategoryId);
+    if (!matchedEc) {
+      return {
+        error: `Invalid exam_category_id: "${rawExamCategoryId}". Must be a valid exam category ID or slug.`,
+      };
+    }
+  }
+
+  let matchedCat = null;
+  if (hasCat) {
+    matchedCat =
+      matchIn(activeCategories, rawCategory) ||
+      matchIn(allCategories, rawCategory);
+    if (!matchedCat) {
+      return {
+        error: `Invalid category: ${rawCategory}. Must be a valid category ID or slug.`,
+      };
+    }
+  }
+
+  if (
+    matchedEc &&
+    matchedCat &&
+    String(matchedEc.id) !== String(matchedCat.id)
+  ) {
+    return {
+      error: `category "${rawCategory}" does not match exam_category_id "${rawExamCategoryId}".`,
+    };
+  }
+
+  const resolved = matchedEc || matchedCat;
+  return {
+    category: hasCat
+      ? String(rawCategory).trim()
+      : String(resolved.categoryId || resolved.slug || resolved.id),
+    examCategoryId: resolved.id ? Number(resolved.id) : null,
+  };
+};
+
+const resolveSeasonId = async (raw) => {
+  if (raw === undefined) return { provided: false, seasonId: undefined };
+  if (raw === null || String(raw).trim() === "")
+    return { provided: true, seasonId: null };
+  const text = String(raw).trim();
+  const { rows } = await pool.query(
+    `SELECT id FROM exam_seasons
+     WHERE (id::text = $1 OR LOWER(slug) = LOWER($1))
+       AND COALESCE(is_deleted, false) = false
+     LIMIT 1`,
+    [text],
+  );
+  if (!rows.length) {
+    return {
+      provided: true,
+      error: `Invalid seasonId: "${raw}". Must be a valid exam season ID or slug.`,
+    };
+  }
+  return { provided: true, seasonId: rows[0].id };
+};
+
 const testSeriesSchema = createSchema()
   .field("title", {
     type: "string",
@@ -70,8 +179,36 @@ const testSeriesSchema = createSchema()
   .field("isPro", { type: "boolean", required: false })
   .field("stages", { type: "array", required: false })
   .field("category", { type: "string", required: false, maxLength: 100 })
-  .field("exam_id", { type: "string", required: false, maxLength: 100 })
-  .field("examId", { type: "string", required: false, maxLength: 100 })
+  .field("exam_category_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("exam_category_id"),
+  })
+  .field("examCategoryId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("examCategoryId"),
+  })
+  .field("season_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("season_id"),
+  })
+  .field("seasonId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("seasonId"),
+  })
+  .field("exam_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("exam_id"),
+  })
+  .field("examId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("examId"),
+  })
   .field("testCategoryIds", { type: "array", required: false })
   .field("testSubCategoryIds", { type: "array", required: false })
   .field("price", { type: "number", required: false, min: 0 })
@@ -102,8 +239,36 @@ const testSeriesUpdateSchema = createSchema()
   .field("isPro", { type: "boolean", required: false })
   .field("stages", { type: "array", required: false })
   .field("category", { type: "string", required: false, maxLength: 100 })
-  .field("exam_id", { type: "string", required: false, maxLength: 100 })
-  .field("examId", { type: "string", required: false, maxLength: 100 })
+  .field("exam_category_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("exam_category_id"),
+  })
+  .field("examCategoryId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("examCategoryId"),
+  })
+  .field("season_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("season_id"),
+  })
+  .field("seasonId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("seasonId"),
+  })
+  .field("exam_id", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("exam_id"),
+  })
+  .field("examId", {
+    type: "mixed",
+    required: false,
+    custom: validateFlexibleIdOrSlug("examId"),
+  })
   .field("testCategoryIds", { type: "array", required: false })
   .field("testSubCategoryIds", { type: "array", required: false })
   .field("price", { type: "number", required: false, min: 0 })
@@ -118,7 +283,8 @@ const testSeriesUpdateSchema = createSchema()
   .field("order", { type: "integer", required: false, min: 0 })
   .field("banner_asset_id", { type: "id", required: false })
   .field("bannerAssetId", { type: "id", required: false })
-  .field("promotion_banner_asset_id", { type: "id", required: false });
+  .field("promotion_banner_asset_id", { type: "id", required: false })
+  .field("promotionBannerAssetId", { type: "id", required: false });
 function categorizeTests(rawTests = []) {
   const pypYears = [];
   let pypCount = 0;
@@ -296,17 +462,22 @@ router.post(
       });
     }
 
-    if (body.category) {
-      const validCategories = await dbHelpers.find("examCategories");
-      const validCategoryIds = new Set(
-        validCategories.map((c) => String(c.categoryId || c.slug || c.id)),
-      );
-      if (!validCategoryIds.has(String(body.category))) {
-        return res.status(400).json({
-          success: false,
-          message: `Invalid category: ${body.category}. Must be a valid category ID or slug.`,
-        });
-      }
+    const rawEcId = body.exam_category_id ?? body.examCategoryId;
+    const catResolution = await resolveExamCategory(body.category, rawEcId);
+    if (catResolution.error) {
+      return res.status(400).json({
+        success: false,
+        message: catResolution.error,
+      });
+    }
+
+    const rawSeason = body.season_id ?? body.seasonId;
+    const seasonResolution = await resolveSeasonId(rawSeason);
+    if (seasonResolution.error) {
+      return res.status(400).json({
+        success: false,
+        message: seasonResolution.error,
+      });
     }
 
     const payload = {
@@ -319,9 +490,24 @@ router.post(
       exam_id: resolvedExamId,
       examId: resolvedExamId,
     };
+    if (catResolution.category !== undefined) {
+      payload.category = catResolution.category;
+    }
+    if (catResolution.examCategoryId !== undefined) {
+      payload.exam_category_id = catResolution.examCategoryId;
+      payload.examCategoryId = catResolution.examCategoryId;
+    }
+    if (seasonResolution.provided) {
+      payload.season_id = seasonResolution.seasonId;
+      payload.seasonId = seasonResolution.seasonId;
+    }
 
     const newSeries = await dbHelpers.insertOne("testSeries", payload);
-    await invalidateResponseCache("admin-test-series-list");
+    await Promise.allSettled([
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("series-list-v2"),
+      invalidateResponseCache("series-detail"),
+    ]);
     res.status(201).json({ success: true, data: newSeries });
   }),
 );
@@ -354,7 +540,10 @@ router.put(
       }
     }
 
-    const examInput = body.exam_id ?? body.examId;
+    const examInput =
+      "exam_id" in req.body || "examId" in req.body
+        ? (body.exam_id ?? body.examId ?? "")
+        : undefined;
     const payload = {
       ...Object.fromEntries(Object.entries(body).filter(([_, v]) => v != null)),
     };
@@ -385,6 +574,50 @@ router.put(
       delete payload.exam_id;
       delete payload.examId;
     }
+
+    const hasCatInReq = "category" in req.body;
+    const hasEcInReq =
+      "exam_category_id" in req.body || "examCategoryId" in req.body;
+    if (hasCatInReq || hasEcInReq) {
+      const rawEc = req.body.exam_category_id ?? req.body.examCategoryId;
+      const rawCat = req.body.category;
+      const clearingEc =
+        hasEcInReq && (rawEc === null || String(rawEc).trim() === "");
+      const catResolution = await resolveExamCategory(
+        hasCatInReq ? rawCat : undefined,
+        hasEcInReq && !clearingEc ? rawEc : undefined,
+      );
+      if (catResolution.error) {
+        return res.status(400).json({
+          success: false,
+          message: catResolution.error,
+        });
+      }
+      if (catResolution.category !== undefined) {
+        payload.category = catResolution.category;
+      }
+      if (clearingEc) {
+        payload.exam_category_id = null;
+        payload.examCategoryId = null;
+      } else if (catResolution.examCategoryId !== undefined) {
+        payload.exam_category_id = catResolution.examCategoryId;
+        payload.examCategoryId = catResolution.examCategoryId;
+      }
+    }
+
+    if ("season_id" in req.body || "seasonId" in req.body) {
+      const rawSeason = req.body.season_id ?? req.body.seasonId;
+      const seasonResolution = await resolveSeasonId(rawSeason);
+      if (seasonResolution.error) {
+        return res.status(400).json({
+          success: false,
+          message: seasonResolution.error,
+        });
+      }
+      payload.season_id = seasonResolution.seasonId;
+      payload.seasonId = seasonResolution.seasonId;
+    }
+
     if (body.isActive != null) payload.is_active = body.isActive;
     if (body.isPinned != null) payload.is_pinned = body.isPinned;
     if (body.isPro != null) payload.is_pro = body.isPro;
@@ -395,7 +628,11 @@ router.put(
       series._id || series.id,
       payload,
     );
-    await invalidateResponseCache("admin-test-series-list");
+    await Promise.allSettled([
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("series-list-v2"),
+      invalidateResponseCache("series-detail"),
+    ]);
     res.json({ success: true, data: updated });
   }),
 );

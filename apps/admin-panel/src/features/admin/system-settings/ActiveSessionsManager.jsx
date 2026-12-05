@@ -288,11 +288,84 @@ export default function ActiveSessionsManager() {
 
       {/* Sessions List */}
       {loading && sessions.length === 0 ? (
-        <div className="bg-white dark:bg-gray-800 rounded-xl border shadow-sm p-6 sm:p-8 flex flex-col items-center">
-          <Loader className="w-10 h-10 animate-spin text-indigo-500 mb-3" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">
-            Loading sessions...
-          </p>
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading active sessions"
+          className="bg-white dark:bg-gray-800 rounded-xl border dark:border-gray-700 shadow-sm overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b dark:border-gray-700 bg-gray-50 dark:bg-gray-700 flex items-center justify-between">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-32 rounded"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-12 rounded"
+            />
+          </div>
+          <div className="divide-y divide-gray-100 dark:divide-gray-700">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="px-4 py-3 flex items-center gap-4">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced w-9 h-9 rounded-lg shrink-0"
+                />
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-4 w-32 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-4 w-16 rounded-full"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3 w-44 max-w-full rounded"
+                  />
+                </div>
+                <div className="hidden md:block min-w-[140px] space-y-1.5">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3.5 w-24 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3 w-20 rounded"
+                  />
+                </div>
+                <div className="hidden lg:block min-w-[110px]">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3.5 w-24 rounded"
+                  />
+                </div>
+                <div className="hidden sm:block min-w-[80px]">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3.5 w-16 rounded ml-auto"
+                  />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-7 w-7 rounded-lg"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-7 w-7 rounded-lg"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-7 w-7 rounded-lg"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       ) : sessions.length === 0 ? (
         <div className="bg-white dark:bg-gray-800 rounded-xl border shadow-sm text-center py-10">

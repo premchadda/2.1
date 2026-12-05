@@ -34,6 +34,7 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { readQuery } from "../../../config/database-replicas.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import {
   restrictAdminOrigin,
   validateAdminApiKey,
@@ -45,6 +46,10 @@ import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 import { recordPracticeAnalytics } from "../../services/core/analyticsService.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { getUnifiedBookmarkedQuestionIds } from "./bookmarks.js";
+import {
+  registerPracticeCacheReset,
+  invalidatePracticeCaches,
+} from "../../utils/cache.js";
 
 const router = express.Router();
 const practiceSubmissionLimiter = createRateLimiter("moderate");
@@ -71,9 +76,29 @@ const maskPiiRow = (row) => {
 // HELPERS
 // ═══════════════════════════════════════════════════
 
+const PRACTICE_ELIGIBILITY_SQL = `(
+  q.is_practice = true
+  OR q.tags @> ARRAY['practice']::text[]
+  OR LOWER(COALESCE(q.category, '')) = 'practice'
+)`;
+
+const buildPracticeProFilter = (alias = "q") => `(
+  NOT (COALESCE(${alias}.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
+  AND COALESCE(${alias}.source_config->>'isPro', 'false') <> 'true'
+  AND NOT EXISTS (
+    SELECT 1 FROM tests t_pro
+    WHERE t_pro.id = ${alias}.test_id AND t_pro.is_pro = true
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM study_materials sm_pro
+    WHERE sm_pro.id = ${alias}.study_material_id AND sm_pro.is_pro = true
+  )
+)`;
+
 const PRACTICE_Q_WHERE = `
   (q.is_deleted = false OR q.is_deleted IS NULL)
   AND (q.is_active = true OR q.is_active IS NULL)
+  AND ${PRACTICE_ELIGIBILITY_SQL}
 `;
 
 /**
@@ -218,6 +243,7 @@ async function pickPracticeQuestionIds({
   testId,
   questionId,
   resolvedFilters = null,
+  isProUser = false,
 }) {
   const resolved =
     resolvedFilters ||
@@ -231,6 +257,9 @@ async function pickPracticeQuestionIds({
   let finalTopicId = resolved.topicId;
 
   const conditions = [PRACTICE_Q_WHERE];
+  if (!isProUser) {
+    conditions.push(buildPracticeProFilter("q"));
+  }
   const params = [];
   let idx = 1;
 
@@ -662,6 +691,11 @@ async function bumpStreak(
 let _practiceTreeCache = null;
 let _practiceTreeCacheExpires = 0;
 
+registerPracticeCacheReset(() => {
+  _practiceTreeCache = null;
+  _practiceTreeCacheExpires = 0;
+});
+
 router.get(
   "/tree",
   protect,
@@ -687,6 +721,7 @@ router.get(
         FROM questions q
         WHERE q.is_active = true
           AND (q.is_deleted = false OR q.is_deleted IS NULL)
+          AND ${PRACTICE_ELIGIBILITY_SQL}
           AND q.topic_id IS NOT NULL
         GROUP BY q.topic_id
       `),
@@ -810,12 +845,16 @@ router.get(
       // Both old queries scanned questions independently. Materialise the
       // active question projection once and derive subject/chapter totals from
       // it in one read-pool round trip.
-      const catalogRes = await readQuery(`
+      const isProUser = EntitlementService.isPro(req.user);
+      const catalogRes = await readQuery(
+        `
       WITH active_questions AS MATERIALIZED (
         SELECT subject_id, chapter_id, topic_id
-        FROM questions
-        WHERE is_active = true
-          AND (is_deleted = false OR is_deleted IS NULL)
+        FROM questions q
+        WHERE q.is_active = true
+          AND (q.is_deleted = false OR q.is_deleted IS NULL)
+          AND ${PRACTICE_ELIGIBILITY_SQL}
+          AND ($1::boolean = true OR ${buildPracticeProFilter("q")})
       ),
       subject_counts AS (
         SELECT subject_id, COUNT(*)::int AS cnt
@@ -858,7 +897,9 @@ router.get(
       WHERE c.is_active = true
 
       ORDER BY row_type, sort_order NULLS LAST, order_index NULLS LAST, title
-    `);
+    `,
+        [isProUser],
+      );
 
       const chaptersBySubject = {};
       const subjectsRes = [];
@@ -926,6 +967,10 @@ router.get("/chapters/:chapterId/topics", protect, async (req, res) => {
         .json({ success: false, error: "Invalid chapter ID" });
     }
 
+    const isProUser = EntitlementService.isPro(req.user);
+    const proQuestionFilter = isProUser
+      ? ""
+      : `AND ${buildPracticeProFilter("q")}`;
     // 1+2. Chapter existence + chapter topics are independent (both keyed
     // only by the :chapterId param), so they run together in one group.
     const [chapterRes, topicsRes] = await Promise.all([
@@ -948,6 +993,8 @@ router.get("/chapters/:chapterId/topics", protect, async (req, res) => {
       LEFT JOIN questions q ON q.topic_id = t.id
         AND (q.is_active = true OR q.is_active IS NULL)
         AND (q.is_deleted = false OR q.is_deleted IS NULL)
+        AND ${PRACTICE_ELIGIBILITY_SQL}
+        ${proQuestionFilter}
       WHERE t.chapter_id IN (
         SELECT c.id FROM subject_chapters c
         WHERE c.id::text = $1 OR c.slug = $1
@@ -997,6 +1044,8 @@ router.get("/chapters/:chapterId/topics", protect, async (req, res) => {
         LEFT JOIN questions q ON q.subtopic_id = st.id
           AND (q.is_active = true OR q.is_active IS NULL)
           AND (q.is_deleted = false OR q.is_deleted IS NULL)
+          AND ${PRACTICE_ELIGIBILITY_SQL}
+          ${proQuestionFilter}
         WHERE st.topic_id = ANY($1::int[]) AND st.is_active = true AND (st.is_deleted IS NOT TRUE)
         GROUP BY st.id, st.name, st.slug, st.topic_id, st.order_index
         ORDER BY st.order_index NULLS LAST, st.name
@@ -1346,6 +1395,22 @@ router.post("/sessions", protect, async (req, res) => {
       safeTimeLimitSec = Math.min(Math.max(Math.floor(parsed), 30), 21600);
     }
 
+    const isProUser = EntitlementService.isPro(req.user);
+    if (!isProUser && isProvided(testId)) {
+      const tRes = await pool.query(
+        "SELECT is_pro, type, access_config FROM tests WHERE id = $1 LIMIT 1",
+        [Number(testId)],
+      );
+      if (tRes.rows.length > 0 && EntitlementService.isTestPro(tRes.rows[0])) {
+        return res.status(403).json({
+          success: false,
+          code: "PRO_REQUIRED",
+          requiresPro: true,
+          message: "Pro Pass required to practice questions from a Pro test",
+        });
+      }
+    }
+
     // Single resolvePracticeFilters call — resolved once here and passed through
     // to the picker so slug->id lookups are not executed twice per session.
     const resolvedFilters = await resolvePracticeFilters({
@@ -1367,6 +1432,7 @@ router.post("/sessions", protect, async (req, res) => {
       testId,
       questionId,
       resolvedFilters,
+      isProUser,
     });
 
     if (!questionIds.length) {
@@ -3037,16 +3103,35 @@ router.get("/questions/:id", protect, async (req, res) => {
         .status(400)
         .json({ success: false, error: "Invalid question ID" });
     }
+    const isProUser = EntitlementService.isPro(req.user);
     const result = await pool.query(
-      `SELECT id, question_text, options, subject, topic, difficulty, language
-       FROM questions WHERE id = $1 AND is_practice = true AND is_active = true`,
+      `SELECT q.id, q.question_text, q.options, q.subject, q.topic, q.difficulty, q.language,
+              (
+                COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[]
+                OR COALESCE(q.source_config->>'isPro', 'false') = 'true'
+                OR COALESCE(t.is_pro, false) = true
+                OR COALESCE(sm.is_pro, false) = true
+              ) AS is_pro_question
+       FROM questions q
+       LEFT JOIN tests t ON t.id = q.test_id
+       LEFT JOIN study_materials sm ON sm.id = q.study_material_id
+       WHERE q.id = $1 AND q.is_practice = true AND q.is_active = true AND COALESCE(q.is_deleted, false) = false`,
       [id],
     );
     if (!result.rows.length)
       return res
         .status(404)
         .json({ success: false, error: "Question not found" });
-    res.json({ success: true, data: result.rows[0] });
+    if (result.rows[0].is_pro_question && !isProUser) {
+      return res.status(403).json({
+        success: false,
+        code: "PRO_REQUIRED",
+        requiresPro: true,
+        error: "Pro Pass required to view this practice question",
+      });
+    }
+    const { is_pro_question: _isProQ, ...safeData } = result.rows[0];
+    res.json({ success: true, data: safeData });
   } catch (error) {
     res
       .status(500)
@@ -3977,4 +4062,5 @@ router.post("/adaptive-diagnostic", protect, async (req, res) => {
   }
 });
 
+export { invalidatePracticeCaches };
 export default router;

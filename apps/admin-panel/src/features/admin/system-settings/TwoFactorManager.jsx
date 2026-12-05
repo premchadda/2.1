@@ -232,9 +232,126 @@ export default function TwoFactorManager() {
 
   if (loadingStatus && usersLoading) {
     return (
-      <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 text-sm p-4">
-        <Loader2 className="w-4 h-4 animate-spin" />
-        Checking 2FA status...
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading two-factor authentication settings"
+        className="p-3 sm:p-4 space-y-4"
+      >
+        {/* Global Toggle Banner Skeleton */}
+        <div className="flex flex-row items-center justify-between gap-2 sm:gap-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-2.5 sm:p-4">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced w-7 h-7 sm:w-8 sm:h-8 rounded-xl shrink-0"
+            />
+            <div className="space-y-1.5 flex-1 min-w-0">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-4 w-44 rounded"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-3 w-64 max-w-full rounded"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced hidden sm:block h-6 w-16 rounded-full"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-5 w-9 sm:h-6 sm:w-11 rounded-full"
+            />
+          </div>
+        </div>
+
+        {/* Students' 2FA Status Panel Skeleton */}
+        <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 overflow-hidden">
+          <div className="p-4 border-b border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-8 h-8 rounded-xl shrink-0"
+              />
+              <div className="space-y-1.5">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-4 w-44 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-3 w-52 rounded"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-8 w-48 sm:w-56 rounded-xl"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-8 w-8 rounded-xl"
+              />
+            </div>
+          </div>
+          <div className="divide-y divide-gray-100 dark:divide-gray-800">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="flex items-center justify-between gap-3 p-3"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced w-8 h-8 rounded-full shrink-0"
+                  />
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3.5 w-40 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3 w-48 max-w-full rounded"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-5 w-16 rounded-full"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-16 rounded-lg"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="p-3 bg-gray-50 dark:bg-gray-800/30 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-3 w-48 rounded"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-3 w-24 rounded"
+            />
+          </div>
+        </div>
+
+        {/* Admin Personal 2FA Collapsible Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 p-4">
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-4 w-72 max-w-full rounded"
+          />
+        </div>
       </div>
     );
   }
@@ -347,8 +464,45 @@ export default function TwoFactorManager() {
 
         <div className="max-h-[380px] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
           {usersLoading ? (
-            <div className="p-8 text-center text-sm text-gray-500 flex flex-col items-center gap-2">
-              <Loader2 className="w-5 h-5 animate-spin" /> Loading students...
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading students two-factor status"
+              className="divide-y divide-gray-100 dark:divide-gray-800"
+            >
+              {Array.from({ length: 5 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center justify-between gap-3 p-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced w-8 h-8 rounded-full shrink-0"
+                    />
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3.5 w-40 rounded"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3 w-48 max-w-full rounded"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-5 w-16 rounded-full"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-6 w-16 rounded-lg"
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
           ) : filteredUsers.length === 0 ? (
             <div className="p-8 text-center">
@@ -511,11 +665,48 @@ export default function TwoFactorManager() {
                       className="w-40 h-40 rounded bg-white p-1.5 shadow-sm"
                     />
                   ) : (
-                    <div className="w-40 h-40 flex flex-col items-center justify-center bg-gray-100 dark:bg-gray-800 rounded">
-                      <Loader2 className="w-6 h-6 animate-spin text-gray-400 mb-2" />
-                      <span className="text-xs text-gray-500">
-                        Generating QR...
-                      </span>
+                    <div
+                      role="status"
+                      aria-busy="true"
+                      aria-label="Generating 2FA QR code"
+                      className="w-40 h-40 rounded bg-white dark:bg-gray-800 p-2.5 shadow-sm border border-gray-200 dark:border-gray-700 grid grid-cols-3 gap-2"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced rounded-sm"
+                      />
                     </div>
                   )}
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">

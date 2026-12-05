@@ -6,14 +6,40 @@ import {
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { invalidateCurriculumCaches } from "../../utils/cache.js";
+import {
+  isRolloverDraft,
+  materializeSeasonRollover,
+  previewSavedSeasonRollover,
+  publishSeasonRollover,
+  saveSeasonConfiguration,
+  saveSeasonRollover,
+  toAdminSeason,
+} from "../../modules/exams/seasonRollover.service.js";
 
 const router = express.Router();
+
+const VALID_SEASON_STATUSES = new Set([
+  "upcoming",
+  "open",
+  "closed",
+  "result_out",
+  "cancelled",
+  "archived",
+]);
+
+const normalizeNullableDate = (val) => {
+  if (val === undefined) return undefined;
+  if (val === null || String(val).trim() === "") return null;
+  return String(val).trim();
+};
 
 const invalidateExamCaches = async () => {
   await Promise.allSettled([
     invalidateResponseCache("exam-info"),
     invalidateResponseCache("exam-categories"),
     invalidateResponseCache("admin-sections-batch"),
+    invalidateCurriculumCaches(),
   ]);
 };
 
@@ -602,21 +628,43 @@ router.delete(
 router.get(
   "/exam-seasons",
   asyncHandler(async (req, res) => {
-    const seasons = await dbHelpers.find("examSeasons", { isActive: true });
-    const exams = await dbHelpers.find("exams", { isActive: true });
+    const includeInactive = req.query.includeInactive === "true";
+    const [seasons, exams, drafts] = await Promise.all([
+      dbHelpers.find(
+        "examSeasons",
+        includeInactive ? { includeInactive: true } : { isActive: true },
+      ),
+      dbHelpers.find("exams", { includeInactive: true }),
+      pool.query(
+        `SELECT * FROM exam_seasons
+         WHERE is_active = false AND NOT COALESCE(is_deleted, false)
+           AND metadata #>> '{rollover,state}' = 'draft'`,
+      ),
+    ]);
 
-    const seasonsWithExams = seasons
+    const seenIds = new Set();
+    const combinedSeasons = [];
+    for (const row of [...seasons, ...drafts.rows.map(toAdminSeason)]) {
+      if (row.isDeleted || row.is_deleted) continue;
+      if (seenIds.has(String(row.id))) continue;
+      seenIds.add(String(row.id));
+      combinedSeasons.push(row);
+    }
+
+    const seasonsWithExams = combinedSeasons
       .sort(
         (a, b) =>
+          (b.year ?? 0) - (a.year ?? 0) ||
           (a.displayOrder ?? a.display_order ?? 0) -
-          (b.displayOrder ?? b.display_order ?? 0),
+            (b.displayOrder ?? b.display_order ?? 0),
       )
       .map((season) => {
-        const exam = exams.find((e) => e.id === season.examId);
+        const sid = season.examId ?? season.exam_id;
+        const exam = exams.find((e) => String(e.id) === String(sid));
         return {
           ...season,
           examTitle: exam?.title || "Unknown",
-          examSlug: exam?.examId || "",
+          examSlug: exam?.examId || exam?.slug || "",
         };
       });
 
@@ -624,22 +672,136 @@ router.get(
   }),
 );
 
+const rolloverHandler = (handler) =>
+  asyncHandler(async (req, res) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      if (!error.status) throw error;
+      res.status(error.status).json({ success: false, message: error.message });
+    }
+  });
+
+router.get(
+  "/exam-seasons/:id/rollover",
+  rolloverHandler(async (req, res) => {
+    const preview = await previewSavedSeasonRollover(
+      pool,
+      req.params.id,
+      req.query.year,
+    );
+    res.json({ success: true, data: preview });
+  }),
+);
+
+router.post(
+  "/exam-seasons/:id/rollover",
+  rolloverHandler(async (req, res) => {
+    const result = await dbHelpers.withTransaction((client) =>
+      saveSeasonRollover(client, req.params.id, req.body?.year),
+    );
+    if (!result.season) {
+      return res.status(409).json({
+        success: false,
+        message: "Resolve rollover conflicts before saving the draft",
+        data: result.preview,
+      });
+    }
+    res
+      .status(result.created ? 201 : 200)
+      .json({ success: true, data: result.season });
+  }),
+);
+
+router.post(
+  "/exam-seasons/:id/publish",
+  rolloverHandler(async (req, res) => {
+    const materialize = req.body?.materialize !== false;
+    const result = await dbHelpers.withTransaction((client) =>
+      publishSeasonRollover(client, req.params.id, { materialize }),
+    );
+    if (!result.season) {
+      return res.status(409).json({
+        success: false,
+        message: "Resolve rollover conflicts before publication",
+        data: { conflicts: result.conflicts },
+      });
+    }
+    await Promise.allSettled([
+      invalidateExamCaches(),
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("admin-tests-list"),
+      invalidateResponseCache("tests-list-v2"),
+      invalidateResponseCache("admin-test-categories"),
+    ]);
+    res.json({
+      success: true,
+      data: result.season,
+      ...(result.materialized ? { materialized: result.materialized } : {}),
+    });
+  }),
+);
+
+router.post(
+  "/exam-seasons/:id/materialize",
+  rolloverHandler(async (req, res) => {
+    const result = await dbHelpers.withTransaction((client) =>
+      materializeSeasonRollover(client, req.params.id),
+    );
+    await Promise.allSettled([
+      invalidateExamCaches(),
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("admin-tests-list"),
+      invalidateResponseCache("tests-list-v2"),
+      invalidateResponseCache("admin-test-categories"),
+    ]);
+    res.json({
+      success: true,
+      data: result.season,
+      materialized: result.materialized,
+    });
+  }),
+);
+
+router.put(
+  "/exam-seasons/:id/configuration",
+  rolloverHandler(async (req, res) => {
+    const updated = await dbHelpers.withTransaction((client) =>
+      saveSeasonConfiguration(client, req.params.id, req.body?.series),
+    );
+    res.json({ success: true, data: updated });
+  }),
+);
+
 router.post(
   "/exam-seasons",
   asyncHandler(async (req, res) => {
-    const {
-      examId,
-      seasonSlug,
-      year,
-      title,
-      notificationDate,
-      applicationStartDate,
-      applicationEndDate,
-      examDate,
-      resultDate,
-      vacancyTotal,
-      status,
-    } = req.body;
+    const examId = req.body.examId ?? req.body.exam_id;
+    const seasonSlug = String(
+      req.body.seasonSlug ?? req.body.season_slug ?? "",
+    ).trim();
+    const year = req.body.year;
+    const title = String(req.body.title ?? "").trim();
+    const notificationDate = normalizeNullableDate(
+      req.body.notificationDate ?? req.body.notification_date,
+    );
+    const applicationStartDate = normalizeNullableDate(
+      req.body.applicationStartDate ?? req.body.application_start_date,
+    );
+    const applicationEndDate = normalizeNullableDate(
+      req.body.applicationEndDate ?? req.body.application_end_date,
+    );
+    const examDate = normalizeNullableDate(
+      req.body.examDate ?? req.body.exam_date,
+    );
+    const resultDate = normalizeNullableDate(
+      req.body.resultDate ?? req.body.result_date,
+    );
+    const admitCardDate = normalizeNullableDate(
+      req.body.admitCardDate ?? req.body.admit_card_date,
+    );
+    const vacancyTotal = req.body.vacancyTotal ?? req.body.vacancy_total;
+    const status = req.body.status;
 
     if (!examId || !seasonSlug || !year || !title) {
       return res.status(400).json({
@@ -648,29 +810,83 @@ router.post(
       });
     }
 
-    const existing = await dbHelpers.findOne("examSeasons", { seasonSlug });
-    if (existing) {
+    const parsedExamId = Number(examId);
+    const parsedYear = Number(year);
+    if (!Number.isInteger(parsedExamId) || parsedExamId <= 0) {
       return res.status(400).json({
+        success: false,
+        message: "examId must be a valid positive integer",
+      });
+    }
+    if (
+      !Number.isInteger(parsedYear) ||
+      parsedYear < 1900 ||
+      parsedYear > 9999
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "year must be a valid four-digit year",
+      });
+    }
+
+    const normalizedStatus =
+      status !== undefined && status !== null && String(status).trim() !== ""
+        ? String(status).trim().toLowerCase()
+        : "upcoming";
+    if (!VALID_SEASON_STATUSES.has(normalizedStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: `status must be one of: ${[...VALID_SEASON_STATUSES].join(", ")}`,
+      });
+    }
+
+    const { rows: existingSlugRows } = await pool.query(
+      "SELECT id, is_deleted FROM exam_seasons WHERE season_slug = $1 LIMIT 1",
+      [seasonSlug],
+    );
+    if (existingSlugRows.length > 0 && !existingSlugRows[0].is_deleted) {
+      return res.status(409).json({
         success: false,
         message: "A season with this slug already exists",
       });
     }
+    if (existingSlugRows.length > 0 && existingSlugRows[0].is_deleted) {
+      await pool.query(
+        "UPDATE exam_seasons SET season_slug = $1 WHERE id = $2",
+        [
+          `${seasonSlug}-deleted-${existingSlugRows[0].id}-${Date.now()}`,
+          existingSlugRows[0].id,
+        ],
+      );
+    }
 
+    const parsedVacancy = Number(vacancyTotal);
     const newSeason = await dbHelpers.insertOne("examSeasons", {
-      examId: parseInt(examId),
+      examId: parsedExamId,
+      exam_internal_id: parsedExamId,
       seasonSlug,
-      year: parseInt(year),
+      year: parsedYear,
       title,
-      notificationDate: notificationDate || null,
-      applicationStartDate: applicationStartDate || null,
-      applicationEndDate: applicationEndDate || null,
-      examDate: examDate || null,
-      resultDate: resultDate || null,
-      vacancyTotal: vacancyTotal || 0,
-      status: status || "upcoming",
-      isActive: true,
+      description: req.body.description ?? null,
+      notificationDate: notificationDate ?? null,
+      applicationStartDate: applicationStartDate ?? null,
+      applicationEndDate: applicationEndDate ?? null,
+      examDate: examDate ?? null,
+      resultDate: resultDate ?? null,
+      admitCardDate: admitCardDate ?? null,
+      notificationUrl:
+        req.body.notificationUrl ?? req.body.notification_url ?? null,
+      applicationUrl:
+        req.body.applicationUrl ?? req.body.application_url ?? null,
+      vacancyTotal:
+        Number.isFinite(parsedVacancy) && parsedVacancy >= 0
+          ? Math.trunc(parsedVacancy)
+          : 0,
+      status: normalizedStatus,
+      isActive: req.body.isActive !== false && req.body.is_active !== false,
     });
 
+    await invalidateExamCaches();
     res.status(201).json({ success: true, data: newSeason });
   }),
 );
@@ -678,17 +894,189 @@ router.post(
 router.put(
   "/exam-seasons/:id",
   asyncHandler(async (req, res) => {
+    const current = await dbHelpers.findById("examSeasons", req.params.id);
+    if (!current || current.isDeleted || current.is_deleted) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Exam season not found" });
+    }
+    if (isRolloverDraft(current)) {
+      const editableFields = [
+        "title",
+        "description",
+        "notificationDate",
+        "applicationStartDate",
+        "applicationEndDate",
+        "examDate",
+        "resultDate",
+        "admitCardDate",
+        "notificationUrl",
+        "applicationUrl",
+        "vacancyTotal",
+      ];
+      const dateFields = new Set([
+        "notificationDate",
+        "applicationStartDate",
+        "applicationEndDate",
+        "examDate",
+        "resultDate",
+        "admitCardDate",
+      ]);
+      const payload = { updated_at: new Date().toISOString() };
+      for (const field of editableFields) {
+        if (!Object.hasOwn(req.body, field)) continue;
+        payload[field] = dateFields.has(field)
+          ? normalizeNullableDate(req.body[field])
+          : req.body[field];
+      }
+      const updated = await dbHelpers.updateById(
+        "examSeasons",
+        current.id,
+        payload,
+      );
+      await invalidateExamCaches();
+      return res.json({
+        success: true,
+        data: toAdminSeason(updated ?? current),
+      });
+    }
+
+    const payload = { updated_at: new Date().toISOString() };
+
+    const rawExamId = req.body.examId ?? req.body.exam_id;
+    if (rawExamId !== undefined) {
+      const parsedExamId = Number(rawExamId);
+      if (!Number.isInteger(parsedExamId) || parsedExamId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "examId must be a valid positive integer",
+        });
+      }
+      payload.exam_id = parsedExamId;
+      payload.exam_internal_id = parsedExamId;
+    }
+
+    const rawSeasonSlug = req.body.seasonSlug ?? req.body.season_slug;
+    if (rawSeasonSlug !== undefined) {
+      const trimmedSlug = String(rawSeasonSlug).trim();
+      if (!trimmedSlug) {
+        return res.status(400).json({
+          success: false,
+          message: "seasonSlug cannot be empty",
+        });
+      }
+      const { rows: dupSlug } = await pool.query(
+        "SELECT id FROM exam_seasons WHERE season_slug = $1 AND id != $2 AND NOT COALESCE(is_deleted, false) LIMIT 1",
+        [trimmedSlug, current.id],
+      );
+      if (dupSlug.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: "A season with this slug already exists",
+        });
+      }
+      payload.season_slug = trimmedSlug;
+    }
+
+    if (req.body.year !== undefined) {
+      const parsedYear = Number(req.body.year);
+      if (
+        !Number.isInteger(parsedYear) ||
+        parsedYear < 1900 ||
+        parsedYear > 9999
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "year must be a valid four-digit year",
+        });
+      }
+      payload.year = parsedYear;
+    }
+
+    if (req.body.title !== undefined) {
+      const trimmedTitle = String(req.body.title).trim();
+      if (!trimmedTitle) {
+        return res.status(400).json({
+          success: false,
+          message: "title cannot be empty",
+        });
+      }
+      payload.title = trimmedTitle;
+    }
+
+    if (req.body.description !== undefined) {
+      payload.description = req.body.description ?? null;
+    }
+
+    const dateMapping = [
+      ["notificationDate", "notification_date"],
+      ["applicationStartDate", "application_start_date"],
+      ["applicationEndDate", "application_end_date"],
+      ["examDate", "exam_date"],
+      ["resultDate", "result_date"],
+      ["admitCardDate", "admit_card_date"],
+    ];
+    for (const [camel, snake] of dateMapping) {
+      if (req.body[camel] !== undefined || req.body[snake] !== undefined) {
+        payload[snake] = normalizeNullableDate(
+          req.body[camel] !== undefined ? req.body[camel] : req.body[snake],
+        );
+      }
+    }
+
+    const urlMapping = [
+      ["notificationUrl", "notification_url"],
+      ["applicationUrl", "application_url"],
+    ];
+    for (const [camel, snake] of urlMapping) {
+      if (req.body[camel] !== undefined || req.body[snake] !== undefined) {
+        const raw =
+          req.body[camel] !== undefined ? req.body[camel] : req.body[snake];
+        payload[snake] =
+          raw === null || String(raw).trim() === "" ? null : String(raw).trim();
+      }
+    }
+
+    const rawVacancy = req.body.vacancyTotal ?? req.body.vacancy_total;
+    if (rawVacancy !== undefined) {
+      const parsedVacancy = Number(rawVacancy);
+      if (!Number.isFinite(parsedVacancy) || parsedVacancy < 0) {
+        return res.status(400).json({
+          success: false,
+          message: "vacancyTotal must be a non-negative number",
+        });
+      }
+      payload.vacancy_total = Math.trunc(parsedVacancy);
+    }
+
+    if (req.body.status !== undefined) {
+      const normalizedStatus = String(req.body.status).trim().toLowerCase();
+      if (!VALID_SEASON_STATUSES.has(normalizedStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: `status must be one of: ${[...VALID_SEASON_STATUSES].join(", ")}`,
+        });
+      }
+      payload.status = normalizedStatus;
+    }
+
+    const rawIsActive = req.body.isActive ?? req.body.is_active;
+    if (rawIsActive !== undefined) {
+      payload.is_active = Boolean(rawIsActive);
+    }
+
     const updated = await dbHelpers.updateById(
       "examSeasons",
       req.params.id,
-      req.body,
+      payload,
     );
     if (!updated) {
       return res
         .status(404)
         .json({ success: false, message: "Exam season not found" });
     }
-    res.json({ success: true, data: updated });
+    await invalidateExamCaches();
+    res.json({ success: true, data: toAdminSeason(updated) });
   }),
 );
 
@@ -705,6 +1093,7 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Exam season not found" });
     }
+    await invalidateExamCaches();
     res.json({ success: true, message: "Exam season deleted" });
   }),
 );

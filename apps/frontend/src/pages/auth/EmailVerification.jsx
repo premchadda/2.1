@@ -141,11 +141,37 @@ export default function EmailVerification() {
         </div>
 
         {status === "verifying" && (
-          <div className="text-center py-8">
-            <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-            <p className="text-gray-600">
+          <div
+            className="space-y-4 py-4"
+            role="status"
+            aria-busy="true"
+            aria-label="Verifying email address"
+          >
+            <span className="sr-only">
               Please wait while we verify your email...
-            </p>
+            </span>
+            <div
+              className="w-16 h-16 rounded-full skeleton-enhanced mx-auto"
+              aria-hidden="true"
+            />
+            <div className="bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-700 rounded-lg p-4 space-y-2">
+              <div
+                className="h-4 w-5/6 mx-auto rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-2/3 mx-auto rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+            <div
+              className="h-11 w-full rounded-lg skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-4 w-28 mx-auto rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
           </div>
         )}
 

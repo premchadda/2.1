@@ -13,7 +13,7 @@ import {
   getExams,
   aiAPI,
 } from "../../shared/lib/dataService";
-import { AnimatedHero } from "../../shared/components";
+import { HeroBackdrop, ScrollReveal } from "../../shared/components";
 import { getOnboardingPrefs } from "../../shared/lib/onboardingUtils";
 import { useDraggableScroll } from "../../shared/hooks/useDraggableScroll";
 import {
@@ -360,20 +360,21 @@ function Dashboard() {
     };
   }, [user]);
 
-  // Define quick access items
+  // Define quick access items with soft, cohesive pastel tints
   const quickAccessItems = [
     {
       icon: Radio,
+      isLive: true,
       color: "text-rose-600 dark:text-rose-400",
-      bg: "bg-rose-50 dark:bg-rose-950/60 border-rose-200/60 dark:border-rose-800/60",
+      bg: "bg-rose-50/80 dark:bg-rose-950/40 border-rose-200/60 dark:border-rose-800/50",
       title: "Live Tests",
       desc: "Real-time",
       route: "/live-tests",
     },
     {
       icon: HelpCircle,
-      color: "text-blue-600 dark:text-blue-400",
-      bg: "bg-blue-50 dark:bg-blue-950/60 border-blue-200/60 dark:border-blue-800/60",
+      color: "text-sky-600 dark:text-sky-400",
+      bg: "bg-sky-50/80 dark:bg-sky-950/40 border-sky-200/60 dark:border-sky-800/50",
       title: "Quizzes",
       desc: "Practice",
       route: "/quizzes",
@@ -381,39 +382,39 @@ function Dashboard() {
     {
       icon: BookOpen,
       color: "text-emerald-600 dark:text-emerald-400",
-      bg: "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200/60 dark:border-emerald-800/60",
+      bg: "bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-800/50",
       title: "PYQ",
       desc: "Past Papers",
       route: "/pyps",
     },
     {
       icon: Target,
-      color: "text-purple-600 dark:text-purple-400",
-      bg: "bg-purple-50 dark:bg-purple-950/60 border-purple-200/60 dark:border-purple-800/60",
+      color: "text-indigo-600 dark:text-indigo-400",
+      bg: "bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200/60 dark:border-indigo-800/50",
       title: "Practice",
       desc: "Skills",
       route: "/practice",
     },
     {
       icon: Brain,
-      color: "text-indigo-600 dark:text-indigo-400",
-      bg: "bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200/60 dark:border-indigo-800/60",
+      color: "text-teal-600 dark:text-teal-400",
+      bg: "bg-teal-50/80 dark:bg-teal-950/40 border-teal-200/60 dark:border-teal-800/50",
       title: "Review",
       desc: "Flashcards",
       route: "/spaced-repetition",
     },
     {
       icon: BarChartBig,
-      color: "text-orange-600 dark:text-orange-400",
-      bg: "bg-orange-50 dark:bg-orange-950/60 border-orange-200/60 dark:border-orange-800/60",
+      color: "text-blue-600 dark:text-blue-400",
+      bg: "bg-blue-50/80 dark:bg-blue-950/40 border-blue-200/60 dark:border-blue-800/50",
       title: "Analysis",
       desc: "Reports",
       route: "/analysis",
     },
     {
       icon: ClipboardCheck,
-      color: "text-sky-600 dark:text-sky-400",
-      bg: "bg-sky-50 dark:bg-sky-950/60 border-sky-200/60 dark:border-sky-800/60",
+      color: "text-slate-600 dark:text-slate-300",
+      bg: "bg-slate-100/80 dark:bg-slate-800/70 border-slate-200/70 dark:border-slate-700/60",
       title: "Attempted",
       desc: "History",
       route: "/attempted-tests",
@@ -421,7 +422,7 @@ function Dashboard() {
     {
       icon: Bookmark,
       color: "text-amber-600 dark:text-amber-400",
-      bg: "bg-amber-50 dark:bg-amber-950/60 border-amber-200/60 dark:border-amber-800/60",
+      bg: "bg-amber-50/80 dark:bg-amber-950/40 border-amber-200/60 dark:border-amber-800/50",
       title: "Saved Qs",
       desc: "Bookmarks",
       route: "/bookmarks",
@@ -960,7 +961,12 @@ function Dashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-10 md:pb-8 page-transition fade-in">
+    <div className="relative min-h-screen bg-[#F5F7FB] dark:bg-slate-950 pb-10 md:pb-8 page-transition fade-in">
+      {/* Subtle Small Dot-Matrix Background */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgba(100,116,139,0.22)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
+      />
       <Helmet>
         <title>Dashboard | Trstprep</title>
         <meta
@@ -975,144 +981,146 @@ function Dashboard() {
         <meta property="og:type" content="website" />
         <meta property="og:image" content="/og-image.png" />
       </Helmet>
-      {/* Welcome Banner with Animated Background */}
-      <AnimatedHero pageType="dashboard" className="pb-8 sm:pb-10 md:pb-11">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 sm:gap-5">
-          <div className="flex items-center gap-3 sm:gap-4">
-            <Link
-              to="/profile"
-              className="relative group block shrink-0"
-              title="View Profile"
-            >
-              <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full overflow-hidden bg-white/20 backdrop-blur-sm border-2 border-white/40 flex items-center justify-center text-white shadow-lg group-hover:scale-105 group-hover:border-white/80 transition-all duration-300">
-                {user?.avatar || user?.avatarUrl || user?.photoURL ? (
-                  <img
-                    alt={userName || "Profile"}
-                    loading="lazy"
-                    decoding="async"
-                    src={user.avatar || user.avatarUrl || user.photoURL}
-                    className="w-full h-full object-cover"
-                    onError={handleAvatarError}
-                  />
-                ) : null}
-                <div
-                  className={`${user?.avatar || user?.avatarUrl || user?.photoURL ? "hidden" : "flex"} w-full h-full items-center justify-center bg-white/20 backdrop-blur-sm`}
-                >
-                  <User className="w-6 h-6 sm:w-8 sm:h-8 text-white/90" />
-                </div>
-              </div>
-            </Link>
-            <div className="text-white min-w-0 flex-1">
-              <h1
-                className="text-lg sm:text-2xl md:text-3xl font-bold animate-slide-in-right truncate"
-                title={`Welcome ${userName.trim().split(/\s+/)[0] || "Student"}`}
-                style={{ animationDelay: "0.1s" }}
-              >
-                Welcome {userName.trim().split(/\s+/)[0] || "Student"} 👋
-              </h1>
-              <p
-                className="text-purple-100 text-xs sm:text-sm md:text-base mt-0.5 sm:mt-1 animate-slide-in-right truncate"
-                style={{ animationDelay: "0.2s" }}
-              >
-                Continue your preparation journey
-              </p>
-            </div>
-          </div>
 
-          {/* Your Progress - Hero Section */}
-          <div
-            className="bg-white/15 backdrop-blur-md rounded-2xl border border-white/20 p-3 sm:p-4 w-full md:w-auto max-w-full md:max-w-[360px] lg:min-w-[360px] shadow-lg animate-slide-in-right shrink-0"
-            style={{ animationDelay: "0.3s" }}
-          >
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
-                <span className="text-white font-extrabold text-xs sm:text-sm truncate">
-                  Your Progress
+      {/* Animated Aurora & Constellation Hero Header */}
+      <header className="relative bg-gradient-to-br from-slate-900 via-indigo-900 to-teal-950 bg-[length:220%_220%] animate-gradient-flow motion-reduce:animate-none border-b border-indigo-800/40 overflow-hidden pt-6 pb-10 sm:pt-8 sm:pb-12">
+        <HeroBackdrop />
+
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 sm:gap-6">
+            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 animate-slide-in-right motion-reduce:animate-none">
+              <Link
+                to="/profile"
+                className="relative group block shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                title="View Profile"
+              >
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-white/15 backdrop-blur-sm border-2 border-white/30 flex items-center justify-center text-white shadow-sm group-hover:scale-105 group-hover:border-white/60 transition-all duration-200">
+                  {user?.avatar || user?.avatarUrl || user?.photoURL ? (
+                    <img
+                      alt={userName || "Profile"}
+                      loading="lazy"
+                      decoding="async"
+                      src={user.avatar || user.avatarUrl || user.photoURL}
+                      className="w-full h-full object-cover"
+                      onError={handleAvatarError}
+                    />
+                  ) : null}
+                  <div
+                    className={`${user?.avatar || user?.avatarUrl || user?.photoURL ? "hidden" : "flex"} w-full h-full items-center justify-center bg-white/10`}
+                  >
+                    <User className="w-5 h-5 sm:w-6 sm:h-6 text-white/90" />
+                  </div>
+                </div>
+              </Link>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-200/90 mb-0.5">
+                  Student Dashboard
+                </p>
+                <h1
+                  className="text-lg sm:text-2xl md:text-[26px] font-bold text-white tracking-tight truncate"
+                  title={`Welcome back, ${userName.trim().split(/\s+/)[0] || "Student"}`}
+                >
+                  Welcome back, {userName.trim().split(/\s+/)[0] || "Student"}
+                </h1>
+                <p className="text-indigo-100/80 text-xs sm:text-sm mt-0.5 truncate">
+                  Continue your preparation journey
+                </p>
+              </div>
+            </div>
+
+            {/* Soft Glass Progress Strip */}
+            <div className="bg-white/10 backdrop-blur-md rounded-2xl border border-white/15 p-3 sm:p-3.5 w-full md:w-auto md:min-w-[360px] max-w-full md:max-w-[390px] shrink-0 shadow-sm animate-slide-in-up motion-reduce:animate-none">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Flame className="w-4 h-4 text-amber-300 shrink-0 animate-pulse-subtle motion-reduce:animate-none" />
+                  <span className="text-white font-semibold text-xs sm:text-sm truncate">
+                    Your Progress
+                  </span>
+                </div>
+                <span className="px-2.5 py-0.5 bg-white/15 rounded-full text-[11px] text-white font-semibold tabular-nums shrink-0 border border-white/20">
+                  {userStats.streak} Day Streak
                 </span>
               </div>
-              <span className="px-2.5 py-0.5 bg-white/20 backdrop-blur-sm rounded-full text-[10px] sm:text-xs text-white font-bold shrink-0 border border-white/20">
-                {userStats.streak} Day Streak
-              </span>
-            </div>
-            <p className="text-purple-100 text-[10px] sm:text-xs mb-2 sm:mb-3">
-              Keep up the great work!
-            </p>
-            <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-              <div className="text-center p-1 sm:p-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 min-h-[48px] sm:min-h-[64px] flex flex-col justify-center items-center transition-colors">
-                <p className="text-xs xs:text-sm sm:text-lg md:text-xl font-black text-white leading-none truncate w-full">
-                  {userStats.testsTaken}
-                </p>
-                <p className="text-purple-100 text-[8px] xs:text-[9px] sm:text-[10px] mt-1 font-bold tracking-tight uppercase truncate w-full">
-                  Tests
-                </p>
-              </div>
-              <div className="text-center p-1 sm:p-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 min-h-[48px] sm:min-h-[64px] flex flex-col justify-center items-center transition-colors">
-                <p className="text-xs xs:text-sm sm:text-lg md:text-xl font-black text-white leading-none truncate w-full">
-                  {userStats.accuracy}%
-                </p>
-                <p className="text-purple-100 text-[8px] xs:text-[9px] sm:text-[10px] mt-1 font-bold tracking-tight uppercase truncate w-full">
-                  Accuracy
-                </p>
-              </div>
-              <div className="text-center p-1 sm:p-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 min-h-[48px] sm:min-h-[64px] flex flex-col justify-center items-center transition-colors">
-                <p className="text-xs xs:text-sm sm:text-lg md:text-xl font-black text-white leading-none truncate w-full">
-                  {userStats.rank}
-                </p>
-                <p className="text-purple-100 text-[8px] xs:text-[9px] sm:text-[10px] mt-1 font-bold tracking-tight uppercase truncate w-full">
-                  Rank
-                </p>
-              </div>
-              <div className="text-center p-1 sm:p-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 min-h-[48px] sm:min-h-[64px] flex flex-col justify-center items-center transition-colors">
-                <p className="text-xs xs:text-sm sm:text-lg md:text-xl font-black text-white leading-none truncate w-full">
-                  {userStats.timeSpent}
-                </p>
-                <p className="text-purple-100 text-[8px] xs:text-[9px] sm:text-[10px] mt-1 font-bold tracking-tight uppercase truncate w-full">
-                  Time
-                </p>
+              <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
+                    {userStats.testsTaken}
+                  </p>
+                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                    Tests
+                  </p>
+                </div>
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
+                    {userStats.accuracy}%
+                  </p>
+                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                    Accuracy
+                  </p>
+                </div>
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-teal-200 leading-none truncate w-full">
+                    {userStats.rank}
+                  </p>
+                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                    Rank
+                  </p>
+                </div>
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
+                    {userStats.timeSpent}
+                  </p>
+                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                    Time
+                  </p>
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </AnimatedHero>
+      </header>
 
-      {/* Quick Access - Floats slightly over hero section with title height */}
-      <section className="max-w-7xl mb-4 sm:mb-6 mx-auto px-3 -mt-4 sm:-mt-6 md:-mt-7 relative z-20">
-        <div
-          className="bg-white dark:bg-gray-800 rounded-2xl shadow-soft border border-gray-100 dark:border-gray-700/80 p-2.5 sm:p-4 md:p-6 animate-slide-in-up"
-          style={{ animationDelay: "0.15s" }}
-        >
-          <div className="flex items-center justify-between gap-2 mb-2.5 sm:mb-3.5">
-            <h2 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-100/80 dark:border-indigo-800/50 text-[11px] sm:text-xs font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider shrink-0 shadow-2xs">
-              <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
-              <span>Quick Access</span>
+      {/* Quick Access - Soft Floating Strip */}
+      <section className="max-w-7xl mb-5 sm:mb-6 mx-auto px-3 sm:px-4 -mt-5 sm:-mt-6 relative z-20">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 md:p-5">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Quick Access
             </h2>
             <Link
               to="/bookmarks"
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 rounded-lg text-[11px] sm:text-xs font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition border border-indigo-200/80 dark:border-indigo-800/60 shrink-0 shadow-2xs"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 rounded-lg text-[11px] sm:text-xs font-semibold hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition-colors border border-indigo-200/60 dark:border-indigo-800/50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
-              <Bookmark className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-              <span>Saved Questions</span> →
+              <Bookmark className="w-3.5 h-3.5 shrink-0" />
+              <span>Saved Questions</span>
+              <ArrowRight className="w-3 h-3 shrink-0" />
             </Link>
           </div>
           <div className="grid grid-cols-4 md:grid-cols-8 gap-1.5 sm:gap-2.5">
-            {quickAccessItems.map((item, _index) => (
+            {quickAccessItems.map((item, idx) => (
               <Link
                 key={item.title}
                 to={item.route}
-                className="bg-gray-50/80 dark:bg-gray-750/70 hover:bg-white dark:hover:bg-gray-700 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-600/50 p-1.5 sm:p-2.5 text-center cursor-pointer hover:shadow-md hover:-translate-y-0.5 hover:border-indigo-200 dark:hover:border-indigo-700/60 transition-all duration-150 group flex flex-col items-center justify-center min-h-[68px] sm:min-h-[90px] active:scale-[0.97]"
+                style={{ "--card-index": Math.min(idx, 7) }}
+                className="card-enter card-hover-lift cursor-card bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 hover:border-indigo-300/80 dark:hover:border-indigo-500/40 hover:shadow-xs p-2 sm:p-2.5 text-center cursor-pointer transition-all duration-150 group flex flex-col items-center justify-center min-h-[68px] sm:min-h-[84px] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <div
-                  className={`w-7 h-7 sm:w-10 sm:h-10 ${item.bg} border rounded-lg sm:rounded-xl flex items-center justify-center mb-1 group-hover:scale-110 transition-transform duration-150 shrink-0 shadow-xs`}
+                  className={`relative w-8 h-8 sm:w-9 sm:h-9 ${item.bg} border rounded-xl flex items-center justify-center mb-1.5 shrink-0 group-hover:scale-105 transition-transform`}
                 >
                   <item.icon
-                    className={`${item.color} w-3.5 h-3.5 sm:w-5 sm:h-5`}
+                    className={`w-4 h-4 sm:w-[18px] sm:h-[18px] ${item.color}`}
                   />
+                  {item.isLive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
+                    />
+                  )}
                 </div>
-                <h3 className="font-bold text-gray-800 dark:text-gray-200 text-[10px] sm:text-xs leading-tight truncate w-full px-0.5">
+                <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-[10px] sm:text-xs leading-tight truncate w-full px-0.5">
                   {item.title}
                 </h3>
-                <p className="text-gray-500 dark:text-gray-400 text-[9px] sm:text-[10px] leading-tight hidden sm:block mt-0.5 truncate w-full">
+                <p className="text-slate-500 dark:text-slate-400 text-[9px] sm:text-[10px] leading-tight hidden sm:block mt-0.5 truncate w-full">
                   {item.desc}
                 </p>
               </Link>
@@ -1121,780 +1129,847 @@ function Dashboard() {
         </div>
       </section>
 
-      <div className="max-w-7xl mx-auto px-3 pb-6">
+      <div className="relative z-10 max-w-7xl mx-auto px-3 sm:px-4 pb-6">
         {/* MAIN CONTENT GRID */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
           {/* LEFT COLUMN - MAIN CONTENT */}
           <div className="lg:col-span-8 space-y-4 sm:space-y-6">
             {/* RECENT TEST SERIES */}
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-              {/* Subtle Header */}
-              <div className="bg-gradient-to-r from-indigo-50/80 via-slate-50/60 to-white dark:from-indigo-950/30 dark:via-gray-800 dark:to-gray-800 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-indigo-100/60 dark:border-gray-700/80 flex justify-between items-center">
-                <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                    <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                  </div>
-                  <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
-                    Recent Test Series
-                  </h2>
-                  <span className="bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 text-[10px] md:text-xs font-bold px-2 py-0.5 rounded-full">
-                    {enrolledTestSeries.length} Active
-                  </span>
-                </div>
-                <Link
-                  to="/test-series"
-                  className="text-xs md:text-sm text-brand-start dark:text-indigo-400 font-medium hover:underline flex items-center gap-1"
-                >
-                  View All <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                </Link>
-              </div>
-
-              <div className="p-3.5 sm:p-4 md:p-5">
-                {loading ? (
-                  <div className="flex gap-2.5 sm:gap-3.5 overflow-x-auto pb-2.5 pt-0.5 pl-2 pr-3 sm:pl-2.5 sm:pr-4 snap-x no-scrollbar">
-                    {[1, 2, 3].map((i) => (
-                      <div
-                        key={i}
-                        className="animate-pulse bg-gray-100 dark:bg-gray-700/60 rounded-2xl h-32 w-[70vw] min-w-[215px] max-w-[255px] sm:w-[280px] shrink-0 snap-start"
-                      />
-                    ))}
-                  </div>
-                ) : enrolledTestSeries.length > 0 ? (
-                  <div
-                    ref={scrollContainerRef}
-                    className="flex gap-2.5 sm:gap-3.5 overflow-x-auto pb-2.5 pt-0.5 pl-2 pr-3 sm:pl-2.5 sm:pr-4 scroll-smooth snap-x snap-mandatory no-scrollbar cursor-grab active:cursor-grabbing outline-none rounded-xl"
-                    style={{ WebkitOverflowScrolling: "touch" }}
-                  >
-                    {enrolledTestSeries.slice(0, 10).map((series) => {
-                      const total = Number(series.totalTests) || 0;
-                      const attempted = Number(series.attemptedTests) || 0;
-                      const progress =
-                        total > 0
-                          ? Math.min(100, Math.round((attempted / total) * 100))
-                          : 0;
-                      const progressColor =
-                        progress >= 70
-                          ? "green"
-                          : progress >= 40
-                            ? "yellow"
-                            : "blue";
-                      return (
-                        <Link
-                          key={series.id}
-                          to={`/test-series/${series.id}`}
-                          className={`group bg-gray-50 dark:bg-gray-700/80 rounded-2xl border border-gray-200 dark:border-gray-600 p-3 sm:p-3.5 md:p-4 cursor-pointer hover:shadow-lg hover:border-brand-start dark:hover:border-indigo-500 transition-all snap-start flex-shrink-0 ${
-                            enrolledTestSeries.length === 1
-                              ? "w-[85vw] max-w-[320px] sm:w-[340px] sm:max-w-[380px]"
-                              : "w-[70vw] min-w-[215px] max-w-[255px] sm:w-[280px] sm:max-w-[310px]"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 sm:gap-3 mb-2 sm:mb-2.5">
-                            <div className="text-xl sm:text-2xl group-hover:scale-110 transition-transform shrink-0">
-                              {series.icon}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <h3 className="font-bold text-gray-800 dark:text-white text-xs sm:text-sm line-clamp-1 group-hover:text-brand-start dark:group-hover:text-indigo-400 transition-colors">
-                                {series.title}
-                              </h3>
-                              <p className="text-[10px] sm:text-xs text-gray-500 dark:text-gray-400 truncate">
-                                {series.category}
-                              </p>
-                            </div>
-                            <span
-                              className={`px-1.5 py-0.5 text-[10px] sm:text-xs font-bold rounded-full shrink-0 ${progressColor === "green" ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400" : progressColor === "yellow" ? "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400" : "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400"}`}
-                            >
-                              {progress}%
-                            </span>
-                          </div>
-
-                          <div className="mb-2 sm:mb-2.5">
-                            <div className="flex justify-between text-[10px] sm:text-xs text-gray-500 dark:text-gray-400 mb-1">
-                              <span className="truncate">
-                                {total > 0
-                                  ? `${attempted}/${total} tests`
-                                  : `${attempted} tests`}
-                              </span>
-                              <span className="shrink-0 text-[10px]">
-                                {progress >= 70
-                                  ? "🎯 Almost done!"
-                                  : progress >= 40
-                                    ? `💪 ${progress}% done — almost there!`
-                                    : attempted > 0
-                                      ? "👍 In progress"
-                                      : "🚀 Just started"}
-                              </span>
-                            </div>
-                            <div className="h-1.5 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${progressColor === "green" ? "bg-gradient-to-r from-green-400 to-green-600" : progressColor === "yellow" ? "bg-gradient-to-r from-yellow-400 to-yellow-600" : "bg-gradient-to-r from-blue-400 to-blue-600"}`}
-                                style={{ width: `${progress}%` }}
-                              />
-                            </div>
-                          </div>
-
-                          <span className="block w-full py-1.5 sm:py-2 bg-gradient-to-r from-brand-start to-brand-end text-white text-[11px] sm:text-xs font-semibold rounded-lg text-center group-hover:opacity-90 transition shadow-xs">
-                            Continue Learning
-                          </span>
-                        </Link>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="text-center py-8 bg-gray-50 dark:bg-gray-700 rounded-xl">
-                    <div className="text-2xl sm:text-3xl lg:text-4xl mb-3">
-                      📚
+            <ScrollReveal direction="up" delay={0.04} distance={18}>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="bg-gradient-to-r from-indigo-50/80 via-sky-50/55 to-indigo-50/50 dark:from-indigo-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-4 sm:px-5 py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex justify-between items-center gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      <BookOpen className="w-4 h-4" />
                     </div>
-                    {(() => {
-                      const prefs = getOnboardingPrefs(user);
-                      if (prefs && prefs.selectedExam) {
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
+                      Recent Test Series
+                    </h2>
+                    <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50 text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full tabular-nums shrink-0">
+                      {enrolledTestSeries.length} Active
+                    </span>
+                  </div>
+                  <Link
+                    to="/test-series"
+                    className="text-xs sm:text-sm text-indigo-600 dark:text-indigo-400 font-semibold hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                  >
+                    <span>View All</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                <div className="p-3.5 sm:p-4 md:p-5">
+                  {loading ? (
+                    <div className="flex gap-3 overflow-x-auto pb-2 pt-0.5 snap-x no-scrollbar">
+                      {[1, 2, 3].map((i, idx) => (
+                        <div
+                          key={i}
+                          style={{ "--card-index": idx }}
+                          className="card-enter bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/75 dark:border-slate-700/70 rounded-xl p-3.5 sm:p-4 w-[70vw] min-w-[225px] max-w-[260px] sm:w-[280px] shrink-0 snap-start space-y-3"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-9 h-9 rounded-lg skeleton-enhanced shrink-0" />
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <div className="h-3.5 skeleton-enhanced w-3/4" />
+                              <div className="h-2.5 skeleton-enhanced w-1/2" />
+                            </div>
+                            <div className="h-5 w-10 rounded-md skeleton-enhanced shrink-0" />
+                          </div>
+                          <div className="space-y-1.5">
+                            <div className="flex justify-between">
+                              <div className="h-2.5 skeleton-enhanced w-16" />
+                              <div className="h-2.5 skeleton-enhanced w-14" />
+                            </div>
+                            <div className="h-1.5 rounded-full skeleton-enhanced w-full" />
+                          </div>
+                          <div className="h-8 rounded-lg skeleton-enhanced w-full" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : enrolledTestSeries.length > 0 ? (
+                    <div
+                      ref={scrollContainerRef}
+                      className="flex gap-3 overflow-x-auto pb-2 pt-0.5 scroll-smooth snap-x snap-mandatory no-scrollbar cursor-grab active:cursor-grabbing outline-none rounded-xl"
+                      style={{ WebkitOverflowScrolling: "touch" }}
+                    >
+                      {enrolledTestSeries.slice(0, 10).map((series, idx) => {
+                        const total = Number(series.totalTests) || 0;
+                        const attempted = Number(series.attemptedTests) || 0;
+                        const progress =
+                          total > 0
+                            ? Math.min(
+                                100,
+                                Math.round((attempted / total) * 100),
+                              )
+                            : 0;
+                        const progressColor =
+                          progress >= 70
+                            ? "emerald"
+                            : progress >= 40
+                              ? "amber"
+                              : "indigo";
                         return (
-                          <p className="text-gray-700 dark:text-gray-200 text-sm mb-1 font-semibold">
-                            Welcome! Start your {prefs.selectedExam.name} prep
-                            here.
+                          <Link
+                            key={series.id}
+                            to={`/test-series/${series.id}`}
+                            style={{ "--card-index": Math.min(idx, 6) }}
+                            className={`card-enter card-hover-lift cursor-card group bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/75 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:shadow-sm p-3.5 sm:p-4 cursor-pointer transition-all snap-start flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                              enrolledTestSeries.length === 1
+                                ? "w-[85vw] max-w-[320px] sm:w-[340px] sm:max-w-[380px]"
+                                : "w-[70vw] min-w-[225px] max-w-[260px] sm:w-[280px] sm:max-w-[310px]"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 sm:gap-3 mb-3">
+                              <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-lg shrink-0">
+                                {series.icon}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <h3 className="font-semibold text-slate-900 dark:text-slate-100 text-xs sm:text-sm line-clamp-1 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                                  {series.title}
+                                </h3>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {series.category}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-bold font-mono tabular-nums rounded-md border shrink-0 ${
+                                  progressColor === "emerald"
+                                    ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-800/60"
+                                    : progressColor === "amber"
+                                      ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200/70 dark:border-amber-800/60"
+                                      : "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-800/60"
+                                }`}
+                              >
+                                {progress}%
+                              </span>
+                            </div>
+
+                            <div className="mb-3">
+                              <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5 tabular-nums">
+                                <span className="truncate font-medium">
+                                  {total > 0
+                                    ? `${attempted}/${total} tests`
+                                    : `${attempted} tests`}
+                                </span>
+                                <span className="shrink-0 text-[10px] font-medium">
+                                  {progress >= 70
+                                    ? "Almost complete"
+                                    : progress >= 40
+                                      ? "In progress"
+                                      : attempted > 0
+                                        ? "Started"
+                                        : "Ready to start"}
+                                </span>
+                              </div>
+                              <div className="h-1.5 bg-slate-200/80 dark:bg-slate-700 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-500 ${
+                                    progressColor === "emerald"
+                                      ? "bg-emerald-500"
+                                      : progressColor === "amber"
+                                        ? "bg-amber-500"
+                                        : "bg-indigo-500"
+                                  }`}
+                                  style={{ width: `${progress}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <span className="block w-full py-2 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/50 group-hover:bg-indigo-600 group-hover:text-white group-hover:border-indigo-600 text-xs font-semibold rounded-lg text-center transition-colors">
+                              Continue Learning
+                            </span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">
+                      <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-3">
+                        <BookOpen className="w-5 h-5" />
+                      </div>
+                      {(() => {
+                        const prefs = getOnboardingPrefs(user);
+                        if (prefs && prefs.selectedExam) {
+                          return (
+                            <p className="text-slate-800 dark:text-slate-200 text-sm mb-1 font-semibold">
+                              Welcome! Start your {prefs.selectedExam.name} prep
+                              here.
+                            </p>
+                          );
+                        }
+                        return (
+                          <p className="text-slate-500 dark:text-slate-400 text-sm mb-3">
+                            You haven't enrolled in any test series yet
                           </p>
                         );
-                      }
-                      return (
-                        <p className="text-gray-500 dark:text-gray-400 text-sm mb-3">
-                          You haven't enrolled in any test series yet
-                        </p>
-                      );
-                    })()}
-                    <Link
-                      to="/test-series"
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-brand-start text-white text-sm font-semibold rounded-lg hover:opacity-90 transition mt-2"
-                    >
-                      Browse Test Series <ArrowRight className="w-4 h-4" />
-                    </Link>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* LIVE TESTS & QUIZZES - Two Column Layout */}
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-              {/* Subtle Header */}
-              <div className="bg-gradient-to-r from-rose-50/80 via-slate-50/60 to-white dark:from-rose-950/25 dark:via-gray-800 dark:to-gray-800 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-rose-100/60 dark:border-gray-700/80 flex justify-between items-center">
-                <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-rose-100 dark:bg-rose-900/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                    <Radio className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-600 dark:text-rose-400 animate-pulse" />
-                  </div>
-                  <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
-                    Live Tests & Quizzes
-                  </h2>
-                </div>
-                <Link
-                  to="/live-tests"
-                  className="text-xs md:text-sm text-brand-start dark:text-indigo-400 font-medium hover:underline flex items-center gap-1"
-                >
-                  View All <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                </Link>
-              </div>
-
-              <div className="p-3.5 sm:p-4 md:p-5">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
-                  {/* Live Tests Column */}
-                  <div>
-                    <div className="flex items-center gap-2 mb-3 px-2.5 py-1.5 rounded-lg bg-rose-50/60 dark:bg-rose-950/20 border border-rose-100/60 dark:border-rose-900/30">
-                      <Radio className="w-3.5 h-3.5 text-red-500" />
-                      <h3 className="font-semibold text-gray-700 dark:text-gray-300 text-xs sm:text-sm">
-                        Live Tests
-                      </h3>
-                      <span className="text-[11px] text-gray-400 ml-auto">
-                        ({liveTests.length})
-                      </span>
+                      })()}
+                      <Link
+                        to="/test-series"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors mt-2"
+                      >
+                        Browse Test Series <ArrowRight className="w-4 h-4" />
+                      </Link>
                     </div>
-                    <div className="space-y-3">
-                      {liveTestsLoading ? (
-                        <div className="space-y-2">
-                          {[1, 2, 3].map((i) => (
-                            <div
-                              key={i}
-                              className="animate-pulse p-4 rounded-xl border bg-gradient-to-br from-red-50 to-orange-50 dark:from-red-900/20 dark:to-orange-900/20 border-red-100 dark:border-red-800"
-                            >
-                              <div className="h-4 bg-red-200 dark:bg-red-800 rounded w-3/4 mb-2"></div>
-                              <div className="h-3 bg-red-100 dark:bg-red-900 rounded w-1/2"></div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : liveTests.length > 0 ? (
-                        liveTests.map((test) => {
-                          const seriesSlug =
-                            test.series?.slug ||
-                            test.seriesSlug ||
-                            test.series_slug ||
-                            (test.category
-                              ? String(test.category)
-                                  .toLowerCase()
-                                  .replace(/\s+/g, "-")
-                              : "live-tests");
-                          return (
-                            <Link
-                              key={test.id}
-                              to={`/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
-                              className="block p-4 rounded-xl border hover:shadow-lg transition-all cursor-pointer group bg-gradient-to-br from-red-50 to-orange-50 dark:from-red-900/20 dark:to-orange-900/20 border-red-100 dark:border-red-800"
-                            >
-                              <div className="flex justify-between items-start mb-2">
-                                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full text-white bg-red-500">
-                                  🔴 LIVE
-                                </span>
-                                <span className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                                  <Users className="w-3 h-3" />{" "}
-                                  {(
-                                    (Number(test.participants) || 0) / 1000
-                                  ).toFixed(1)}
-                                  k
-                                </span>
-                              </div>
-                              <h3
-                                className="font-bold text-gray-800 dark:text-white text-sm mb-2 line-clamp-1 group-hover:text-brand-start dark:group-hover:text-indigo-400 transition-colors"
-                                title={test.title}
-                              >
-                                {test.title}
-                              </h3>
-                              <div className="flex flex-col gap-1.5 text-[10px] text-gray-600 dark:text-gray-400 mb-3">
-                                <div className="flex items-center gap-2">
-                                  <span className="flex items-center gap-1 font-semibold">
-                                    <Clock className="w-3 h-3 text-red-500" />{" "}
-                                    {test.duration}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1 font-medium text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-900/40 px-2 py-1 rounded-md border border-amber-200 dark:border-amber-800/60">
-                                  <Calendar className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                  <span
-                                    className="truncate"
-                                    title={`Available: ${test.timePeriod}`}
-                                  >
-                                    Available: {test.timePeriod}
-                                  </span>
-                                </div>
-                              </div>
-                              <span className="block w-full py-2 bg-red-500 group-hover:bg-red-600 text-white text-xs font-semibold rounded-lg text-center transition">
-                                Start Now
-                              </span>
-                            </Link>
-                          );
-                        })
-                      ) : (
-                        <div className="text-center py-8 bg-gradient-to-br from-red-50/50 to-orange-50/50 dark:from-red-900/10 dark:to-orange-900/10 rounded-xl border border-dashed border-red-200 dark:border-red-800">
-                          <Radio className="w-10 h-10 text-red-300 dark:text-red-700 mx-auto mb-3" />
-                          <p className="text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
-                            No Live Tests Right Now
-                          </p>
-                          <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                            New live tests are scheduled regularly. Check back
-                            soon!
-                          </p>
-                          <Link
-                            to="/test-series"
-                            className="text-xs text-brand-start dark:text-indigo-400 font-medium hover:underline"
-                          >
-                            Browse Test Series →
-                          </Link>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Free Quizzes Column */}
-                  <div>
-                    <div className="flex items-center gap-2 mb-3 px-2.5 py-1.5 rounded-lg bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100/60 dark:border-blue-900/30">
-                      <HelpCircle className="w-3.5 h-3.5 text-blue-500" />
-                      <h3 className="font-semibold text-gray-700 dark:text-gray-300 text-xs sm:text-sm">
-                        Free Quizzes
-                      </h3>
-                      <span className="text-[11px] text-gray-400 ml-auto">
-                        ({freeQuizzes.length})
-                      </span>
-                    </div>
-                    <div className="space-y-3">
-                      {freeQuizzesLoading ? (
-                        <div className="space-y-2">
-                          {[1, 2, 3].map((i) => (
-                            <div
-                              key={i}
-                              className="animate-pulse p-4 rounded-xl border bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-100 dark:border-blue-800"
-                            >
-                              <div className="h-4 bg-blue-200 dark:bg-blue-800 rounded w-3/4 mb-2"></div>
-                              <div className="h-3 bg-blue-100 dark:bg-blue-900 rounded w-1/2"></div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : freeQuizzes.length > 0 ? (
-                        freeQuizzes.map((test) => {
-                          const seriesSlug =
-                            test.series?.slug ||
-                            test.seriesSlug ||
-                            test.series_slug ||
-                            (test.category
-                              ? String(test.category)
-                                  .toLowerCase()
-                                  .replace(/\s+/g, "-")
-                              : "live-tests");
-                          return (
-                            <Link
-                              key={test.id}
-                              to={`/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
-                              className="block p-4 rounded-xl border hover:shadow-lg transition-all cursor-pointer group bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-100 dark:border-blue-800"
-                            >
-                              <div className="flex justify-between items-start mb-2">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full text-white bg-blue-500">
-                                    ⚡ QUIZ
-                                  </span>
-                                  <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400">
-                                    FREE
-                                  </span>
-                                </div>
-                                <span className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                                  <Users className="w-3 h-3" />{" "}
-                                  {(
-                                    (Number(test.participants) || 0) / 1000
-                                  ).toFixed(1)}
-                                  k
-                                </span>
-                              </div>
-                              <h3 className="font-bold text-gray-800 dark:text-white text-sm mb-2 line-clamp-1 group-hover:text-brand-start dark:group-hover:text-indigo-400 transition-colors">
-                                {test.title}
-                              </h3>
-                              <div className="flex items-center gap-2 text-[10px] text-gray-600 dark:text-gray-400 mb-3">
-                                <span className="flex items-center gap-1">
-                                  <Clock className="w-3 h-3" /> {test.duration}
-                                </span>
-                                <span>{test.startTime}</span>
-                              </div>
-                              <span className="block w-full py-2 bg-blue-500 group-hover:bg-blue-600 text-white text-xs font-semibold rounded-lg text-center transition">
-                                Start Now
-                              </span>
-                            </Link>
-                          );
-                        })
-                      ) : (
-                        <div className="text-center py-8 bg-gradient-to-br from-blue-50/50 to-indigo-50/50 dark:from-blue-900/10 dark:to-indigo-900/10 rounded-xl border border-dashed border-blue-200 dark:border-blue-800">
-                          <HelpCircle className="w-10 h-10 text-blue-300 dark:text-blue-700 mx-auto mb-3" />
-                          <p className="text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
-                            No Free Quizzes Available
-                          </p>
-                          <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                            Practice quizzes are added frequently. Stay tuned!
-                          </p>
-                          <Link
-                            to="/test-series"
-                            className="text-xs text-brand-start dark:text-indigo-400 font-medium hover:underline"
-                          >
-                            Explore Test Series →
-                          </Link>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* MY EXAMS */}
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-              {/* Subtle Header */}
-              <div className="bg-gradient-to-r from-indigo-50/80 via-slate-50/60 to-white dark:from-indigo-950/30 dark:via-gray-800 dark:to-gray-800 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-indigo-100/60 dark:border-gray-700/80 flex justify-between items-center">
-                <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 text-sm">
-                    📚
-                  </div>
-                  <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
-                    My Exams
-                  </h2>
-                  {enrolledExams.length > 0 && (
-                    <span className="bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 text-[10px] md:text-xs font-bold px-2 py-0.5 rounded-full">
-                      {enrolledExams.length} Enrolled
-                    </span>
                   )}
                 </div>
-                <Link
-                  to="/exams"
-                  className="text-xs md:text-sm text-brand-start dark:text-indigo-400 font-medium hover:underline flex items-center gap-1"
-                >
-                  Browse <span className="hidden sm:inline">Exams</span>{" "}
-                  <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4" />
-                </Link>
               </div>
+            </ScrollReveal>
 
-              <div className="p-3.5 sm:p-4 md:p-5">
-                {enrolledExams.length > 0 ? (
-                  <div
-                    ref={examsScrollRef}
-                    className={`flex gap-3 sm:gap-4 overflow-x-auto pb-2 pt-1 px-1 sm:px-1.5 snap-x snap-mandatory no-scrollbar ${
-                      enrolledExams.length <= 2 ? "w-full" : ""
-                    }`}
+            {/* LIVE TESTS & QUIZZES - Two Column Layout */}
+            <ScrollReveal direction="up" delay={0.06} distance={20}>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="bg-gradient-to-r from-rose-50/75 via-amber-50/45 to-sky-50/55 dark:from-rose-950/30 dark:via-slate-900/80 dark:to-sky-950/25 px-4 sm:px-5 py-3.5 border-b border-rose-100/70 dark:border-slate-800 flex justify-between items-center gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
+                      Live Tests & Quizzes
+                    </h2>
+                  </div>
+                  <Link
+                    to="/live-tests"
+                    className="text-xs sm:text-sm text-indigo-600 dark:text-indigo-400 font-semibold hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
                   >
-                    {enrolledExams.map((exam) => (
-                      <Link
-                        key={exam.examId || exam.id}
-                        to={`/exam/${exam.examId || exam.id}`}
-                        className={`p-3 sm:p-4.5 bg-indigo-50 dark:bg-indigo-900/20 rounded-xl border border-indigo-100 dark:border-indigo-800 cursor-pointer hover:shadow-md hover:border-indigo-300 transition-all group snap-start ${
-                          enrolledExams.length === 1
-                            ? "w-full max-w-full"
-                            : enrolledExams.length === 2
-                              ? "w-[40vw] sm:w-auto sm:flex-1 sm:min-w-[260px] shrink-0 sm:shrink"
-                              : "w-[40vw] sm:w-[280px] sm:flex-1 sm:min-w-[240px] sm:max-w-[340px] shrink-0"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 sm:gap-3 mb-2 sm:mb-3">
-                          <div className="text-xl sm:text-2xl group-hover:scale-110 transition-transform shrink-0">
-                            {exam.icon}
+                    <span>View All</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                <div className="p-3.5 sm:p-4 md:p-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-5">
+                    {/* Live Tests Column */}
+                    <div>
+                      <div className="flex items-center gap-2 pb-2 mb-3 border-b border-slate-100 dark:border-slate-800">
+                        <span
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                        />
+                        <h3 className="font-semibold text-slate-800 dark:text-slate-200 text-xs sm:text-sm">
+                          Live Tests
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 ml-auto">
+                          {liveTests.length}
+                        </span>
+                      </div>
+                      <div className="space-y-3">
+                        {liveTestsLoading ? (
+                          <div className="space-y-2.5">
+                            {[1, 2, 3].map((i, idx) => (
+                              <div
+                                key={i}
+                                style={{ "--card-index": idx }}
+                                className="card-enter p-3.5 sm:p-4 rounded-xl border bg-slate-50/80 dark:bg-slate-800/45 border-slate-200/80 dark:border-slate-700/70 space-y-2.5"
+                              >
+                                <div className="flex justify-between items-center">
+                                  <div className="h-4 w-12 rounded-md skeleton-enhanced" />
+                                  <div className="h-3.5 w-10 skeleton-enhanced" />
+                                </div>
+                                <div className="h-4 skeleton-enhanced w-4/5" />
+                                <div className="h-7 rounded-md skeleton-enhanced w-full" />
+                                <div className="h-8 rounded-lg skeleton-enhanced w-full" />
+                              </div>
+                            ))}
                           </div>
-                          <div className="flex-1 min-w-0">
-                            <h3 className="font-bold text-gray-800 dark:text-white text-xs sm:text-sm truncate">
-                              {exam.name}
-                            </h3>
-                            <p className="text-[10px] sm:text-xs text-gray-500 dark:text-gray-400 line-clamp-1">
-                              {exam.description || "View details"}
+                        ) : liveTests.length > 0 ? (
+                          liveTests.map((test, idx) => {
+                            const seriesSlug =
+                              test.series?.slug ||
+                              test.seriesSlug ||
+                              test.series_slug ||
+                              (test.category
+                                ? String(test.category)
+                                    .toLowerCase()
+                                    .replace(/\s+/g, "-")
+                                : "live-tests");
+                            return (
+                              <Link
+                                key={test.id}
+                                to={`/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
+                                style={{ "--card-index": Math.min(idx, 4) }}
+                                className="card-enter card-hover-lift cursor-card block p-3.5 sm:p-4 rounded-xl border bg-rose-50/35 dark:bg-rose-950/15 hover:bg-white dark:hover:bg-slate-800 border-rose-200/60 dark:border-rose-900/40 hover:border-rose-300 dark:hover:border-rose-700/60 hover:shadow-sm transition-all cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                              >
+                                <div className="flex justify-between items-center mb-2">
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-bold rounded-md bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/60">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                    LIVE
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
+                                    <Users className="w-3 h-3" />
+                                    {(
+                                      (Number(test.participants) || 0) / 1000
+                                    ).toFixed(1)}
+                                    k
+                                  </span>
+                                </div>
+                                <h3
+                                  className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-2 line-clamp-1 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors"
+                                  title={test.title}
+                                >
+                                  {test.title}
+                                </h3>
+                                <div className="flex flex-col gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mb-3 tabular-nums">
+                                  <div className="flex items-center gap-2">
+                                    <span className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                                      <Clock className="w-3 h-3 text-rose-400" />
+                                      {test.duration}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/60 px-2 py-1 rounded-md border border-slate-200/70 dark:border-slate-700/60">
+                                    <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                                    <span
+                                      className="truncate"
+                                      title={`Available: ${test.timePeriod}`}
+                                    >
+                                      {test.timePeriod}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span className="block w-full py-2 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50 group-hover:bg-rose-600 group-hover:text-white group-hover:border-rose-600 text-xs font-semibold rounded-lg text-center transition-colors">
+                                  Start Now
+                                </span>
+                              </Link>
+                            );
+                          })
+                        ) : (
+                          <div className="text-center py-8 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">
+                            <Radio className="w-8 h-8 text-rose-300 dark:text-rose-800 mx-auto mb-2.5" />
+                            <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              No Live Tests Right Now
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                              New live tests are scheduled regularly.
+                            </p>
+                            <Link
+                              to="/test-series"
+                              className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+                            >
+                              Browse Test Series →
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Free Quizzes Column */}
+                    <div>
+                      <div className="flex items-center gap-2 pb-2 mb-3 border-b border-slate-100 dark:border-slate-800">
+                        <span
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full bg-sky-500 shrink-0"
+                        />
+                        <h3 className="font-semibold text-slate-800 dark:text-slate-200 text-xs sm:text-sm">
+                          Free Quizzes
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 ml-auto">
+                          {freeQuizzes.length}
+                        </span>
+                      </div>
+                      <div className="space-y-3">
+                        {freeQuizzesLoading ? (
+                          <div className="space-y-2.5">
+                            {[1, 2, 3].map((i, idx) => (
+                              <div
+                                key={i}
+                                style={{ "--card-index": idx }}
+                                className="card-enter p-3.5 sm:p-4 rounded-xl border bg-slate-50/80 dark:bg-slate-800/45 border-slate-200/80 dark:border-slate-700/70 space-y-2.5"
+                              >
+                                <div className="flex justify-between items-center">
+                                  <div className="flex gap-1.5">
+                                    <div className="h-4 w-11 rounded-md skeleton-enhanced" />
+                                    <div className="h-4 w-10 rounded-md skeleton-enhanced" />
+                                  </div>
+                                  <div className="h-3.5 w-10 skeleton-enhanced" />
+                                </div>
+                                <div className="h-4 skeleton-enhanced w-4/5" />
+                                <div className="h-3 skeleton-enhanced w-1/2" />
+                                <div className="h-8 rounded-lg skeleton-enhanced w-full" />
+                              </div>
+                            ))}
+                          </div>
+                        ) : freeQuizzes.length > 0 ? (
+                          freeQuizzes.map((test, idx) => {
+                            const seriesSlug =
+                              test.series?.slug ||
+                              test.seriesSlug ||
+                              test.series_slug ||
+                              (test.category
+                                ? String(test.category)
+                                    .toLowerCase()
+                                    .replace(/\s+/g, "-")
+                                : "live-tests");
+                            return (
+                              <Link
+                                key={test.id}
+                                to={`/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
+                                style={{ "--card-index": Math.min(idx, 4) }}
+                                className="card-enter card-hover-lift cursor-card block p-3.5 sm:p-4 rounded-xl border bg-sky-50/35 dark:bg-sky-950/15 hover:bg-white dark:hover:bg-slate-800 border-sky-200/60 dark:border-sky-900/40 hover:border-sky-300 dark:hover:border-sky-700/60 hover:shadow-sm transition-all cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                              >
+                                <div className="flex justify-between items-center mb-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60">
+                                      QUIZ
+                                    </span>
+                                    <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60">
+                                      FREE
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
+                                    <Users className="w-3 h-3" />
+                                    {(
+                                      (Number(test.participants) || 0) / 1000
+                                    ).toFixed(1)}
+                                    k
+                                  </span>
+                                </div>
+                                <h3 className="font-semibold text-slate-900 dark:text-slate-100 text-sm mb-2 line-clamp-1 group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors">
+                                  {test.title}
+                                </h3>
+                                <div className="flex items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400 mb-3 tabular-nums">
+                                  <span className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                                    <Clock className="w-3 h-3 text-sky-500" />
+                                    {test.duration}
+                                  </span>
+                                  <span className="truncate">
+                                    {test.startTime}
+                                  </span>
+                                </div>
+                                <span className="block w-full py-2 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50 group-hover:bg-sky-600 group-hover:text-white group-hover:border-sky-600 text-xs font-semibold rounded-lg text-center transition-colors">
+                                  Start Now
+                                </span>
+                              </Link>
+                            );
+                          })
+                        ) : (
+                          <div className="text-center py-8 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">
+                            <HelpCircle className="w-8 h-8 text-sky-300 dark:text-sky-800 mx-auto mb-2.5" />
+                            <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              No Free Quizzes Available
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                              Practice quizzes are added frequently.
+                            </p>
+                            <Link
+                              to="/test-series"
+                              className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+                            >
+                              Explore Test Series →
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </ScrollReveal>
+
+            {/* MY EXAMS */}
+            <ScrollReveal direction="up" delay={0.08} distance={20}>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="bg-gradient-to-r from-sky-50/80 via-indigo-50/55 to-teal-50/55 dark:from-sky-950/35 dark:via-indigo-950/25 dark:to-teal-950/25 px-4 sm:px-5 py-3.5 border-b border-sky-100/70 dark:border-slate-800 flex justify-between items-center gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                      <Target className="w-4 h-4" />
+                    </div>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
+                      My Exams
+                    </h2>
+                    {enrolledExams.length > 0 && (
+                      <span className="bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50 text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full tabular-nums shrink-0">
+                        {enrolledExams.length} Enrolled
+                      </span>
+                    )}
+                  </div>
+                  <Link
+                    to="/exams"
+                    className="text-xs sm:text-sm text-indigo-600 dark:text-indigo-400 font-semibold hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                  >
+                    <span>
+                      Browse <span className="hidden sm:inline">Exams</span>
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                <div className="p-3.5 sm:p-4 md:p-5">
+                  {enrolledExams.length > 0 ? (
+                    <div
+                      ref={examsScrollRef}
+                      className={`flex gap-3 sm:gap-4 overflow-x-auto pb-2 pt-0.5 snap-x snap-mandatory no-scrollbar ${
+                        enrolledExams.length <= 2 ? "w-full" : ""
+                      }`}
+                    >
+                      {enrolledExams.map((exam, idx) => (
+                        <Link
+                          key={exam.examId || exam.id}
+                          to={`/exam/${exam.examId || exam.id}`}
+                          style={{ "--card-index": Math.min(idx, 5) }}
+                          className={`card-enter card-hover-lift cursor-card p-3.5 sm:p-4 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/75 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:shadow-sm cursor-pointer transition-all group snap-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                            enrolledExams.length === 1
+                              ? "w-full max-w-full"
+                              : enrolledExams.length === 2
+                                ? "w-[44vw] sm:w-auto sm:flex-1 sm:min-w-[260px] shrink-0 sm:shrink"
+                                : "w-[44vw] sm:w-[280px] sm:flex-1 sm:min-w-[240px] sm:max-w-[340px] shrink-0"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 sm:gap-3 mb-3">
+                            <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-lg shrink-0">
+                              {exam.icon}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <h3 className="font-semibold text-slate-900 dark:text-slate-100 text-xs sm:text-sm truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                                {exam.name}
+                              </h3>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                                {exam.description || "View details"}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] sm:text-xs pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                            <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                              View Details
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-6 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">
+                      <div className="w-9 h-9 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200/60 dark:border-sky-800/50 text-sky-600 dark:text-sky-400 flex items-center justify-center mx-auto mb-2.5">
+                        <Target className="w-4 h-4" />
+                      </div>
+                      <p className="text-slate-500 dark:text-slate-400 text-sm mb-3">
+                        You haven't enrolled in any exams yet
+                      </p>
+                      <Link
+                        to="/exams"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors"
+                      >
+                        Browse Exams <ArrowRight className="w-4 h-4" />
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </ScrollReveal>
+
+            {/* AI STUDY ASSISTANT & DUE FOR REVIEW */}
+            <ScrollReveal direction="up" delay={0.1} distance={20}>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+                {/* AI STUDY ASSISTANT CARD */}
+                <div className="card-hover-lift cursor-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col justify-between">
+                  <div>
+                    <div className="bg-gradient-to-r from-indigo-50/80 via-teal-50/55 to-sky-50/55 dark:from-indigo-950/35 dark:via-teal-950/25 dark:to-sky-950/25 px-4 py-3 border-b border-indigo-100/70 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                          <Brain className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 tracking-tight leading-none truncate">
+                            AI Study Assistant
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-none truncate">
+                            Smart tutor & daily insights
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider shrink-0">
+                        AI Tutor
+                      </span>
+                    </div>
+
+                    <div className="p-4 space-y-3.5">
+                      {dailyTip ? (
+                        <div className="bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/60 dark:border-indigo-800/50 rounded-xl p-3.5">
+                          <div className="flex items-start gap-2">
+                            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                            <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                              "{dailyTip}"
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] sm:text-xs pt-1 border-t border-indigo-100/60 dark:border-indigo-800/60">
-                          <span className="text-indigo-600 dark:text-indigo-400 font-medium">
-                            View Details
-                          </span>
-                          <ChevronRight className="w-3.5 h-3.5 text-gray-400 group-hover:translate-x-1 transition-transform" />
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-center py-6 bg-gray-50 dark:bg-gray-700 rounded-xl">
-                    <div className="text-xl sm:text-2xl lg:text-3xl mb-2">
-                      📚
+                      ) : (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Get a personalized daily study strategy or ask our
+                          Socratic AI tutor any subject doubt.
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={tipLoading}
+                          onClick={async () => {
+                            if (tipLoading) return;
+                            setTipLoading(true);
+                            try {
+                              const tip = await aiAPI.getDailyTip();
+                              setDailyTip(tip);
+                            } catch {
+                              setDailyTip(null);
+                            } finally {
+                              setTipLoading(false);
+                            }
+                          }}
+                          className="w-full py-2 px-3 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 rounded-xl border border-indigo-200/60 dark:border-indigo-800/50 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>{tipLoading ? "Loading..." : "Daily Tip"}</span>
+                        </button>
+
+                        <Link
+                          to="/ai-tutor"
+                          className="w-full py-2 px-3 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl border border-slate-200/80 dark:border-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        >
+                          <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>Ask AI Tutor</span>
+                        </Link>
+                      </div>
                     </div>
-                    <p className="text-gray-500 dark:text-gray-400 text-sm mb-3">
-                      You haven't enrolled in any exams yet
-                    </p>
+                  </div>
+
+                  <div className="px-4 pb-4">
                     <Link
-                      to="/exams"
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-brand-start text-white text-sm font-semibold rounded-lg hover:opacity-90 transition"
+                      to="/practice"
+                      className="block w-full text-center py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     >
-                      Browse Exams <ArrowRight className="w-4 h-4" />
+                      Launch Practice Lab →
                     </Link>
                   </div>
-                )}
-              </div>
-            </div>
+                </div>
 
-            {/* AI STUDY ASSISTANT & DUE FOR REVIEW (2-COLUMN GRID IN LEFT COLUMN) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5">
-              {/* AI STUDY ASSISTANT CARD */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden flex flex-col justify-between">
-                <div>
-                  {/* Header */}
-                  <div className="bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 p-4 text-white flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center text-white">
-                        <Brain className="w-4.5 h-4.5" />
-                      </div>
-                      <div>
-                        <h3 className="font-bold text-base text-white tracking-tight leading-none">
-                          AI Study Assistant
-                        </h3>
-                        <p className="text-xs text-purple-100 mt-1 font-medium">
-                          Smart AI tutor & daily insights
-                        </p>
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold text-white uppercase tracking-wider backdrop-blur-sm">
-                      AI Powered
-                    </span>
-                  </div>
-
-                  {/* Body */}
-                  <div className="p-4 space-y-3.5">
-                    {/* Daily Tip Display */}
-                    {dailyTip ? (
-                      <div className="bg-gradient-to-r from-purple-50/80 to-indigo-50/80 dark:from-purple-950/40 dark:to-indigo-950/40 border border-purple-100 dark:border-purple-800/40 rounded-xl p-3.5 relative">
-                        <div className="flex items-start gap-2">
-                          <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
-                          <p className="text-xs text-gray-700 dark:text-gray-200 italic leading-relaxed">
-                            "{dailyTip}"
+                {/* DUE FOR REVIEW CARD */}
+                <div className="card-hover-lift cursor-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col justify-between">
+                  <div>
+                    <div className="bg-gradient-to-r from-amber-50/80 via-orange-50/50 to-amber-50/55 dark:from-amber-950/30 dark:via-orange-950/20 dark:to-amber-950/25 px-4 py-3 border-b border-amber-100/70 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+                          <Timer className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 tracking-tight leading-none truncate">
+                            Due for Review
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-none truncate">
+                            Spaced repetition deck
                           </p>
                         </div>
                       </div>
-                    ) : (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                        Get personalized daily study strategy or ask our
-                        Socratic AI tutor any subject doubt.
-                      </p>
-                    )}
 
-                    {/* Action Buttons Grid */}
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={tipLoading}
-                        onClick={async () => {
-                          if (tipLoading) return;
-                          setTipLoading(true);
-                          try {
-                            const tip = await aiAPI.getDailyTip();
-                            setDailyTip(tip);
-                          } catch {
-                            setDailyTip(null);
-                          } finally {
-                            setTipLoading(false);
-                          }
-                        }}
-                        className="w-full py-2.5 px-3 bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-purple-700 dark:text-purple-300 rounded-xl border border-purple-100 dark:border-purple-800/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                        <span>Daily Tip</span>
-                      </button>
-
-                      <Link
-                        to="/ai-tutor"
-                        className="w-full py-2.5 px-3 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 rounded-xl border border-indigo-100 dark:border-indigo-800/40 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
-                      >
-                        <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                        <span>Ask AI Tutor</span>
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Footer CTA */}
-                <div className="px-4 pb-4">
-                  <Link
-                    to="/practice"
-                    className="block w-full text-center py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-semibold rounded-xl shadow-xs hover:shadow transition-all"
-                  >
-                    Launch Practice Lab →
-                  </Link>
-                </div>
-              </div>
-
-              {/* DUE FOR REVIEW CARD */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden flex flex-col justify-between">
-                <div>
-                  {/* Header */}
-                  <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 p-4 text-white flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center text-white">
-                        <Timer className="w-4.5 h-4.5" />
-                      </div>
-                      <div>
-                        <h3 className="font-bold text-base text-white tracking-tight leading-none">
-                          Due for Review
-                        </h3>
-                        <p className="text-xs text-amber-100 mt-1 font-medium">
-                          Spaced repetition smart memory
-                        </p>
-                      </div>
+                      {dueRevisions.length > 0 ? (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-xs font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 shrink-0">
+                          {dueRevisions.length} Due
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider shrink-0">
+                          Caught Up
+                        </span>
+                      )}
                     </div>
 
-                    {dueRevisions.length > 0 ? (
-                      <span className="px-2 py-0.5 rounded-full bg-white/20 text-xs font-bold text-white backdrop-blur-sm">
-                        {dueRevisions.length} Due
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold text-white uppercase tracking-wider backdrop-blur-sm">
-                        All Caught Up
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Body */}
-                  <div className="p-4">
-                    {dueRevisions.length === 0 ? (
-                      <div className="text-center py-4 px-2 bg-amber-50/50 dark:bg-amber-950/20 rounded-xl border border-dashed border-amber-200 dark:border-amber-800/40">
-                        <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto mb-2">
-                          <CheckCircle className="w-5 h-5" />
+                    <div className="p-4">
+                      {dueRevisions.length === 0 ? (
+                        <div className="text-center py-4 px-2 bg-emerald-50/35 dark:bg-emerald-950/15 rounded-xl border border-dashed border-emerald-200/70 dark:border-emerald-800/40">
+                          <div className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-2">
+                            <CheckCircle className="w-4 h-4" />
+                          </div>
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            No Pending Revisions
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Your memory deck is up to date.
+                          </p>
                         </div>
-                        <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
-                          No Pending Revisions
-                        </p>
-                        <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                          Your memory deck is up to date!
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {dueRevisions.slice(0, 3).map((rev, i) => (
-                          <div
-                            key={i}
-                            className="flex items-center justify-between p-2.5 bg-amber-50/70 dark:bg-amber-950/30 rounded-xl border border-amber-100/80 dark:border-amber-900/40"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span className="text-xs font-medium text-gray-800 dark:text-gray-200 truncate">
-                                {rev.topic_name ||
-                                  rev.question_text?.substring(0, 38) ||
-                                  `Revision Topic ${i + 1}`}
+                      ) : (
+                        <div className="space-y-2">
+                          {dueRevisions.slice(0, 3).map((rev, i) => (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between gap-2 p-2.5 bg-amber-50/50 dark:bg-amber-950/20 rounded-xl border border-amber-200/60 dark:border-amber-800/40"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {rev.topic_name ||
+                                    rev.question_text?.substring(0, 38) ||
+                                    `Revision Topic ${i + 1}`}
+                                </span>
+                              </div>
+                              <span className="px-2 py-0.5 bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 text-[10px] font-semibold rounded-md shrink-0">
+                                Due
                               </span>
                             </div>
-                            <span className="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold rounded-md shrink-0">
-                              Due Now
-                            </span>
-                          </div>
-                        ))}
-                        {dueRevisions.length > 3 && (
-                          <p className="text-[10px] text-center text-gray-400 dark:text-gray-500 font-medium pt-1">
-                            +{dueRevisions.length - 3} additional revision items
-                          </p>
-                        )}
-                      </div>
-                    )}
+                          ))}
+                          {dueRevisions.length > 3 && (
+                            <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 font-medium pt-1 tabular-nums">
+                              +{dueRevisions.length - 3} more items
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="px-4 pb-4">
+                    <Link
+                      to="/spaced-repetition"
+                      className={`block w-full text-center py-2.5 text-xs font-semibold rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                        dueRevisions.length > 0
+                          ? "bg-amber-600 hover:bg-amber-700 text-white shadow-xs"
+                          : "bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/50"
+                      }`}
+                    >
+                      {dueRevisions.length > 0
+                        ? "Start Review Session →"
+                        : "Open Spaced Repetition →"}
+                    </Link>
                   </div>
                 </div>
-
-                {/* Footer CTA */}
-                <div className="px-4 pb-4">
-                  <Link
-                    to="/spaced-repetition"
-                    className="block w-full text-center py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-semibold rounded-xl shadow-xs hover:shadow transition-all"
-                  >
-                    {dueRevisions.length > 0
-                      ? "Start Review Session →"
-                      : "Open Spaced Repetition →"}
-                  </Link>
-                </div>
               </div>
-            </div>
+            </ScrollReveal>
           </div>
 
           {/* RIGHT COLUMN - SIDEBAR */}
           <div className="lg:col-span-4 space-y-4 sm:space-y-6">
             {/* RECENT ACTIVITY */}
-            <RecentActivity recentActivity={recentActivity} />
+            <ScrollReveal direction="up" delay={0.05} distance={18}>
+              <RecentActivity recentActivity={recentActivity} />
+            </ScrollReveal>
 
             {/* TOP PERFORMERS */}
-            <TopPerformers
-              user={user}
-              userStats={userStats}
-              topPerformersLoading={topPerformersLoading}
-              topPerformers={topPerformers}
-            />
+            <ScrollReveal direction="up" delay={0.1} distance={18}>
+              <TopPerformers
+                user={user}
+                userStats={userStats}
+                topPerformersLoading={topPerformersLoading}
+                topPerformers={topPerformers}
+              />
+            </ScrollReveal>
 
-            {/* SUGGESTED / RECOMMENDED TEST SERIES - SIDEBAR */}
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-              {/* Subtle Refined Mixed Header */}
-              <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-3.5 flex items-center justify-between text-white border-b border-white/10">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-amber-400/15 border border-amber-400/20 flex items-center justify-center text-amber-300">
-                    <Zap className="w-4 h-4" />
+            {/* RECOMMENDED TEST SERIES */}
+            <ScrollReveal direction="up" delay={0.14} distance={18}>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="bg-gradient-to-r from-teal-50/80 via-sky-50/55 to-indigo-50/55 dark:from-teal-950/30 dark:via-sky-950/25 dark:to-indigo-950/25 px-4 py-3 border-b border-teal-100/70 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200/70 dark:border-teal-800/50 flex items-center justify-center text-teal-600 dark:text-teal-400 shrink-0">
+                      <Zap className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-none truncate">
+                        Recommended For You
+                      </h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-none truncate">
+                        Curated for your exam goals
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-sm font-bold text-white tracking-tight leading-none">
-                      Recommended For You
-                    </h2>
-                    <p className="text-[11px] text-slate-300/80 mt-0.5 font-medium">
-                      Top series curated for your exam goals
-                    </p>
-                  </div>
+
+                  <Link
+                    to="/test-series"
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 px-2 py-1 rounded-lg hover:bg-indigo-50/80 dark:hover:bg-indigo-950/40 flex items-center gap-0.5 transition-colors shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <span>Explore</span>
+                    <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                  </Link>
                 </div>
 
-                <Link
-                  to="/test-series"
-                  className="text-[11px] font-semibold text-white/90 bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-lg backdrop-blur-sm flex items-center gap-1 transition-[background-color,transform] duration-150 group"
-                >
-                  <span>Explore</span>
-                  <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
-                </Link>
-              </div>
+                <div className="p-3.5 space-y-2.5">
+                  {testSeries.slice(0, 4).map((series, idx) => {
+                    const seriesId = series.slug || series.id || series._id;
+                    const emoji = getCategoryEmojiForDashboard(
+                      series.categoryName || series.category,
+                    );
+                    const enrolled =
+                      isSeriesEnrolled(user, series) ||
+                      isSeriesEnrolled(userEnrolledSeries, series);
+                    const totalCount = Number(
+                      series.totalTests || series.total_tests || 0,
+                    );
+                    const freeCount = Number(
+                      series.freeTests || series.free_tests || 0,
+                    );
+                    const isProSeries = Boolean(
+                      series.isPro ||
+                      series.is_pro ||
+                      (freeCount === 0 && totalCount > 0),
+                    );
 
-              {/* Enhanced Cards List */}
-              <div className="p-3 sm:p-3.5 space-y-2 sm:space-y-2.5">
-                {testSeries.slice(0, 4).map((series) => {
-                  const seriesId = series.slug || series.id || series._id;
-                  const emoji = getCategoryEmojiForDashboard(
-                    series.categoryName || series.category,
-                  );
-                  const enrolled =
-                    isSeriesEnrolled(user, series) ||
-                    isSeriesEnrolled(userEnrolledSeries, series);
-                  const totalCount = Number(
-                    series.totalTests || series.total_tests || 0,
-                  );
-                  const freeCount = Number(
-                    series.freeTests || series.free_tests || 0,
-                  );
-                  const isProSeries = Boolean(
-                    series.isPro ||
-                    series.is_pro ||
-                    (freeCount === 0 && totalCount > 0),
-                  );
+                    return (
+                      <Link
+                        key={series._id || series.id}
+                        to={`/test-series/${seriesId}`}
+                        style={{ "--card-index": Math.min(idx, 4) }}
+                        className="card-enter card-hover-lift cursor-card group relative flex items-center gap-3 p-2.5 sm:p-3 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 hover:border-indigo-300/80 dark:hover:border-indigo-500/40 hover:shadow-xs transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      >
+                        <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-lg shrink-0">
+                          {series.icon || emoji}
+                        </div>
 
-                  return (
-                    <Link
-                      key={series._id || series.id}
-                      to={`/test-series/${seriesId}`}
-                      className="group relative flex items-center gap-2.5 sm:gap-3 p-2.5 sm:p-3 bg-gray-50/90 dark:bg-gray-700/40 hover:bg-white dark:hover:bg-gray-700/80 rounded-xl border border-gray-100 dark:border-gray-600/70 hover:border-indigo-300 dark:hover:border-indigo-500/50 shadow-xs hover:shadow-md transition-[border-color,box-shadow,background-color,transform] duration-150"
-                    >
-                      {/* Icon container */}
-                      <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/10 dark:bg-amber-400/10 border border-amber-300/40 dark:border-amber-700/30 flex items-center justify-center text-lg sm:text-xl shrink-0 group-hover:scale-110 group-hover:rotate-3 transition-transform shadow-xs">
-                        {series.icon || emoji}
-                      </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 mb-0.5">
+                            <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider truncate">
+                              {series.categoryName ||
+                                series.category ||
+                                "Test Series"}
+                            </span>
+                            {isProSeries ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/50 flex items-center gap-0.5 shrink-0">
+                                <Crown className="w-2.5 h-2.5" /> PRO
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/50 shrink-0">
+                                FREE
+                              </span>
+                            )}
+                          </div>
 
-                      {/* Content */}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 mb-0.5">
-                          <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider truncate">
-                            {series.categoryName ||
-                              series.category ||
-                              "Test Series"}
-                          </span>
-                          {isProSeries ? (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 text-white flex items-center gap-0.5 shadow-xs">
-                              <Crown className="w-2.5 h-2.5" /> PRO
+                          <h3 className="font-semibold text-xs text-slate-900 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                            {series.title}
+                          </h3>
+
+                          <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <span className="flex items-center gap-1 font-medium">
+                              <BookOpen className="w-3 h-3 text-slate-400 dark:text-slate-500" />
+                              {totalCount > 0
+                                ? `${totalCount} Tests`
+                                : "Full Series"}
+                            </span>
+                            {freeCount > 0 && (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[10px]">
+                                • {freeCount} Free
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 flex items-center">
+                          {enrolled ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60">
+                              <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                              <span>Enrolled</span>
                             </span>
                           ) : (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
-                              FREE
-                            </span>
+                            <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:border-indigo-300 dark:group-hover:border-indigo-700 transition-colors">
+                              <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                            </div>
                           )}
                         </div>
+                      </Link>
+                    );
+                  })}
 
-                        <h3 className="font-bold text-xs text-gray-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                          {series.title}
-                        </h3>
-
-                        <div className="flex items-center gap-2 mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                          <span className="flex items-center gap-1 font-medium">
-                            <BookOpen className="w-3 h-3 text-gray-400 dark:text-gray-500" />
-                            {totalCount > 0
-                              ? `${totalCount} Tests`
-                              : "Full Series"}
-                          </span>
-                          {freeCount > 0 && (
-                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[10px]">
-                              • {freeCount} Free
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Right Action / Enrolled Tag */}
-                      <div className="shrink-0 flex items-center">
-                        {enrolled ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
-                            <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                            <span>Enrolled</span>
-                          </span>
-                        ) : (
-                          <div className="w-7 h-7 rounded-lg bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 flex items-center justify-center text-gray-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:border-indigo-300 transition-all shadow-xs">
-                            <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-                          </div>
-                        )}
-                      </div>
-                    </Link>
-                  );
-                })}
-
-                {/* Footer Link */}
-                <Link
-                  to="/test-series"
-                  className="mt-3 w-full py-2 px-3 text-center text-xs font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-950/50 rounded-xl border border-indigo-200/60 dark:border-indigo-800/40 flex items-center justify-center gap-1.5 transition-all group shadow-xs"
-                >
-                  <span>Browse All Test Series</span>
-                  <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-                </Link>
+                  <Link
+                    to="/test-series"
+                    className="mt-2 w-full py-2 px-3 text-center text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 hover:bg-indigo-100/80 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 rounded-xl border border-indigo-200/70 dark:border-indigo-800/50 flex items-center justify-center gap-1.5 transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <span>Browse All Test Series</span>
+                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                  </Link>
+                </div>
               </div>
-            </div>
+            </ScrollReveal>
           </div>
         </div>
       </div>

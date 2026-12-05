@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+﻿import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import LiveProctoringConsole from "../LiveProctoringConsole";
@@ -76,7 +76,11 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
     );
 
     expect(screen.getByText("Live Test Integrity Cockpit")).toBeDefined();
+    expect(apiClient.get).not.toHaveBeenCalled();
 
+    fireEvent.change(screen.getByLabelText("Live Test ID"), {
+      target: { value: "42" },
+    });
     await waitFor(() => {
       expect(screen.getByText("Rohan Verma")).toBeDefined();
       expect(screen.getByText("Ananya Patel")).toBeDefined();
@@ -93,6 +97,9 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
       </MemoryRouter>,
     );
 
+    fireEvent.change(screen.getByLabelText("Live Test ID"), {
+      target: { value: "42" },
+    });
     await waitFor(() => {
       expect(screen.getByText("Rohan Verma")).toBeDefined();
     });
@@ -114,6 +121,9 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
       </MemoryRouter>,
     );
 
+    fireEvent.change(screen.getByLabelText("Live Test ID"), {
+      target: { value: "42" },
+    });
     await waitFor(() => {
       expect(screen.getByText("Rohan Verma")).toBeDefined();
     });
@@ -133,6 +143,10 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
 
     await waitFor(() => {
       expect(apiClient.post).toHaveBeenCalledTimes(1);
+      expect(apiClient.post).toHaveBeenCalledWith(
+        "/admin/live-tests/42/proctoring/intervene",
+        expect.objectContaining({ attemptId: "att-101" }),
+      );
       expect(toast.success).toHaveBeenCalled();
     });
   });

@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import sanitizeHtml from "../lib/sanitizeHtml";
 
+// A render-only environment may provide a DOM without supporting sanitization.
+const canRenderHtml =
+  typeof window !== "undefined" &&
+  sanitizeHtml("<strong>Preview</strong><script></script>") ===
+    "<strong>Preview</strong>";
+
 function formatExplanationTables(htmlString) {
   if (
     typeof window === "undefined" ||
@@ -150,7 +156,7 @@ export default function MathRenderer({
     text ?? content ?? (typeof children === "string" ? children : "") ?? "";
 
   useEffect(() => {
-    if (!rawInput) {
+    if (!rawInput || !canRenderHtml) {
       setHtml("");
       return;
     }
@@ -225,6 +231,10 @@ export default function MathRenderer({
       cancelled = true;
     };
   }, [rawInput, display]);
+
+  if (!canRenderHtml) {
+    return <span className={className}>{rawInput}</span>;
+  }
 
   const hasBlockTags = /<(?:p|div|table|ul|ol|li|h[1-6]|blockquote)/i.test(
     html,

@@ -21,8 +21,11 @@ router.get(
       // Conditions matching live tests, live quizzes, and scheduled sessions
       const conditions = [
         `t.is_active = true`,
+        `COALESCE(t.is_deleted, false) = false`,
+        `(t.status IN ('published', 'active', 'scheduled') OR t.status IS NULL)`,
         `(
         t.is_live = true 
+        OR lt.id IS NOT NULL
         OR t.type IN ('live-tests', 'live', 'quiz', 'quizzes', 'live-quiz', 'live-quizzes') 
         OR t.test_type IN ('live-tests', 'live', 'quiz', 'quizzes', 'live-quiz', 'live-quizzes') 
         OR t.category ILIKE '%live%' 
@@ -41,10 +44,9 @@ router.get(
         OR t.live_schedule IS NOT NULL
       )`,
         `(
-        t.end_time IS NULL 
-        OR t.end_time >= NOW() - INTERVAL '7 days'
-        OR (t.scheduled_at IS NOT NULL AND t.scheduled_at >= NOW() - INTERVAL '7 days')
-        OR (t.start_time IS NOT NULL AND t.start_time >= NOW() - INTERVAL '7 days')
+        COALESCE(lt.end_time, t.end_time) IS NULL 
+        OR COALESCE(lt.end_time, t.end_time) >= NOW() - INTERVAL '7 days'
+        OR (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) >= NOW() - INTERVAL '7 days')
       )`,
       ];
       const params = [];
@@ -69,34 +71,41 @@ router.get(
       const WHERE_CLAUSE = `WHERE ${conditions.join(" AND ")}`;
 
       const countRes = await readQuery(
-        `SELECT COUNT(*) as total FROM tests t ${WHERE_CLAUSE}`,
+        `SELECT COUNT(*) as total
+         FROM tests t
+         LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
+         ${WHERE_CLAUSE}`,
         params,
       );
       const total = parseInt(countRes.rows[0].total, 10) || 0;
 
       const queryParams = [...params, parsedLimit, offset];
       const testsRes = await readQuery(
-        `SELECT t.*, 
+        `SELECT t.*,
+              lt.id AS live_test_id,
+              COALESCE(lt.start_time, t.start_time, t.scheduled_at) AS start_time,
+              COALESCE(lt.end_time, t.end_time) AS end_time,
+              lt.result_time,
+              lt.show_leaderboard,
               ts.title as series_title, 
               ts.slug as series_slug,
               COALESCE(
                 (SELECT COUNT(DISTINCT a.user_id) 
                  FROM attempts a 
-                 WHERE a.test_id = t.id AND a.is_active = true), 
+                 WHERE a.test_id = t.id AND a.is_active = true AND COALESCE(a.is_deleted, false) = false), 
                 0
               )::integer as participants_count
        FROM tests t
+       LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
        LEFT JOIN test_series ts ON t.series_id = ts.id
        ${WHERE_CLAUSE}
        ORDER BY 
          CASE 
-           WHEN (t.scheduled_at IS NOT NULL AND t.scheduled_at <= NOW() AND (t.end_time IS NULL OR t.end_time >= NOW())) THEN 0
-           WHEN (t.start_time IS NOT NULL AND t.start_time <= NOW() AND (t.end_time IS NULL OR t.end_time >= NOW())) THEN 0
-           WHEN (t.scheduled_at IS NOT NULL AND t.scheduled_at > NOW()) THEN 1
-           WHEN (t.start_time IS NOT NULL AND t.start_time > NOW()) THEN 1
+           WHEN (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) <= NOW() AND (COALESCE(lt.end_time, t.end_time) IS NULL OR COALESCE(lt.end_time, t.end_time) >= NOW())) THEN 0
+           WHEN (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) > NOW()) THEN 1
            ELSE 2
          END ASC,
-         COALESCE(t.scheduled_at, t.start_time, t.created_at) DESC NULLS LAST
+         COALESCE(lt.start_time, t.scheduled_at, t.start_time, t.created_at) DESC NULLS LAST
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         queryParams,
       );

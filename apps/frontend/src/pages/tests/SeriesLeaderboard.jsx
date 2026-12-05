@@ -15,7 +15,6 @@ import {
   Users,
   ArrowRight,
   Download,
-  Loader2,
   RefreshCw,
 } from "lucide-react";
 import toast from "react-hot-toast";
@@ -130,11 +129,206 @@ export default function SeriesLeaderboard() {
 
   if ((loadingSeries || loadingLeaderboard) && leaderboard.length === 0) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <Loader2 className="w-12 h-12 text-indigo-600 animate-spin mb-4" />
-        <p className="text-gray-600 dark:text-gray-400 font-bold font-outfit">
-          Retrieving rankings...
-        </p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading series leaderboard"
+        className="min-h-screen bg-gray-50 dark:bg-gray-900 font-inter"
+      >
+        <span className="sr-only">Retrieving rankings...</span>
+
+        {/* Series Header Skeleton */}
+        <div className="bg-gradient-to-br from-indigo-700 via-purple-700 to-indigo-900 text-white shadow-xl">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+            <div className="flex items-center gap-4 mb-6">
+              <div
+                aria-hidden="true"
+                className="w-10 h-10 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-52 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <div
+                    aria-hidden="true"
+                    className="w-10 h-10 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-52 rounded-lg skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="h-4 w-64 ml-12 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 bg-black/20 p-1.5 rounded-2xl border border-white/5 self-start md:self-center">
+                {[1, 2, 3].map((pill) => (
+                  <div
+                    key={pill}
+                    aria-hidden="true"
+                    className="h-9 w-20 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                ))}
+                <div
+                  aria-hidden="true"
+                  className="h-8 w-8 rounded-xl skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {/* Top 3 Podium Skeleton */}
+          <div className="mb-14 flex flex-col md:flex-row items-center md:items-end justify-center gap-6">
+            <div className="order-2 md:order-1 flex flex-col items-center space-y-3">
+              <div
+                aria-hidden="true"
+                className="w-24 h-24 rounded-full skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-24 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-6 w-14 rounded skeleton-enhanced"
+              />
+            </div>
+            <div className="order-1 md:order-2 flex flex-col items-center space-y-3">
+              <div
+                aria-hidden="true"
+                className="w-36 h-36 rounded-full skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-5 w-28 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-7 w-16 rounded skeleton-enhanced"
+              />
+            </div>
+            <div className="order-3 flex flex-col items-center space-y-3">
+              <div
+                aria-hidden="true"
+                className="w-24 h-24 rounded-full skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-24 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-6 w-14 rounded skeleton-enhanced"
+              />
+            </div>
+          </div>
+
+          {/* User Rank Summary Card Skeleton */}
+          <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 p-6 lg:p-8 mb-10 shadow-sm">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
+              <div className="flex items-center gap-5">
+                <div
+                  aria-hidden="true"
+                  className="w-20 h-20 rounded-2xl skeleton-enhanced shrink-0"
+                />
+                <div className="space-y-2">
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-24 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-44 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-3.5 w-52 rounded skeleton-enhanced"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-10">
+                <div className="space-y-1.5 text-center">
+                  <div
+                    aria-hidden="true"
+                    className="h-3.5 w-12 mx-auto rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-16 rounded skeleton-enhanced"
+                  />
+                </div>
+                <div className="space-y-1.5 text-center">
+                  <div
+                    aria-hidden="true"
+                    className="h-3.5 w-12 mx-auto rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-12 rounded skeleton-enhanced"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Full Rankings Table Skeleton */}
+          <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
+            <div className="p-6 md:p-8 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between">
+              <div
+                aria-hidden="true"
+                className="h-6 w-36 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-9 w-24 rounded-xl skeleton-enhanced"
+              />
+            </div>
+            <div className="divide-y divide-gray-100 dark:divide-gray-700">
+              {[1, 2, 3, 4, 5, 6].map((row) => (
+                <div key={row} className="px-6 py-5 flex items-center gap-4">
+                  <div
+                    aria-hidden="true"
+                    className="w-10 h-6 rounded skeleton-enhanced shrink-0"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="w-12 h-12 rounded-xl skeleton-enhanced shrink-0"
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-40 rounded skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-3 w-32 rounded skeleton-enhanced"
+                    />
+                  </div>
+                  <div className="w-20 space-y-1.5 shrink-0">
+                    <div
+                      aria-hidden="true"
+                      className="h-6 w-14 ml-auto rounded skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-1.5 w-full rounded-full skeleton-enhanced"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
     );
   }

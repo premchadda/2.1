@@ -37,18 +37,24 @@ router.get("/plans", async (req, res) => {
 router.get("/status", protect, async (req, res) => {
   try {
     const userId = req.user.id;
-    const subscription = await subscriptionService.getUserSubscription(userId);
-    const hasPro = await subscriptionService.hasActiveProPass(userId);
-    const features = await subscriptionService.getUserFeatures(userId);
+    const [subscription, userResult] = await Promise.all([
+      subscriptionService.getUserSubscription(userId),
+      pool.query("SELECT pro_expiry, is_pro_user FROM users WHERE id = $1", [
+        userId,
+      ]),
+    ]);
+    const hasPro = subscription
+      ? subscriptionService.isProPlanSubscription(subscription)
+      : false;
+    const features = subscription
+      ? await subscriptionService.getFeaturesForPlan(subscription.plan_type)
+      : {};
 
-    // Also check legacy pro fields
-    const userResult = await pool.query(
-      "SELECT pro_expiry, is_pro_user FROM users WHERE id = $1",
-      [userId],
-    );
-    const legacyPro =
+    const legacyPro = Boolean(
       userResult.rows[0]?.is_pro_user &&
-      new Date(userResult.rows[0]?.pro_expiry) > new Date();
+      userResult.rows[0]?.pro_expiry &&
+      new Date(userResult.rows[0].pro_expiry) > new Date(),
+    );
 
     res.json({
       isProUser: hasPro || legacyPro,

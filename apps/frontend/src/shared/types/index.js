@@ -6,6 +6,7 @@ import {
   extractBilingualContent,
 } from "../lib/htmlSanitizer.js";
 import { parseLanguageList } from "../lib/language.js";
+import { getAttemptQuestionType } from "../utils/attemptAnswers.js";
 import { getAssetUrl } from "../config/assets-config.js";
 
 /**
@@ -633,6 +634,10 @@ export function mapQuestionToFrontend(backendQuestion) {
     text: textFormatted,
     options: optionsFormatted,
     optionIds: backendQuestion.optionIds ?? [],
+    type: getAttemptQuestionType(backendQuestion),
+    questionNumber:
+      backendQuestion.questionNumber ?? backendQuestion.question_number,
+    orderIndex: backendQuestion.orderIndex ?? backendQuestion.order_index,
     correct: resolvedCorrect,
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,
@@ -640,6 +645,9 @@ export function mapQuestionToFrontend(backendQuestion) {
     explanation: explanationFormatted,
     section: backendQuestion.section || backendQuestion.subject || "General",
     subject: backendQuestion.subject,
+    topic: backendQuestion.topic || backendQuestion.topicName || null,
+    chapter: backendQuestion.chapter || backendQuestion.chapterName || null,
+    subtopic: backendQuestion.subtopic || null,
     testId: backendQuestion.testId || backendQuestion.test_id,
     // REMOVED duplicate: test_id - use testId instead
     imageAssetId:

@@ -351,13 +351,69 @@ export default function BackupsManager() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y">
+            <tbody
+              role={loading ? "status" : undefined}
+              aria-busy={loading ? "true" : undefined}
+              aria-label={loading ? "Loading backups" : undefined}
+              className="divide-y dark:divide-gray-700"
+            >
               {loading ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center">
-                    <Loader className="w-6 h-6 animate-spin mx-auto text-indigo-600 dark:text-indigo-400" />
-                  </td>
-                </tr>
+                Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced w-5 h-5 rounded shrink-0"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-36 rounded"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-6 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-16 rounded"
+                      />
+                    </td>
+                    <td className="px-6 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-20 rounded-full"
+                      />
+                    </td>
+                    <td className="px-6 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-14 rounded"
+                      />
+                    </td>
+                    <td className="px-6 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-28 rounded"
+                      />
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="flex gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-8 w-8 rounded-lg"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-8 w-8 rounded-lg"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-8 w-8 rounded-lg"
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))
               ) : fetchError ? (
                 <tr>
                   <td colSpan={6} className="px-6 py-8 text-center">

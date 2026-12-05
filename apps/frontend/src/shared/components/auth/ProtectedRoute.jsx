@@ -1,32 +1,41 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../providers/AuthContext";
-import { TrstprepLoading } from "../common/TrstprepLoading";
+import { PageSkeleton } from "../common/LoadingSkeleton";
 
 function ProtectedRoute({ children, adminOnly = false }) {
-  const { user, authResolved } = useAuth();
+  const { user, authResolved, sessionCheckFailed, retrySessionCheck } =
+    useAuth();
   const location = useLocation();
 
-  // Gate on the AUTHORITATIVE resolution (`authResolved`), never on the
-  // presence of a cached user.
-  //
-  // `user` is seeded from storage by AuthProvider's getInitialUser() as an
-  // optimistic hint — AuthProvider's own comment says a cached user is only a
-  // hint and protected routes must wait for /api/auth/me. The old condition
-  // (`!user && (loading || !authResolved)`) short-circuited on that hint, so
-  // when the server session had died but the profile was still cached the full
-  // protected shell rendered under the dead user's identity — a burst of doomed
-  // protected API calls, then a pop to /login.
-  //
-  // `authResolved` flips true exactly once /api/auth/me settles (or a login
-  // completes), which is the only trustworthy "should I render protected UI?"
-  // answer available.
+  // Mount account content only after the server confirms the session.
   if (!authResolved) {
+    if (sessionCheckFailed) {
+      return (
+        <section className="mx-auto max-w-lg px-6 py-16 text-center">
+          <h1 className="text-lg font-semibold">Can’t reach Trstprep</h1>
+          <p
+            role="status"
+            className="mt-2 text-sm text-gray-600 dark:text-gray-300"
+          >
+            Try reconnecting to continue your session.
+          </p>
+          <button
+            type="button"
+            className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            onClick={retrySessionCheck}
+          >
+            Retry connection
+          </button>
+        </section>
+      );
+    }
     return (
-      <TrstprepLoading
-        fullscreen
-        message="Verifying session..."
-        subtext="Securely restoring your learning workspace"
-      />
+      <div aria-busy="true">
+        <span role="status" className="sr-only">
+          Loading your workspace
+        </span>
+        <PageSkeleton type="dashboard" />
+      </div>
     );
   }
 

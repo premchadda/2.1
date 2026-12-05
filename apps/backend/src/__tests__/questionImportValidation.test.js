@@ -6,6 +6,10 @@ const mockPool = {
     release: jest.fn(),
   }),
 };
+const applyIdentityGucs = jest.fn();
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  applyIdentityGucs,
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -16,8 +20,63 @@ jest.unstable_mockModule(
   }),
 );
 
-const { importFullTest, validateJsonSchema } =
+const { importFullTest, preflightFullTestImport, validateJsonSchema } =
   await import("../services/import/fullTestImporter.js");
+
+it("reports later malformed occurrences in both preview and commit without connecting", async () => {
+  const paper = {
+    sections: [
+      {
+        questions: [
+          {
+            questionText: "What is the value?",
+            question_type: "numeric",
+            answer: -1,
+          },
+        ],
+      },
+      {
+        questions: [
+          {
+            question: "Select a translation",
+            options: ["A", "B"],
+            optionsHi: ["अ"],
+            correctAnswer: "Z",
+          },
+          null,
+        ],
+      },
+    ],
+  };
+  mockPool.connect.mockClear();
+  const errors = preflightFullTestImport(paper);
+  expect(errors.map(({ path }) => path)).toEqual([
+    "sections[1].questions[0]",
+    "sections[1].questions[0]",
+    "sections[1].questions[1]",
+  ]);
+  await expect(importFullTest(paper, { dryRun: true })).resolves.toMatchObject({
+    errors,
+  });
+  await expect(importFullTest(paper)).rejects.toMatchObject({
+    details: errors,
+  });
+  expect(mockPool.connect).not.toHaveBeenCalled();
+});
+
+it("accepts Hindi-only options and flat full-test question lists", () => {
+  expect(
+    preflightFullTestImport({
+      questions: [
+        {
+          question_text_hi: "सही उत्तर?",
+          options_hi: ["एक", "दो"],
+          correct_option_id: 1,
+        },
+      ],
+    }),
+  ).toEqual([]);
+});
 
 it("reuses a completed import with the same payload before inserting a test", async () => {
   const client = await mockPool.connect();
@@ -42,6 +101,13 @@ it("reuses a completed import with the same payload before inserting a test", as
     expect.stringContaining("FROM import_logs"),
     "COMMIT",
   ]);
+  expect(applyIdentityGucs).toHaveBeenCalledWith(client);
+  expect(applyIdentityGucs.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+    client.query.mock.invocationCallOrder[0],
+  );
+  expect(applyIdentityGucs.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    client.query.mock.invocationCallOrder[1],
+  );
 });
 
 it("imports revised official content as a new draft without overwriting the original paper", async () => {

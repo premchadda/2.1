@@ -302,7 +302,7 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
       );
     });
 
-    it("validates publication prerequisites and increments version upon publishing", async () => {
+    it("validates publication prerequisites and increments version upon publishing without forcing isLive", async () => {
       mockFindByIdentifier.mockResolvedValueOnce({
         id: 2,
         status: "in_review",
@@ -310,12 +310,14 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
         totalMarks: 200,
         duration: 120,
         version: 1,
+        isLive: false,
       });
       mockPoolQuery.mockResolvedValueOnce({ rows: [{ count: 100 }] });
       mockUpdateById.mockResolvedValueOnce({
         id: 2,
         status: "published",
         version: 2,
+        isLive: false,
       });
 
       const req = {
@@ -337,16 +339,91 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
           version: 2,
         }),
       );
-      expect(mockUpdateById).toHaveBeenCalledWith(
-        "tests",
-        2,
+      const updatePayload = mockUpdateById.mock.calls[0][2];
+      expect(updatePayload).toEqual(
         expect.objectContaining({
           status: "published",
           version: 2,
-          isLive: true,
           shuffleSeed: "live-seed-1",
         }),
       );
+      expect(updatePayload.isLive).not.toBe(true);
+    });
+
+    it("returns 409 on expectedVersion conflict and syncs live_tests when isLive=true", async () => {
+      mockFindByIdentifier.mockResolvedValueOnce({
+        id: 3,
+        status: "in_review",
+        totalQuestions: 10,
+        totalMarks: 20,
+        duration: 30,
+        version: 4,
+      });
+      const conflictReq = {
+        params: { id: "3" },
+        body: { status: "published", expectedVersion: 2 },
+        user: { id: 99 },
+      };
+      const conflictRes = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      await lifecycleHandler(conflictReq, conflictRes);
+      expect(conflictRes.status).toHaveBeenCalledWith(409);
+      expect(conflictRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          code: "VERSION_CONFLICT",
+          currentVersion: 4,
+        }),
+      );
+      expect(mockUpdateById).not.toHaveBeenCalled();
+
+      mockFindByIdentifier.mockResolvedValueOnce({
+        id: 4,
+        title: "All India Live Mock",
+        status: "in_review",
+        totalQuestions: 10,
+        totalMarks: 20,
+        duration: 30,
+        version: 1,
+        isLive: false,
+      });
+      mockPoolQuery
+        .mockResolvedValueOnce({ rows: [{ count: 10 }] })
+        .mockResolvedValueOnce({
+          rows: [{ id: 1, options: ["A", "B"], correct_option: 0 }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 88 }] });
+      mockUpdateById.mockResolvedValueOnce({
+        id: 4,
+        status: "published",
+        version: 2,
+        isLive: true,
+      });
+      const liveReq = {
+        params: { id: "4" },
+        body: { status: "published", isLive: true, expectedVersion: 1 },
+        user: { id: 99 },
+      };
+      const liveRes = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      await lifecycleHandler(liveReq, liveRes);
+      expect(liveRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          status: "published",
+          version: 2,
+        }),
+      );
+      expect(
+        mockPoolQuery.mock.calls.some(([sql]) =>
+          String(sql).includes("INSERT INTO live_tests"),
+        ),
+      ).toBe(true);
     });
 
     it("generates deterministic shuffle preview for question bank", async () => {

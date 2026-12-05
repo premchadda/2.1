@@ -31,24 +31,23 @@ router.get(
           (b.displayOrder ?? b.display_order ?? 0),
       );
 
-      // Attach exams to each category
-      // Build category -> exams mapping in a deterministic way
       const categoriesWithExams = sortedCategories.map((category) => {
-        // Normalize category identifiers
-        const categoryId = category.id || category.categoryId || category.slug;
-        const categorySlug = category.slug;
+        const candidateCatIds = new Set(
+          [
+            category.id,
+            category.categoryId,
+            category.category_id,
+            category.slug,
+          ]
+            .filter((v) => v !== null && v !== undefined && v !== "")
+            .map(String),
+        );
 
-        // Simple, robust matching: attach exams whose categoryId matches the
-        // category's id/slug values. This avoids brittle ad-hoc mappings.
         const matchedExams = exams
           .filter((exam) => {
-            const examCatId = exam.categoryId;
-            return (
-              examCatId === categoryId ||
-              examCatId === categorySlug ||
-              examCatId === String(categoryId) ||
-              examCatId === String(categorySlug)
-            );
+            if (exam.isDeleted || exam.is_deleted) return false;
+            const examCatId = exam.categoryId ?? exam.category_id;
+            return examCatId != null && candidateCatIds.has(String(examCatId));
           })
           .sort(
             (a, b) =>
@@ -189,26 +188,49 @@ router.get("/slug/:slug", async (req, res) => {
 // @access  Public
 router.get("/:id/exams", async (req, res) => {
   try {
-    const category = await ExamCategory.findById(req.params.id);
+    const category = await findEntityByIdentifier(
+      dbHelpers,
+      "examCategories",
+      req.params.id,
+      { slugFields: ["slug", "category_id"] },
+    );
 
-    if (!category || !category.isActive) {
+    if (
+      !category ||
+      !category.isActive ||
+      category.isDeleted ||
+      category.is_deleted
+    ) {
       return res.status(404).json({
         success: false,
         message: "Exam category not found",
       });
     }
 
-    // Get exams for this category
-    let exams = await dbHelpers.find("exams", {
-      categoryId: req.params.id,
-      isActive: true,
-    });
+    const candidateIds = new Set(
+      [
+        req.params.id,
+        category.id,
+        category.categoryId,
+        category.category_id,
+        category.slug,
+      ]
+        .filter((v) => v !== null && v !== undefined && v !== "")
+        .map(String),
+    );
 
-    if (!exams) exams = [];
+    const allExams = await dbHelpers.find("exams", { isActive: true });
+    const exams = (allExams || []).filter((exam) => {
+      if (exam.isDeleted || exam.is_deleted) return false;
+      const examCat = exam.categoryId ?? exam.category_id;
+      return examCat != null && candidateIds.has(String(examCat));
+    });
 
     // Sort by display_order field
     const sortedExams = exams.sort(
-      (a, b) => (a.display_order || 0) - (b.display_order || 0),
+      (a, b) =>
+        (a.display_order ?? a.displayOrder ?? 0) -
+        (b.display_order ?? b.displayOrder ?? 0),
     );
 
     res.json({

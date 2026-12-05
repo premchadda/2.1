@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
+import { applyIdentityGucs } from "../../../config/database-replicas.js";
 import {
   pool,
   execSavepoint,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { saveTestContent } from "./testContentStorage.js";
+import { loadImportQuestionMedia } from "./portableQuestionMedia.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
+import { registerOfficialQuestionIdentities } from "../../modules/questions/officialQuestionIdentity.js";
+import {
+  getQuestionResponseType,
+  getQuestionType,
+  isMultipleChoiceKey,
+  normalizeBooleanResponse,
+} from "../../shared/utils/scoreAttempt.js";
 
 // ─── Slug → ID resolution helpers (with upsert) ─────────────────────────────
 
@@ -64,17 +73,19 @@ const slugCache = new Map();
  * 1-indexed numbers (1..N), 0-indexed numbers, stringified digits ("1"),
  * letter options ("A", "B", "C", "D"), and alternate keys (answer, correctOption, correct_option_id).
  */
-export const parseCorrectOption = (q, options = []) => {
-  const raw =
-    q.correctAnswer ??
-    q.correct_answer ??
-    q.correctOption ??
-    q.correct_option ??
-    q.correct_option_id ??
-    q.answer ??
-    null;
+const getRawImportAnswer = (q) =>
+  q.correctAnswer ??
+  q.correct_answer ??
+  q.correctOption ??
+  q.correct_option ??
+  q.correct_option_id ??
+  q.correctOptionId ??
+  q.answer ??
+  null;
 
-  if (raw === undefined || raw === null || raw === "") return 0;
+export const parseCorrectOption = (q, options = [], fallback = 0) => {
+  const raw = getRawImportAnswer(q);
+  if (raw === null || raw === "") return fallback;
   if (raw === 0 || raw === "0") return 0;
 
   // If already 0-indexed via correct_option_id
@@ -104,7 +115,7 @@ export const parseCorrectOption = (q, options = []) => {
       if (num >= 0 && num < options.length) return num;
     }
     if (q.correctAnswer !== undefined && num >= 1) return num - 1;
-    return num >= 0 ? num : 0;
+    return num >= 0 ? num : fallback;
   }
 
   if (Array.isArray(options) && options.length > 0) {
@@ -115,7 +126,48 @@ export const parseCorrectOption = (q, options = []) => {
     if (idx !== -1) return idx;
   }
 
-  return 0;
+  return fallback;
+};
+
+const getImportQuestionContent = (q) => ({
+  text:
+    q.text?.en ??
+    q.questionText ??
+    q.question_text ??
+    q.question ??
+    (typeof q.text === "string" ? q.text : ""),
+  textHi:
+    q.text?.hi ??
+    q.text?.hn ??
+    q.text?.hin ??
+    q.questionTextHi ??
+    q.question_text_hi ??
+    null,
+  options: q.options_bilingual?.en ?? q.options ?? [],
+  optionsHi:
+    q.options_bilingual?.hi ??
+    q.options_bilingual?.hn ??
+    q.options_bilingual?.hin ??
+    q.optionsHi ??
+    q.options_hi ??
+    null,
+});
+
+const getImportAnswer = (q, options) => {
+  const raw = getRawImportAnswer(q);
+  if (getQuestionResponseType(q) !== "choice") return raw;
+  if (isMultipleChoiceKey(q) && Array.isArray(raw)) {
+    return raw.map((value) =>
+      parseCorrectOption(
+        q.correct_option_id === raw || q.correctOptionId === raw
+          ? { correct_option_id: value }
+          : { correctAnswer: value },
+        options,
+        null,
+      ),
+    );
+  }
+  return parseCorrectOption(q, options, null);
 };
 
 // ─── Find-only resolver (no auto-create) ────────────────────────────────────
@@ -765,11 +817,11 @@ const sourceIdentifier = (value) => {
 
 const getOfficialQuestionId = (question) =>
   sourceIdentifier(
-    question.officialQuestionId ??
-      question.official_question_id ??
-      question.externalQuestionId ??
-      question.external_question_id ??
-      question.id,
+    question?.officialQuestionId ??
+      question?.official_question_id ??
+      question?.externalQuestionId ??
+      question?.external_question_id ??
+      question?.id,
   );
 
 const getOfficialPaperId = (test) => {
@@ -796,7 +848,114 @@ const getOfficialPaperId = (test) => {
   return paperId;
 };
 
-export async function importFullTest(json, config = {}) {
+const normalizeImportTest = (test) =>
+  test?.sections == null && Array.isArray(test?.questions)
+    ? {
+        ...test,
+        sections: [
+          { name: test.title || "Questions", questions: test.questions },
+        ],
+      }
+    : test;
+
+export function preflightFullTestImport(input) {
+  const test = normalizeImportTest(input);
+  const errors = [];
+  const add = (path, message) =>
+    errors.push({ path, message: `${path}: ${message}` });
+  const isRecord = (value) =>
+    Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!isRecord(test) || !Array.isArray(test.sections)) {
+    add("sections", "Expected a full test with a sections array");
+    return errors;
+  }
+
+  for (const [sectionIndex, section] of test.sections.entries()) {
+    const sectionPath = `sections[${sectionIndex}]`;
+    if (!isRecord(section) || !Array.isArray(section.questions)) {
+      add(sectionPath, "Expected a section with a questions array");
+      continue;
+    }
+
+    for (const [index, q] of section.questions.entries()) {
+      const path = `${sectionPath}.questions[${index}]`;
+      if (!isRecord(q)) {
+        add(path, "Expected a question object");
+        continue;
+      }
+
+      const { text, textHi, options, optionsHi } = getImportQuestionContent(q);
+      if (
+        ![text, textHi].some(
+          (value) => typeof value === "string" && value.trim(),
+        )
+      ) {
+        add(path, "Missing question text");
+      }
+      if (
+        (text != null && typeof text !== "string") ||
+        (textHi != null && typeof textHi !== "string")
+      ) {
+        add(path, "Question text must be a string");
+      }
+      if (
+        !Array.isArray(options) ||
+        (optionsHi != null && !Array.isArray(optionsHi))
+      ) {
+        add(path, "Options must be arrays");
+        continue;
+      }
+      if (
+        options.length &&
+        optionsHi?.length &&
+        options.length !== optionsHi.length
+      ) {
+        add(path, "English and Hindi options must use the same positions");
+      }
+
+      const displayedOptions = options.length ? options : (optionsHi ?? []);
+      const responseType = getQuestionResponseType(q);
+      const key = getImportAnswer(q, displayedOptions);
+      const keyPositions = Array.isArray(key) ? key : [key];
+      if (
+        responseType === "choice" &&
+        (displayedOptions.length < 2 ||
+          !keyPositions.length ||
+          new Set(keyPositions).size !== keyPositions.length ||
+          keyPositions.some(
+            (position) =>
+              !Number.isInteger(position) ||
+              position < 0 ||
+              position >= displayedOptions.length,
+          ))
+      ) {
+        add(
+          path,
+          "Expected at least two choices and a valid choice answer key",
+        );
+      }
+      if (
+        responseType === "numeric" &&
+        (!["number", "string"].includes(typeof key) ||
+          !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(
+            String(key).trim(),
+          ) ||
+          !Number.isFinite(Number(key)))
+      ) {
+        add(path, "Expected a finite numeric answer");
+      }
+      if (
+        responseType === "boolean" &&
+        normalizeBooleanResponse(key) === null
+      ) {
+        add(path, "Expected a true or false answer");
+      }
+    }
+  }
+  return errors;
+}
+
+export async function importFullTest(input, config = {}) {
   const {
     userId = 1,
     fileName = "unknown.json",
@@ -806,7 +965,26 @@ export async function importFullTest(json, config = {}) {
     storageMode = "database",
   } = config;
 
-  const officialPaperId = getOfficialPaperId(json);
+  const json = normalizeImportTest(input);
+  // Validate every occurrence before reserving database resources or writing files.
+  const preflightErrors = preflightFullTestImport(json);
+  const officialPaperId = preflightErrors.some(
+    ({ path }) => path === "sections" || /^sections\[\d+\]$/.test(path),
+  )
+    ? null
+    : getOfficialPaperId(json);
+  if (preflightErrors.length) {
+    if (dryRun) {
+      return {
+        testTitle: json?.title || "Untitled",
+        errors: preflightErrors,
+        warnings: [],
+      };
+    }
+    const error = new Error(preflightErrors[0].message);
+    error.details = preflightErrors;
+    throw error;
+  }
   const importFingerprint =
     !dryRun && (skipDuplicates || officialPaperId)
       ? createHash("sha256")
@@ -844,6 +1022,11 @@ export async function importFullTest(json, config = {}) {
 
   try {
     await client.query("BEGIN");
+    await applyIdentityGucs(client);
+    const questionMedia = await loadImportQuestionMedia(
+      client,
+      json.sections || [],
+    );
 
     if (importFingerprint) {
       const identity = JSON.stringify({ importFingerprint });
@@ -1183,27 +1366,25 @@ export async function importFullTest(json, config = {}) {
           ),
           instructions: section.instructions || [],
           questions: (section.questions || []).map((q, qi) => {
-            const qText = q.text?.en || q.question || "";
-            const qTextHi =
-              q.text?.hi ||
-              q.text?.hn ||
-              q.text?.hin ||
-              q.question_text_hi ||
-              null;
-            const qOptions = q.options_bilingual?.en || q.options || [];
-            const qOptionsHi =
-              q.options_bilingual?.hi ||
-              q.options_bilingual?.hn ||
-              q.options_bilingual?.hin ||
-              null;
+            const {
+              text: qText,
+              textHi: qTextHi,
+              options: qOptions,
+              optionsHi: qOptionsHi,
+            } = getImportQuestionContent(q);
             const qExplanation =
               q.solution_bilingual?.en || q.solution || q.explanation || "";
             const qExplanationHi =
               q.solution_bilingual?.hi ||
               q.solution_bilingual?.hn ||
               q.solution_bilingual?.hin ||
+              q.explanationHi ||
+              q.explanation_hi ||
               null;
-            const qCorrect = parseCorrectOption(q, qOptions);
+            const qCorrect = getImportAnswer(
+              q,
+              qOptions.length ? qOptions : (qOptionsHi ?? []),
+            );
             return {
               id: officialPaperId
                 ? getOfficialQuestionId(q)
@@ -1211,13 +1392,20 @@ export async function importFullTest(json, config = {}) {
               externalQuestionId: officialPaperId
                 ? getOfficialQuestionId(q)
                 : String(q.id || ""),
-              sourceConfig: officialPaperId
-                ? {
-                    officialPaperId,
-                    officialQuestionId: getOfficialQuestionId(q),
-                    officialRevision: result.revision,
-                  }
-                : q.source,
+              sourceConfig: {
+                ...(q.source &&
+                typeof q.source === "object" &&
+                !Array.isArray(q.source)
+                  ? q.source
+                  : {}),
+                ...(officialPaperId
+                  ? {
+                      officialPaperId,
+                      officialQuestionId: getOfficialQuestionId(q),
+                      officialRevision: result.revision,
+                    }
+                  : {}),
+              },
               questionText: qText,
               questionTextHi: qTextHi,
               options: qOptions,
@@ -1225,11 +1413,12 @@ export async function importFullTest(json, config = {}) {
               correctOption: qCorrect,
               explanation: qExplanation,
               explanationHi: qExplanationHi,
+              imageAssetId: questionMedia.get(q)?.imageId ?? null,
               difficulty: q.difficulty || "medium",
               marks: q.marks || 2,
               negativeMarks:
                 q.negativeMarks ?? q.negativeMarking ?? q.negative ?? 0,
-              type: q.questionType || "mcq",
+              type: getQuestionType(q),
               subjectId: q.subjectId || section.subjectId || null,
               chapterId: q.chapterId || null,
               topicId: q.topicId || null,
@@ -1395,20 +1584,12 @@ export async function importFullTest(json, config = {}) {
             : null;
 
           // ── Bilingual text extraction (support Hindi-only questions)
-          const questionText = q.text?.en || q.question || "";
-          const questionTextHi =
-            q.text?.hi ||
-            q.text?.hn ||
-            q.text?.hin ||
-            q.question_text_hi ||
-            null;
-
-          const options = q.options_bilingual?.en || q.options || [];
-          const optionsHi =
-            q.options_bilingual?.hi ||
-            q.options_bilingual?.hn ||
-            q.options_bilingual?.hin ||
-            null;
+          const {
+            text: questionText,
+            textHi: questionTextHi,
+            options,
+            optionsHi,
+          } = getImportQuestionContent(q);
 
           const explanation =
             q.solution_bilingual?.en || q.solution || q.explanation || "";
@@ -1416,25 +1597,22 @@ export async function importFullTest(json, config = {}) {
             q.solution_bilingual?.hi ||
             q.solution_bilingual?.hn ||
             q.solution_bilingual?.hin ||
+            q.explanationHi ||
+            q.explanation_hi ||
             null;
 
-          // ── correctAnswer: JSON is 1-indexed (or letter/key variant), DB is 0-indexed
-          const correctOption = parseCorrectOption(q, options);
+          const correctOption = getImportAnswer(
+            q,
+            options.length ? options : (optionsHi ?? []),
+          );
+          const type = getQuestionType(q);
+          const isChoice = getQuestionResponseType(q) === "choice";
 
           // ── Skip if no question text in either language
           if (!questionText && !questionTextHi) {
             result.questionsSkipped++;
             continue;
           }
-          if (
-            questionText &&
-            questionText.trim().length < 3 &&
-            (!questionTextHi || questionTextHi.trim().length < 3)
-          ) {
-            result.questionsSkipped++;
-            continue;
-          }
-
           // ── In-memory Dedup check
           const externalQId = officialPaperId
             ? getOfficialQuestionId(q)
@@ -1452,14 +1630,21 @@ export async function importFullTest(json, config = {}) {
             question_text_hi: questionTextHi,
             options,
             options_hi: optionsHi || [],
-            correct_option: correctOption,
+            correct_option:
+              Number.isInteger(correctOption) &&
+              correctOption >= -2147483648 &&
+              correctOption <= 2147483647
+                ? correctOption
+                : null,
             explanation,
             explanation_hi: explanationHi,
+            image_asset_id: questionMedia.get(q)?.imageId ?? null,
             difficulty: q.difficulty || "medium",
             marks: q.marks || 2,
             negative_marks:
               q.negativeMarks ?? q.negativeMarking ?? q.negative ?? 0,
-            type: q.questionType || "mcq",
+            type,
+            question_type: type,
             status: mapStatus(q.status),
             section: q.section || section.name || null,
             subject_id: qSubjectId,
@@ -1468,14 +1653,23 @@ export async function importFullTest(json, config = {}) {
             estimated_time: q.estimatedTime || null,
             language: (q.languages || ["en"])[0] || "en",
             languages: q.languages || ["en"],
-            source_config: officialPaperId
-              ? {
-                  ...(q.source && typeof q.source === "object" ? q.source : {}),
-                  officialPaperId,
-                  officialQuestionId: externalQId,
-                  officialRevision: result.revision,
-                }
-              : q.source || {},
+            source_config: {
+              ...(q.source &&
+              typeof q.source === "object" &&
+              !Array.isArray(q.source)
+                ? q.source
+                : {}),
+              ...(!isChoice || Array.isArray(correctOption)
+                ? { correctAnswerValue: correctOption }
+                : {}),
+              ...(officialPaperId
+                ? {
+                    officialPaperId,
+                    officialQuestionId: externalQId,
+                    officialRevision: result.revision,
+                  }
+                : {}),
+            },
             exam_category_ids:
               q.examCategoryIds && q.examCategoryIds.length > 0
                 ? q.examCategoryIds
@@ -1686,6 +1880,22 @@ export async function importFullTest(json, config = {}) {
 
     // ── 5. Update test totals ──────────────────────────────────────────────
 
+    if (!dryRun && (result.errors.length || result.questionsSkipped)) {
+      if (strict || officialPaperId) {
+        const error = new Error(
+          "The paper was not imported because one or more questions could not be saved",
+        );
+        error.details = result.errors;
+        throw error;
+      }
+      await client.query(
+        "UPDATE tests SET status = 'draft', is_live = false WHERE id = $1",
+        [testDbId],
+      );
+      result.warnings.push(
+        "The paper remains a draft because some questions were skipped",
+      );
+    }
     if (!dryRun) {
       await client.query(
         `UPDATE tests
@@ -1693,6 +1903,14 @@ export async function importFullTest(json, config = {}) {
          WHERE id = $3`,
         [result.questionsCreated, json.totalMarks || 0, testDbId],
       );
+      if (officialPaperId) {
+        await registerOfficialQuestionIdentities(client, {
+          paperKey: officialPaperId,
+          testId: testDbId,
+          revision: result.revision,
+          expectedQuestions: result.questionsCreated,
+        });
+      }
     }
 
     // ── 6. Log the import ──────────────────────────────────────────────────
@@ -1754,18 +1972,14 @@ export async function importFullTest(json, config = {}) {
  * @returns {object} - An object containing { extraFields, missingFields }
  */
 export function validateJsonSchema(json) {
-  const sample = Array.isArray(json)
-    ? json[0]
+  const papers = Array.isArray(json)
+    ? json
     : Array.isArray(json?.tests)
-      ? json.tests[0]
-      : json;
+      ? json.tests
+      : [json];
 
   const extraFields = { test: [], section: [], question: [] };
   const missingFields = { test: [], section: [], question: [] };
-
-  if (!sample) {
-    return { extraFields, missingFields };
-  }
 
   // Core expected fields
   const expectedTest = [
@@ -1780,13 +1994,6 @@ export function validateJsonSchema(json) {
     "categoryId",
   ];
   const expectedSection = ["name", "subjectId", "questions"];
-
-  // Check Test level
-  expectedTest.forEach((f) => {
-    if (!(f in sample)) {
-      missingFields.test.push(f);
-    }
-  });
 
   const knownTestKeys = new Set([
     ...expectedTest,
@@ -1895,6 +2102,7 @@ export function validateJsonSchema(json) {
     "instructions",
     "version",
     "sections",
+    "questions",
     "createdAt",
     "updatedAt",
     "createdBy",
@@ -1908,184 +2116,179 @@ export function validateJsonSchema(json) {
     "cameraProctoring",
   ]);
 
-  Object.keys(sample).forEach((k) => {
-    if (!knownTestKeys.has(k)) {
-      extraFields.test.push(k);
+  const knownSectionKeys = new Set([
+    ...expectedSection,
+    "id",
+    "order",
+    "sectionOrder",
+    "section_order",
+    "displayOrder",
+    "display_order",
+    "questionCount",
+    "question_count",
+    "totalQuestions",
+    "total_questions",
+    "maxMarks",
+    "max_marks",
+    "totalMarks",
+    "total_marks",
+    "negativeMarking",
+    "negative_marking",
+    "negativeMarks",
+    "negMarks",
+    "marksPerQuestion",
+    "marks_per_question",
+    "duration",
+    "timeLimit",
+    "time_limit",
+    "mandatory",
+    "optional",
+    "qualifying",
+    "isQualifying",
+    "is_qualifying",
+    "allowNavigation",
+    "allow_navigation",
+    "isLocked",
+    "is_locked",
+    "shuffleQuestions",
+    "shuffle_questions",
+    "instructions",
+    "description",
+    "subjectId",
+    "subject_id",
+  ]);
+
+  const knownQuestionKeys = new Set([
+    "id",
+    "questionType",
+    "question_type",
+    "type",
+    "question",
+    "questionText",
+    "question_text",
+    "options",
+    "correctAnswer",
+    "correct_answer",
+    "correct_option_id",
+    "correct_option",
+    "correctOption",
+    "solution",
+    "solution_text",
+    "solutionText",
+    "explanation",
+    "explanation_text",
+    "explanationText",
+    "difficulty",
+    "estimatedTime",
+    "estimated_time",
+    "marks",
+    "marksPerQuestion",
+    "marks_per_question",
+    "negativeMarks",
+    "negative_marks",
+    "negativeMarking",
+    "negative_marking",
+    "negative",
+    "negMarks",
+    "languages",
+    "examCategoryIds",
+    "exam_category_ids",
+    "examIds",
+    "exam_ids",
+    "stageIds",
+    "stage_ids",
+    "subjectId",
+    "subject_id",
+    "chapterId",
+    "chapter_id",
+    "topicId",
+    "topic_id",
+    "subtopicId",
+    "subtopic_id",
+    "conceptIds",
+    "skillIds",
+    "tags",
+    "chapterIds",
+    "topicIds",
+    "subtopicIds",
+    "aiGenerated",
+    "source",
+    "text",
+    "options_bilingual",
+    "solution_bilingual",
+    "section",
+    "status",
+    "questionTextHi",
+    "question_text_hi",
+    "optionsHi",
+    "options_hi",
+    "explanationHi",
+    "explanation_hi",
+    "solutionHi",
+    "solution_hi",
+    "questionNumber",
+    "question_number",
+    "officialQuestionId",
+    "official_question_id",
+    "externalQuestionId",
+    "external_question_id",
+  ]);
+
+  const isObject = (value) =>
+    value && typeof value === "object" && !Array.isArray(value);
+  const array = (value) => (Array.isArray(value) ? value : []);
+  const collectUnknown = (row, known, output) => {
+    for (const field of Object.keys(row)) {
+      if (!known.has(field)) output.push(field);
     }
-  });
+  };
+  const collectMissing = (row, expected, output) => {
+    for (const field of expected) {
+      if (!(field in row)) output.push(field);
+    }
+  };
 
-  // Check Section level
-  const section = sample.sections?.[0];
-  if (section) {
-    expectedSection.forEach((f) => {
-      if (!(f in section)) {
-        missingFields.section.push(f);
-      }
-    });
+  for (const input of papers) {
+    if (!isObject(input)) continue;
+    const paper = normalizeImportTest(input);
+    collectMissing(paper, expectedTest, missingFields.test);
+    collectUnknown(paper, knownTestKeys, extraFields.test);
 
-    const knownSectionKeys = new Set([
-      ...expectedSection,
-      "id",
-      "order",
-      "sectionOrder",
-      "section_order",
-      "displayOrder",
-      "display_order",
-      "questionCount",
-      "question_count",
-      "totalQuestions",
-      "total_questions",
-      "maxMarks",
-      "max_marks",
-      "totalMarks",
-      "total_marks",
-      "negativeMarking",
-      "negative_marking",
-      "negativeMarks",
-      "negMarks",
-      "marksPerQuestion",
-      "marks_per_question",
-      "duration",
-      "timeLimit",
-      "time_limit",
-      "mandatory",
-      "optional",
-      "qualifying",
-      "isQualifying",
-      "is_qualifying",
-      "allowNavigation",
-      "allow_navigation",
-      "isLocked",
-      "is_locked",
-      "shuffleQuestions",
-      "shuffle_questions",
-      "instructions",
-      "description",
-      "subjectId",
-      "subject_id",
-    ]);
-
-    Object.keys(section).forEach((k) => {
-      if (!knownSectionKeys.has(k)) {
-        extraFields.section.push(k);
-      }
-    });
-
-    // Check Question level
-    const q = section.questions?.[0];
-    if (q) {
-      // Check for question text (english or bilingual)
-      if (
-        !q.question &&
-        !q.text?.en &&
-        !q.text?.hn &&
-        !q.question_text_hi &&
-        !q.questionText
-      ) {
-        missingFields.question.push("question (or text)");
-      }
-      // Check for options
-      if (
-        !q.options &&
-        !q.options_bilingual?.en &&
-        !q.options_bilingual?.hn &&
-        !q.options_hi
-      ) {
-        missingFields.question.push("options (or options_bilingual)");
-      }
-      // Check for correct answer
-      if (
-        q.correctAnswer === undefined &&
-        q.correct_option_id === undefined &&
-        q.correctOption === undefined &&
-        q.correct_option === undefined
-      ) {
-        missingFields.question.push("correctAnswer (or correct_option_id)");
-      }
-
-      const knownQuestionKeys = new Set([
-        "id",
-        "questionType",
-        "question_type",
-        "type",
-        "question",
-        "questionText",
-        "question_text",
-        "options",
-        "correctAnswer",
-        "correct_answer",
-        "correct_option_id",
-        "correct_option",
-        "correctOption",
-        "solution",
-        "solution_text",
-        "solutionText",
-        "explanation",
-        "explanation_text",
-        "explanationText",
-        "difficulty",
-        "estimatedTime",
-        "estimated_time",
-        "marks",
-        "marksPerQuestion",
-        "marks_per_question",
-        "negativeMarks",
-        "negative_marks",
-        "negativeMarking",
-        "negative_marking",
-        "negative",
-        "negMarks",
-        "languages",
-        "examCategoryIds",
-        "exam_category_ids",
-        "examIds",
-        "exam_ids",
-        "stageIds",
-        "stage_ids",
-        "subjectId",
-        "subject_id",
-        "chapterId",
-        "chapter_id",
-        "topicId",
-        "topic_id",
-        "subtopicId",
-        "subtopic_id",
-        "conceptIds",
-        "skillIds",
-        "tags",
-        "chapterIds",
-        "topicIds",
-        "subtopicIds",
-        "aiGenerated",
-        "source",
-        "text",
-        "options_bilingual",
-        "solution_bilingual",
-        "section",
-        "status",
-        "questionTextHi",
-        "question_text_hi",
-        "optionsHi",
-        "options_hi",
-        "explanationHi",
-        "explanation_hi",
-        "solutionHi",
-        "solution_hi",
-        "questionNumber",
-        "question_number",
-        "officialQuestionId",
-        "official_question_id",
-        "externalQuestionId",
-        "external_question_id",
-      ]);
-
-      Object.keys(q).forEach((k) => {
-        if (!knownQuestionKeys.has(k)) {
-          extraFields.question.push(k);
+    for (const section of array(paper.sections)) {
+      if (!isObject(section)) continue;
+      collectMissing(section, expectedSection, missingFields.section);
+      collectUnknown(section, knownSectionKeys, extraFields.section);
+      for (const question of array(section.questions)) {
+        if (!isObject(question)) continue;
+        const { text, textHi, options, optionsHi } =
+          getImportQuestionContent(question);
+        if (!text && !textHi) {
+          missingFields.question.push("question (or text)");
         }
-      });
+        if (
+          getQuestionResponseType(question) === "choice" &&
+          !options?.length &&
+          !optionsHi?.length
+        ) {
+          missingFields.question.push("options (or options_bilingual)");
+        }
+        if (getRawImportAnswer(question) === null) {
+          missingFields.question.push("correctAnswer (or correct_option_id)");
+        }
+        collectUnknown(question, knownQuestionKeys, extraFields.question);
+      }
     }
   }
 
-  return { extraFields, missingFields };
+  const uniqueFields = (group) =>
+    Object.fromEntries(
+      Object.entries(group).map(([level, fields]) => [
+        level,
+        [...new Set(fields)],
+      ]),
+    );
+  return {
+    extraFields: uniqueFields(extraFields),
+    missingFields: uniqueFields(missingFields),
+  };
 }

@@ -420,7 +420,137 @@ const LiveTestInterface = () => {
   };
 
   if (loading) {
-    return <div className="test-loading">Loading test...</div>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading live test"
+        className="test-interface overscroll-none overscroll-y-none touch-pan-y"
+      >
+        <span className="sr-only">Loading test...</span>
+
+        {/* Top Bar Skeleton */}
+        <div className="test-header">
+          <div className="test-header-left min-w-0 flex-1 pr-1 space-y-1.5">
+            <div
+              aria-hidden="true"
+              className="h-6 w-56 sm:w-80 max-w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+            <div
+              aria-hidden="true"
+              className="h-3.5 w-32 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+            />
+          </div>
+          <div className="test-header-right">
+            <div
+              aria-hidden="true"
+              className="h-10 w-32 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+            <div
+              aria-hidden="true"
+              className="h-9 w-28 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+          </div>
+        </div>
+
+        {/* Main Split Container */}
+        <div className="test-container">
+          {/* Timer/Palette Sidebar Skeleton */}
+          <aside className="test-sidebar">
+            <div className="test-sidebar-header">
+              <div
+                aria-hidden="true"
+                className="h-4 w-20 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-10 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+            <div className="test-questions-list">
+              {Array.from({ length: 20 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="w-8 h-8 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              ))}
+            </div>
+            <div className="test-progress space-y-2">
+              <div
+                aria-hidden="true"
+                className="h-1.5 w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-3 w-28 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+              />
+            </div>
+          </aside>
+
+          {/* Question Panel + Option Cards Skeleton */}
+          <div className="test-main">
+            <div className="test-question space-y-4">
+              <div className="flex items-center gap-2 mb-3 pb-2.5 border-b border-slate-700/60">
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-14 rounded-full skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-24 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-20 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              </div>
+
+              <div className="space-y-2.5 mb-6">
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-4/5 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              </div>
+
+              <div className="test-options">
+                {[1, 2, 3, 4].map((opt) => (
+                  <div key={opt} className="test-option">
+                    <div
+                      aria-hidden="true"
+                      className="w-6 h-6 rounded-full skeleton-enhanced opacity-25 dark:opacity-80 mr-3 shrink-0"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-4 flex-1 max-w-md rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="test-navigation">
+              <div
+                aria-hidden="true"
+                className="h-9 w-28 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-32 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+              />
+              <div
+                aria-hidden="true"
+                className="h-9 w-24 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (!test || !test.questions || test.questions.length === 0) {

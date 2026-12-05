@@ -404,8 +404,44 @@ function QuestionDiscussions({
           className="flex-1 overflow-y-auto px-4 divide-y divide-gray-100 dark:divide-gray-700/50"
         >
           {loading ? (
-            <div className="flex items-center justify-center py-8">
-              <div className="animate-spin rounded-full h-8 w-8 border-2 border-indigo-500 border-t-transparent" />
+            <div
+              className="divide-y divide-gray-100 dark:divide-gray-700/50"
+              role="status"
+              aria-busy="true"
+              aria-label="Loading discussions"
+            >
+              <span className="sr-only">Loading discussions...</span>
+              {[1, 2, 3].map((item) => (
+                <div
+                  key={`discussion-skel-${item}`}
+                  className="flex gap-2.5 py-3"
+                >
+                  <div
+                    className="w-8 h-8 rounded-full skeleton-enhanced shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="h-3.5 w-24 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-2.5 w-14 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div
+                      className="h-3.5 w-full rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-3.5 w-4/5 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
           ) : error ? (
             <div className="text-center py-8">

@@ -61,6 +61,8 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [authResolved, setAuthResolved] = useState(false);
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
+  const [sessionCheckRun, setSessionCheckRun] = useState(0);
   const authSequenceRef = useRef(0);
   const currentSessionIdRef = useRef(null);
 
@@ -229,30 +231,40 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  // Check for existing session on mount (Issue #42: Uses httpOnly cookies + fallback tokens)
+  const retrySessionCheck = useCallback(() => {
+    setSessionCheckFailed(false);
+    setLoading(true);
+    setSessionCheckRun((run) => run + 1);
+  }, []);
+
+  // Leave credentials intact when the server cannot validate a session.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    let retryTimer;
     const sequenceAtStart = authSequenceRef.current;
-    const MAX_RETRIES = 2;
-    const BASE_RETRY_DELAY = 1000;
-    const MAX_RETRY_DELAY = 3000;
+    const isCurrent = () =>
+      !controller.signal.aborted && authSequenceRef.current === sequenceAtStart;
 
     const checkAuth = async (attempt = 0) => {
-      if (cancelled || authSequenceRef.current !== sequenceAtStart) return;
+      if (!isCurrent()) return;
       try {
-        const response = await api.get("/api/auth/me");
-        if (cancelled || authSequenceRef.current !== sequenceAtStart) return;
-        const userData = response.data.data;
-
+        const { data } = await api.get("/api/auth/me", {
+          signal: controller.signal,
+        });
+        if (!isCurrent()) return;
+        const userData = data?.data;
+        if (
+          data?.success !== true ||
+          (userData !== null && !(userData?.id ?? userData?._id))
+        ) {
+          throw new Error("Session endpoint returned an unexpected response");
+        }
         if (userData) {
           const frontendUser = mapUserToFrontend(userData);
           setUser(frontendUser);
-          // Preserve the visitor's storage choice: passing `false` here used to
-          // move a "remember me" profile from localStorage into sessionStorage,
-          // so a returning user in a new tab looked logged out and re-triggered
-          // the loading → homepage → dashboard flash.
           saveUserCache(frontendUser, prefersPersistentStorage());
         } else {
+          resetClientAuthState();
           clearAuthTokens();
           setUser(null);
           saveUserCache(null);
@@ -261,57 +273,43 @@ export function AuthProvider({ children }) {
         setLoading(false);
         setAuthResolved(true);
       } catch (err) {
-        if (cancelled || authSequenceRef.current !== sequenceAtStart) return;
+        if (!isCurrent()) return;
+        const status = getErrorStatus(err) ?? err?.status ?? err?.statusCode;
         const isAuthError =
           err?.name === "AuthenticationError" ||
           err?.code === "AUTHENTICATION_ERROR" ||
-          err?.status === 401 ||
-          err?.statusCode === 401 ||
-          getErrorStatus(err) === 401;
-        const status = getErrorStatus(err) || (isAuthError ? 401 : null);
-        // Retry only what a retry can fix: 5xx and transport-level failures
-        // (NetworkError carries status 0). The old test was `!err.response`,
-        // which is ALWAYS true now — the shared interceptor replaces the axios
-        // error with a typed error that has no `.response` — so every non-401,
-        // including a deterministic 404, was misread as transient and burned
-        // the whole retry budget before giving up.
+          status === 401 ||
+          status === 419;
         const transient =
-          !isAuthError && (status == null || status === 0 || status >= 500);
-        if (transient && attempt < MAX_RETRIES) {
-          const delay = Math.min(
-            BASE_RETRY_DELAY * (attempt + 1),
-            MAX_RETRY_DELAY,
+          !isAuthError &&
+          (status == null || status === 0 || status === 429 || status >= 500);
+        if (transient && attempt < 2) {
+          retryTimer = setTimeout(
+            () => checkAuth(attempt + 1),
+            1000 * (attempt + 1),
           );
-          setTimeout(() => checkAuth(attempt + 1), delay);
           return;
         }
-        if (isAuthError || status === 401) {
+        if (isAuthError) {
+          resetClientAuthState();
           clearAuthTokens();
           setUser(null);
           saveUserCache(null);
           purgeUserCaches();
+          setAuthResolved(true);
         } else {
-          // Terminal non-401 (retries exhausted): /api/auth/me never confirmed
-          // a session. Fail CLOSED — drop the optimistic cached identity
-          // instead of flipping authResolved to true while `user` is still the
-          // unverified profile from storage, which is exactly the stale-identity
-          // render that FIX 10's ProtectedRoute gate exists to prevent.
-          logger.error("Auth check failed (fatal/non-transient):", err);
-          clearAuthTokens();
-          setUser(null);
-          saveUserCache(null);
-          purgeUserCaches();
+          setSessionCheckFailed(true);
         }
         setLoading(false);
-        setAuthResolved(true);
       }
     };
 
     checkAuth();
     return () => {
-      cancelled = true;
+      clearTimeout(retryTimer);
+      controller.abort();
     };
-  }, [refreshToken]);
+  }, [purgeUserCaches, resetClientAuthState, sessionCheckRun]);
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -345,12 +343,14 @@ export function AuthProvider({ children }) {
         (e.key === USER_CACHE_KEY && e.newValue === null)
       ) {
         // Sibling tab logged out — purge state immediately
+        authSequenceRef.current++;
         resetClientAuthState();
         clearAuthTokens();
         saveUserCache(null);
         setUser(null);
         purgeUserCaches();
         setAuthResolved(true);
+        setLoading(false);
       }
     };
     window.addEventListener("storage", handleStorageChange);
@@ -358,8 +358,8 @@ export function AuthProvider({ children }) {
   }, [purgeUserCaches, resetClientAuthState]);
 
   useEffect(() => {
-    setSessionActive(Boolean(user));
-  }, [user]);
+    setSessionActive(authResolved && Boolean(user));
+  }, [user, authResolved]);
 
   const fetchCurrentUser = useCallback(async () => {
     try {
@@ -645,7 +645,7 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const isAuthenticated = !!user;
+  const isAuthenticated = authResolved && Boolean(user);
   const isAdmin = () => user?.role === "admin";
   const hasProPass = () => {
     if (!user?.isProUser) return false;
@@ -654,7 +654,7 @@ export function AuthProvider({ children }) {
   };
 
   // SEC-API-04: Explicitly pass token or identifier to WebSocket client
-  const { isConnected, socket, on, emit } = useWebSocket(Boolean(user), {
+  const { isConnected, socket, on, emit } = useWebSocket(isAuthenticated, {
     token: user?.token || user?.id ? String(user.token || user.id) : null,
   });
   useEffect(() => {
@@ -705,6 +705,8 @@ export function AuthProvider({ children }) {
     user,
     loading,
     authResolved,
+    sessionCheckFailed,
+    retrySessionCheck,
     hasSessionHint,
     error,
     isConnected,

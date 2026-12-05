@@ -1,5 +1,4 @@
-import React from "react";
-import { Layers, Trophy, Target } from "lucide-react";
+import { Layers, Clock } from "lucide-react";
 
 export default function SectionWiseScorecard({
   sectionRef,
@@ -13,240 +12,357 @@ export default function SectionWiseScorecard({
   skippedCount = 0,
   overallAccuracy = 0,
   result,
-  strongestSubject,
-  weakestSubject,
 }) {
   if (Object.keys(subjectBreakdown).length === 0) {
     return null;
   }
 
+  const totalTimeAllSections = subjectAccuracies.reduce(
+    (sum, s) => sum + (Number(s.timeSpent) || 0),
+    0,
+  );
+  const resolvedTotalTime =
+    totalTimeAllSections > 0
+      ? totalTimeAllSections
+      : result?.timeSpent || result?.timeTaken || 0;
+
+  const overallMaxScore =
+    result?.maxScore ||
+    result?.totalMarks ||
+    subjectAccuracies.reduce((sum, s) => sum + (Number(s.maxScore) || 0), 0) ||
+    totalQuestions * (result?.marksPerQuestion || result?.positiveMarks || 2);
+
   return (
-    <React.Fragment>
-      <section
-        ref={sectionRef}
-        data-section-id="subjects"
-        className="scroll-mt-4 space-y-4"
-      >
-        <div className="flex items-center gap-3 pt-2">
-          <div className="flex-1 border-t-2 border-dashed border-purple-200 dark:border-purple-800" />
-          <span className="px-3.5 py-1 bg-purple-100 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs">
-            <Layers className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />{" "}
-            Subject & Section Analysis
-          </span>
-          <div className="flex-1 border-t-2 border-dashed border-purple-200 dark:border-purple-800" />
-        </div>
-        {/* Section Performance Report Card Table */}
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <div className="p-3 sm:p-4 md:p-5 border-b border-gray-100 dark:border-gray-700 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-extrabold text-gray-900 dark:text-white">
+    <section
+      ref={sectionRef}
+      data-section-id="subjects"
+      className="w-full min-w-0"
+    >
+      <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+        {/* Soft Mixed Faded Section Header */}
+        <div className="bg-gradient-to-r from-indigo-50/80 via-violet-50/45 to-sky-50/55 dark:from-indigo-950/35 dark:via-violet-950/20 dark:to-sky-950/25 px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
                 Section-Wise Scorecard
               </h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                Detailed report of accuracy, attempts, score and time per
-                section
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                Score, attempt split, accuracy &amp; time per section
               </p>
             </div>
-            <span className="text-xs font-extrabold bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-3 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800">
-              {Object.keys(subjectBreakdown).length} Sections
-            </span>
           </div>
+          <span className="text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 px-2.5 py-0.5 rounded-full border border-indigo-200/70 dark:border-indigo-800/50 shrink-0 tabular-nums">
+            {Object.keys(subjectBreakdown).length} Sections
+          </span>
+        </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-gray-900/60 border-b border-gray-200 dark:border-gray-700 text-[11px] sm:text-xs font-black text-gray-600 dark:text-gray-300 uppercase tracking-wider">
-                  <th className="py-2.5 px-2.5 sm:py-3 sm:px-4">
-                    Section / Subject
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center">
-                    Total Qs
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center">
-                    Attempted
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center text-emerald-600 dark:text-emerald-400">
-                    Correct
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center text-rose-600 dark:text-rose-400">
-                    Incorrect
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center text-slate-500">
-                    Skipped
-                  </th>
-                  <th className="py-2.5 px-2 sm:py-3 sm:px-4 text-center">
-                    Accuracy
-                  </th>
-                  <th className="py-2.5 px-1.5 sm:py-3 sm:px-3 text-center">
-                    Score
-                  </th>
-                  <th className="py-2.5 px-2 sm:py-3 sm:px-4 text-right">
-                    Time Spent
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-gray-700 font-medium">
-                {subjectAccuracies.map((s) => {
-                  const attempted = s.correct + s.wrong;
+        {/* Mobile / Narrow Tablet Card View (< md) */}
+        <div className="md:hidden p-3 space-y-2.5">
+          {subjectAccuracies.map((s, idx) => {
+            const attempted = s.correct + s.wrong;
+            const safeTotal = s.total || 1;
+            const correctPct = Math.round((s.correct / safeTotal) * 100);
+            const wrongPct = Math.round((s.wrong / safeTotal) * 100);
+            return (
+              <div
+                key={s.subject}
+                style={{ "--card-index": Math.min(idx, 6) }}
+                className="card-enter rounded-xl bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/65 p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0 mt-1.5" />
+                    <h4 className="font-bold text-xs text-slate-900 dark:text-white leading-snug break-words">
+                      {s.subject}
+                    </h4>
+                  </div>
+                  <span
+                    className={`inline-flex font-bold text-[11px] px-2 py-0.5 rounded-md shrink-0 tabular-nums ${
+                      s.accuracy >= 75
+                        ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50"
+                        : s.accuracy >= 50
+                          ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/50"
+                          : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50"
+                    }`}
+                  >
+                    {attempted > 0 ? `${s.accuracy}% Acc` : "0% Att"}
+                  </span>
+                </div>
 
-                  return (
-                    <tr
-                      key={s.subject}
-                      className="hover:bg-slate-50/80 dark:hover:bg-gray-700/40 transition-colors"
-                    >
-                      <td className="py-3 px-3 sm:px-4 font-bold text-gray-900 dark:text-white">
-                        <div className="flex items-center gap-2">
-                          <div className="w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
-                          <span className="truncate" title={s.subject}>
-                            {s.subject}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center font-bold text-gray-700 dark:text-gray-300">
-                        {s.total}
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center font-bold text-gray-800 dark:text-gray-200">
-                        {attempted}
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center">
-                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md font-extrabold text-xs bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300">
-                          {s.correct}
+                <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex">
+                  {correctPct > 0 && (
+                    <div
+                      className="h-full bg-emerald-500"
+                      style={{ width: `${correctPct}%` }}
+                    />
+                  )}
+                  {wrongPct > 0 && (
+                    <div
+                      className="h-full bg-rose-500"
+                      style={{ width: `${wrongPct}%` }}
+                    />
+                  )}
+                </div>
+
+                {/* Single-Row Enhanced Metrics Bar on Mobile */}
+                <div
+                  data-testid="mobile-scorecard-metrics-row"
+                  className="scroll-x-mobile flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/60 text-[11px] tabular-nums whitespace-nowrap overflow-x-auto shadow-2xs"
+                >
+                  <span className="inline-flex items-baseline gap-0.5 font-mono font-black text-indigo-600 dark:text-indigo-400 shrink-0">
+                    <span>
+                      {formatScoreValue ? formatScoreValue(s.score) : s.score}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                      /{s.maxScore}
+                    </span>
+                  </span>
+
+                  <span
+                    aria-hidden="true"
+                    className="w-px h-3.5 bg-slate-200 dark:bg-slate-700 shrink-0"
+                  />
+
+                  <span className="inline-flex items-center gap-1 font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                    <span className="font-mono font-black">{s.correct}</span>
+                    <span className="text-[10px] font-semibold opacity-85">
+                      Right
+                    </span>
+                  </span>
+
+                  <span
+                    aria-hidden="true"
+                    className="w-px h-3.5 bg-slate-200 dark:bg-slate-700 shrink-0"
+                  />
+
+                  <span className="inline-flex items-center gap-1 font-bold text-rose-600 dark:text-rose-400 shrink-0">
+                    <span className="font-mono font-black">{s.wrong}</span>
+                    <span className="text-[10px] font-semibold opacity-85">
+                      Wrong
+                    </span>
+                  </span>
+
+                  <span
+                    aria-hidden="true"
+                    className="w-px h-3.5 bg-slate-200 dark:bg-slate-700 shrink-0"
+                  />
+
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                    <span className="font-mono font-bold">{s.unattempted}</span>
+                    <span className="text-[10px] opacity-85">Skip</span>
+                  </span>
+
+                  <span
+                    aria-hidden="true"
+                    className="w-px h-3.5 bg-slate-200 dark:bg-slate-700 shrink-0"
+                  />
+
+                  <span className="inline-flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                    <Clock className="w-3 h-3 text-sky-500 shrink-0" />
+                    <span className="font-mono">
+                      {formatTime ? formatTime(s.timeSpent) : s.timeSpent}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+
+          <div className="rounded-xl bg-gradient-to-r from-indigo-50/90 via-indigo-50/70 to-sky-50/75 dark:from-indigo-950/45 dark:via-indigo-950/35 dark:to-sky-950/25 border border-indigo-200/80 dark:border-indigo-800/50 p-3 flex items-center justify-between gap-2 tabular-nums">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                Overall Total ({totalQuestions} Qs)
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
+                {correctCount} ✓ · {wrongCount} ✗ · {skippedCount} skipped
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-sm font-black font-mono text-indigo-700 dark:text-indigo-300">
+                {formatScoreValue
+                  ? formatScoreValue(result?.score || 0)
+                  : result?.score || 0}{" "}
+                pts
+              </p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {overallAccuracy.toFixed(1)}% ·{" "}
+                {formatTime ? formatTime(resolvedTotalTime) : 0}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop Proportional 8-Column Full-Width Table (md+ — stretches 100% across card) */}
+        <div className="hidden md:block w-full overflow-x-auto">
+          <table className="table w-full table-fixed text-left border-collapse text-xs lg:text-sm">
+            <thead>
+              <tr className="bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200/80 dark:border-slate-800 text-[10px] lg:text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <th className="py-3 pl-4 pr-2 w-[26%]">Section</th>
+                <th className="py-3 px-2 w-[13%]">Score</th>
+                <th className="py-3 px-2 w-[13%] text-center">Attempted</th>
+                <th className="py-3 px-1.5 w-[9%] text-center text-emerald-600 dark:text-emerald-400">
+                  Correct
+                </th>
+                <th className="py-3 px-1.5 w-[9%] text-center text-rose-600 dark:text-rose-400">
+                  Wrong
+                </th>
+                <th className="py-3 px-1.5 w-[9%] text-center">Skipped</th>
+                <th className="py-3 px-2 w-[11%] text-center">Accuracy</th>
+                <th className="py-3 pl-2 pr-4 w-[10%] text-right">Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium tabular-nums">
+              {subjectAccuracies.map((s) => {
+                const attempted = s.correct + s.wrong;
+                const safeTotal = Math.max(1, s.total);
+                const attemptPct = Math.min(
+                  100,
+                  Math.round((attempted / safeTotal) * 100),
+                );
+                const scoreFillPct =
+                  s.maxScore > 0
+                    ? Math.max(0, Math.min(100, (s.score / s.maxScore) * 100))
+                    : 0;
+
+                return (
+                  <tr
+                    key={s.subject}
+                    className="hover:bg-slate-50/80 dark:hover:bg-slate-800/45 transition-colors align-middle"
+                  >
+                    <td className="py-3 pl-4 pr-2 font-bold text-slate-900 dark:text-white">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0 mt-1.5" />
+                        <span className="leading-snug break-words">
+                          {s.subject}
                         </span>
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center">
-                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md font-extrabold text-xs bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300">
-                          {s.wrong}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center text-slate-500 dark:text-gray-400 font-semibold">
-                        {s.unattempted}
-                      </td>
-                      <td className="py-3 px-3 sm:px-4 text-center">
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-2">
+                      <div className="relative h-8 rounded-lg bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/50 dark:border-slate-700/40 overflow-hidden flex items-center px-2">
+                        <div
+                          className="absolute inset-y-0 left-0 bg-indigo-100/80 dark:bg-indigo-500/20"
+                          style={{ width: `${scoreFillPct}%` }}
+                        />
                         <span
-                          className={`inline-flex font-black text-xs px-2.5 py-0.5 rounded-md ${
-                            s.accuracy >= 75
-                              ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
-                              : s.accuracy >= 50
-                                ? "bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
-                                : "bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
-                          }`}
-                        >
-                          {attempted > 0 ? `${s.accuracy}%` : "-"}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 sm:px-3 text-center">
-                        <span
-                          className={`font-black text-xs sm:text-sm ${
-                            s.score > 0
-                              ? "text-indigo-600 dark:text-indigo-400"
-                              : s.score < 0
-                                ? "text-rose-600 dark:text-rose-400"
-                                : "text-slate-600 dark:text-slate-400"
+                          className={`relative z-10 font-black font-mono text-xs ${
+                            s.score < 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-slate-900 dark:text-white"
                           }`}
                         >
                           {formatScoreValue
                             ? formatScoreValue(s.score)
                             : s.score}
+                          <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                            /{s.maxScore}
+                          </span>
                         </span>
-                      </td>
-                      <td className="py-3 px-3 sm:px-4 text-right font-bold text-gray-600 dark:text-gray-300 tabular-nums">
-                        {formatTime ? formatTime(s.timeSpent) : s.timeSpent}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-100/80 dark:bg-gray-900/80 font-black border-t-2 border-gray-300 dark:border-gray-600 text-xs sm:text-sm text-gray-900 dark:text-white">
-                  <td className="py-3 px-3 sm:px-4 uppercase tracking-wider">
-                    Total / Overall
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center">
-                    {totalQuestions}
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center">
-                    {correctCount + wrongCount}
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center text-emerald-600 dark:text-emerald-400">
-                    {correctCount}
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center text-rose-600 dark:text-rose-400">
-                    {wrongCount}
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center text-slate-500 dark:text-gray-400">
-                    {skippedCount}
-                  </td>
-                  <td className="py-3 px-3 sm:px-4 text-center">
-                    <span className="bg-indigo-100 dark:bg-indigo-900/40 text-indigo-800 dark:text-indigo-200 px-2 py-0.5 rounded-md font-black">
-                      {overallAccuracy.toFixed(1)}%
-                    </span>
-                  </td>
-                  <td className="py-3 px-2 sm:px-3 text-center font-black text-indigo-700 dark:text-indigo-300">
-                    {formatScoreValue
-                      ? formatScoreValue(result?.score || 0)
-                      : result?.score || 0}
-                  </td>
-                  <td className="py-3 px-3 sm:px-4 text-right tabular-nums">
-                    {formatTime
-                      ? formatTime(
-                          subjectAccuracies.reduce(
-                            (sum, s) => sum + (Number(s.timeSpent) || 0),
-                            0,
-                          ) > 0
-                            ? subjectAccuracies.reduce(
-                                (sum, s) => sum + (Number(s.timeSpent) || 0),
-                                0,
-                              )
-                            : result?.timeSpent || result?.timeTaken || 0,
-                        )
-                      : 0}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        </div>
+                      </div>
+                    </td>
 
-        {/* Strongest / Weakest Area Highlight */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 mt-3">
-          {strongestSubject && (
-            <div className="flex items-start gap-3.5 bg-emerald-50/80 dark:bg-emerald-900/20 rounded-2xl p-4 border border-emerald-200 dark:border-emerald-800">
-              <div className="w-10 h-10 rounded-xl bg-emerald-200 dark:bg-emerald-800/40 flex items-center justify-center flex-shrink-0 text-emerald-800 dark:text-emerald-200 shadow-2xs">
-                <Trophy className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-emerald-800 dark:text-emerald-200 uppercase tracking-wider">
-                  Strongest Subject
-                </p>
-                <p className="text-sm font-black text-gray-900 dark:text-white">
-                  {strongestSubject.subject}
-                </p>
-                <p className="text-xs text-emerald-700 dark:text-emerald-300 font-bold mt-0.5">
-                  {strongestSubject.accuracy}% accuracy score
-                </p>
-              </div>
-            </div>
-          )}
-          {weakestSubject && (
-            <div className="flex items-start gap-3.5 bg-rose-50/80 dark:bg-rose-900/20 rounded-2xl p-4 border border-rose-200 dark:border-rose-800">
-              <div className="w-10 h-10 rounded-xl bg-rose-200 dark:bg-rose-800/40 flex items-center justify-center flex-shrink-0 text-rose-800 dark:text-rose-200 shadow-2xs">
-                <Target className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-rose-800 dark:text-rose-200 uppercase tracking-wider">
-                  Focus / Improvement Area
-                </p>
-                <p className="text-sm font-black text-gray-900 dark:text-white">
-                  {weakestSubject.subject}
-                </p>
-                <p className="text-xs text-rose-700 dark:text-rose-300 font-bold mt-0.5">
-                  {weakestSubject.accuracy}% accuracy score
-                </p>
-              </div>
-            </div>
-          )}
+                    <td className="py-3 px-2 text-center">
+                      <div className="relative h-8 rounded-lg bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/50 dark:border-slate-700/40 overflow-hidden flex items-center justify-center px-2">
+                        <div
+                          className="absolute inset-y-0 left-0 bg-sky-100/80 dark:bg-sky-500/20"
+                          style={{ width: `${attemptPct}%` }}
+                        />
+                        <span className="relative z-10 font-extrabold font-mono text-xs text-slate-900 dark:text-white">
+                          {attempted}
+                          <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                            /{s.total}
+                          </span>
+                        </span>
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-1.5 text-center">
+                      <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md font-bold font-mono text-xs bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50">
+                        {s.correct}
+                      </span>
+                    </td>
+
+                    <td className="py-3 px-1.5 text-center">
+                      <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md font-bold font-mono text-xs bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50">
+                        {s.wrong}
+                      </span>
+                    </td>
+
+                    <td className="py-3 px-1.5 text-center font-semibold font-mono text-xs text-slate-500 dark:text-slate-400">
+                      {s.unattempted}
+                    </td>
+
+                    <td className="py-3 px-2 text-center">
+                      <div className="relative h-8 rounded-lg bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/50 dark:border-slate-700/40 overflow-hidden flex items-center justify-center px-2">
+                        <div
+                          className={`absolute inset-y-0 left-0 ${
+                            s.accuracy >= 75
+                              ? "bg-emerald-100/85 dark:bg-emerald-500/20"
+                              : s.accuracy >= 50
+                                ? "bg-amber-100/85 dark:bg-amber-500/20"
+                                : "bg-rose-100/85 dark:bg-rose-500/20"
+                          }`}
+                          style={{
+                            width: `${attempted > 0 ? s.accuracy : 0}%`,
+                          }}
+                        />
+                        <span className="relative z-10 font-extrabold font-mono text-xs text-slate-900 dark:text-white">
+                          {attempted > 0 ? `${s.accuracy}%` : "0%"}
+                        </span>
+                      </div>
+                    </td>
+
+                    <td className="py-3 pl-2 pr-4 text-right font-bold font-mono text-xs text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      {formatTime ? formatTime(s.timeSpent) : s.timeSpent}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="bg-slate-50 dark:bg-slate-900/90 font-black border-t-2 border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white tabular-nums">
+                <td className="py-3 pl-4 pr-2 uppercase tracking-wider">
+                  Overall Total
+                </td>
+                <td className="py-3 px-2 font-mono text-indigo-700 dark:text-indigo-300">
+                  {formatScoreValue
+                    ? formatScoreValue(result?.score || 0)
+                    : result?.score || 0}
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    /{overallMaxScore}
+                  </span>
+                </td>
+                <td className="py-3 px-2 text-center font-mono">
+                  {correctCount + wrongCount}
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    /{totalQuestions}
+                  </span>
+                </td>
+                <td className="py-3 px-1.5 text-center font-mono text-emerald-600 dark:text-emerald-400">
+                  {correctCount}
+                </td>
+                <td className="py-3 px-1.5 text-center font-mono text-rose-600 dark:text-rose-400">
+                  {wrongCount}
+                </td>
+                <td className="py-3 px-1.5 text-center font-mono text-slate-500 dark:text-slate-400">
+                  {skippedCount}
+                </td>
+                <td className="py-3 px-2 text-center">
+                  <span className="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/50 px-2 py-0.5 rounded-md font-bold font-mono text-xs">
+                    {overallAccuracy.toFixed(1)}%
+                  </span>
+                </td>
+                <td className="py-3 pl-2 pr-4 text-right font-mono whitespace-nowrap">
+                  {formatTime ? formatTime(resolvedTotalTime) : 0}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
-      </section>
-    </React.Fragment>
+      </div>
+    </section>
   );
 }

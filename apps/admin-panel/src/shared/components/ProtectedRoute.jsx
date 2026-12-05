@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../providers/AuthContext";
 import { getResourceFromPath, hasPermission } from "../lib/rbac";
+import { AdminWorkspaceSkeleton } from "./common/LoadingSkeleton";
 
 function Forbidden({
   message = "You do not have permission to view this admin section.",
@@ -72,34 +73,43 @@ function ProtectedRoute({
 
   if (loading || !authResolved) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-500">Checking authentication...</p>
-          {authTimedOut && (
-            <div className="mt-4 flex items-center justify-center gap-3">
-              <button
-                onClick={() => window.location.reload()}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700"
-              >
-                Retry
-              </button>
-              <button
-                onClick={async () => {
-                  try {
-                    await logout();
-                  } finally {
-                    window.location.href = "/login";
-                  }
-                }}
-                className="px-4 py-2 border border-gray-300 rounded-lg text-sm font-semibold text-gray-700 hover:bg-gray-100"
-              >
-                Log out
-              </button>
+      <AdminWorkspaceSkeleton
+        label="Checking authentication..."
+        banner={
+          authTimedOut ? (
+            <div className="bg-white dark:bg-gray-900 border border-amber-200 dark:border-amber-800/80 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                  Authentication check is taking longer than expected
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  Retry loading your session or sign in again.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  onClick={() => window.location.reload()}
+                  className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700"
+                >
+                  Retry
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      await logout();
+                    } finally {
+                      window.location.href = "/login";
+                    }
+                  }}
+                  className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Log out
+                </button>
+              </div>
             </div>
-          )}
-        </div>
-      </div>
+          ) : null
+        }
+      />
     );
   }
 

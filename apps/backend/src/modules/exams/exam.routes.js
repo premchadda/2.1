@@ -6,6 +6,59 @@ import { responseCache } from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
 
+const isExamYear = (value) => /^[1-9][0-9]{3}$/.test(String(value));
+
+async function findPublicExam(slug) {
+  const [exam] = await dbHelpers.find("exams", { slug, isActive: true });
+  if (exam || !/^\d+$/.test(slug)) return exam;
+  const legacyExam = await dbHelpers.findById("exams", slug);
+  return legacyExam?.isActive === false ? null : legacyExam;
+}
+
+async function loadExamYears(exam) {
+  const scope = { examId: exam.id ?? exam._id, isActive: true };
+  const [seasonRows, infoRows] = await Promise.all([
+    dbHelpers.find("examSeasons", scope),
+    dbHelpers.find("examInfo", scope),
+  ]);
+  const years = new Map();
+  for (const info of infoRows) {
+    if (!isExamYear(info.year)) continue;
+    years.set(String(info.year), info);
+  }
+  for (const season of seasonRows) {
+    if (!isExamYear(season.year)) continue;
+    const year = String(season.year);
+    // Keep each season row intact when an exam has more than one row in a year.
+    if (years.get(year)?.season) continue;
+    years.set(year, { ...years.get(year), season });
+  }
+  return years;
+}
+
+function publicYearFacts(info = {}) {
+  const { season = {}, importantDates = {} } = info;
+  return {
+    notification: season.notificationDate ?? info.notification ?? null,
+    applicationStart:
+      season.applicationStartDate ??
+      info.applicationStart ??
+      importantDates?.applicationStart ??
+      null,
+    applicationEnd:
+      season.applicationEndDate ??
+      info.applicationEnd ??
+      importantDates?.applicationEnd ??
+      null,
+    examDate:
+      season.examDate ?? info.examDate ?? importantDates?.examDate ?? null,
+    resultDate: season.resultDate ?? null,
+    vacancy: season.vacancyTotal ?? info.vacancy ?? null,
+    eligibility: info.eligibility ?? null,
+    ageLimit: info.ageLimit ?? null,
+  };
+}
+
 // @route   GET /api/exams
 // @desc    Get all exams
 // @access  Public
@@ -163,19 +216,21 @@ router.get(
   async (req, res) => {
     try {
       const { slug } = req.params;
-      const years = req.query.years
-        ? req.query.years.split(",")
-        : ["2026", "2025", "2024"];
-
-      // Primary lookup: query by slug directly
-      const exams = await dbHelpers.find("exams", { slug, isActive: true });
-      let exam = exams[0];
-
-      // Fallback: try numeric ID lookup for backwards compatibility
-      if (!exam) {
-        exam = await dbHelpers.findById("exams", slug);
+      const requestedYears =
+        typeof req.query.years === "string"
+          ? [...new Set(req.query.years.split(",").map((year) => year.trim()))]
+          : [];
+      if (
+        req.query.years !== undefined &&
+        (!requestedYears.length || !requestedYears.every(isExamYear))
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Expected a list of four-digit years",
+        });
       }
 
+      const exam = await findPublicExam(slug);
       if (!exam) {
         return res.status(404).json({
           success: false,
@@ -183,31 +238,23 @@ router.get(
         });
       }
 
-      // Get exam info for comparison across years
-      const examInfos = await dbHelpers.find("examInfo", {
-        examId: exam.id || exam._id,
-        isActive: true,
-      });
-
-      // Build comparison data
-      const yearData = years.map((year) => {
-        const info = examInfos.find(
-          (ei) => ei.year === year || ei.year === parseInt(year),
-        );
-        return {
-          year,
-          notification: info?.notification || `June ${parseInt(year) - 1}`,
-          applicationStart:
-            info?.applicationStart || `${parseInt(year) - 1}-07-01`,
-          applicationEnd: info?.applicationEnd || `${parseInt(year) - 1}-07-25`,
-          examDate: info?.examDate || `${parseInt(year) - 1}-09-15`,
-          vacancy: info?.vacancy ?? null,
-          eligibility: info?.eligibility || "Bachelor's degree",
-          ageLimit: info?.ageLimit || "18-32 years",
-          papers: info?.papers || 2,
-          totalMarks: info?.totalMarks || 400,
-        };
-      });
+      const examYears = await loadExamYears(exam);
+      const years = requestedYears.length
+        ? requestedYears
+        : [...examYears.keys()]
+            .sort((a, b) => Number(b) - Number(a))
+            .slice(0, 3);
+      const yearData = years
+        .filter((year) => examYears.has(year))
+        .map((year) => {
+          const info = examYears.get(year);
+          return {
+            year,
+            ...publicYearFacts(info),
+            papers: info.papers ?? null,
+            totalMarks: info.totalMarks ?? null,
+          };
+        });
 
       res.json({
         success: true,
@@ -252,15 +299,12 @@ router.get(
       const { slug } = req.params;
       const { year } = req.query;
 
-      // Primary lookup: query by slug directly
-      const exams = await dbHelpers.find("exams", { slug, isActive: true });
-      let exam = exams[0];
-
-      // Fallback: try numeric ID lookup for backwards compatibility
-      if (!exam) {
-        exam = await dbHelpers.findById("exams", slug);
+      if (typeof year !== "string" || !isExamYear(year)) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Expected a four-digit year" });
       }
-
+      const exam = await findPublicExam(slug);
       if (!exam) {
         return res.status(404).json({
           success: false,
@@ -268,34 +312,30 @@ router.get(
         });
       }
 
-      // Get exam info for specific year
-      const examInfos = await dbHelpers.find("examInfo", {
-        examId: exam.id || exam._id,
-        isActive: true,
-      });
-
-      const info = examInfos.find(
-        (ei) => ei.year === year || ei.year === parseInt(year),
-      );
-      const yearInt = parseInt(year);
-
-      // Get previous year papers
-      const tests = await dbHelpers.find("tests", {
-        examId: exam.id || exam._id,
-        year: yearInt,
-        isActive: true,
-      });
-
-      const previousYearPapers = (tests || []).slice(0, 5).map((test) => ({
-        id: test._id || test.id,
-        title: test.title || `Test Paper`,
-        date:
-          test.date ||
-          (test.created_at
-            ? new Date(test.created_at).toISOString().split("T")[0]
-            : null),
-        questions: test.totalQuestions || test.total_questions || 0,
-      }));
+      const yearInt = Number(year);
+      const [years, tests] = await Promise.all([
+        loadExamYears(exam),
+        dbHelpers.find("tests", {
+          examId: exam.id ?? exam._id,
+          year: yearInt,
+          isActive: true,
+        }),
+      ]);
+      const info = years.get(year);
+      const facts = publicYearFacts(info);
+      const previousYearPapers = tests
+        .filter(
+          (test) =>
+            test.status == null ||
+            ["active", "published"].includes(test.status),
+        )
+        .slice(0, 5)
+        .map((test) => ({
+          id: test._id || test.id,
+          title: test.title || `Test Paper`,
+          date: test.date ?? null,
+          questions: test.totalQuestions || test.total_questions || 0,
+        }));
 
       res.json({
         success: true,
@@ -303,37 +343,16 @@ router.get(
           examId: exam.slug || exam.id || exam._id,
           examName: exam.title || exam.name,
           year: yearInt,
-          notification: info?.notification || `June ${yearInt - 1}`,
-          applicationStart: info?.applicationStart || `${yearInt - 1}-07-01`,
-          applicationEnd: info?.applicationEnd || `${yearInt - 1}-07-25`,
-          tier1ExamDate: info?.tier1ExamDate || `${yearInt - 1}-09-15`,
-          tier2ExamDate: info?.tier2ExamDate || `${yearInt - 1}-12-01`,
-          vacancy: info?.vacancy ?? null,
-          description:
-            info?.description ||
-            `Complete information about ${exam.title || exam.name} ${year} examination including important dates, syllabus, and preparation strategy.`,
-          eligibility:
-            info?.eligibility || "Bachelor's degree in any discipline",
-          ageLimit: info?.ageLimit || "18-32 years",
-          patternChanges:
-            info?.patternChanges || "No major changes from previous year",
-          syllabusChanges:
-            info?.syllabusChanges ||
-            "Some topics added to General Awareness section",
-          previousYearPapers: previousYearPapers || [],
-          importantTopics: info?.importantTopics || [
-            "Quantitative Aptitude",
-            "English Comprehension",
-            "General Intelligence & Reasoning",
-            "General Awareness",
-          ],
-          preparationStrategy: info?.preparationStrategy || [
-            "Start with basics and fundamentals",
-            "Practice previous year questions",
-            "Take regular mock tests",
-            "Focus on time management",
-            "Revise regularly",
-          ],
+          ...facts,
+          tier1ExamDate:
+            info?.season?.examDate ?? info?.tier1ExamDate ?? facts.examDate,
+          tier2ExamDate: info?.tier2ExamDate ?? null,
+          description: info?.description ?? null,
+          patternChanges: info?.patternChanges ?? null,
+          syllabusChanges: info?.syllabusChanges ?? null,
+          previousYearPapers,
+          importantTopics: info?.importantTopics ?? [],
+          preparationStrategy: info?.preparationStrategy ?? [],
         },
       });
     } catch (error) {

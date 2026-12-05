@@ -112,7 +112,10 @@ router.post("/", async (req, res) => {
     const questionId = req.body.questionId || req.body.question_id;
     const contextId = req.body.contextId || req.body.context_id || null;
     const rawNoteText =
-      req.body.noteText ?? req.body.note_text ?? req.body.text;
+      req.body.noteText ??
+      req.body.note_text ??
+      req.body.text ??
+      req.body.content;
 
     if (
       !questionId ||
@@ -193,7 +196,10 @@ router.put("/:id", async (req, res) => {
     }
 
     const rawNoteText =
-      req.body.noteText ?? req.body.note_text ?? req.body.text;
+      req.body.noteText ??
+      req.body.note_text ??
+      req.body.text ??
+      req.body.content;
     if (
       !rawNoteText ||
       typeof rawNoteText !== "string" ||

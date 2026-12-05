@@ -853,7 +853,7 @@ function Videos() {
             ) : error ? (
               <div className="text-center py-8 bg-white dark:bg-slate-900 rounded-2xl border border-red-200 dark:border-red-900/50 p-8 shadow-sm">
                 <div className="text-red-500 mb-4">
-                  <RefreshCw className="w-12 h-12 mx-auto animate-spin" />
+                  <RefreshCw className="w-12 h-12 mx-auto" />
                 </div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
                   Failed to Load Videos

@@ -17,9 +17,8 @@ const LANDING_PATHS = new Set(["/", "/home"]);
  *  2. `hasSessionHint`  → a session marker/token/cached profile exists, so the
  *                         visitor is (almost certainly) logged in → /dashboard
  *                         immediately, while `/api/auth/me` revalidates in the
- *                         background. ProtectedRoute shows the brief
- *                         "Verifying session" state if the profile is not yet
- *                         cached — the public Home is never rendered.
+ *                         background. ProtectedRoute displays a loading
+ *                         skeleton while the API validates that session.
  *  3. anonymous         → render the public landing page at once (no pointless
  *                         loader): there is no session evidence to wait for.
  *

@@ -9,7 +9,10 @@ import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 import {
   resolveQuestionMarks,
-  scoreMcqAnswer,
+  scoreQuestionAnswer,
+  getQuestionResponseType,
+  getQuestionType,
+  getStoredResponseKey,
   normalizeScorerOption,
 } from "../../shared/utils/scoreAttempt.js";
 
@@ -141,9 +144,13 @@ export const attemptService = {
         answer?.selectedOption !== undefined
           ? answer.selectedOption
           : answer?.answer;
-      const selectedOption = normalizeScorerOption(rawSelected);
+      const selectedOption =
+        getQuestionResponseType(question) === "choice"
+          ? normalizeScorerOption(rawSelected)
+          : (rawSelected ?? null);
 
       let rawCorrect =
+        getStoredResponseKey(question) ??
         question.correct_option ??
         question.correctOption ??
         question.correct_answer ??
@@ -165,7 +172,7 @@ export const attemptService = {
             correctIndices.length === 1 ? correctIndices[0] : correctIndices;
         }
       }
-      const correctOption = normalizeScorerOption(rawCorrect);
+      const correctOption = rawCorrect;
 
       const { positive: qMarks, negative: qNegMarks } = resolveQuestionMarks(
         question,
@@ -174,19 +181,17 @@ export const attemptService = {
           negativeMarking: testNegRaw,
         },
       );
-      const questionType = (
-        question.question_type ??
-        question.questionType ??
-        question.type ??
-        "mcq"
-      ).toLowerCase();
+      const questionType = getQuestionType(question);
 
-      const scored = scoreMcqAnswer({
+      const scored = scoreQuestionAnswer({
+        question,
         selectedOption,
         correctOption,
         positive: qMarks,
         negative: qNegMarks,
-        allowPartial: questionType === "msq",
+        allowPartial: ["msq", "multi_correct", "multiple_correct"].includes(
+          questionType,
+        ),
       });
 
       const isCorrect = scored.isCorrect;
@@ -203,6 +208,7 @@ export const attemptService = {
         isCorrect,
         isWrong,
         isPartial,
+        isUnattempted: Boolean(scored.unattempted),
         timeSpent: answer?.timeSpent || 0,
         marks: scored.delta,
       });

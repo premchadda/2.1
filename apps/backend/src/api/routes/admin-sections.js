@@ -58,6 +58,7 @@ const ensureSchema = async () => {
             ADD COLUMN IF NOT EXISTS test_id INTEGER REFERENCES tests(id) ON DELETE SET NULL,
             ADD COLUMN IF NOT EXISTS test_series_id INTEGER REFERENCES test_series(id) ON DELETE CASCADE,
             ADD COLUMN IF NOT EXISTS stage_id INTEGER REFERENCES stages(id) ON DELETE SET NULL,
+            ADD COLUMN IF NOT EXISTS exam_category_id INTEGER REFERENCES exam_categories(id) ON DELETE SET NULL,
             ADD COLUMN IF NOT EXISTS marks_per_question NUMERIC(5,2) DEFAULT 2,
             ADD COLUMN IF NOT EXISTS negative_marks NUMERIC(5,2) DEFAULT 0.5,
             ADD COLUMN IF NOT EXISTS time_limit INTEGER DEFAULT 900,
@@ -276,15 +277,19 @@ async function resolveSectionIds(body) {
           ? Number(result.category_id)
           : result.category_id;
   }
-  if (result.exam_category_id !== undefined) {
-    if (result.exam_category_id === null || result.exam_category_id === "") {
+  const rawExamCat =
+    result.exam_category_id !== undefined
+      ? result.exam_category_id
+      : result.examCategoryId;
+  if (rawExamCat !== undefined) {
+    if (rawExamCat === null || rawExamCat === "") {
       result.exam_category_id = null;
-    } else if (/^\d+$/.test(String(result.exam_category_id))) {
-      result.exam_category_id = Number(result.exam_category_id);
+    } else if (/^\d+$/.test(String(rawExamCat))) {
+      result.exam_category_id = Number(rawExamCat);
     } else {
       const { rows } = await pool.query(
         `SELECT id FROM exam_categories WHERE category_id = $1 OR slug = $1 LIMIT 1`,
-        [String(result.exam_category_id)],
+        [String(rawExamCat)],
       );
       result.exam_category_id = rows[0]?.id ?? null;
     }
@@ -339,6 +344,9 @@ router.get(
       // so only the read-only half of the destructuring is const.
       let { testId, testSeriesId, stageId } = req.query;
       const { scope, onlyLinked } = req.query;
+      const rawExamCategoryId =
+        req.query.examCategoryId ?? req.query.exam_category_id;
+      const includeExamCategoryId = await hasExamCategoryIdColumn();
 
       // Resolve public_ids (like ser_xxx, stg_xxx, tst_xxx) to numeric ids
       const resolveId = async (table, value) => {
@@ -401,6 +409,7 @@ router.get(
       SELECT d.*,
              tc.name as category_name,
              tc.slug as category_slug,
+             ${includeExamCategoryId ? "ec.label as exam_category_name, ec.slug as exam_category_slug," : ""}
              t.title as test_title,
              tsr.title as test_series_title,
              st.name as stage_name,
@@ -409,6 +418,7 @@ router.get(
              lea.linked_exams
       FROM deduped d
       LEFT JOIN test_categories tc ON d.category_id = tc.id
+      ${includeExamCategoryId ? "LEFT JOIN exam_categories ec ON d.exam_category_id = ec.id" : ""}
       LEFT JOIN tests t ON d.test_id = t.id
       LEFT JOIN test_series tsr ON d.test_series_id = tsr.id
       LEFT JOIN stages st ON d.stage_id = st.id
@@ -426,6 +436,17 @@ router.get(
 
       if (testId) {
         where.push(`d.test_id = ${pushParam(testId)}`);
+      }
+      if (includeExamCategoryId && rawExamCategoryId) {
+        if (/^\d+$/.test(String(rawExamCategoryId))) {
+          where.push(
+            `d.exam_category_id = ${pushParam(Number(rawExamCategoryId))}`,
+          );
+        } else {
+          where.push(
+            `d.exam_category_id IN (SELECT id FROM exam_categories WHERE category_id = ${pushParam(String(rawExamCategoryId))} OR slug = ${pushParam(String(rawExamCategoryId))})`,
+          );
+        }
       }
 
       const seriesStageConditions = [];
@@ -575,11 +596,31 @@ router.get("/for-test", protect, admin, async (req, res) => {
 // POST /preset — apply a preset section scheme
 // MUST be before /:id to avoid being caught by the param route
 router.post("/preset", protect, admin, async (req, res) => {
+  const runTx =
+    typeof dbHelpers?.withTransaction === "function"
+      ? dbHelpers.withTransaction.bind(dbHelpers)
+      : async (cb) => {
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            const out = await cb(client);
+            await client.query("COMMIT");
+            return out;
+          } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+          } finally {
+            client.release();
+          }
+        };
+
   try {
     // Reassigned below once public ids are resolved to numeric ids.
     let testId = req.body?.test_id ?? req.body?.testId;
     let testSeriesId = req.body?.test_series_id ?? req.body?.testSeriesId;
     let stageId = req.body?.stage_id ?? req.body?.stageId;
+    const rawExamCategoryId =
+      req.body?.exam_category_id ?? req.body?.examCategoryId;
     const { sections: presetSections } = req.body || {};
 
     const resolveId = async (table, value) => {
@@ -605,6 +646,25 @@ router.post("/preset", protect, admin, async (req, res) => {
       if (resolved !== null) stageId = resolved;
     }
 
+    let resolvedExamCategoryId = null;
+    const includeExamCategoryId = await hasExamCategoryIdColumn();
+    if (
+      includeExamCategoryId &&
+      rawExamCategoryId !== undefined &&
+      rawExamCategoryId !== null &&
+      rawExamCategoryId !== ""
+    ) {
+      if (/^\d+$/.test(String(rawExamCategoryId))) {
+        resolvedExamCategoryId = Number(rawExamCategoryId);
+      } else {
+        const { rows } = await pool.query(
+          "SELECT id FROM exam_categories WHERE category_id = $1 OR slug = $1 LIMIT 1",
+          [String(rawExamCategoryId)],
+        );
+        resolvedExamCategoryId = rows[0]?.id ?? null;
+      }
+    }
+
     if (!Array.isArray(presetSections) || presetSections.length === 0) {
       return res
         .status(400)
@@ -617,111 +677,220 @@ router.post("/preset", protect, admin, async (req, res) => {
       });
     }
 
-    const results = { linked: [], created: [], skipped: [] };
+    const results = await runTx(async (client) => {
+      const out = { linked: [], created: [], skipped: [] };
 
-    const matchExisting = async (canonicalName) => {
-      if (testId) {
-        const { rows } = await pool.query(
-          "SELECT id, test_id FROM test_sections WHERE LOWER(name) = LOWER($1) ORDER BY id LIMIT 1",
-          [canonicalName],
-        );
-        return rows[0] || null;
-      }
-      const { rows } = await pool.query(
-        `SELECT id, test_id FROM test_sections
-         WHERE LOWER(name) = LOWER($1)
-           AND test_series_id = $2 AND stage_id = $3
-         ORDER BY id LIMIT 1`,
-        [canonicalName, testSeriesId, stageId],
-      );
-      return rows[0] || null;
-    };
+      for (const section of presetSections) {
+        const { name: alias } = section;
+        if (!alias) continue;
 
-    for (const section of presetSections) {
-      const { name: alias } = section;
-      if (!alias) continue;
+        const canonicalName = await resolveCanonical(alias);
+        const examAlias = alias !== canonicalName ? alias : null;
 
-      const canonicalName = await resolveCanonical(alias);
-      const examAlias = alias !== canonicalName ? alias : null;
+        if (testId) {
+          // Only match sections already owned by THIS test — never steal or
+          // mutate another test's section or a shared template row.
+          const { rows: ownedRows } = await client.query(
+            `SELECT id, test_id FROM test_sections
+             WHERE LOWER(name) = LOWER($1) AND test_id = $2
+             ORDER BY id LIMIT 1`,
+            [canonicalName, testId],
+          );
+          if (ownedRows[0]) {
+            out.skipped.push({
+              id: ownedRows[0].id,
+              name: canonicalName,
+              alias: examAlias,
+              reason: "already linked",
+            });
+            continue;
+          }
 
-      const existing = await matchExisting(canonicalName);
-
-      if (existing) {
-        if (testId && String(existing.test_id) === String(testId)) {
-          results.skipped.push({
-            id: existing.id,
+          // Clone defaults from an unowned template if available without mutating it.
+          const { rows: templateRows } = await client.query(
+            `SELECT description, duration, passing_marks, display_order,
+                    marks_per_question, negative_marks, time_limit, instructions,
+                    difficulty, shuffle_questions, shuffle_options,
+                    expected_questions, total_marks, exam_stage, paper, session,
+                    section_code, is_qualifying${includeExamCategoryId ? ", exam_category_id" : ""}
+             FROM test_sections
+             WHERE LOWER(name) = LOWER($1) AND test_id IS NULL
+             ORDER BY test_series_id NULLS FIRST, stage_id NULLS FIRST, id
+             LIMIT 1`,
+            [canonicalName],
+          );
+          const tpl = templateRows[0] || {};
+          const insertCols = [
+            "name",
+            "exam_alias",
+            "test_id",
+            "test_series_id",
+            "stage_id",
+            ...(includeExamCategoryId ? ["exam_category_id"] : []),
+            "description",
+            "duration",
+            "passing_marks",
+            "is_active",
+            "display_order",
+            "marks_per_question",
+            "negative_marks",
+            "time_limit",
+            "is_locked",
+            "instructions",
+            "difficulty",
+            "shuffle_questions",
+            "shuffle_options",
+            "expected_questions",
+            "total_marks",
+            "exam_stage",
+            "paper",
+            "session",
+            "section_code",
+            "is_qualifying",
+          ];
+          const insertVals = [
+            canonicalName,
+            examAlias,
+            testId,
+            testSeriesId || null,
+            stageId || null,
+            ...(includeExamCategoryId
+              ? [
+                  section.exam_category_id ??
+                    resolvedExamCategoryId ??
+                    tpl.exam_category_id ??
+                    null,
+                ]
+              : []),
+            section.description ?? tpl.description ?? "",
+            section.duration ?? tpl.duration ?? 15,
+            section.passing_marks ?? tpl.passing_marks ?? 0,
+            true,
+            section.display_order ?? tpl.display_order ?? 0,
+            section.marks_per_question ?? tpl.marks_per_question ?? 2,
+            section.negative_marks ?? tpl.negative_marks ?? 0.5,
+            section.time_limit ?? tpl.time_limit ?? 900,
+            false,
+            section.instructions ?? tpl.instructions ?? "",
+            tpl.difficulty || "medium",
+            tpl.shuffle_questions || false,
+            tpl.shuffle_options || false,
+            section.expected_questions ?? tpl.expected_questions ?? 0,
+            section.total_marks ?? tpl.total_marks ?? 0,
+            section.exam_stage ?? tpl.exam_stage ?? null,
+            section.paper ?? tpl.paper ?? null,
+            section.session ?? tpl.session ?? null,
+            section.section_code ?? tpl.section_code ?? null,
+            section.is_qualifying ?? tpl.is_qualifying ?? false,
+          ];
+          const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(", ");
+          const { rows: cloned } = await client.query(
+            `INSERT INTO test_sections (${insertCols.join(", ")})
+             VALUES (${placeholders})
+             RETURNING id, name, exam_alias`,
+            insertVals,
+          );
+          out.created.push({
+            id: cloned[0].id,
             name: canonicalName,
             alias: examAlias,
-            reason: "already linked",
           });
           continue;
         }
-        if (testId) {
-          await pool.query(
-            `UPDATE test_sections SET test_id = $1, updated_at = NOW() WHERE id = $2`,
-            [testId, existing.id],
-          );
-          results.linked.push({
-            id: existing.id,
-            name: canonicalName,
-            alias: examAlias,
-          });
-        } else {
-          results.skipped.push({
-            id: existing.id,
+
+        const { rows: existingScope } = await client.query(
+          `SELECT id, test_id FROM test_sections
+           WHERE LOWER(name) = LOWER($1)
+             AND test_id IS NULL
+             AND test_series_id = $2
+             AND stage_id = $3
+           ORDER BY id LIMIT 1`,
+          [canonicalName, testSeriesId, stageId],
+        );
+        if (existingScope[0]) {
+          out.skipped.push({
+            id: existingScope[0].id,
             name: canonicalName,
             alias: examAlias,
             reason: "already in scope",
           });
+          continue;
         }
-      } else {
-        const { rows: inserted } = await pool.query(
-          `
-          INSERT INTO test_sections (
-            name, exam_alias, test_id, test_series_id, stage_id, description, duration, passing_marks,
-            is_active, display_order, marks_per_question, negative_marks,
-            time_limit, is_locked, instructions, difficulty,
-            shuffle_questions, shuffle_options, expected_questions, total_marks,
-            exam_stage, paper, session, section_code, is_qualifying
-          )
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
-          RETURNING id, name, exam_alias
-        `,
-          [
-            canonicalName,
-            examAlias,
-            testId || null,
-            testSeriesId || null,
-            stageId || null,
-            section.description || "",
-            section.duration || 15,
-            section.passing_marks || 0,
-            true,
-            section.display_order || 0,
-            section.marks_per_question ?? 2,
-            section.negative_marks ?? 0.5,
-            section.time_limit ?? 900,
-            false,
-            section.instructions || "",
-            "medium",
-            false,
-            false,
-            section.expected_questions ?? 0,
-            section.total_marks ?? 0,
-            section.exam_stage || null,
-            section.paper || null,
-            section.session || null,
-            section.section_code || null,
-            section.is_qualifying || false,
-          ],
+
+        const insertCols = [
+          "name",
+          "exam_alias",
+          "test_id",
+          "test_series_id",
+          "stage_id",
+          ...(includeExamCategoryId ? ["exam_category_id"] : []),
+          "description",
+          "duration",
+          "passing_marks",
+          "is_active",
+          "display_order",
+          "marks_per_question",
+          "negative_marks",
+          "time_limit",
+          "is_locked",
+          "instructions",
+          "difficulty",
+          "shuffle_questions",
+          "shuffle_options",
+          "expected_questions",
+          "total_marks",
+          "exam_stage",
+          "paper",
+          "session",
+          "section_code",
+          "is_qualifying",
+        ];
+        const insertVals = [
+          canonicalName,
+          examAlias,
+          null,
+          testSeriesId || null,
+          stageId || null,
+          ...(includeExamCategoryId
+            ? [section.exam_category_id ?? resolvedExamCategoryId ?? null]
+            : []),
+          section.description || "",
+          section.duration || 15,
+          section.passing_marks || 0,
+          true,
+          section.display_order || 0,
+          section.marks_per_question ?? 2,
+          section.negative_marks ?? 0.5,
+          section.time_limit ?? 900,
+          false,
+          section.instructions || "",
+          "medium",
+          false,
+          false,
+          section.expected_questions ?? 0,
+          section.total_marks ?? 0,
+          section.exam_stage || null,
+          section.paper || null,
+          section.session || null,
+          section.section_code || null,
+          section.is_qualifying || false,
+        ];
+        const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(", ");
+        const { rows: inserted } = await client.query(
+          `INSERT INTO test_sections (${insertCols.join(", ")})
+           VALUES (${placeholders})
+           RETURNING id, name, exam_alias`,
+          insertVals,
         );
-        results.created.push({
+        out.created.push({
           id: inserted[0].id,
           name: canonicalName,
           alias: examAlias,
         });
       }
-    }
+
+      return out;
+    });
 
     await invalidateSectionCaches();
     res.json({ success: true, data: results });
@@ -1140,13 +1309,15 @@ router.get("/resolve/:name", protect, admin, async (req, res) => {
 router.get("/:id", protect, admin, async (req, res) => {
   try {
     const { id } = req.params;
+    const includeExamCategoryId = await hasExamCategoryIdColumn();
     const { rows } = await pool.query(
       `
       SELECT ts.*,
              tc.name as category_name,
-             tc.slug as category_slug
+             tc.slug as category_slug${includeExamCategoryId ? ", ec.label as exam_category_name, ec.slug as exam_category_slug" : ""}
       FROM test_sections ts
       LEFT JOIN test_categories tc ON ts.category_id = tc.id
+      ${includeExamCategoryId ? "LEFT JOIN exam_categories ec ON ts.exam_category_id = ec.id" : ""}
       WHERE ts.id = $1
     `,
       [id],

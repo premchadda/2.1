@@ -6,6 +6,7 @@ import { Badge as _Badge } from "./Badge";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
 import MathRenderer from "../../../../shared/components/MathRenderer";
 import { isSafeImageUrl } from "../../../../shared/lib/sanitizeHtml.js";
+import QuestionRelationships from "./QuestionRelationships";
 
 export default function QuestionPreviewDrawer({
   previewQuestion,
@@ -14,6 +15,10 @@ export default function QuestionPreviewDrawer({
 }) {
   if (!previewQuestion) return null;
 
+  const questionId =
+    previewQuestion.id ?? previewQuestion._id ?? previewQuestion.publicId;
+  const hindiExplanation =
+    previewQuestion.explanationHi ?? previewQuestion.explanation_hi;
   const diffConfig =
     DIFFICULTY_LEVELS.find((d) => d.value === previewQuestion.difficulty) ||
     DIFFICULTY_LEVELS[1];
@@ -221,6 +226,23 @@ export default function QuestionPreviewDrawer({
                 <MathRenderer content={previewQuestion.explanation} />
               </div>
             </div>
+          )}
+          {hindiExplanation && (
+            <div
+              lang="hi"
+              className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 dark:border-indigo-900 dark:bg-indigo-950/30"
+            >
+              <h4 className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                Solution &amp; Explanation (Hindi)
+              </h4>
+              <MathRenderer
+                content={hindiExplanation}
+                className="text-sm text-gray-800 dark:text-gray-200"
+              />
+            </div>
+          )}
+          {questionId != null && (
+            <QuestionRelationships key={questionId} questionId={questionId} />
           )}
         </div>
 

@@ -1,9 +1,11 @@
+import {
+  isAttemptAnswerBlank,
+  matchesTypedAnswer,
+} from "../../shared/utils/attemptAnswers.js";
 import { useParams, Link, useLocation, useNavigate } from "react-router-dom";
-import { logger } from "@trstprep/shared-config";
 import { Suspense, useEffect, useMemo, useState, useRef } from "react";
 import axios from "axios";
 import { Helmet } from "react-helmet-async";
-import { toast } from "react-hot-toast";
 import { apiClient } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import { getLocalizedField } from "../../shared/lib/language";
@@ -22,14 +24,11 @@ import {
   X,
   RotateCcw,
   BookOpen,
-  Timer,
   Clock,
   TrendingUp,
   Award,
-  Layers,
-  Menu,
-  Globe,
   Sparkles,
+  CheckSquare,
 } from "lucide-react";
 import { lazyWithRetry as lazy } from "../../shared/utils/lazyWithRetry";
 import { ReattemptOptions } from "../../shared/components/ReattemptOptions";
@@ -37,8 +36,15 @@ import { mapQuestionToFrontend } from "../../shared/types/index.js";
 import { normalizeTestQuestions } from "../../shared/utils/testClassification";
 import CutoffBenchmarkCard from "./components/CutoffBenchmarkCard";
 import SectionWiseScorecard from "./components/SectionWiseScorecard";
-import TestSolutionsList from "./components/TestSolutionsList";
-import TestLeaderboardTab from "./components/TestLeaderboardTab";
+import StrengthsAndWeaknessesSection from "./components/StrengthsAndWeaknessesSection";
+import RankPredictorCard from "./components/RankPredictorCard";
+import TopperComparisonSection from "./components/TopperComparisonSection";
+import TestLeaderboardTab, {
+  normalizeLeaderboardPayload,
+} from "./components/TestLeaderboardTab";
+import TestRightRankSidebar from "./components/TestRightRankSidebar";
+import DistributionChartsSection from "./components/DistributionChartsSection";
+import TestMobileSolutionsCard from "./components/TestMobileSolutionsCard";
 
 // react-confetti is only rendered for the 6-second celebration burst when the
 // score is >=90%. It was previously an eager import, so every result page paid
@@ -88,14 +94,7 @@ const answersMatch = (userAns, correctAns) => {
 
 const isSkippedQuestion = (q) => {
   const ans = q.userAnswer ?? q.selectedOption ?? q.user_answer ?? q.userChoice;
-  return (
-    ans === undefined ||
-    ans === null ||
-    ans === "" ||
-    (Array.isArray(ans) && ans.length === 0) ||
-    ans === -1 ||
-    ans === "-1"
-  );
+  return isAttemptAnswerBlank(q, ans);
 };
 
 const isCorrectQuestion = (q) => {
@@ -114,7 +113,10 @@ const isCorrectQuestion = (q) => {
   return (
     correctAns !== undefined &&
     correctAns !== null &&
-    answersMatch(userAns, correctAns)
+    (q.isCorrect ??
+      q.is_correct ??
+      matchesTypedAnswer(q, userAns, correctAns) ??
+      answersMatch(userAns, correctAns))
   );
 };
 
@@ -229,16 +231,6 @@ const buildSubjectBreakdown = (result) => {
   return breakdown;
 };
 
-/** Buckets questions into all/attempted/correct/wrong/skipped/marked counts. */
-const countStatuses = (list) => ({
-  all: list.length,
-  attempted: list.filter((q) => !isSkippedQuestion(q)).length,
-  correct: list.filter((q) => isCorrectQuestion(q)).length,
-  wrong: list.filter((q) => isWrongQuestion(q)).length,
-  skipped: list.filter((q) => isSkippedQuestion(q)).length,
-  marked: list.filter((q) => q.isMarked || q.is_marked).length,
-});
-
 function TestResult() {
   const routeParams = useParams();
   const testId = routeParams.testId;
@@ -251,12 +243,8 @@ function TestResult() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [mobileTab, setMobileTab] = useState("analysis"); // "analysis" | "solution" | "leaderboard"
-  const [solutionFilter, setSolutionFilter] = useState("all");
-  const [solutionSectionFilter, setSolutionSectionFilter] = useState("all");
-  const [expandedSolutions, setExpandedSolutions] = useState({});
   const [isProUser, setIsProUser] = useState(false);
-  const [reportedQuestions, setReportedQuestions] = useState(new Set());
-  const [language, setLanguage] = useState(() => {
+  const [language] = useState(() => {
     const saved = localStorage.getItem("trstprep_language");
     const lang = saved === "hi" ? "hi" : "en";
     document.documentElement.lang = lang;
@@ -269,55 +257,24 @@ function TestResult() {
     w: window.innerWidth,
     h: window.innerHeight,
   });
-  const [activeSection, setActiveSection] = useState("score");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [showReattemptModal, setShowReattemptModal] = useState(false);
-  const mainScrollRef = useRef(null);
-  const sectionRefs = useRef({});
+  const [leaderboardEntries, setLeaderboardEntries] = useState([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(true);
   const confettiShownRef = useRef(new Set());
   const confettiTimerRef = useRef(null);
 
   const handleMobileTabChange = (tab) => {
     setMobileTab(tab);
-    if (tab === "solution") {
-      setActiveSection("solutions");
-    } else if (tab === "leaderboard") {
-      setActiveSection("leaderboard");
-    } else {
-      setActiveSection("score");
-    }
-    if (mainScrollRef.current) {
-      mainScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    window.scrollTo?.({ top: 0, behavior: "smooth" });
   };
 
-  const selectSection = (id) => {
-    setActiveSection(id);
-    setSidebarOpen(false);
-    if (id === "solutions") {
-      setMobileTab("solution");
-    } else if (id === "leaderboard") {
-      setMobileTab("leaderboard");
-    } else {
-      setMobileTab("analysis");
-    }
-    setTimeout(() => {
-      const el = sectionRefs.current[id];
-      const container = mainScrollRef.current;
-      if (el && container) {
-        const containerRect = container.getBoundingClientRect();
-        const elRect = el.getBoundingClientRect();
-        const targetScrollTop =
-          container.scrollTop + (elRect.top - containerRect.top) - 16;
-        container.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: "smooth",
-        });
-      } else if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    }, 50);
+  const jumpToStatusFilter = () => {
+    handleSolutionMode();
+  };
+
+  const jumpToSolutionQuestion = (qIndex) => {
+    handleSolutionMode(Math.max(0, Number(qIndex || 1) - 1));
   };
 
   // Only trust an attempt number the server actually supplied. The old
@@ -502,6 +459,11 @@ function TestResult() {
                 originalIndex: index + 1,
                 userAnswer: rawUserAns,
                 isMarked: q.isMarked ?? q.is_marked ?? false,
+                isCorrect:
+                  q.isCorrect ??
+                  q.is_correct ??
+                  ansFromList?.isCorrect ??
+                  ansFromList?.is_correct,
                 correctAnswer:
                   q.correctAnswer !== undefined
                     ? q.correctAnswer
@@ -532,27 +494,11 @@ function TestResult() {
             let computedScore = 0;
             let hasEvaluatedQuestions = false;
             resultData.questions.forEach((q) => {
-              const uAns = q.userAnswer;
-              if (
-                uAns !== undefined &&
-                uAns !== null &&
-                uAns !== "" &&
-                uAns !== -1 &&
-                !(Array.isArray(uAns) && uAns.length === 0)
-              ) {
+              if (!isSkippedQuestion(q)) {
                 hasEvaluatedQuestions = true;
-                const correctAns =
-                  q.correctOption ??
-                  q.correct_option ??
-                  q.correct_option_id ??
-                  q.correctOptionId ??
-                  q.correctAnswer ??
-                  q.correct_answer ??
-                  q.correct ??
-                  q.answer;
-                const isCorr = answersMatch(uAns, correctAns);
+                const isCorr = isCorrectQuestion(q);
                 if (isCorr) {
-                  computedScore += Number(q.marks || 2);
+                  computedScore += Number(q.marks ?? 2);
                 } else {
                   computedScore -= Number(
                     q.negativeMarks !== undefined ? q.negativeMarks : 0.5,
@@ -565,7 +511,8 @@ function TestResult() {
               (resultData.score === undefined ||
                 resultData.score === null ||
                 Number.isNaN(Number(resultData.score)) ||
-                Number(resultData.score) === 0)
+                (resultData.questionsPinned !== true &&
+                  Number(resultData.score) === 0))
             ) {
               resultData.score = Number(computedScore.toFixed(2));
             }
@@ -592,6 +539,46 @@ function TestResult() {
     return () => controller.abort();
   }, [testId, seriesId, attemptIdFromState]);
 
+  useEffect(() => {
+    if (!result) return undefined;
+    let isMounted = true;
+    const fetchLeaderboard = async () => {
+      try {
+        setLeaderboardLoading(true);
+        let res = null;
+        if (testId) {
+          try {
+            res = await apiClient.get(`/api/leaderboards?testId=${testId}`);
+          } catch {
+            // Try series fallback
+          }
+        }
+        if (!res?.data?.data?.length && !res?.data?.length && seriesId) {
+          try {
+            res = await apiClient.get(`/api/leaderboards?seriesId=${seriesId}`);
+          } catch {
+            // Non-fatal fallback
+          }
+        }
+        if (!isMounted) return;
+        setLeaderboardEntries(
+          normalizeLeaderboardPayload(res, result, isProUser),
+        );
+      } catch {
+        if (!isMounted) return;
+        setLeaderboardEntries(
+          normalizeLeaderboardPayload(null, result, isProUser),
+        );
+      } finally {
+        if (isMounted) setLeaderboardLoading(false);
+      }
+    };
+    fetchLeaderboard();
+    return () => {
+      isMounted = false;
+    };
+  }, [testId, seriesId, result, isProUser]);
+
   const fetchSubscriptionStatus = async (signal) => {
     try {
       const response = await apiClient.get("/api/subscriptions/status", {
@@ -602,72 +589,6 @@ function TestResult() {
       if (axios.isCancel(err)) return;
     }
   };
-
-  // Scroll spy for continuous scroll experience across all 6 sections in the right column
-  useEffect(() => {
-    if (loading || !result) return;
-    const container = mainScrollRef.current;
-    if (!container) return;
-
-    let ticking = false;
-    const handleScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          if (!container) {
-            ticking = false;
-            return;
-          }
-
-          // Check if scrolled near the bottom of main scroll container
-          const isAtBottom =
-            container.scrollHeight - container.scrollTop <=
-            container.clientHeight + 80;
-          if (isAtBottom) {
-            setActiveSection("solutions");
-            ticking = false;
-            return;
-          }
-
-          const containerRect = container.getBoundingClientRect();
-          const checkOffset = containerRect.top + 140;
-
-          const sectionOrder = [
-            "score",
-            "cutoff",
-            "subjects",
-            "difficulty",
-            "time",
-            "solutions",
-            "leaderboard",
-          ];
-          let currentSection = sectionOrder[0];
-
-          for (const id of sectionOrder) {
-            const el = sectionRefs.current[id];
-            if (el) {
-              const rect = el.getBoundingClientRect();
-              if (rect.top <= checkOffset) {
-                currentSection = id;
-              }
-            }
-          }
-
-          setActiveSection((prev) =>
-            prev !== currentSection ? currentSection : prev,
-          );
-          ticking = false;
-        });
-        ticking = true;
-      }
-    };
-
-    container.addEventListener("scroll", handleScroll, { passive: true });
-    handleScroll();
-
-    return () => {
-      container.removeEventListener("scroll", handleScroll);
-    };
-  }, [loading, result]);
 
   // -------------------------------------------------------------------------
   // Memoized derivations.
@@ -703,59 +624,6 @@ function TestResult() {
   const calculatedSkipped = useMemo(
     () => questions.filter((q) => isSkippedQuestion(q)).length,
     [questions],
-  );
-
-  // Unique sections list
-  const resultSections = useMemo(
-    () =>
-      Array.from(
-        new Set(questions.map((q) => q.section || q.subject || "General")),
-      ).filter(Boolean),
-    [questions],
-  );
-
-  // Questions in currently active section filter
-  const questionsInActiveSection = useMemo(
-    () =>
-      !solutionSectionFilter || solutionSectionFilter === "all"
-        ? questions
-        : questions.filter(
-            (q) =>
-              (q.section || q.subject || "General") === solutionSectionFilter,
-          ),
-    [questions, solutionSectionFilter],
-  );
-
-  const globalStatusCounts = useMemo(
-    () => countStatuses(questions),
-    [questions],
-  );
-
-  const statusCounts = useMemo(
-    () => countStatuses(questionsInActiveSection),
-    [questionsInActiveSection],
-  );
-
-  // Per-question time analysis
-  const questionTimeData = useMemo(
-    () =>
-      questions.map((q, i) => ({
-        index: i + 1,
-        time: q.timeTaken || q.timeSpent || 0,
-        section: q.section || q.subject || "General",
-        correct: isCorrectQuestion(q),
-        skipped: isSkippedQuestion(q),
-      })),
-    [questions],
-  );
-
-  const activeQuestionsWithTime = useMemo(
-    () => questionTimeData.filter((q) => q.time > 0),
-    [questionTimeData],
-  );
-  const attemptedQuestions = useMemo(
-    () => questionTimeData.filter((q) => !q.skipped),
-    [questionTimeData],
   );
 
   // Shared accuracy list — the inline version recomputed this identical
@@ -846,12 +714,170 @@ function TestResult() {
     [subjectBreakdown, result],
   );
 
+  const topicWeakStrength = useMemo(() => {
+    if (!questions || questions.length === 0) {
+      return { buckets: [], hasTopicTags: false };
+    }
+
+    const hasTopicTags = questions.some((q) =>
+      Boolean(q.topic || q.chapter || q.subtopic),
+    );
+    const map = new Map();
+
+    questions.forEach((q, idx) => {
+      const sectionName = q.section || q.subject || "General";
+      const label = hasTopicTags
+        ? String(
+            q.topic ||
+              q.chapter ||
+              q.subtopic ||
+              `Uncategorized (${sectionName})`,
+          ).trim()
+        : sectionName;
+
+      if (!map.has(label)) {
+        map.set(label, {
+          name: label,
+          section: sectionName,
+          total: 0,
+          correct: 0,
+          wrong: 0,
+          unattempted: 0,
+          questionPills: [],
+        });
+      }
+
+      const bucket = map.get(label);
+      bucket.total += 1;
+
+      const status = isSkippedQuestion(q)
+        ? "skipped"
+        : isCorrectQuestion(q)
+          ? "correct"
+          : "wrong";
+
+      if (status === "correct") bucket.correct += 1;
+      else if (status === "wrong") bucket.wrong += 1;
+      else bucket.unattempted += 1;
+
+      bucket.questionPills.push({
+        index: q.originalIndex || idx + 1,
+        status,
+      });
+    });
+
+    const buckets = Array.from(map.values()).map((b) => {
+      const attempted = b.correct + b.wrong;
+      return {
+        ...b,
+        accuracy: attempted > 0 ? Math.round((b.correct / attempted) * 100) : 0,
+      };
+    });
+
+    return { buckets, hasTopicTags };
+  }, [questions]);
+
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center dark:bg-gray-900">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-brand-start border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-gray-500 dark:text-gray-400">Loading results...</p>
+      <div
+        aria-busy="true"
+        aria-label="Loading Test Result"
+        className="min-h-screen flex flex-col bg-[#F5F7FB] dark:bg-slate-950 relative"
+      >
+        <Helmet>
+          <title>Test Result | Trstprep</title>
+          <meta
+            name="description"
+            content="View your test results, score analysis, and performance on Trstprep."
+          />
+        </Helmet>
+        <span className="sr-only">Loading results...</span>
+
+        {/* Top Bar Skeleton */}
+        <div className="shrink-0 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-indigo-900/40 min-h-[4.25rem] sm:min-h-[4.5rem] py-3 px-4 md:px-6 flex items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0 flex-1 max-w-md">
+            <div className="h-5 w-52 max-w-full rounded bg-white/15 skeleton-enhanced opacity-45" />
+            <div className="h-3 w-40 rounded bg-white/10 skeleton-enhanced opacity-30 hidden sm:block" />
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="h-9 w-24 rounded-xl bg-white/10 skeleton-enhanced opacity-40" />
+            <div className="hidden sm:block h-9 w-36 rounded-xl bg-white/10 skeleton-enhanced opacity-40" />
+            <div className="hidden sm:block h-9 w-32 rounded-xl bg-white/15 skeleton-enhanced opacity-45" />
+          </div>
+        </div>
+
+        {/* Mobile/Tablet Tabs Skeleton */}
+        <div className="lg:hidden shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 px-3 py-2">
+          <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
+            {[1, 2, 3].map((tab) => (
+              <div key={tab} className="h-8 rounded-lg skeleton-enhanced" />
+            ))}
+          </div>
+        </div>
+
+        <div className="flex-1 relative">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(rgba(100,116,139,0.22)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
+          />
+
+          <div className="relative z-10 max-w-7xl w-full mx-auto px-3 sm:px-5 lg:px-6 py-4 sm:py-6 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+            <main className="lg:col-span-8 min-w-0 w-full space-y-5 sm:space-y-6">
+              {/* Hero Score Card Skeleton */}
+              <div className="bg-white/95 dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+                <div className="flex items-center gap-4 sm:gap-6">
+                  <div className="w-24 h-24 sm:w-36 sm:h-36 rounded-full skeleton-enhanced shrink-0" />
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div className="h-6 sm:h-7 w-3/4 max-w-md rounded-lg skeleton-enhanced" />
+                    <div className="flex flex-wrap gap-2">
+                      <div className="h-8 w-28 rounded-xl skeleton-enhanced" />
+                      <div className="h-8 w-28 rounded-xl skeleton-enhanced" />
+                      <div className="h-8 w-32 rounded-xl skeleton-enhanced" />
+                    </div>
+                  </div>
+                </div>
+                <div className="h-10 w-full rounded-xl skeleton-enhanced" />
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
+                  {[1, 2, 3, 4, 5].map((kpi) => (
+                    <div
+                      key={kpi}
+                      className="h-16 sm:h-20 rounded-xl sm:rounded-2xl skeleton-enhanced"
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Scorecard Section Skeleton */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-3 shadow-sm">
+                <div className="flex justify-between items-center">
+                  <div className="h-5 w-44 rounded skeleton-enhanced" />
+                  <div className="h-6 w-20 rounded-lg skeleton-enhanced" />
+                </div>
+                {[1, 2, 3, 4].map((row, idx) => (
+                  <div
+                    key={row}
+                    style={{ "--card-index": idx }}
+                    className="card-enter h-11 w-full rounded-xl skeleton-enhanced"
+                  />
+                ))}
+              </div>
+            </main>
+
+            {/* Right Column Skeleton (Cutoff before Rank) */}
+            <aside className="hidden lg:flex lg:col-span-4 flex-col gap-5 w-full min-w-0">
+              <div className="h-36 w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 skeleton-enhanced" />
+              <div className="h-28 w-full rounded-2xl skeleton-enhanced" />
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
+                {[1, 2, 3, 4, 5].map((item, idx) => (
+                  <div
+                    key={item}
+                    style={{ "--card-index": idx }}
+                    className="card-enter h-12 rounded-xl skeleton-enhanced"
+                  />
+                ))}
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
     );
@@ -896,46 +922,6 @@ function TestResult() {
     return "text-red-600 dark:text-red-400";
   };
 
-  const getFilteredQuestions = () => {
-    if (!result.questions) return [];
-    let list = result.questions;
-
-    // 1. Filter by Section
-    if (solutionSectionFilter && solutionSectionFilter !== "all") {
-      list = list.filter(
-        (q) => (q.section || q.subject || "General") === solutionSectionFilter,
-      );
-    }
-
-    // 2. Filter by Status (supports multi-select)
-    const activeFilters = Array.isArray(solutionFilter)
-      ? solutionFilter
-      : [solutionFilter || "all"];
-    const isAll =
-      activeFilters.length === 0 ||
-      activeFilters.includes("all") ||
-      activeFilters.every((f) => !f || f === "all");
-
-    if (!isAll) {
-      return list.filter((q) => {
-        return activeFilters.some((f) => {
-          if (f === "attempted") return !isSkippedQuestion(q);
-          if (f === "correct") return isCorrectQuestion(q);
-          if (f === "wrong") return isWrongQuestion(q);
-          if (f === "unattempted" || f === "skip" || f === "skipped")
-            return isSkippedQuestion(q);
-          if (f === "marked") return Boolean(q.isMarked || q.is_marked);
-          return false;
-        });
-      });
-    }
-    return list;
-  };
-
-  const toggleSolution = (qId) => {
-    setExpandedSolutions((prev) => ({ ...prev, [qId]: !prev[qId] }));
-  };
-
   // Prefer backend values when available (they are the authoritative source from the scoring engine)
   const backendCorrect = result.correct ?? result.correctAnswers ?? 0;
   const backendWrong = result.wrong ?? result.wrongAnswers ?? 0;
@@ -958,7 +944,7 @@ function TestResult() {
         ? (correctCount / (correctCount + wrongCount)) * 100
         : 0;
 
-  const handleSolutionMode = () => {
+  const handleSolutionMode = (initialQuestionIndex = null) => {
     const seriesSlug = result?.seriesSlug || seriesId || "pyp";
     const targetTestId = result?.testId || result?.id || testId;
     navigate(`/${seriesSlug}/tests/${targetTestId}/review`, {
@@ -966,16 +952,15 @@ function TestResult() {
         reviewMode: true,
         solutionMode: true,
         attemptId: attemptIdFromState,
+        ...(Number.isInteger(initialQuestionIndex) && initialQuestionIndex >= 0
+          ? { initialQuestionIndex }
+          : {}),
         resultData: {
           ...result,
           testTitle: result.testTitle || "Test Review",
           questions: questions.map((q) => {
             const userAns = q.userAnswer;
-            const isSkipped =
-              userAns === undefined ||
-              userAns === null ||
-              userAns === "" ||
-              userAns === -1;
+            const isSkipped = isAttemptAnswerBlank(q, userAns);
             return {
               id: q.id || q._id,
               _id: q._id || q.id,
@@ -994,38 +979,17 @@ function TestResult() {
               subject: q.subject || q.section || "General",
               difficulty: q.difficulty || "Medium",
               topic: q.topic || "General",
-              userAnswer: isSkipped ? null : Number(userAns),
+              userAnswer: isSkipped ? null : userAns,
+              type: q.type,
+              optionIds: q.optionIds,
+              questionNumber: q.questionNumber,
+              isCorrect: q.isCorrect ?? q.is_correct,
               timeTaken: q.timeTaken || q.timeSpent || 0,
             };
           }),
         },
       },
     });
-  };
-
-  const handleReportQuestion = async (
-    qId,
-    reason = "Incorrect answer/solution",
-  ) => {
-    if (!qId) return;
-    if (reportedQuestions.has(qId)) return;
-
-    setReportedQuestions((prev) => new Set([...prev, qId]));
-    try {
-      await apiClient.post(`/api/practice/questions/${qId}/report`, { reason });
-      toast.success("Question reported for review", { id: `report-${qId}` });
-    } catch (err) {
-      setReportedQuestions((prev) => {
-        const next = new Set(prev);
-        next.delete(qId);
-        return next;
-      });
-      if (import.meta.env.DEV)
-        logger.warn("API report fallback:", err?.message);
-      toast.error("Failed to report question. Please try again.", {
-        id: `report-${qId}`,
-      });
-    }
   };
 
   const maxScore =
@@ -1090,44 +1054,6 @@ function TestResult() {
 
   const attemptDelta = getAttemptDelta();
 
-  // Sidebar sections
-  const sections = [
-    { id: "score", label: "Score", icon: Target },
-    { id: "cutoff", label: "Cutoff Matrix", icon: Award },
-    { id: "subjects", label: "Subjects", icon: Layers },
-    { id: "time", label: "Time", icon: Timer },
-    { id: "solutions", label: "Solutions", icon: BookOpen },
-    { id: "leaderboard", label: "Leaderboard", icon: Trophy },
-  ];
-
-  const totalOverallTime =
-    result.timeSpent ||
-    result.timeTaken ||
-    activeQuestionsWithTime.reduce((s, q) => s + q.time, 0);
-  const countForAvg =
-    activeQuestionsWithTime.length > 0
-      ? activeQuestionsWithTime.length
-      : attemptedQuestions.length > 0
-        ? attemptedQuestions.length
-        : totalQuestions || 1;
-  const avgTimePerVisitedQuestion = Math.round(totalOverallTime / countForAvg);
-
-  // Fastest question with positive time spent (> 0s)
-  const fastestQ =
-    activeQuestionsWithTime.length > 0
-      ? activeQuestionsWithTime.reduce((min, q) =>
-          q.time < min.time ? q : min,
-        )
-      : null;
-
-  // Slowest question with max time spent
-  const slowestQ =
-    activeQuestionsWithTime.length > 0
-      ? activeQuestionsWithTime.reduce((max, q) =>
-          q.time > max.time ? q : max,
-        )
-      : null;
-
   // Section Scorecard data with high-precision analytics
   const formatScoreValue = (val) => {
     if (val === undefined || val === null || isNaN(val)) return "0";
@@ -1136,7 +1062,7 @@ function TestResult() {
   };
 
   return (
-    <div className="h-screen flex flex-col bg-slate-50 dark:bg-gray-900 overflow-hidden">
+    <div className="min-h-screen flex flex-col bg-[#F5F7FB] dark:bg-slate-950 relative page-transition">
       <Helmet>
         <title>Test Result | Trstprep</title>
         <meta
@@ -1163,16 +1089,10 @@ function TestResult() {
         </Suspense>
       )}
 
-      {/* ═══ TOP BAR ═══ */}
-      <div className="shrink-0 bg-slate-900 text-white z-40 shadow-md">
-        <div className="flex items-center justify-between min-h-[4.5rem] py-3 px-4 md:px-6">
+      {/* ═══ STICKY TOP BAR (Sticky on desktop lg+, scrolls naturally on mobile < lg so Section+Filter row owns top-0 when scrolling) ═══ */}
+      <div className="lg:sticky lg:top-0 shrink-0 h-[68px] sm:h-[72px] bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-indigo-900/40 text-white z-40 shadow-sm">
+        <div className="max-w-7xl mx-auto h-full flex items-center justify-between px-3 sm:px-5 lg:px-6 gap-2">
           <div className="flex items-center gap-3 min-w-0 pr-2">
-            <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="lg:hidden w-10 h-10 flex-shrink-0 flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 transition-colors cursor-pointer"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
             <div className="min-w-0 flex-1">
               <h1
                 className="text-sm md:text-lg font-black text-white truncate"
@@ -1181,59 +1101,31 @@ function TestResult() {
                 {result.testTitle || "Test Result"}
               </h1>
               <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider hidden sm:block">
-                Performance Analysis & Solutions
+                Performance Analysis &amp; Solutions
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 md:gap-3 flex-shrink-0">
-            {mobileTab === "solution" && (
-              <button
-                type="button"
-                data-testid="topbar-language-btn"
-                onClick={() =>
-                  setLanguage((lang) => {
-                    const next = lang === "en" ? "hi" : "en";
-                    localStorage.setItem("trstprep_language", next);
-                    document.documentElement.lang = next;
-                    return next;
-                  })
-                }
-                className="flex items-center gap-1.5 h-8 md:h-9 px-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white shadow-xs font-bold text-xs transition-colors cursor-pointer"
-                title={`Switch Language (Current: ${language.toUpperCase()})`}
-                aria-label="Switch Language"
-              >
-                <Globe className="w-3.5 h-3.5 text-slate-400" />
-                <span className="uppercase">{language}</span>
-              </button>
-            )}
+          <div className="flex items-center gap-2 md:gap-2.5 flex-shrink-0">
             <Link
               to={seriesBackLink}
               data-testid="back-to-series-btn"
               aria-label="Back to Series"
               title="Back to Series"
-              className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs md:text-sm font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-all shadow-sm"
+              className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs md:text-sm font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-all shadow-sm"
             >
-              {mobileTab === "solution" ? (
-                <span
-                  className="text-base leading-none"
-                  role="img"
-                  aria-label="Back"
-                >
-                  🔙
-                </span>
-              ) : (
-                <>
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span className="hidden xs:inline">Back to Series</span>
-                </>
-              )}
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="xs:inline sm:hidden">Back</span>
+              <span className="hidden sm:inline">Back to Series</span>
             </Link>
             <button
-              onClick={handleSolutionMode}
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 text-xs md:text-sm font-bold text-sky-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-all cursor-pointer"
+              type="button"
+              data-testid="top-solution-btn"
+              onClick={() => handleSolutionMode()}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs md:text-sm font-bold text-sky-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-all cursor-pointer"
             >
-              <Lightbulb className="w-4 h-4 text-amber-400" /> Solutions &
-              Review
+              <Lightbulb className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" />
+              <span className="sm:hidden">Solution</span>
+              <span className="hidden sm:inline">Solutions &amp; Review</span>
             </button>
             <button
               onClick={handleRealReattempt}
@@ -1251,24 +1143,27 @@ function TestResult() {
         </div>
       </div>
 
-      {/* ═══ MOBILE TOP TABS (1. Analysis, 2. Solution, 3. Leaderboard) ═══ */}
-      <div className="md:hidden shrink-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-3 py-2 z-30 shadow-xs">
-        <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-gray-900/90 p-1 rounded-xl">
+      {/* ═══ MOBILE & TABLET TOP TABS (< lg — scrolls away when reading questions) ═══ */}
+      <div
+        data-testid="mobile-tabs-bar"
+        className="lg:hidden shrink-0 h-[56px] flex items-center bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 px-3 z-30 shadow-xs"
+      >
+        <div className="w-full grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-950/80 p-1 rounded-xl">
           <button
             type="button"
             data-testid="tab-analysis"
             onClick={() => handleMobileTabChange("analysis")}
             className={`flex items-center justify-center gap-1.5 py-2 px-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
               mobileTab === "analysis"
-                ? "bg-white dark:bg-gray-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
-                : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             }`}
           >
             <span
               className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
                 mobileTab === "analysis"
                   ? "bg-indigo-600 text-white dark:bg-indigo-500"
-                  : "bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
               }`}
             >
               1
@@ -1281,15 +1176,15 @@ function TestResult() {
             onClick={() => handleMobileTabChange("solution")}
             className={`flex items-center justify-center gap-1.5 py-2 px-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
               mobileTab === "solution"
-                ? "bg-white dark:bg-gray-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
-                : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             }`}
           >
             <span
               className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
                 mobileTab === "solution"
                   ? "bg-indigo-600 text-white dark:bg-indigo-500"
-                  : "bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
               }`}
             >
               2
@@ -1302,15 +1197,15 @@ function TestResult() {
             onClick={() => handleMobileTabChange("leaderboard")}
             className={`flex items-center justify-center gap-1.5 py-2 px-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
               mobileTab === "leaderboard"
-                ? "bg-white dark:bg-gray-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
-                : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             }`}
           >
             <span
               className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
                 mobileTab === "leaderboard"
                   ? "bg-indigo-600 text-white dark:bg-indigo-500"
-                  : "bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
               }`}
             >
               3
@@ -1320,161 +1215,48 @@ function TestResult() {
         </div>
       </div>
 
-      <div className="flex-1 flex relative overflow-hidden min-h-0">
-        {/* ═══ LEFT SIDEBAR ═══ */}
-        {sidebarOpen && (
-          <div
-            className="fixed inset-0 bg-black/50 z-30 lg:hidden backdrop-blur-xs"
-            onClick={() => setSidebarOpen(false)}
-          />
-        )}
-        <aside
-          className={`fixed lg:static top-[4.5rem] bottom-0 left-0 lg:top-0 h-[calc(100vh-4.5rem)] lg:h-full w-64 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 z-30 shrink-0 flex flex-col transition-transform duration-300 ease-in-out ${
-            sidebarOpen
-              ? "translate-x-0 shadow-2xl"
-              : "-translate-x-full lg:translate-x-0"
+      {/* ═══ UNIFIED PAGE BODY (Scrolls seamlessly together; Left Analysis + Right Cutoff & Rank) ═══ */}
+      <div className="flex-1 relative">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(rgba(100,116,139,0.2)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
+        />
+
+        <div
+          data-testid="result-body-grid"
+          className={`relative z-10 max-w-7xl w-full mx-auto pb-24 lg:pb-10 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start ${
+            mobileTab !== "analysis"
+              ? "px-0 sm:px-5 lg:px-6 pt-0 lg:pt-6"
+              : "px-3 sm:px-5 lg:px-6 py-4 sm:py-6"
           }`}
         >
-          {/* Score Ring in Sidebar */}
-          <div className="shrink-0 p-4 border-b border-gray-100 dark:border-gray-700 bg-gradient-to-b from-slate-50 to-white dark:from-gray-800 dark:to-gray-800">
-            <div className="flex items-center justify-center">
-              <div className="relative w-24 h-24 bg-white dark:bg-gray-900 rounded-full p-1 shadow-inner border border-gray-200 dark:border-gray-700">
-                <svg className="w-full h-full transform -rotate-90">
-                  <circle
-                    cx="44"
-                    cy="44"
-                    r="36"
-                    stroke="currentColor"
-                    strokeWidth="5"
-                    fill="transparent"
-                    className="text-gray-200 dark:text-gray-700"
-                  />
-                  <circle
-                    cx="44"
-                    cy="44"
-                    r="36"
-                    stroke="currentColor"
-                    strokeWidth="5"
-                    fill="transparent"
-                    strokeDasharray={2 * Math.PI * 36}
-                    strokeDashoffset={
-                      2 * Math.PI * 36 -
-                      (Math.max(0, Math.min(100, scorePct)) / 100) *
-                        2 *
-                        Math.PI *
-                        36
-                    }
-                    className={`${scorePct >= 70 ? "text-emerald-500" : scorePct >= 40 ? "text-amber-500" : "text-rose-500"} transition-all duration-1000`}
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span
-                    className={`text-base font-black tracking-tight ${
-                      (result.score || 0) < 0
-                        ? "text-rose-600 dark:text-rose-400"
-                        : "text-gray-900 dark:text-white"
-                    }`}
-                  >
-                    {formatScoreValue(result.score || 0)}
-                  </span>
-                  <span className="text-[10px] text-gray-400 dark:text-gray-500 font-bold uppercase">
-                    SCORE
-                  </span>
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-center gap-3 mt-3 text-[10px] font-bold">
-              <span className="text-emerald-600 dark:text-emerald-400 font-black">
-                {correctCount} ✓
-              </span>
-              <span className="text-rose-600 dark:text-rose-400 font-black">
-                {wrongCount} ✗
-              </span>
-              <span className="text-slate-500 dark:text-gray-400 font-black">
-                {skippedCount} —
-              </span>
-            </div>
-          </div>
-
-          {/* Navigation with Subtle Animated Indicator */}
-          <nav className="flex-1 overflow-y-auto py-2.5 px-2 space-y-1 scrollbar-thin">
-            {sections.map((sec) => {
-              const Icon = sec.icon;
-              const isActive = activeSection === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  onClick={() => selectSection(sec.id)}
-                  className={`group relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer text-left ${
-                    isActive
-                      ? "bg-indigo-600 text-white shadow-xs"
-                      : "text-slate-600 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-700/60"
-                  }`}
-                >
-                  {/* Subtle, compact left accent bar */}
-                  {isActive && (
-                    <span className="absolute left-1 top-1/2 -translate-y-1/2 w-0.5 h-3.5 bg-white/90 rounded-full transition-all duration-200" />
-                  )}
-                  <Icon
-                    className={`w-3.5 h-3.5 transition-colors duration-200 ${
-                      isActive
-                        ? "text-white ml-1"
-                        : "text-slate-400 dark:text-gray-400 group-hover:text-slate-600 dark:group-hover:text-gray-200"
-                    }`}
-                  />
-                  <span className="flex-1 truncate" title={sec.label}>
-                    {sec.label}
-                  </span>
-                  {isActive && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-white/80 shrink-0" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
-
-        {/* ═══ MAIN CONTENT (Independently Scrollable Right Column) ═══ */}
-        <main
-          ref={mainScrollRef}
-          className={`flex-1 min-w-0 h-full overflow-y-auto scroll-smooth ${
-            mobileTab === "solution"
-              ? "p-0"
-              : "px-2 sm:px-4 md:px-8 py-2.5 sm:py-4 md:py-6"
-          }`}
-        >
-          <div
-            className={`pb-10 ${
-              mobileTab === "solution"
-                ? "w-full space-y-0"
-                : "max-w-5xl mx-auto space-y-4 sm:space-y-6 md:space-y-8"
-            }`}
-          >
-            {/* ── Analysis Tab (Sections 1 to 5) ── */}
+          {/* ── LEFT / MAIN COLUMN ── */}
+          <main className="lg:col-span-8 min-w-0 w-full">
+            {/* Analysis Sections */}
             <div
-              className={`space-y-4 sm:space-y-6 md:space-y-8 ${
-                mobileTab !== "analysis" ? "hidden md:block" : ""
-              }`}
+              className={
+                mobileTab !== "analysis"
+                  ? "hidden lg:block space-y-5 sm:space-y-6"
+                  : "space-y-5 sm:space-y-6"
+              }
             >
-              {/* ── Section 1: Score ── */}
-              <section
-                ref={(el) => (sectionRefs.current["score"] = el)}
-                data-section-id="score"
-                className="scroll-mt-4 space-y-3 sm:space-y-4"
-              >
-                <div className="relative bg-gradient-to-br from-indigo-50 via-slate-50 to-indigo-100 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-950 rounded-2xl sm:rounded-3xl border border-indigo-100 dark:border-indigo-950/40 p-3 sm:p-5 md:p-8 overflow-hidden shadow-card dark:shadow-2xl transition-all duration-300">
-                  {/* Animated Glow Background Effects */}
+              {/* ── Section 1: Overall Performance Summary ── */}
+              <section data-section-id="score" className="w-full min-w-0">
+                <div className="relative bg-gradient-to-br from-indigo-50/90 via-white to-sky-50/75 dark:from-slate-900 dark:via-indigo-950/90 dark:to-slate-900 rounded-2xl sm:rounded-3xl border border-indigo-200/70 dark:border-indigo-900/50 p-3.5 sm:p-5 md:p-6 overflow-hidden shadow-sm transition-all duration-300">
+                  {/* Soft Ambient Glow & Dot Background Effects */}
                   <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                    <div className="absolute -top-32 -left-32 w-80 h-80 bg-indigo-400/15 dark:bg-indigo-500/15 rounded-full blur-3xl animate-pulse duration-[8000ms]" />
-                    <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-violet-400/15 dark:bg-indigo-600/15 rounded-full blur-3xl animate-pulse duration-[6000ms]" />
-                    <div className="absolute inset-0 opacity-[0.06] dark:opacity-5 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:20px_20px]" />
+                    <div className="absolute -top-32 -left-32 w-80 h-80 bg-indigo-400/12 dark:bg-indigo-500/15 rounded-full blur-3xl" />
+                    <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-teal-400/12 dark:bg-teal-500/15 rounded-full blur-3xl" />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-[radial-gradient(rgba(99,102,241,0.14)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
+                    />
                   </div>
 
                   {/* Top Row: Left Marks Dial + Right Test Name, Rank, Percentile, Badge */}
-                  <div className="relative z-10 flex flex-row items-center gap-2.5 sm:gap-6 text-left">
+                  <div className="relative z-10 flex flex-row items-center gap-3 sm:gap-6 text-left">
                     {/* Score Dial / Marks Display (Left Side) */}
-                    <div className="relative w-24 h-24 sm:w-36 sm:h-36 md:w-40 md:h-40 flex-shrink-0 bg-white dark:bg-slate-900 rounded-full p-2 sm:p-2.5 shadow-md border-2 border-indigo-200 dark:border-indigo-800/80">
+                    <div className="relative w-20 h-20 sm:w-36 sm:h-36 md:w-40 md:h-40 flex-shrink-0 bg-white dark:bg-slate-900 rounded-full p-1.5 sm:p-2.5 shadow-md border-2 border-indigo-200 dark:border-indigo-800/80">
                       <svg
                         viewBox="0 0 100 100"
                         className="w-full h-full transform -rotate-90"
@@ -1533,63 +1315,21 @@ function TestResult() {
                       </div>
                     </div>
 
-                    {/* Right Side: Title + Performance Badge + Rank/Percentile */}
-                    <div className="flex-1 min-w-0 flex flex-col justify-center space-y-1.5 sm:space-y-2">
-                      <h2 className="text-sm sm:text-lg md:text-xl font-black text-slate-900 dark:text-white leading-tight truncate">
-                        <MathRenderer
-                          text={sanitizeHtml(
-                            getLocalizedField(
-                              result.testTitle || "Test Completed!",
-                              language,
-                            ),
-                          )}
-                        />
-                      </h2>
-
-                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                        {/* Performance Badge */}
+                    {/* Right Side: Overall Performance Summary + Larger Standing Cards */}
+                    <div className="flex-1 min-w-0 flex flex-col justify-center space-y-2 sm:space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          Overall Performance Summary
+                        </span>
                         <div
-                          className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full ${perfBadge.bg} ${perfBadge.text} text-[10px] sm:text-xs font-black shadow-2xs`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full ${perfBadge.bg} ${perfBadge.text} text-[10px] sm:text-xs font-black shadow-2xs`}
                         >
                           <BadgeIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5" />{" "}
                           {perfBadge.label}
                         </div>
-
-                        {/* Rank Badge */}
-                        {result.rank ? (
-                          <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-black bg-amber-400/20 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-600 shadow-2xs">
-                            <Trophy className="w-3.5 h-3.5 text-amber-500" />{" "}
-                            Rank {result.rank}
-                            {result.totalParticipants
-                              ? ` / ${result.totalParticipants.toLocaleString()}`
-                              : ""}
-                          </span>
-                        ) : null}
-
-                        {/* Category Rank */}
-                        {result.categoryRank && (
-                          <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-black bg-purple-100 dark:bg-purple-900/40 text-purple-900 dark:text-purple-200 border border-purple-200 dark:border-purple-800 shadow-2xs">
-                            <Award className="w-3.5 h-3.5 text-purple-600 dark:text-purple-300" />{" "}
-                            Cat. Rank {result.categoryRank}
-                            {result.categoryParticipants
-                              ? ` / ${result.categoryParticipants.toLocaleString()}`
-                              : ""}
-                          </span>
-                        )}
-
-                        {/* Percentile Pill/Card */}
-                        {result.percentile !== undefined && (
-                          <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-black bg-indigo-100 dark:bg-indigo-400/20 text-indigo-900 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-400/30 shadow-2xs">
-                            <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-300" />{" "}
-                            {Number(result.percentile).toFixed(1)}%ile{" "}
-                            {result.isCalibrated ? "(Calibrated)" : ""}
-                          </span>
-                        )}
-
-                        {/* Attempt Delta */}
                         {attemptDelta !== null && (
                           <span
-                            className={`inline-flex items-center gap-1 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-black ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] sm:text-xs font-black ${
                               attemptDelta >= 0
                                 ? "bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30"
                                 : "bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
@@ -1605,6 +1345,56 @@ function TestResult() {
                           </span>
                         )}
                       </div>
+
+                      <h2 className="text-sm sm:text-lg md:text-xl font-black text-slate-900 dark:text-white leading-tight line-clamp-2 sm:line-clamp-none">
+                        <MathRenderer
+                          text={sanitizeHtml(
+                            getLocalizedField(
+                              result.testTitle || "Test Completed!",
+                              language,
+                            ),
+                          )}
+                        />
+                      </h2>
+
+                      <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-0.5">
+                        {/* Rank Badge (Larger Standing Card) */}
+                        {result.rank ? (
+                          <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-400/20 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-600 shadow-xs tabular-nums">
+                            <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
+                            <span>
+                              Rank {result.rank}
+                              {result.totalParticipants
+                                ? ` / ${result.totalParticipants.toLocaleString()}`
+                                : ""}
+                            </span>
+                          </div>
+                        ) : null}
+
+                        {/* Category Rank (Larger Standing Card) */}
+                        {result.categoryRank && (
+                          <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-purple-100/90 dark:bg-purple-900/45 text-purple-900 dark:text-purple-100 border border-purple-200 dark:border-purple-700 shadow-xs tabular-nums">
+                            <Award className="w-4 h-4 text-purple-600 dark:text-purple-300 shrink-0" />
+                            <span>
+                              Cat. Rank {result.categoryRank}
+                              {result.categoryParticipants
+                                ? ` / ${result.categoryParticipants.toLocaleString()}`
+                                : ""}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Percentile Standing Card (Larger) */}
+                        {result.percentile !== undefined && (
+                          <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-indigo-100/90 dark:bg-indigo-500/20 text-indigo-900 dark:text-indigo-100 border border-indigo-200 dark:border-indigo-400/35 shadow-xs tabular-nums">
+                            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-300 shrink-0" />
+                            <span>
+                              {Number(result.percentile).toFixed(1)}%ile{" "}
+                              {result.isCalibrated ? "(Calibrated)" : ""}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -1616,43 +1406,83 @@ function TestResult() {
                     </p>
                   </div>
 
-                  {/* 4 KPI Glass Cards (Full Width Row in 1 row on mobile & desktop) */}
-                  <div className="relative z-10 grid grid-cols-4 gap-1.5 sm:gap-3 mt-2.5 sm:mt-4">
-                    <div className="bg-white/85 dark:bg-slate-800/85 backdrop-blur-md rounded-xl sm:rounded-2xl p-2 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left">
-                      <p
-                        className="text-[10px] sm:text-xs md:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
-                        title="Correct"
-                      >
+                  {/* 5 KPI Cards/Buttons: Attempted, Correct, Wrong, Accuracy, Time Taken */}
+                  <div className="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3 mt-3 sm:mt-4">
+                    <button
+                      type="button"
+                      data-testid="kpi-attempted-btn"
+                      onClick={() => jumpToStatusFilter("attempted")}
+                      style={{ "--card-index": 0 }}
+                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-cyan-200/80 dark:border-cyan-800/60 hover:border-cyan-400 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      title="Click to inspect attempted questions"
+                    >
+                      <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
+                        <CheckSquare
+                          className="w-3 h-3 text-cyan-500"
+                          aria-hidden="true"
+                        />
+                        Attempted
+                      </p>
+                      <p className="text-sm sm:text-lg md:text-xl font-black text-cyan-600 dark:text-cyan-400 mt-0.5 tabular-nums">
+                        {correctCount + wrongCount}
+                        <span className="text-[10px] sm:text-xs text-slate-400 font-medium">
+                          /{totalQuestions}
+                        </span>
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="kpi-correct-btn"
+                      onClick={() => jumpToStatusFilter("correct")}
+                      style={{ "--card-index": 1 }}
+                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 hover:border-emerald-300 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      title="Click to inspect correct questions"
+                    >
+                      <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
                         <CheckCircle
                           className="w-3 h-3 text-emerald-500"
                           aria-hidden="true"
                         />
                         Correct
                       </p>
-                      <p className="text-sm sm:text-lg md:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                      <p className="text-sm sm:text-lg md:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
                         {correctCount}
                         <span className="text-[10px] sm:text-xs text-slate-400 font-medium">
                           /{totalQuestions}
                         </span>
                       </p>
-                    </div>
-                    <div className="bg-white/85 dark:bg-slate-800/85 backdrop-blur-md rounded-xl sm:rounded-2xl p-2 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left">
-                      <p
-                        className="text-[10px] sm:text-xs md:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate"
-                        title="Wrong"
-                      >
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="kpi-wrong-btn"
+                      onClick={() => jumpToStatusFilter("wrong")}
+                      style={{ "--card-index": 2 }}
+                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 hover:border-rose-300 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      title="Click to inspect wrong questions"
+                    >
+                      <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
+                        <XCircle
+                          className="w-3 h-3 text-rose-500"
+                          aria-hidden="true"
+                        />
                         Wrong
                       </p>
-                      <p className="text-sm sm:text-lg md:text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
+                      <p className="text-sm sm:text-lg md:text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">
                         {wrongCount}
                         <span className="text-[10px] sm:text-xs text-slate-400 font-medium">
                           /{totalQuestions}
                         </span>
                       </p>
-                    </div>
-                    <div className="bg-white/85 dark:bg-slate-800/85 backdrop-blur-md rounded-xl sm:rounded-2xl p-2 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left">
+                    </button>
+
+                    <div
+                      style={{ "--card-index": 3 }}
+                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left"
+                    >
                       <p
-                        className="text-[10px] sm:text-xs md:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
+                        className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
                         title="Accuracy"
                       >
                         <PieChart
@@ -1662,14 +1492,18 @@ function TestResult() {
                         Accuracy
                       </p>
                       <p
-                        className={`text-sm sm:text-lg md:text-xl font-black mt-0.5 ${getAccuracyColor(overallAccuracy)}`}
+                        className={`text-sm sm:text-lg md:text-xl font-black mt-0.5 tabular-nums ${getAccuracyColor(overallAccuracy)}`}
                       >
                         {overallAccuracy.toFixed(1)}%
                       </p>
                     </div>
-                    <div className="bg-white/85 dark:bg-slate-800/85 backdrop-blur-md rounded-xl sm:rounded-2xl p-2 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left">
+
+                    <div
+                      style={{ "--card-index": 4 }}
+                      className="col-span-2 sm:col-span-1 card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left"
+                    >
                       <p
-                        className="text-[10px] sm:text-xs md:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
+                        className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
                         title="Time Taken"
                       >
                         <Clock
@@ -1679,7 +1513,7 @@ function TestResult() {
                         Time Taken
                       </p>
                       <p
-                        className="text-sm sm:text-lg md:text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 truncate"
+                        className="text-sm sm:text-lg md:text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 truncate tabular-nums"
                         title={formatDuration(
                           result.timeSpent || result.timeTaken,
                         )}
@@ -1689,79 +1523,15 @@ function TestResult() {
                     </div>
                   </div>
                 </div>
-
-                {/* Reattempt & Mistake Re-Practice Actions in One Clean Row */}
-                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-                  {/* Card 1: 1-Click Mistake Re-Practice */}
-                  <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 sm:p-4 border border-slate-200/90 dark:border-slate-700/80 shadow-xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-300 dark:hover:border-slate-600 transition-all">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
-                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/60 dark:border-amber-800/40 flex items-center justify-center font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                          <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                        </div>
-                        <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/40 px-1.5 sm:px-2 py-0.5 rounded truncate">
-                          Mistake Notebook
-                        </span>
-                      </div>
-                      <h3 className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white leading-tight">
-                        Re-Practice Mistakes
-                      </h3>
-                      <p className="text-gray-500 dark:text-gray-400 text-[11px] sm:text-xs mt-1 line-clamp-2">
-                        {wrongCount > 0
-                          ? `Re-practice all ${wrongCount} incorrect questions from this test in Practice Lab.`
-                          : `Practice missed questions across your tests${weakestSubject ? `, especially ${weakestSubject.subject}` : ""}.`}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() =>
-                        navigate(`/practice?mode=mistakes&testId=${testId}`)
-                      }
-                      className="w-full py-2 sm:py-2.5 px-2 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800/60 rounded-xl font-bold text-[11px] sm:text-xs uppercase tracking-wide transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Re-Practice Mistakes</span>
-                    </button>
-                  </div>
-
-                  {/* Card 2: Full Test Reattempt */}
-                  <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 sm:p-4 border border-slate-200/90 dark:border-slate-700/80 shadow-xs flex flex-col justify-between gap-2.5 sm:gap-3 hover:border-slate-300 dark:hover:border-slate-600 transition-all">
-                    <div>
-                      <div className="flex items-center gap-2 mb-1.5 sm:mb-2">
-                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/60 dark:border-indigo-800/40 flex items-center justify-center font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
-                          <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                        </div>
-                        <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/40 px-1.5 sm:px-2 py-0.5 rounded truncate">
-                          Score Improvement
-                        </span>
-                      </div>
-                      <h4 className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white leading-tight">
-                        Reattempt Full Test
-                      </h4>
-                      <p className="text-gray-500 dark:text-gray-400 text-[11px] sm:text-xs mt-1 line-clamp-2">
-                        Re-take the complete mock test to build speed and
-                        reinforce test endurance.
-                      </p>
-                    </div>
-                    <button
-                      onClick={handleRealReattempt}
-                      className="w-full py-2 sm:py-2.5 px-2 bg-indigo-50 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 rounded-xl font-bold text-[11px] sm:text-xs uppercase tracking-wide transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Trophy className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Reattempt Full Test</span>
-                    </button>
-                  </div>
-                </div>
               </section>
 
-              {/* ── Section 2: Category Cutoff & Benchmarks ── */}
-              <CutoffBenchmarkCard
-                sectionRef={(el) => (sectionRefs.current["cutoff"] = el)}
-                result={result}
-              />
+              {/* ── Mobile & Tablet Cutoff Status (< lg only, after Performance Summary) ── */}
+              <div data-testid="mobile-cutoff-wrapper" className="lg:hidden">
+                <CutoffBenchmarkCard result={result} />
+              </div>
 
-              {/* ── Section 3: Subjects & Section Report Card ── */}
+              {/* ── Section 2: Section-Wise Scorecard ── */}
               <SectionWiseScorecard
-                sectionRef={(el) => (sectionRefs.current["subjects"] = el)}
                 subjectBreakdown={subjectBreakdown}
                 subjectAccuracies={subjectAccuracies}
                 formatScoreValue={formatScoreValue}
@@ -1772,155 +1542,79 @@ function TestResult() {
                 skippedCount={skippedCount}
                 overallAccuracy={overallAccuracy}
                 result={result}
-                strongestSubject={strongestSubject}
-                weakestSubject={weakestSubject}
               />
 
-              {/* ── Section 5: Time Analysis ── */}
-              <section
-                ref={(el) => (sectionRefs.current["time"] = el)}
-                data-section-id="time"
-                className="scroll-mt-4 space-y-4"
-              >
-                <div className="flex items-center gap-3 pt-2">
-                  <div className="flex-1 border-t-2 border-dashed border-blue-200 dark:border-blue-800" />
-                  <span className="px-3.5 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-900 dark:text-blue-200 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs">
-                    <Timer className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />{" "}
-                    Time & Speed Analysis
-                  </span>
-                  <div className="flex-1 border-t-2 border-dashed border-blue-200 dark:border-blue-800" />
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
-                  <div className="bg-white dark:bg-gray-800 rounded-2xl p-2.5 sm:p-4 shadow-xs border border-gray-200 dark:border-gray-700 text-center flex flex-col justify-between">
-                    <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">
-                      Total Time
-                    </p>
-                    <p className="text-lg sm:text-xl font-black text-gray-900 dark:text-white">
-                      {formatDuration(result.timeSpent || result.timeTaken)}
-                    </p>
-                    <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium mt-1">
-                      Full test session
-                    </p>
-                  </div>
-                  <div className="bg-white dark:bg-gray-800 rounded-2xl p-2.5 sm:p-4 shadow-xs border border-gray-200 dark:border-gray-700 text-center flex flex-col justify-between">
-                    <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">
-                      Avg Speed / Visited Q
-                    </p>
-                    <p className="text-lg sm:text-xl font-black text-gray-900 dark:text-white">
-                      {avgTimePerVisitedQuestion}s
-                    </p>
-                    <p className="text-[10px] text-gray-400 dark:text-gray-500 font-medium mt-1">
-                      Based on {countForAvg} visited Qs
-                    </p>
-                  </div>
-                  {fastestQ && (
-                    <div className="bg-emerald-50/80 dark:bg-emerald-900/20 rounded-2xl p-2.5 sm:p-4 border border-emerald-200 dark:border-emerald-800 text-center flex flex-col justify-between">
-                      <p className="text-[10px] font-black text-emerald-800 dark:text-emerald-200 uppercase tracking-wider mb-1">
-                        Lowest Time Taken
-                      </p>
-                      <p className="text-base sm:text-xl font-black text-emerald-700 dark:text-emerald-300">
-                        Q{fastestQ.index}{" "}
-                        <span className="text-xs font-semibold text-emerald-600">
-                          ({fastestQ.time}s)
-                        </span>
-                      </p>
-                      <p
-                        className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold truncate mt-1"
-                        title={fastestQ.section || "Fastest"}
-                      >
-                        {fastestQ.section || "Fastest"}
-                      </p>
-                    </div>
-                  )}
-                  {slowestQ && (
-                    <div className="bg-rose-50/80 dark:bg-rose-900/20 rounded-2xl p-2.5 sm:p-4 border border-rose-200 dark:border-rose-800 text-center flex flex-col justify-between">
-                      <p className="text-[10px] font-black text-rose-800 dark:text-rose-200 uppercase tracking-wider mb-1">
-                        Max Time Taken
-                      </p>
-                      <p className="text-base sm:text-xl font-black text-rose-700 dark:text-rose-300">
-                        Q{slowestQ.index}{" "}
-                        <span className="text-xs font-semibold text-rose-600">
-                          ({formatDuration(slowestQ.time)})
-                        </span>
-                      </p>
-                      <p
-                        className="text-[10px] text-rose-600 dark:text-rose-400 font-bold truncate mt-1"
-                        title={slowestQ.section || "Max Time"}
-                      >
-                        {slowestQ.section || "Max Time"}
-                      </p>
-                    </div>
-                  )}
-                </div>
+              {/* ── Section 3: Your Weaknesses & Strengths ── */}
+              <StrengthsAndWeaknessesSection
+                buckets={topicWeakStrength.buckets}
+                hasTopicTags={topicWeakStrength.hasTopicTags}
+                onJumpToQuestion={jumpToSolutionQuestion}
+              />
 
-                {/* Per-question time bar chart */}
-                {questionTimeData.some((q) => q.time > 0) && (
-                  <div className="bg-white dark:bg-gray-800 rounded-2xl p-3 sm:p-5 shadow-xs border border-gray-200 dark:border-gray-700">
-                    <p className="text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-4">
-                      Question-by-Question Time Graph
-                    </p>
-                    <div className="flex items-end gap-[2px] h-32 overflow-x-auto">
-                      {questionTimeData.map((q) => {
-                        const maxTime = Math.max(
-                          ...questionTimeData.map((x) => x.time),
-                          1,
-                        );
-                        const h = (q.time / maxTime) * 100;
-                        return (
-                          <div
-                            key={q.index}
-                            className="flex flex-col items-center flex-shrink-0"
-                            style={{
-                              width: `${Math.max(100 / questionTimeData.length, 8)}%`,
-                            }}
-                          >
-                            <div
-                              className={`w-full rounded-t transition-all ${q.skipped ? "bg-slate-300 dark:bg-gray-600" : q.correct ? "bg-emerald-500" : "bg-rose-500"}`}
-                              style={{ height: `${Math.max(h, 3)}%` }}
-                              title={`Q${q.index} (${q.section}): ${q.time}s`}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="flex justify-between mt-2 text-[10px] text-gray-400 dark:text-gray-500 font-bold">
-                      <span>Q1</span>
-                      <span>Q{questionTimeData.length}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 sm:gap-4 mt-3 text-xs font-bold">
-                      <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />{" "}
-                        Correct
-                      </span>
-                      <span className="flex items-center gap-1.5 text-rose-700 dark:text-rose-300">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />{" "}
-                        Wrong
-                      </span>
-                      <span className="flex items-center gap-1.5 text-slate-600 dark:text-gray-400">
-                        <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-gray-600 inline-block" />{" "}
-                        Skipped
-                      </span>
-                      <span className="text-gray-400 dark:text-gray-500 ml-auto font-medium">
-                        Avg Visited: {avgTimePerVisitedQuestion}s
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </section>
-              {/* Mobile Quick Jump Buttons */}
-              <div className="md:hidden pt-4 pb-2 border-t border-gray-200 dark:border-gray-800 flex flex-col sm:flex-row gap-3">
+              {/* ── Section 4: Rank Predictor ── */}
+              <RankPredictorCard
+                result={result}
+                maxScore={
+                  maxScore ||
+                  totalQuestions *
+                    (result.marksPerQuestion || result.positiveMarks || 2)
+                }
+              />
+
+              {/* ── Section 5: Compare with Topper & Cohort Avg ── */}
+              <TopperComparisonSection
+                result={result}
+                subjectAccuracies={subjectAccuracies}
+                leaderboardEntries={leaderboardEntries}
+                questions={questions}
+                correctCount={correctCount}
+                wrongCount={wrongCount}
+                overallAccuracy={overallAccuracy}
+                totalQuestions={totalQuestions}
+                maxScore={
+                  maxScore ||
+                  totalQuestions *
+                    (result.marksPerQuestion || result.positiveMarks || 2)
+                }
+                formatScoreValue={formatScoreValue}
+                formatTime={formatDuration}
+              />
+
+              {/* ── Mobile & Tablet Distributions (< lg only) ── */}
+              <div
+                data-testid="mobile-distributions-wrapper"
+                className="lg:hidden"
+              >
+                <DistributionChartsSection
+                  result={result}
+                  subjectAccuracies={subjectAccuracies}
+                  leaderboardEntries={leaderboardEntries}
+                  questions={questions}
+                  correctCount={correctCount}
+                  wrongCount={wrongCount}
+                  skippedCount={skippedCount}
+                  maxScore={
+                    maxScore ||
+                    totalQuestions *
+                      (result.marksPerQuestion || result.positiveMarks || 2)
+                  }
+                  formatScoreValue={formatScoreValue}
+                />
+              </div>
+
+              {/* Mobile / Tablet Quick Jump Buttons (< lg) */}
+              <div className="lg:hidden pt-3 pb-1 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
                 <button
                   type="button"
                   onClick={() => handleMobileTabChange("solution")}
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all"
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all cursor-pointer"
                 >
-                  <BookOpen className="w-4 h-4" /> View Detailed Solutions (Tab
-                  2)
+                  <BookOpen className="w-4 h-4" /> View Solutions (Tab 2)
                 </button>
                 <button
                   type="button"
                   onClick={() => handleMobileTabChange("leaderboard")}
-                  className="w-full py-3 px-4 rounded-xl bg-slate-800 dark:bg-gray-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all"
+                  className="w-full py-3 px-4 rounded-xl bg-slate-800 dark:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all cursor-pointer"
                 >
                   <Trophy className="w-4 h-4 text-amber-400" /> View Leaderboard
                   (Tab 3)
@@ -1928,48 +1622,82 @@ function TestResult() {
               </div>
             </div>
 
-            {/* ── Section 6: Solutions (Solution Tab) ── */}
-            <div className={mobileTab !== "solution" ? "hidden md:block" : ""}>
-              <TestSolutionsList
-                sectionRef={(el) => (sectionRefs.current["solutions"] = el)}
-                questions={questions}
-                filteredQuestions={getFilteredQuestions()}
-                resultSections={resultSections}
-                solutionSectionFilter={solutionSectionFilter}
-                setSolutionSectionFilter={setSolutionSectionFilter}
-                questionsInActiveSection={questionsInActiveSection}
-                statusCounts={statusCounts}
-                globalStatusCounts={globalStatusCounts}
-                solutionFilter={solutionFilter}
-                setSolutionFilter={setSolutionFilter}
-                handleSolutionMode={handleSolutionMode}
-                language={language}
-                setLanguage={setLanguage}
-                expandedSolutions={expandedSolutions}
-                toggleSolution={toggleSolution}
-                isCorrectQuestion={isCorrectQuestion}
-                isSkippedQuestion={isSkippedQuestion}
-                normalizeResultOption={normalizeResultOption}
-                navigate={navigate}
-                onReportQuestion={handleReportQuestion}
-                reportedQuestions={reportedQuestions}
-              />
+            {/* ── Solution Card (Mobile / Tablet Tab 2 only) ── */}
+            <div
+              data-testid="mobile-solution-wrapper"
+              className={mobileTab !== "solution" ? "hidden" : "lg:hidden"}
+            >
+              {mobileTab === "solution" && (
+                <TestMobileSolutionsCard
+                  questions={questions}
+                  language={language}
+                  avgQuestionTimeSec={
+                    totalQuestions > 0 && (result.totalTime || result.duration)
+                      ? Math.max(
+                          10,
+                          Math.round(
+                            Number(result.totalTime || result.duration * 60) /
+                              totalQuestions,
+                          ),
+                        )
+                      : 36
+                  }
+                />
+              )}
             </div>
 
-            {/* ── Section 7: Leaderboard (Leaderboard Tab) ── */}
+            {/* ── Leaderboard (Mobile / Tablet Tab 3 only — NOT rendered at PC bottom) ── */}
             <div
-              className={mobileTab !== "leaderboard" ? "hidden md:block" : ""}
+              data-testid="mobile-leaderboard-wrapper"
+              className={mobileTab !== "leaderboard" ? "hidden" : "lg:hidden"}
             >
               <TestLeaderboardTab
-                sectionRef={(el) => (sectionRefs.current["leaderboard"] = el)}
                 testId={testId}
                 seriesId={seriesId}
                 result={result}
                 isProUser={isProUser}
+                prefetchedEntries={leaderboardEntries}
+                prefetchedLoading={leaderboardLoading}
               />
             </div>
-          </div>
-        </main>
+          </main>
+
+          {/* ── DESKTOP RIGHT COLUMN (Scrolls with page: Cutoff first, then Rank & Top Rankers) ── */}
+          <aside
+            data-testid="desktop-right-column"
+            className="hidden lg:flex lg:col-span-4 flex-col gap-5 w-full min-w-0"
+          >
+            <CutoffBenchmarkCard compact result={result} />
+
+            <TestRightRankSidebar
+              result={result}
+              leaderboardEntries={leaderboardEntries}
+              leaderboardLoading={leaderboardLoading}
+              maxScore={
+                maxScore ||
+                totalQuestions *
+                  (result.marksPerQuestion || result.positiveMarks || 2)
+              }
+              formatScoreValue={formatScoreValue}
+            />
+
+            <DistributionChartsSection
+              result={result}
+              subjectAccuracies={subjectAccuracies}
+              leaderboardEntries={leaderboardEntries}
+              questions={questions}
+              correctCount={correctCount}
+              wrongCount={wrongCount}
+              skippedCount={skippedCount}
+              maxScore={
+                maxScore ||
+                totalQuestions *
+                  (result.marksPerQuestion || result.positiveMarks || 2)
+              }
+              formatScoreValue={formatScoreValue}
+            />
+          </aside>
+        </div>
       </div>
 
       {/* ═══ REATTEMPT CONFIRMATION MODAL ═══ */}
@@ -2047,13 +1775,13 @@ function TestResult() {
       )}
 
       {/* ═══ MOBILE FLOATING ACTION BUBBLE ═══ */}
-      <div className="md:hidden fixed bottom-6 right-4 z-50">
+      <div className="lg:hidden fixed bottom-6 right-4 z-50">
         {showMobileActions && (
           <div className="mb-3 flex flex-col items-end space-y-2 animate-in fade-in slide-in-from-bottom-2 duration-200">
             <button
               onClick={() => {
                 setShowMobileActions(false);
-                handleMobileTabChange("solution");
+                handleSolutionMode();
               }}
               className="flex items-center gap-2 px-4 py-2.5 bg-sky-600 text-white text-xs font-bold rounded-full shadow-xl border border-sky-400/30 active:scale-95 transition-all"
             >
@@ -2087,8 +1815,13 @@ function TestResult() {
           </div>
         )}
         <button
+          type="button"
+          aria-label={
+            showMobileActions ? "Close quick actions" : "Open quick actions"
+          }
+          aria-expanded={showMobileActions}
           onClick={() => setShowMobileActions(!showMobileActions)}
-          className="w-12 h-12 bg-slate-900 text-white rounded-full shadow-2xl flex items-center justify-center border border-slate-700 active:scale-95 transition-all"
+          className="w-12 h-12 bg-slate-900 text-white rounded-full shadow-2xl flex items-center justify-center border border-slate-700 active:scale-95 transition-all cursor-pointer"
         >
           {showMobileActions ? (
             <X className="w-5 h-5" />

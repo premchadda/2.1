@@ -241,8 +241,61 @@ export default function ChapterPageModal({
 
               <div className="flex-1 overflow-y-auto p-4 bg-gray-50 dark:bg-gray-900/50">
                 {chapterView.loading ? (
-                  <div className="h-full min-h-52 flex items-center justify-center">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+                  <div
+                    className="space-y-3"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading chapter content"
+                  >
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div
+                        key={idx}
+                        className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl p-4 flex gap-4"
+                      >
+                        <div className="flex flex-col gap-1.5 justify-center shrink-0 border-r border-gray-100 dark:border-gray-700 pr-3">
+                          <div
+                            className="skeleton-enhanced w-6 h-6 rounded"
+                            aria-hidden="true"
+                          />
+                          <div
+                            className="skeleton-enhanced w-6 h-6 rounded"
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <div className="flex-1 flex items-start justify-between gap-3 min-w-0">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div
+                              className="skeleton-enhanced h-4 w-56 max-w-full rounded"
+                              aria-hidden="true"
+                            />
+                            <div
+                              className="skeleton-enhanced h-3.5 w-3/4 rounded"
+                              aria-hidden="true"
+                            />
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <div
+                                className="skeleton-enhanced h-5 w-16 rounded-full"
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="skeleton-enhanced h-5 w-20 rounded-full"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div
+                              className="skeleton-enhanced h-8 w-20 rounded-lg"
+                              aria-hidden="true"
+                            />
+                            <div
+                              className="skeleton-enhanced h-8 w-8 rounded-lg"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ) : chapterActiveItems.length === 0 ? (
                   <div className="h-full min-h-52 flex items-center justify-center">
@@ -341,29 +394,42 @@ export default function ChapterPageModal({
                             </div>
 
                             <div className="flex items-center gap-2 flex-wrap">
-                              {tabId === "videos" && (item.videoUrl || url) && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewVideo({
-                                      title,
-                                      url: item.videoUrl || url,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-red-50 dark:bg-red-900/20 border border-red-100 text-red-700 dark:text-red-400 rounded-lg hover:bg-red-100 dark:bg-red-900/30 transition-colors"
-                                >
-                                  <Play className="w-3.5 h-3.5" />
-                                  Watch
-                                </button>
-                              )}
+                              {tabId === "videos" &&
+                                (item.videoUrl || item.video_url || url) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewVideo({
+                                        title,
+                                        url:
+                                          item.videoUrl ||
+                                          item.video_url ||
+                                          url,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-red-50 dark:bg-red-900/20 border border-red-100 text-red-700 dark:text-red-400 rounded-lg hover:bg-red-100 dark:bg-red-900/30 transition-colors"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    Watch
+                                  </button>
+                                )}
                               {tabId === "pdfs" &&
-                                (item.pdfUrl || item.fileUrl || url) && (
+                                (item.pdfUrl ||
+                                  item.pdf_url ||
+                                  item.fileUrl ||
+                                  item.file_url ||
+                                  url) && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setPreviewPdf({
                                         title,
-                                        url: item.pdfUrl || item.fileUrl || url,
+                                        url:
+                                          item.pdfUrl ||
+                                          item.pdf_url ||
+                                          item.fileUrl ||
+                                          item.file_url ||
+                                          url,
                                       })
                                     }
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-cyan-50 dark:bg-cyan-900/20 border border-cyan-100 text-cyan-700 dark:text-cyan-400 rounded-lg hover:bg-cyan-100 dark:bg-cyan-900/30 transition-colors"
@@ -417,7 +483,9 @@ export default function ChapterPageModal({
                                       item.test_id ||
                                       getEntityId(item);
                                     if (item.__type === "quiz") {
-                                      navigate(`/admin/practice?testId=${tId}`);
+                                      navigate(
+                                        `/admin/practice-questions?testId=${tId}`,
+                                      );
                                     } else {
                                       navigate(`/admin/tests?testId=${tId}`);
                                     }

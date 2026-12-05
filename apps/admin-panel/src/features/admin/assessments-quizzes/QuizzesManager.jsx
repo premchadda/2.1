@@ -24,6 +24,10 @@ import { adminAPI } from "../../../shared/lib/dataService";
 import { useSubjects } from "../../../shared/hooks/useSubjects.js";
 import { StatsCard } from "./components/StatsCard";
 import { BulkImportModal } from "./components/BulkImportModal.jsx";
+import {
+  getTaxonomyLabel,
+  quizTaxonomyOptions,
+} from "./components/quizTaxonomy";
 
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import EmptyState from "../../../shared/components/ui/EmptyState";
@@ -33,8 +37,11 @@ const DEFAULT_QUIZ_FORM = {
   title: "",
   description: "",
   subject: "",
+  subjectId: null,
   chapter: "",
+  chapterId: null,
   topic: "",
+  topicId: null,
   duration: 15,
   totalMarks: 20,
   passingMarks: 8,
@@ -49,13 +56,14 @@ const DEFAULT_QUIZ_FORM = {
   isPro: false,
   status: "active",
   tags: [],
+  expectedVersion: null,
 };
 
 export default function QuizzesManager() {
   const { subjects, loading: _subjectsLoading } = useSubjects();
   const [quizzes, setQuizzes] = useState([]);
   const [chapters, setChapters] = useState([]);
-  const [_topics, setTopics] = useState([]);
+  const [topics, setTopics] = useState([]);
   const [allQuestions, setAllQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -85,6 +93,17 @@ export default function QuizzesManager() {
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerPage, setPickerPage] = useState(1);
   const [pickerHasMore, setPickerHasMore] = useState(false);
+  const quizTaxonomy = useMemo(
+    () =>
+      quizTaxonomyOptions(
+        subjects,
+        chapters,
+        topics,
+        formData.subject,
+        formData.chapter,
+      ),
+    [subjects, chapters, topics, formData.subject, formData.chapter],
+  );
 
   // AI Quiz Generator Modal State
   const [showAiModal, setShowAiModal] = useState(false);
@@ -208,13 +227,13 @@ export default function QuizzesManager() {
 
   // Statistics Calculation
   const stats = useMemo(() => {
+    const getStatus = (q) =>
+      String(
+        q.status || (q.isActive || q.is_active ? "active" : "draft"),
+      ).toLowerCase();
     const total = quizzes.length;
-    const active = quizzes.filter(
-      (q) => q.status === "active" || q.isActive || q.is_active,
-    ).length;
-    const drafts = quizzes.filter(
-      (q) => q.status === "draft" || (!q.isActive && !q.is_active),
-    ).length;
+    const active = quizzes.filter((q) => getStatus(q) === "active").length;
+    const drafts = quizzes.filter((q) => getStatus(q) === "draft").length;
     const proQuizzes = quizzes.filter((q) => q.isPro || q.is_pro).length;
     return { total, active, drafts, proQuizzes };
   }, [quizzes]);
@@ -335,13 +354,22 @@ export default function QuizzesManager() {
   const handleOpenCreateModal = () => {
     setEditingQuiz(null);
     setPickerSearch("");
+    const defaultSubject =
+      activeSubjectTab !== "all"
+        ? subjects.find(
+            (s) =>
+              String(s.id) === String(activeSubjectTab) ||
+              String(s.label || s.name).toLowerCase() ===
+                String(activeSubjectTab).toLowerCase(),
+          )
+        : subjects[0];
     setFormData({
       ...DEFAULT_QUIZ_FORM,
       subject:
-        activeSubjectTab !== "all"
-          ? subjects.find((s) => s.id === activeSubjectTab)?.label ||
-            activeSubjectTab
-          : subjects[0]?.label || "",
+        defaultSubject?.label ||
+        defaultSubject?.name ||
+        (activeSubjectTab !== "all" ? activeSubjectTab : ""),
+      subjectId: defaultSubject?.id ?? null,
     });
     setQuizQuestions([]);
     setActiveFormTab("basic");
@@ -350,13 +378,24 @@ export default function QuizzesManager() {
 
   const handleOpenEditModal = async (q) => {
     setEditingQuiz(q);
+    const parsedTags = Array.isArray(q.tags)
+      ? q.tags
+      : typeof q.tags === "string"
+        ? q.tags
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean)
+        : [];
     setFormData({
       title: q.title || "",
       description: q.description || "",
       subject: q.subject || "",
+      subjectId: q.subjectId ?? q.subject_id ?? null,
       chapter: q.chapter || "",
+      chapterId: q.chapterId ?? q.chapter_id ?? null,
       topic: q.topic || "",
-      duration: q.duration || 15,
+      topicId: q.topicId ?? q.topic_id ?? null,
+      duration: q.duration ?? 15,
       totalMarks: q.totalMarks ?? q.total_marks ?? 20,
       passingMarks:
         q.passingMarks ??
@@ -373,7 +412,8 @@ export default function QuizzesManager() {
       showAnswers: q.showAnswers ?? q.show_answers ?? true,
       isPro: q.isPro || q.is_pro || false,
       status: q.status || (q.isActive || q.is_active ? "active" : "draft"),
-      tags: Array.isArray(q.tags) ? q.tags : [],
+      tags: parsedTags,
+      expectedVersion: q.version ?? null,
     });
 
     // Find questions linked to this quiz via API and fallback to local cache
@@ -475,12 +515,66 @@ export default function QuizzesManager() {
     }
 
     setSaving(true);
+    const resolvedSubjectId =
+      formData.subjectId ??
+      quizTaxonomy.subject?.id ??
+      quizTaxonomy.subject?._id ??
+      null;
+    const resolvedChapterId =
+      formData.chapterId ??
+      quizTaxonomy.chapter?.id ??
+      quizTaxonomy.chapter?._id ??
+      null;
+    const matchedTopic = quizTaxonomy.topics.find(
+      (t) =>
+        getTaxonomyLabel(t).toLowerCase() ===
+        String(formData.topic || "")
+          .trim()
+          .toLowerCase(),
+    );
+    const resolvedTopicId =
+      formData.topicId ?? matchedTopic?.id ?? matchedTopic?._id ?? null;
+    const numericDuration =
+      formData.duration === ""
+        ? 15
+        : Math.max(1, Number(formData.duration) || 15);
+    const numericTotalMarks =
+      formData.totalMarks === ""
+        ? 20
+        : Math.max(0, Number(formData.totalMarks) || 0);
+    const numericPassingMarks =
+      formData.passingMarks === ""
+        ? 0
+        : Math.max(0, Number(formData.passingMarks) || 0);
+    const numericNegativeMarking =
+      formData.negativeMarking === ""
+        ? 0
+        : Math.max(0, Number(formData.negativeMarking) || 0);
+    const cleanTags = Array.isArray(formData.tags)
+      ? formData.tags.map((t) => String(t).trim()).filter(Boolean)
+      : String(formData.tags || "")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+
     const payload = {
       ...formData,
+      subjectId: resolvedSubjectId,
+      chapterId: resolvedChapterId,
+      topicId: resolvedTopicId,
+      duration: numericDuration,
+      totalMarks: numericTotalMarks,
+      passingMarks: numericPassingMarks,
+      negativeMarking: numericNegativeMarking,
+      isPublic: Boolean(formData.isPublic),
+      tags: cleanTags,
       status: targetStatus,
       is_active: targetStatus === "active",
       totalQuestions: quizQuestions.length,
       questionIds: quizQuestions.map((q) => q.id || q._id),
+      ...(editingQuiz && formData.expectedVersion != null
+        ? { expectedVersion: formData.expectedVersion }
+        : {}),
     };
 
     try {
@@ -496,6 +590,17 @@ export default function QuizzesManager() {
       fetchAllData();
     } catch (err) {
       logger.error("Failed to save quiz:", err);
+      if (
+        err.response?.status === 409 &&
+        err.response?.data?.code === "VERSION_CONFLICT"
+      ) {
+        toast.error(
+          "This quiz was modified by another session. Refreshing latest data...",
+        );
+        setShowFormModal(false);
+        fetchAllData();
+        return;
+      }
       toast.error(err.response?.data?.message || "Failed to save quiz");
     } finally {
       setSaving(false);
@@ -527,12 +632,33 @@ export default function QuizzesManager() {
     const id = q.id || q._id;
     const newStatus =
       q.status === "active" || q.isActive || q.is_active ? "draft" : "active";
+    const storedIds = Array.isArray(q.question_ids)
+      ? q.question_ids
+      : Array.isArray(q.questionIds)
+        ? q.questionIds
+        : [];
+    const qCount = Number(
+      q.totalQuestions ??
+        q.total_questions ??
+        q.questionCount ??
+        storedIds.length ??
+        0,
+    );
+    if (newStatus === "active" && storedIds.length === 0 && qCount === 0) {
+      toast.error(
+        "An active quiz must have at least 1 question (add questions first)",
+      );
+      return;
+    }
     try {
-      await adminAPI.apiClient.put(`/admin/quizzes/${id}`, {
+      const res = await adminAPI.apiClient.put(`/admin/quizzes/${id}`, {
         status: newStatus,
         is_active: newStatus === "active",
         isActive: newStatus === "active",
+        ...(storedIds.length > 0 ? { questionIds: storedIds } : {}),
+        ...(q.version != null ? { expectedVersion: q.version } : {}),
       });
+      const updatedVersion = res.data?.data?.version;
       toast.success(`Quiz marked as ${newStatus}`);
       setQuizzes((prev) =>
         prev.map((item) =>
@@ -542,12 +668,13 @@ export default function QuizzesManager() {
                 status: newStatus,
                 is_active: newStatus === "active",
                 isActive: newStatus === "active",
+                ...(updatedVersion != null ? { version: updatedVersion } : {}),
               }
             : item,
         ),
       );
     } catch (err) {
-      toast.error("Failed to update status");
+      toast.error(err.response?.data?.message || "Failed to update status");
     }
   };
 
@@ -584,26 +711,26 @@ export default function QuizzesManager() {
 
   const handleBulkStatus = async (newStatus) => {
     if (selectedQuizIds.length === 0) return;
-    const results = await Promise.allSettled(
-      selectedQuizIds.map((id) =>
-        adminAPI.apiClient.put(`/admin/quizzes/${id}`, {
-          status: newStatus,
-          is_active: newStatus === "active",
-          isActive: newStatus === "active",
-        }),
-      ),
-    );
-    const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed === 0) {
-      toast.success(`${selectedQuizIds.length} quizzes set to ${newStatus}`);
+    try {
+      const res = await adminAPI.bulkStatusQuizzes(selectedQuizIds, newStatus);
+      const updatedCount = res.data?.updated ?? selectedQuizIds.length;
+      const errors = res.data?.errors || [];
+      if (errors.length === 0) {
+        toast.success(`${updatedCount} quizzes set to ${newStatus}`);
+      } else {
+        const reason = errors[0]?.message ? ` (${errors[0].message})` : "";
+        toast.error(
+          `${updatedCount} updated, ${errors.length} failed${reason}`,
+        );
+      }
       setSelectedQuizIds([]);
       fetchAllData();
-    } else if (failed === results.length) {
-      toast.error(`Failed to update ${failed} quizzes`);
-    } else {
-      toast.success(`${results.length - failed} updated, ${failed} failed`);
-      setSelectedQuizIds([]);
-      fetchAllData();
+    } catch (err) {
+      const backendMsg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to update quizzes";
+      toast.error(backendMsg);
     }
   };
 
@@ -747,12 +874,13 @@ export default function QuizzesManager() {
       const count = res.data?.count ?? res.data?.data?.length ?? 0;
       const skipped = res.data?.skipped ?? 0;
       if (count === 0) {
-        toast.error(
+        const msg =
           skipped > 0
             ? `No quizzes imported (${skipped} rows were skipped)`
-            : "No valid quizzes were imported from file",
-        );
-        return;
+            : "No valid quizzes were imported from file";
+        const zeroErr = new Error(msg);
+        zeroErr.skipDetails = res.data?.skipDetails || res.data?.errors || [];
+        throw zeroErr;
       }
       toast.success(
         `Imported ${count} quizzes successfully!${skipped > 0 ? ` (${skipped} rows skipped)` : ""}`,
@@ -767,7 +895,9 @@ export default function QuizzesManager() {
           "Failed to import quizzes",
       );
       customErr.skipDetails =
-        err.response?.data?.skipDetails || err.response?.data?.errors;
+        err.skipDetails ||
+        err.response?.data?.skipDetails ||
+        err.response?.data?.errors;
       throw customErr;
     }
   };
@@ -785,8 +915,7 @@ export default function QuizzesManager() {
         ).toLowerCase();
         const sub = String(q.subject ?? q.subject_id ?? "").toLowerCase();
         return text.includes(query) || sub.includes(query);
-      })
-      .slice(0, 100);
+      });
   }, [allQuestions, quizQuestions, pickerSearch]);
 
   return (
@@ -1105,9 +1234,85 @@ export default function QuizzesManager() {
       {/* 6. Quizzes Data Table */}
       <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-6 sm:p-8 text-center text-gray-400">
-            <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-500" />
-            <p className="text-xs font-medium">Loading quizzes...</p>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading quizzes"
+            className="overflow-x-auto"
+          >
+            <span className="sr-only">Loading quizzes...</span>
+            <table
+              aria-hidden="true"
+              className="w-full text-left border-collapse text-xs"
+            >
+              <thead>
+                <tr className="bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
+                  <th className="p-3.5 w-10">
+                    <div className="skeleton-enhanced w-4 h-4 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-12">
+                    <div className="skeleton-enhanced h-3 w-4 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 min-w-[260px]">
+                    <div className="skeleton-enhanced h-3 w-32 rounded" />
+                  </th>
+                  <th className="p-3.5 min-w-[140px]">
+                    <div className="skeleton-enhanced h-3 w-24 rounded" />
+                  </th>
+                  <th className="p-3.5 min-w-[140px]">
+                    <div className="skeleton-enhanced h-3 w-28 rounded" />
+                  </th>
+                  <th className="p-3.5 w-24">
+                    <div className="skeleton-enhanced h-3 w-14 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-20">
+                    <div className="skeleton-enhanced h-3 w-12 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-28">
+                    <div className="skeleton-enhanced h-3 w-14 rounded ml-auto" />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
+                {[0, 1, 2, 3, 4, 5].map((rowIdx) => (
+                  <tr key={rowIdx}>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced w-4 h-4 rounded mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-3.5 w-5 rounded mx-auto" />
+                    </td>
+                    <td className="p-3.5 space-y-1.5">
+                      <div className="skeleton-enhanced h-4 w-52 rounded" />
+                      <div className="skeleton-enhanced h-3 w-36 rounded" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-24 rounded-full" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="flex items-center gap-1.5">
+                        <div className="skeleton-enhanced h-4 w-10 rounded" />
+                        <div className="skeleton-enhanced h-4 w-12 rounded" />
+                        <div className="skeleton-enhanced h-4 w-12 rounded" />
+                      </div>
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-16 rounded-full mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-14 rounded-full mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : filteredQuizzes.length === 0 ? (
           <div className="p-6 sm:p-8 text-center">
@@ -1484,18 +1689,35 @@ export default function QuizzesManager() {
                       </label>
                       <select
                         id="subject"
-                        value={formData.subject}
-                        onChange={(e) =>
+                        value={
+                          getTaxonomyLabel(quizTaxonomy.subject) ||
+                          formData.subject
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matchedSub = subjects.find(
+                            (s) =>
+                              String(s.label || s.name).toLowerCase() ===
+                              String(val).toLowerCase(),
+                          );
                           setFormData((prev) => ({
                             ...prev,
-                            subject: e.target.value,
+                            subject: val,
+                            subjectId: matchedSub?.id ?? null,
                             chapter: "",
+                            chapterId: null,
                             topic: "",
-                          }))
-                        }
+                            topicId: null,
+                          }));
+                        }}
                         className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
                       >
                         <option value="">— Select Subject —</option>
+                        {formData.subject && !quizTaxonomy.subject && (
+                          <option value={formData.subject}>
+                            {formData.subject} (saved)
+                          </option>
+                        )}
                         {subjects.map((s, idx) => (
                           <option
                             key={s.id || s.label || s.name || idx}
@@ -1516,17 +1738,35 @@ export default function QuizzesManager() {
                       </label>
                       <select
                         id="chapter"
-                        value={formData.chapter}
-                        onChange={(e) =>
+                        value={
+                          getTaxonomyLabel(quizTaxonomy.chapter) ||
+                          formData.chapter
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matchedChap = quizTaxonomy.chapters.find(
+                            (c) =>
+                              String(c.name || c.title || "").toLowerCase() ===
+                              String(val).toLowerCase(),
+                          );
                           setFormData((prev) => ({
                             ...prev,
-                            chapter: e.target.value,
-                          }))
-                        }
+                            chapter: val,
+                            chapterId:
+                              matchedChap?.id ?? matchedChap?._id ?? null,
+                            topic: "",
+                            topicId: null,
+                          }));
+                        }}
                         className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
                       >
                         <option value="">— Select Chapter —</option>
-                        {chapters.map((c, idx) => (
+                        {formData.chapter && !quizTaxonomy.chapter && (
+                          <option value={formData.chapter}>
+                            {formData.chapter} (saved)
+                          </option>
+                        )}
+                        {quizTaxonomy.chapters.map((c, idx) => (
                           <option
                             key={c.id || c._id || c.name || idx}
                             value={c.name || c.title}
@@ -1547,21 +1787,40 @@ export default function QuizzesManager() {
                       <input
                         id="topic-name"
                         type="text"
+                        list="quiz-topic-suggestions"
                         value={formData.topic}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matchedTopic = quizTaxonomy.topics.find(
+                            (t) =>
+                              getTaxonomyLabel(t).toLowerCase() ===
+                              String(val).trim().toLowerCase(),
+                          );
                           setFormData((prev) => ({
                             ...prev,
-                            topic: e.target.value,
-                          }))
-                        }
+                            topic: val,
+                            topicId:
+                              matchedTopic?.id ?? matchedTopic?._id ?? null,
+                          }));
+                        }}
                         placeholder="e.g. Syllogisms, Profit & Loss"
                         className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
                       />
+                      <datalist id="quiz-topic-suggestions">
+                        {quizTaxonomy.topics.map((topic) => (
+                          <option
+                            key={
+                              topic.id ?? topic._id ?? getTaxonomyLabel(topic)
+                            }
+                            value={getTaxonomyLabel(topic)}
+                          />
+                        ))}
+                      </datalist>
                     </div>
                   </div>
 
                   {/* Timing, Scoring & Difficulty */}
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-gray-50 dark:bg-gray-800/50 p-4 rounded-xl border border-gray-200 dark:border-gray-700">
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-3 bg-gray-50 dark:bg-gray-800/50 p-4 rounded-xl border border-gray-200 dark:border-gray-700">
                     <div>
                       <label
                         htmlFor="duration-minutes"
@@ -1578,9 +1837,20 @@ export default function QuizzesManager() {
                         onChange={(e) =>
                           setFormData((prev) => ({
                             ...prev,
-                            duration: Number(e.target.value) || 15,
+                            duration:
+                              e.target.value === ""
+                                ? ""
+                                : Number(e.target.value),
                           }))
                         }
+                        onBlur={(e) => {
+                          if (
+                            e.target.value === "" ||
+                            Number(e.target.value) < 1
+                          ) {
+                            setFormData((prev) => ({ ...prev, duration: 15 }));
+                          }
+                        }}
                         className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
                       />
                     </div>
@@ -1595,13 +1865,58 @@ export default function QuizzesManager() {
                       <input
                         id="total-marks"
                         type="number"
+                        min={0}
                         value={formData.totalMarks}
                         onChange={(e) =>
                           setFormData((prev) => ({
                             ...prev,
-                            totalMarks: Number(e.target.value) || 20,
+                            totalMarks:
+                              e.target.value === ""
+                                ? ""
+                                : Number(e.target.value),
                           }))
                         }
+                        onBlur={(e) => {
+                          if (e.target.value === "") {
+                            setFormData((prev) => ({
+                              ...prev,
+                              totalMarks: 20,
+                            }));
+                          }
+                        }}
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="passing-marks"
+                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Passing Marks
+                      </label>
+                      <input
+                        id="passing-marks"
+                        type="number"
+                        min={0}
+                        value={formData.passingMarks}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            passingMarks:
+                              e.target.value === ""
+                                ? ""
+                                : Number(e.target.value),
+                          }))
+                        }
+                        onBlur={(e) => {
+                          if (e.target.value === "") {
+                            setFormData((prev) => ({
+                              ...prev,
+                              passingMarks: 0,
+                            }));
+                          }
+                        }}
                         className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
                       />
                     </div>
@@ -1616,14 +1931,26 @@ export default function QuizzesManager() {
                       <input
                         id="negative-marking"
                         type="number"
+                        min={0}
                         step="0.25"
                         value={formData.negativeMarking}
                         onChange={(e) =>
                           setFormData((prev) => ({
                             ...prev,
-                            negativeMarking: Number(e.target.value) || 0,
+                            negativeMarking:
+                              e.target.value === ""
+                                ? ""
+                                : Number(e.target.value),
                           }))
                         }
+                        onBlur={(e) => {
+                          if (e.target.value === "") {
+                            setFormData((prev) => ({
+                              ...prev,
+                              negativeMarking: 0,
+                            }));
+                          }
+                        }}
                         className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
                       />
                     </div>
@@ -1655,8 +1982,62 @@ export default function QuizzesManager() {
                     </div>
                   </div>
 
+                  {/* Tags */}
+                  <div>
+                    <label
+                      htmlFor="quiz-tags"
+                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
+                    >
+                      Tags (comma-separated)
+                    </label>
+                    <input
+                      id="quiz-tags"
+                      type="text"
+                      value={
+                        Array.isArray(formData.tags)
+                          ? formData.tags.join(", ")
+                          : formData.tags || ""
+                      }
+                      onChange={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          tags: e.target.value
+                            .split(",")
+                            .map((t) => t.trimStart()),
+                        }))
+                      }
+                      onBlur={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          tags: e.target.value
+                            .split(",")
+                            .map((t) => t.trim())
+                            .filter(Boolean),
+                        }))
+                      }
+                      placeholder="e.g. ssc-cgl, quant, rapid-fire"
+                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
                   {/* Access & Pro Toggles */}
-                  <div className="flex items-center gap-6 pt-2">
+                  <div className="flex flex-wrap items-center gap-6 pt-2">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(formData.isPublic)}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            isPublic: e.target.checked,
+                          }))
+                        }
+                        className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
+                      />
+
+                      <span>Public Quiz (Visible to Students)</span>
+                    </label>
+
                     <label className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
                       <input
                         type="checkbox"

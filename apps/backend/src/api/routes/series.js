@@ -169,7 +169,10 @@ async function enrichSeriesWithTestCounts(seriesList) {
                   SUM(CASE WHEN is_pro = false OR type ILIKE 'free' THEN 1 ELSE 0 END) as free_count,
                   json_agg(json_build_object('category', category, 'sub_category', sub_category, 'type', type, 'is_live', is_live)) as raw_tests
            FROM tests 
-           WHERE is_active = true AND series_id = ANY($1::int[])
+           WHERE is_active = true
+             AND COALESCE(is_deleted, false) = false
+             AND (status IN ('published', 'active') OR status IS NULL)
+             AND series_id = ANY($1::int[])
            GROUP BY series_id`,
             [numericSeriesIds],
           ),
@@ -377,86 +380,84 @@ router.get(
       }
 
       const sId = String(getInternalId(series));
+      const numericSeriesId = Number(sId);
+      const hasNumericSeriesId =
+        Number.isInteger(numericSeriesId) && numericSeriesId > 0;
 
-      // Calculate actual test counts via SQL query to avoid fetch-all
+      // Run all independent series detail queries in ONE parallel wave & reuse 60s cached static metadata
+      const [testsResult, dbEnrolled, staticMeta, enrollResult] =
+        await Promise.all([
+          hasNumericSeriesId
+            ? dbHelpers.pool
+                .query(
+                  `SELECT COUNT(*) as actual_count,
+                          SUM(CASE WHEN is_pro = false OR type ILIKE 'free' THEN 1 ELSE 0 END) as free_count,
+                          json_agg(json_build_object('category', category, 'sub_category', sub_category, 'type', type, 'is_live', is_live)) as raw_tests
+                   FROM tests
+                   WHERE is_active = true
+                     AND COALESCE(is_deleted, false) = false
+                     AND (status IN ('published', 'active') OR status IS NULL)
+                     AND series_id = $1`,
+                  [numericSeriesId],
+                )
+                .catch((e) => {
+                  console.error(e);
+                  return { rows: [] };
+                })
+            : Promise.resolve({ rows: [] }),
+          req.user
+            ? EnrollmentService.isEnrolledInSeries(
+                dbHelpers,
+                req.user.id,
+                getInternalId(series),
+              ).catch(() => false)
+            : Promise.resolve(false),
+          getStaticSeriesMetadata(),
+          hasNumericSeriesId
+            ? dbHelpers.pool
+                .query(
+                  `SELECT COUNT(DISTINCT user_id) as count FROM enrollments WHERE series_id = $1 AND is_active = true`,
+                  [numericSeriesId],
+                )
+                .catch(() => ({ rows: [] }))
+            : Promise.resolve({ rows: [] }),
+        ]);
+
       let actualTestCount = 0;
       let freeTestCount = 0;
-      try {
-        const testsResult = await dbHelpers.pool.query(
-          `SELECT COUNT(*) as actual_count, 
-                SUM(CASE WHEN is_pro = false OR type ILIKE 'free' THEN 1 ELSE 0 END) as free_count
-         FROM tests 
-         WHERE is_active = true AND series_id::text = $1`,
-          [sId],
-        );
-        if (testsResult.rows.length > 0) {
-          actualTestCount = parseInt(testsResult.rows[0].actual_count);
-          freeTestCount = parseInt(testsResult.rows[0].free_count);
-        }
-      } catch (e) {
-        console.error(e);
+      let rawPublishedTests = [];
+      if (testsResult?.rows?.length > 0) {
+        actualTestCount = parseInt(testsResult.rows[0].actual_count, 10) || 0;
+        freeTestCount = parseInt(testsResult.rows[0].free_count, 10) || 0;
+        rawPublishedTests = Array.isArray(testsResult.rows[0].raw_tests)
+          ? testsResult.rows[0].raw_tests.filter(Boolean)
+          : [];
       }
 
       // Check if user is enrolled - primary: enrollments table, fallback: legacy enrolledSeries
-      let isEnrolled = false;
-      if (req.user) {
-        isEnrolled = await EnrollmentService.isEnrolledInSeries(
-          dbHelpers,
-          req.user.id,
-          getInternalId(series),
+      let isEnrolled = Boolean(dbEnrolled);
+      if (req.user && !isEnrolled) {
+        const userSeries = Array.isArray(req.user.enrolledSeries)
+          ? req.user.enrolledSeries
+          : [];
+        const seriesId = getInternalId(series);
+        isEnrolled = userSeries.some(
+          (entry) =>
+            idsMatch(entry, series._id) ||
+            idsMatch(entry, series.id) ||
+            idsMatch(entry, seriesId),
         );
-
-        if (!isEnrolled) {
-          const userSeries = Array.isArray(req.user.enrolledSeries)
-            ? req.user.enrolledSeries
-            : [];
-          const seriesId = getInternalId(series);
-          isEnrolled = userSeries.some(
-            (entry) =>
-              idsMatch(entry, series._id) ||
-              idsMatch(entry, series.id) ||
-              idsMatch(entry, seriesId),
-          );
-        }
       }
 
-      // Get category and exam names
-      let categoryName = null;
-      let examName = null;
-      try {
-        const categoriesResult = await dbHelpers.pool.query(
-          `SELECT id, category_id, label FROM exam_categories WHERE is_active = true`,
-        );
-        const examsResult = await dbHelpers.pool.query(
-          `SELECT id, exam_id, category_id, title FROM exams WHERE is_active = true`,
-        );
+      const { categoriesMap, examsMap } = staticMeta;
+      const catId = series.category;
+      const categoryName = catId
+        ? categoriesMap.get(String(catId)) || null
+        : null;
+      const examId = series.examId || series.exam_id || series.exam_id_fk;
+      const examName = examId ? examsMap.get(String(examId)) || null : null;
 
-        const catId = series.category;
-        if (catId) {
-          const category = categoriesResult.rows.find(
-            (c) =>
-              String(c.id) === String(catId) ||
-              String(c.category_id) === String(catId) ||
-              (c.slug && String(c.slug) === String(catId)),
-          );
-          categoryName = category?.label || null;
-        }
-
-        const examId = series.examId || series.exam_id || series.exam_id_fk;
-        if (examId) {
-          const exam = examsResult.rows.find(
-            (e) =>
-              String(e.id) === String(examId) ||
-              String(e.exam_id) === String(examId) ||
-              (e.slug && String(e.slug) === String(examId)),
-          );
-          examName = exam?.title || null;
-        }
-      } catch (e) {
-        console.error("Error fetching category/exam names", e);
-      }
-
-      // Calculate section breakdown counts if available in series.sections
+      // Calculate section breakdown counts if available in series.sections, else from published tests
       let sectionTotalTests = 0;
       let sectionFreeTests = 0;
       const testCounts = {};
@@ -471,6 +472,8 @@ router.get(
             testCounts[sec.name] = total;
           }
         });
+      } else if (rawPublishedTests.length > 0) {
+        Object.assign(testCounts, categorizeTests(rawPublishedTests));
       }
 
       const dbTotalTests =
@@ -488,19 +491,11 @@ router.get(
             ? sectionFreeTests
             : dbFreeTests;
 
-      // Calculate real user enrollments
-      let enrollmentCount = 0;
-      try {
-        const enrollResult = await dbHelpers.pool.query(
-          `SELECT COUNT(DISTINCT user_id) as count FROM enrollments WHERE series_id::text = $1 AND is_active = true`,
-          [sId],
-        );
-        if (enrollResult.rows.length > 0) {
-          enrollmentCount = parseInt(enrollResult.rows[0].count) || 0;
-        }
-      } catch {
-        // Graceful fallback
-      }
+      // Calculate real user enrollments (already fetched in parallel wave above)
+      const enrollmentCount =
+        enrollResult?.rows?.length > 0
+          ? parseInt(enrollResult.rows[0].count, 10) || 0
+          : 0;
 
       const finalUserCount =
         enrollmentCount > 0
@@ -574,30 +569,24 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
     const { category, subCategory, type, page, limit } = req.query;
     const sId = String(getInternalId(series));
 
-    // Get tests strictly for this series via DB match and avoids fetch-all
     let tests = [];
     let baseTotalCount = 0;
-    try {
-      const result = await dbHelpers.pool.query(
-        // Explicit column list (mirrors public-data.routes.js tests SELECT) to avoid
-        // SELECT * over-fetch; includes description for toPublicTestDTO + LIMIT 2000
-        // to bound the series payload. Covers all fields used by
-        // mapTestToFrontend/mapTestSeriesToFrontend via toPublicTestDTO.
-        `SELECT id, series_id, slug, title, description, category, sub_category, type, total_questions, total_marks, duration, passing_marks, negative_marking, tags, is_live, live_schedule, scheduled_at, difficulty, is_active, created_at, updated_at, subject_id, is_pro, stage_id, banner_asset_id, promotion_banner_asset_id, is_coming_soon, public_id_uuid, public_id, category_path_ids, category_path_names, languages, coming_soon_date, test_category_id, stage_ids, section_id, status, year, is_deleted, deleted_by, deleted_at, _orphaned, _deleted_series_id, orphaned_at, cutoff_marks, published_at, live_at, expired_at, archived_at, state_updated_by, moderation_status, reviewed_by, reviewed_at, review_notes, instructions, test_type, start_time, end_time, shuffle_questions, shuffle_options, allow_review, max_attempts, version, attempt_count, imported_from, source_test_id, ai_explanation_enabled, _deleted_test_id, short_title, question_language_mode, is_pyq, pyq_year, show_config, timing_config, optional_section_config, attempt_rules, analysis_config, access_config, availability, is_featured, seo, exam_category_id, proctoring, adaptive, features, shift, pdf_asset_id, content_source, content_path, exam_id FROM tests WHERE is_active = true AND (series_id = $1 OR series_id = $2) LIMIT 2000`,
-        [Number(sId) || -1, String(sId)],
-      );
-      tests = result.rows.map((row) => dbHelpers.toCamel(row));
-    } catch (e) {
-      console.error(e);
-    }
-    try {
-      const countResult = await dbHelpers.pool.query(
-        `SELECT COUNT(*) as total FROM tests WHERE is_active = true AND (series_id = $1 OR series_id = $2)`,
-        [Number(sId) || -1, String(sId)],
-      );
-      baseTotalCount = parseInt(countResult.rows[0]?.total, 10) || tests.length;
-    } catch (e) {
-      console.error(e);
+    const numericSeriesId = Number(sId);
+    if (Number.isInteger(numericSeriesId) && numericSeriesId > 0) {
+      try {
+        const result = await dbHelpers.pool.query(
+          // Single query combining rows + total count via window function and indexed series_id predicate
+          `SELECT id, series_id, slug, title, description, category, sub_category, type, total_questions, total_marks, duration, passing_marks, negative_marking, tags, is_live, live_schedule, scheduled_at, difficulty, is_active, created_at, updated_at, subject_id, is_pro, stage_id, banner_asset_id, promotion_banner_asset_id, is_coming_soon, public_id_uuid, public_id, category_path_ids, category_path_names, languages, coming_soon_date, test_category_id, stage_ids, section_id, status, year, is_deleted, deleted_by, deleted_at, _orphaned, _deleted_series_id, orphaned_at, cutoff_marks, published_at, live_at, expired_at, archived_at, state_updated_by, moderation_status, reviewed_by, reviewed_at, review_notes, instructions, test_type, start_time, end_time, shuffle_questions, shuffle_options, allow_review, max_attempts, version, attempt_count, imported_from, source_test_id, ai_explanation_enabled, _deleted_test_id, short_title, question_language_mode, is_pyq, pyq_year, show_config, timing_config, optional_section_config, attempt_rules, analysis_config, access_config, availability, is_featured, seo, exam_category_id, proctoring, adaptive, features, shift, pdf_asset_id, content_source, content_path, exam_id, COUNT(*) OVER()::int AS _base_total_count FROM tests WHERE is_active = true AND COALESCE(is_deleted, false) = false AND (status IN ('published', 'active') OR status IS NULL) AND series_id = $1 LIMIT 2000`,
+          [numericSeriesId],
+        );
+        baseTotalCount =
+          result.rows[0]?._base_total_count ?? result.rows.length;
+        tests = result.rows.map(({ _base_total_count, ...row }) =>
+          dbHelpers.toCamel(row),
+        );
+      } catch (e) {
+        console.error(e);
+      }
     }
 
     const hasExtraFilters =

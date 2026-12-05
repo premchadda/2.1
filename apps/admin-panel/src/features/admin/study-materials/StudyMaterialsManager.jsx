@@ -23,6 +23,7 @@ import {
   Eye,
   EyeOff,
   Minus,
+  FileText,
 } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
@@ -167,7 +168,7 @@ const SubjectTreeNode = ({
                   </span>
                 ) : (
                   <span className="hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full font-medium bg-gray-100 dark:bg-gray-700/40 text-gray-500 dark:text-gray-400">
-                    Root Direct
+                    {level === 0 ? "Root Direct" : "Sub-subject"}
                   </span>
                 )}
 
@@ -424,10 +425,118 @@ function SubjectsPanel() {
     return sortSubjects(subjects.filter((s) => !getSubjectParentId(s)));
   }, [subjects]);
 
+  const validParentSubjects = useMemo(() => {
+    if (!editingSubject) return sortSubjects(subjects);
+    const editingId = getSubjectId(editingSubject);
+    const blockedIds = new Set([editingId]);
+    const queue = [editingId];
+    while (queue.length > 0) {
+      const curId = queue.shift();
+      for (const s of subjects) {
+        const sid = getSubjectId(s);
+        if (getSubjectParentId(s) === curId && !blockedIds.has(sid)) {
+          blockedIds.add(sid);
+          queue.push(sid);
+        }
+      }
+    }
+    return sortSubjects(
+      subjects.filter((s) => !blockedIds.has(getSubjectId(s))),
+    );
+  }, [subjects, editingSubject]);
+
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading subjects"
+      >
+        <div className="flex flex-row items-center justify-between gap-2 sm:gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div
+              className="skeleton-enhanced h-5 sm:h-6 w-48 sm:w-60 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-3 sm:h-4 w-64 sm:w-96 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-9 sm:h-10 w-20 sm:w-32 rounded-xl shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="space-y-3">
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className={`${idx === 2 ? "ml-3 sm:ml-4 border-l-2 border-indigo-100 dark:border-indigo-900/40 pl-3" : ""}`}
+            >
+              <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-gray-200/80 dark:border-gray-700/80 p-2.5 sm:p-5 shadow-sm">
+                <div className="flex items-center justify-between gap-2 sm:gap-4">
+                  <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 flex-1">
+                    <div
+                      className="skeleton-enhanced w-7 h-7 sm:w-8 sm:h-8 rounded-lg shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-9 h-9 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div
+                          className="skeleton-enhanced h-4 sm:h-5 w-36 sm:w-48 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-5 w-12 rounded-full"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced hidden sm:block h-5 w-20 rounded-full"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced hidden sm:block h-5 w-14 rounded-md"
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div
+                          className="skeleton-enhanced h-3.5 w-28 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced hidden md:block h-3.5 w-52 rounded"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                    <div
+                      className="skeleton-enhanced w-7 h-7 sm:w-8 sm:h-8 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-7 h-7 sm:w-8 sm:h-8 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-7 h-7 sm:w-8 sm:h-8 rounded-lg"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -575,6 +684,41 @@ function SubjectsPanel() {
                       placeholder="e.g., Quantitative Aptitude"
                     />
                   </div>
+                </div>
+
+                {/* Parent Subject (Reparenting) */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="parent-subject-select"
+                    className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400"
+                  >
+                    <GitBranch className="w-3 h-3 text-indigo-500" />
+                    Parent Subject
+                    <span className="ml-auto text-[10px] font-medium normal-case tracking-normal text-gray-400">
+                      optional
+                    </span>
+                  </label>
+                  <select
+                    id="parent-subject-select"
+                    value={formData.parentId || ""}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        parentId: e.target.value || null,
+                      })
+                    }
+                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-sm font-semibold text-gray-900 dark:text-white transition-all outline-none"
+                  >
+                    <option value="">None (Root Subject)</option>
+                    {validParentSubjects.map((s) => {
+                      const sid = getSubjectId(s);
+                      return (
+                        <option key={sid} value={sid}>
+                          {s.name}
+                        </option>
+                      );
+                    })}
+                  </select>
                 </div>
 
                 {/* Slug */}
@@ -796,6 +940,10 @@ function SubjectsPanel() {
   );
 }
 
+function ChaptersPanel() {
+  return <CurriculumBuilder initialTab="chapters" />;
+}
+
 export default function StudyMaterialsManager() {
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -806,6 +954,13 @@ export default function StudyMaterialsManager() {
       icon: BookOpen,
       Component: SubjectsPanel,
       description: "Manage root subjects",
+    },
+    {
+      id: "chapters",
+      label: "Chapters",
+      icon: FileText,
+      Component: ChaptersPanel,
+      description: "Manage chapters within subjects and units",
     },
     {
       id: "topics",
@@ -834,7 +989,7 @@ export default function StudyMaterialsManager() {
   const activeTab = tabs.some((t) => t.id === tabParam) ? tabParam : "subjects";
 
   const handleTabChange = (tabId) => {
-    setSearchParams({ tab: tabId }, { replace: true });
+    setSearchParams({ tab: tabId }, { replace: false });
   };
 
   const ActiveComponent = tabs.find((t) => t.id === activeTab)?.Component;

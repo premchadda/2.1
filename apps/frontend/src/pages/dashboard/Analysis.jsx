@@ -579,12 +579,133 @@ function Analysis() {
   // Loading state
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300">
-            Loading analysis...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading performance analysis"
+      >
+        <span className="sr-only">Loading analysis...</span>
+
+        {/* Breadcrumb Skeleton */}
+        <div
+          aria-hidden="true"
+          className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700 py-3"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="h-4 w-48 rounded skeleton-enhanced" />
+          </div>
+        </div>
+
+        {/* Hero + Progress KPI Card Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-gradient-to-br from-indigo-900 via-purple-900 to-slate-900 py-8 sm:py-10"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-center md:justify-between gap-5 sm:gap-6">
+            <div className="flex-1 space-y-2.5">
+              <div className="h-8 sm:h-10 w-64 max-w-full rounded-xl skeleton-enhanced opacity-35" />
+              <div className="h-4 w-80 max-w-full rounded skeleton-enhanced opacity-25" />
+            </div>
+            <div className="bg-white/10 backdrop-blur-md rounded-2xl border border-white/20 p-4 sm:p-5 w-full md:w-[360px] shrink-0 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="h-4 w-28 rounded skeleton-enhanced opacity-35" />
+                <div className="h-5 w-20 rounded-full skeleton-enhanced opacity-30" />
+              </div>
+              <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+                {[1, 2, 3, 4].map((kpi) => (
+                  <div
+                    key={kpi}
+                    className="min-h-[58px] rounded-xl skeleton-enhanced opacity-30"
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Tab Bar + Charts / Breakdown Skeleton */}
+        <div
+          aria-hidden="true"
+          className="max-w-7xl mx-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6"
+        >
+          <div className="w-full grid grid-cols-4 gap-1 sm:gap-2 p-1 sm:p-1.5 bg-gray-200/80 dark:bg-gray-800/90 rounded-2xl border border-gray-300/60 dark:border-gray-700/60">
+            {[1, 2, 3, 4].map((tab) => (
+              <div
+                key={tab}
+                className="h-9 sm:h-10 rounded-xl skeleton-enhanced"
+              />
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+            <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 lg:col-span-2 space-y-4">
+              <div className="flex items-center justify-between pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg skeleton-enhanced" />
+                  <div className="space-y-1.5">
+                    <div className="h-4 w-32 rounded skeleton-enhanced" />
+                    <div className="h-2.5 w-44 rounded skeleton-enhanced" />
+                  </div>
+                </div>
+                <div className="h-5 w-16 rounded-full skeleton-enhanced" />
+              </div>
+              <div className="h-40 w-full rounded-xl skeleton-enhanced" />
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 flex flex-col justify-between space-y-4">
+              <div className="flex items-center gap-2 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
+                <div className="w-8 h-8 rounded-lg skeleton-enhanced" />
+                <div className="space-y-1.5">
+                  <div className="h-4 w-32 rounded skeleton-enhanced" />
+                  <div className="h-2.5 w-36 rounded skeleton-enhanced" />
+                </div>
+              </div>
+              <div className="flex justify-between gap-1.5">
+                {[1, 2, 3, 4, 5, 6, 7].map((day) => (
+                  <div
+                    key={day}
+                    className="flex flex-col items-center gap-1.5 flex-1"
+                  >
+                    <div className="w-full aspect-square rounded-xl skeleton-enhanced" />
+                    <div className="h-2.5 w-4 rounded skeleton-enhanced" />
+                  </div>
+                ))}
+              </div>
+              <div className="pt-2.5 border-t border-gray-100 dark:border-gray-700/60 flex justify-between">
+                <div className="h-3 w-24 rounded skeleton-enhanced" />
+                <div className="h-4 w-14 rounded skeleton-enhanced" />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 space-y-4">
+            <div className="flex items-center gap-2 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
+              <div className="w-8 h-8 rounded-lg skeleton-enhanced" />
+              <div className="space-y-1.5">
+                <div className="h-4 w-36 rounded skeleton-enhanced" />
+                <div className="h-2.5 w-48 rounded skeleton-enhanced" />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+              {[1, 2, 3].map((box) => (
+                <div
+                  key={box}
+                  className="h-24 rounded-xl sm:rounded-2xl skeleton-enhanced"
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 space-y-3">
+            <div className="h-5 w-32 rounded skeleton-enhanced" />
+            {[1, 2, 3].map((row) => (
+              <div
+                key={row}
+                className="h-16 w-full rounded-xl sm:rounded-2xl skeleton-enhanced"
+              />
+            ))}
+          </div>
         </div>
       </div>
     );

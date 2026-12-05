@@ -249,7 +249,11 @@ async function runAudit() {
     { index: "idx_subject_videos_study_material", table: "subject_videos" },
     { index: "idx_notifications_user_created", table: "notifications" },
     { index: "idx_practice_answers_user_created", table: "practice_answers" },
-    { index: "idx_attempts_test_id", table: "attempts" },
+    {
+      index: "idx_attempts_test",
+      legacyIndex: "idx_attempts_test_id",
+      table: "attempts",
+    },
     { index: "idx_users_created_at", table: "users" },
     // junction
     {

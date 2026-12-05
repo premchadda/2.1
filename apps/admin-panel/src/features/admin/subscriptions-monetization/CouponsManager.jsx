@@ -25,16 +25,11 @@ const DISCOUNT_TYPES = [
   { value: "fixed", label: "Fixed Amount (₹)" },
 ];
 
-const APPLICABLE_PLANS = [
-  { value: "pro-monthly", label: "Pro Monthly" },
-  { value: "pro-yearly", label: "Pro Yearly" },
-  { value: "test-series", label: "Test Series" },
-  { value: "all", label: "All Plans" },
-];
-
 export default function CouponsManager() {
   const { getRootCategoryNames } = useTestCategories();
   const [coupons, setCoupons] = useState([]);
+  const [plans, setPlans] = useState([]);
+  const [plansUnavailable, setPlansUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -60,7 +55,29 @@ export default function CouponsManager() {
 
   useEffect(() => {
     fetchCoupons();
+    const controller = new AbortController();
+    apiClient
+      .get("/admin/subscription-plans", { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted && Array.isArray(data?.data))
+          setPlans(data.data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPlansUnavailable(true);
+      });
+    return () => controller.abort();
   }, []);
+
+  const planLabels = new Map([["all", "All Plans"]]);
+  for (const plan of plans) {
+    const value = plan.planId ?? plan.plan_id ?? plan.slug ?? plan.id;
+    if (value != null)
+      planLabels.set(String(value), plan.name || plan.title || String(value));
+  }
+  const formPlanOptions = new Map(planLabels);
+  for (const value of formData.applicablePlans) {
+    if (!formPlanOptions.has(value)) formPlanOptions.set(value, value);
+  }
 
   const fetchCoupons = async () => {
     try {
@@ -223,8 +240,128 @@ export default function CouponsManager() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading coupons"
+        className="p-6"
+      >
+        {/* Header Skeleton */}
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-6 h-6 rounded-lg"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-52 rounded-lg"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-60 rounded"
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-32 rounded-lg"
+          />
+        </div>
+
+        {/* Search Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border dark:border-gray-700 p-4 mb-6">
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-full rounded-lg"
+          />
+        </div>
+
+        {/* Coupons Grid Skeleton */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border dark:border-gray-700 overflow-hidden"
+            >
+              <div className="bg-gray-100 dark:bg-gray-700/60 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-28 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-6 rounded"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-3.5 w-44 rounded"
+                />
+              </div>
+              <div className="p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-8 w-24 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-16 rounded"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-4 w-36 rounded"
+                />
+                <div className="space-y-1.5">
+                  <div className="flex justify-between">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3 w-12 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3 w-14 rounded"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-2 w-full rounded-full"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-16 rounded-full"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-20 rounded-full"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t dark:border-gray-700">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-6 w-16 rounded-full"
+                  />
+                  <div className="flex gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-8 w-8 rounded-lg"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-8 w-8 rounded-lg"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -363,8 +500,7 @@ export default function CouponsManager() {
                       key={plan}
                       className="px-2 py-1 bg-blue-100 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 text-xs rounded-full"
                     >
-                      {APPLICABLE_PLANS.find((p) => p.value === plan)?.label ||
-                        plan}
+                      {planLabels.get(plan) || plan}
                     </span>
                   ))}
                 </div>
@@ -704,23 +840,21 @@ export default function CouponsManager() {
                       Applicable Plans
                     </label>
                     <div className="flex flex-wrap gap-2">
-                      {APPLICABLE_PLANS.map((plan) => (
+                      {[...formPlanOptions].map(([value, label]) => (
                         <label
-                          key={plan.value}
+                          key={value}
                           className="flex items-center gap-2 px-3 py-2 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
                         >
                           <input
                             type="checkbox"
-                            checked={formData.applicablePlans.includes(
-                              plan.value,
-                            )}
+                            checked={formData.applicablePlans.includes(value)}
                             onChange={(e) => {
                               if (e.target.checked) {
                                 setFormData({
                                   ...formData,
                                   applicablePlans: [
                                     ...formData.applicablePlans,
-                                    plan.value,
+                                    value,
                                   ],
                                 });
                               } else {
@@ -728,17 +862,23 @@ export default function CouponsManager() {
                                   ...formData,
                                   applicablePlans:
                                     formData.applicablePlans.filter(
-                                      (p) => p !== plan.value,
+                                      (p) => p !== value,
                                     ),
                                 });
                               }
                             }}
                             className="w-4 h-4 text-indigo-600 dark:text-indigo-400 rounded"
                           />
-                          <span className="text-sm">{plan.label}</span>
+                          <span className="text-sm">{label}</span>
                         </label>
                       ))}
                     </div>
+                    {plansUnavailable && (
+                      <p className="mt-2 text-sm text-amber-700 dark:text-amber-300">
+                        Subscription plans are unavailable. Existing selections
+                        are preserved.
+                      </p>
+                    )}
                   </div>
 
                   <div>

@@ -33,6 +33,16 @@ const parseIdList = (value) =>
     .map((v) => String(v).trim())
     .filter(Boolean);
 
+const toLocalDateTimeInput = (val) => {
+  if (!val) return "";
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(str)) return str;
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return str.slice(0, 16);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
 const TEST_CATEGORY_TABS = [
   { id: "mock-tests", label: "Mock Tests", icon: CheckSquare },
   { id: "pyp", label: "Previous Year Papers", icon: FileText },
@@ -562,9 +572,16 @@ export default function TestFormModal({
       >
         <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75 shrink-0">
           <div className="min-w-0 pr-2">
-            <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
-              {editingId ? "Edit Test" : "Create Test"}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
+                {editingId ? "Edit Test" : "Create Test"}
+              </h2>
+              {editingId && formData.expectedVersion != null && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
+                  v{formData.expectedVersion}
+                </span>
+              )}
+            </div>
             {contextLabel && (
               <p
                 className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate max-w-[240px] sm:max-w-md"
@@ -920,18 +937,23 @@ export default function TestFormModal({
 
                   {[
                     ["duration", "Duration (minutes)", 1, "1"],
+                    ["passingMarks", "Passing Marks", 0, "1"],
                     ["negativeMarking", "Negative Marking", 0, "0.5"],
                   ].map(([key, label, min, step]) => (
                     <div key={key}>
-                      <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                      <label
+                        htmlFor={`test-form-${key}`}
+                        className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
                         {label}
                       </label>
                       <input
-                        aria-label="Datakey"
+                        id={`test-form-${key}`}
+                        aria-label={label}
                         type="number"
                         min={min}
                         step={step}
-                        value={formData[key]}
+                        value={formData[key] ?? ""}
                         onChange={(e) =>
                           setFormData({ ...formData, [key]: e.target.value })
                         }
@@ -1014,11 +1036,7 @@ export default function TestFormModal({
                           <input
                             id="live-start-time-available-from"
                             type="datetime-local"
-                            value={
-                              formData.scheduledAt
-                                ? String(formData.scheduledAt).slice(0, 16)
-                                : ""
-                            }
+                            value={toLocalDateTimeInput(formData.scheduledAt)}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
@@ -1033,20 +1051,32 @@ export default function TestFormModal({
                           </p>
                         </div>
                         <div>
-                          <label
-                            htmlFor="live-end-time-available-until"
-                            className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                          >
-                            Live End Time (Available Until) *
-                          </label>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label
+                              htmlFor="live-end-time-available-until"
+                              className="block text-xs font-bold text-gray-700 dark:text-gray-300"
+                            >
+                              Live End Time (Available Until)
+                            </label>
+                            {formData.scheduledEnd && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormData({
+                                    ...formData,
+                                    scheduledEnd: "",
+                                  })
+                                }
+                                className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
                           <input
                             id="live-end-time-available-until"
                             type="datetime-local"
-                            value={
-                              formData.scheduledEnd
-                                ? String(formData.scheduledEnd).slice(0, 16)
-                                : ""
-                            }
+                            value={toLocalDateTimeInput(formData.scheduledEnd)}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,

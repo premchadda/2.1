@@ -28,10 +28,15 @@ export default function ContentHierarchySidebar({
       group,
       options: catalog
         .filter((entry) => entry.type === type)
-        .map((entry) => ({
-          value: entry.contextKey,
-          label: entry.title || entry.name,
-        })),
+        .map((entry) => {
+          const inactive =
+            entry.isActive === false || entry.is_active === false;
+          const baseLabel = entry.title || entry.name || "Untitled";
+          return {
+            value: entry.contextKey,
+            label: inactive ? `${baseLabel} (Inactive)` : baseLabel,
+          };
+        }),
     }))
     .filter(({ options }) => options.length > 0);
   const selectedChapter = safeChapters.find(
@@ -63,7 +68,7 @@ export default function ContentHierarchySidebar({
           <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
             2. Chapter
             {!selectedContext && (
-              <span className="ml-1 text-gray-300 dark:text-gray-600 font-normal normal-case">
+              <span className="ml-1 text-gray-400 dark:text-gray-500 font-normal normal-case">
                 (pick a context first)
               </span>
             )}
@@ -88,27 +93,40 @@ export default function ContentHierarchySidebar({
         <div>
           <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
             3. Topic
-            {sidebarTopicsLoading && (
-              <span className="ml-1 text-indigo-400 font-normal normal-case">
-                Loading…
-              </span>
-            )}
             {!selectedChapterId && (
-              <span className="ml-1 text-gray-300 dark:text-gray-600 font-normal normal-case">
+              <span className="ml-1 text-gray-400 dark:text-gray-500 font-normal normal-case">
                 (pick chapter first)
               </span>
             )}
           </label>
-          <FormSelect
-            value={selectedTopicId}
-            onChange={(e) => setSelectedTopicId(e.target.value)}
-            options={safeSidebarTopics.map((t) => ({
-              value: String(t?._id || t?.id),
-              label: t?.title || t?.name,
-            }))}
-            placeholder="— All Topics —"
-            disabled={!selectedChapterId || sidebarTopicsLoading}
-          />
+          {sidebarTopicsLoading ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading topics"
+              className="w-full h-[38px] px-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-900/60 flex items-center justify-between gap-2"
+            >
+              <div
+                className="skeleton-enhanced h-3.5 w-32 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced w-3.5 h-3.5 rounded shrink-0"
+                aria-hidden="true"
+              />
+            </div>
+          ) : (
+            <FormSelect
+              value={selectedTopicId}
+              onChange={(e) => setSelectedTopicId(e.target.value)}
+              options={safeSidebarTopics.map((t) => ({
+                value: String(t?._id || t?.id),
+                label: t?.title || t?.name,
+              }))}
+              placeholder="— All Topics —"
+              disabled={!selectedChapterId}
+            />
+          )}
           {selectedChapterId &&
             !sidebarTopicsLoading &&
             safeSidebarTopics.length === 0 && (

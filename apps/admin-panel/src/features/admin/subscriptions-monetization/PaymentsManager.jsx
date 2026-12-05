@@ -35,6 +35,7 @@ const STATUS_OPTIONS = [
   { value: "failed", label: "Failed" },
   { value: "pending", label: "Pending" },
   { value: "refunded", label: "Refunded" },
+  { value: "partially_refunded", label: "Partially refunded" },
 ];
 
 const formatCurrency = (amount, currency = "INR") => {
@@ -96,7 +97,10 @@ export default function PaymentsManager() {
   const fetchStats = useCallback(async () => {
     try {
       const response = await adminAPI.getPaymentStats();
-      if (response.data?.success) {
+      if (response.data?.pending) {
+        toast(response.data.message || "Refund is processing");
+        setRefundTarget(null);
+      } else if (response.data?.success) {
         setStats(response.data.data);
       }
     } catch (error) {
@@ -132,7 +136,10 @@ export default function PaymentsManager() {
     try {
       const refundId = refundTarget.id || refundTarget._id;
       const response = await adminAPI.refundPayment(refundId);
-      if (response.data?.success) {
+      if (response.data?.pending) {
+        toast(response.data.message || "Refund is pending at Razorpay");
+        setRefundTarget(null);
+      } else if (response.data?.success) {
         toast.success("Payment refunded successfully");
         setRefundTarget(null);
         fetchStats();
@@ -264,8 +271,90 @@ export default function PaymentsManager() {
 
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
         {loading ? (
-          <div className="flex items-center justify-center py-8">
-            <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600"></div>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading payment transactions"
+            className="overflow-x-auto"
+          >
+            <table className="w-full">
+              <thead className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    User
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    Amount
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    Gateway
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    Status
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    Date
+                  </th>
+                  <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                {Array.from({ length: 7 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td className="px-4 py-4">
+                      <div className="space-y-1.5">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-28 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3 w-40 rounded"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-16 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-4">
+                      <div className="space-y-1.5">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3.5 w-20 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3 w-32 rounded"
+                        />
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-20 rounded-full"
+                      />
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-24 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-4 text-right">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-7 w-16 rounded-lg ml-auto"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : transactions.length === 0 ? (
           <div className="text-center py-8">

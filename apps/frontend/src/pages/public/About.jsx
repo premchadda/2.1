@@ -8,10 +8,12 @@ import {
 } from "lucide-react";
 import { logger } from "@trstprep/shared-config";
 import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { getPublicStats } from "../../shared/lib/dataService";
 
 export default function About() {
+  const [loadingStats, setLoadingStats] = useState(true);
   const [stats, setStats] = useState([
     { value: "0", label: "Students" },
     { value: "0", label: "Tests" },
@@ -39,6 +41,10 @@ export default function About() {
       } catch (error) {
         if (error.name === "AbortError" || controller.signal.aborted) return;
         logger.error("Failed to fetch stats:", error);
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingStats(false);
+        }
       }
     };
     fetchStats();
@@ -78,8 +84,10 @@ export default function About() {
     },
   ];
 
+  const learnerTotal = Number(stats[0]?.value);
+
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 dark:bg-slate-950">
       <Helmet>
         <title>About Us | Trstprep</title>
         <meta
@@ -95,44 +103,78 @@ export default function About() {
         <meta property="og:image" content="/og-image.png" />
       </Helmet>
       {/* Hero */}
-      <div className="bg-gradient-to-r from-indigo-600 to-indigo-800 text-white py-10">
+      <div className="bg-gradient-to-r from-indigo-600 to-indigo-800 dark:from-indigo-900 dark:to-slate-900 text-white py-8 sm:py-10">
         <div className="max-w-6xl mx-auto px-4 text-center">
-          <h1 className="text-2xl sm:text-3xl lg:text-4xl md:text-3xl sm:text-4xl lg:text-5xl font-bold mb-4">
+          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold mb-3 text-white">
             About Trstprep
           </h1>
-          <p className="text-xl text-indigo-100 max-w-[95vw] sm:max-w-2xl mx-auto">
+          <p className="text-base sm:text-lg lg:text-xl text-indigo-100 max-w-2xl mx-auto">
             Your trusted companion for competitive exam preparation
           </p>
         </div>
       </div>
 
       {/* Stats */}
-      <div className="py-8 bg-white shadow-md">
+      <div className="py-6 sm:py-8 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 shadow-sm">
         <div className="max-w-6xl mx-auto px-4">
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-4 gap-6 sm:gap-8">
-            {stats.map((stat, idx) => (
-              <div key={idx} className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl md:text-2xl sm:text-3xl lg:text-4xl font-bold text-indigo-600">
-                  {stat.value}
+          {loadingStats ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading platform statistics"
+              className="grid grid-cols-2 md:grid-cols-4 gap-5 sm:gap-6"
+            >
+              <span className="sr-only">Loading platform statistics...</span>
+              {[1, 2, 3, 4].map((item) => (
+                <div
+                  key={`about-stat-skel-${item}`}
+                  className="text-center p-2 space-y-2"
+                >
+                  <div
+                    className="h-8 w-20 mx-auto rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-4 w-24 mx-auto rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
                 </div>
-                <div className="text-gray-600 mt-1">{stat.label}</div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-5 sm:gap-6">
+              {stats.map((stat, idx) => (
+                <div
+                  key={stat.label}
+                  style={{ "--card-index": idx }}
+                  className="text-center p-2 card-enter"
+                >
+                  <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                    {typeof stat.value === "number"
+                      ? stat.value.toLocaleString()
+                      : stat.value}
+                  </div>
+                  <div className="text-sm sm:text-base text-gray-600 dark:text-slate-400 mt-1">
+                    {stat.label}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Mission */}
-      <div className="py-8">
+      <div className="py-6 sm:py-8">
         <div className="max-w-4xl mx-auto px-4">
-          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 text-center mb-8">
+          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white text-center mb-4 sm:mb-6">
             Our Mission
           </h2>
-          <p className="text-lg text-gray-600 text-center leading-relaxed">
+          <p className="text-base sm:text-lg text-gray-600 dark:text-slate-300 text-center leading-relaxed">
             We are dedicated to making quality education accessible to every
             student preparing for competitive exams. Our platform combines
             innovative technology with expert pedagogy to deliver the best
-            learning experience. Whether you're preparing for SSC, Banking,
+            learning experience. Whether you&apos;re preparing for SSC, Banking,
             Railway, or any other competitive exam, Trstprep is here to guide
             you to success.
           </p>
@@ -140,22 +182,28 @@ export default function About() {
       </div>
 
       {/* Features */}
-      <div className="py-8 bg-white">
+      <div className="py-6 sm:py-8 bg-white dark:bg-slate-900 border-y border-gray-100 dark:border-slate-800">
         <div className="max-w-6xl mx-auto px-4">
-          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 text-center mb-12">
+          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white text-center mb-6 sm:mb-8">
             Why Choose Trstprep?
           </h2>
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
             {features.map((feature, idx) => (
               <div
-                key={idx}
-                className="p-6 bg-gray-50 rounded-xl hover:shadow-lg transition-shadow"
+                key={feature.title}
+                style={{ "--card-index": idx }}
+                className="p-5 sm:p-6 bg-gray-50 dark:bg-slate-800/70 border border-gray-100 dark:border-slate-700/80 rounded-xl hover:shadow-lg transition-all motion-reduce:transition-none card-enter card-hover-lift"
               >
-                <feature.icon className="w-12 h-12 text-indigo-600 mb-4" />
-                <h3 className="text-xl font-semibold text-gray-900 mb-2">
+                <feature.icon
+                  className="w-10 h-10 text-indigo-600 dark:text-indigo-400 mb-3"
+                  aria-hidden="true"
+                />
+                <h3 className="text-lg sm:text-xl font-semibold text-gray-900 dark:text-white mb-2">
                   {feature.title}
                 </h3>
-                <p className="text-gray-600">{feature.desc}</p>
+                <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400">
+                  {feature.desc}
+                </p>
               </div>
             ))}
           </div>
@@ -163,22 +211,30 @@ export default function About() {
       </div>
 
       {/* CTA */}
-      <div className="py-8 bg-indigo-600">
+      <div className="py-8 bg-indigo-600 dark:bg-indigo-900/90">
         <div className="max-w-4xl mx-auto px-4 text-center">
-          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-4">
+          <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-3">
             Start Your Journey Today
           </h2>
-          <p className="text-indigo-100 mb-8 text-lg">
-            {stats[0]?.value > 0
-              ? `Join ${Number(stats[0].value).toLocaleString()}+ successful students`
-              : "Join successful students preparing for their dream careers"}
+          <p className="text-indigo-100 mb-6 text-base sm:text-lg">
+            {learnerTotal > 0 ? (
+              <>
+                Join{" "}
+                <span className="font-mono tabular-nums font-bold text-white">
+                  {learnerTotal.toLocaleString()}+
+                </span>{" "}
+                successful students
+              </>
+            ) : (
+              "Join successful students preparing for their dream careers"
+            )}
           </p>
-          <a
-            href="/signup"
-            className="inline-block px-8 py-3 bg-white text-indigo-600 font-semibold rounded-lg hover:bg-indigo-50 transition-colors"
+          <Link
+            to="/signup"
+            className="min-h-[44px] inline-flex items-center justify-center px-6 sm:px-8 py-3 bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 font-semibold rounded-xl hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors motion-reduce:transition-none shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             Get Started Free
-          </a>
+          </Link>
         </div>
       </div>
     </div>

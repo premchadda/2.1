@@ -29,11 +29,11 @@ router.get("/", async (req, res) => {
         e.title as exam_title,
         e.exam_id as exam_code,
         e.category_id,
-        ec.name as category_name
+        ec.label as category_name
       FROM exam_seasons es
       JOIN exams e ON es.exam_id = e.id
-      LEFT JOIN exam_categories ec ON e.category_id = ec.category_id
-      WHERE es.is_active = true
+      LEFT JOIN exam_categories ec ON (e.category_id = ec.category_id OR e.category_id = ec.slug OR e.category_id = ec.id::text)
+      WHERE es.is_active = true AND NOT COALESCE(es.is_deleted, false)
     `;
 
     const params = [];
@@ -74,6 +74,12 @@ router.get("/", async (req, res) => {
 router.get("/:id", async (req, res) => {
   try {
     const { id } = req.params;
+    if (!/^\d{1,10}$/.test(String(id))) {
+      return res.status(404).json({
+        success: false,
+        message: "Exam season not found",
+      });
+    }
 
     const query = `
       SELECT 
@@ -81,11 +87,11 @@ router.get("/:id", async (req, res) => {
         e.title as exam_title,
         e.exam_id as exam_code,
         e.category_id,
-        ec.name as category_name
+        ec.label as category_name
       FROM exam_seasons es
       JOIN exams e ON es.exam_id = e.id
-      LEFT JOIN exam_categories ec ON e.category_id = ec.category_id
-      WHERE es.id = $1 AND es.is_active = true
+      LEFT JOIN exam_categories ec ON (e.category_id = ec.category_id OR e.category_id = ec.slug OR e.category_id = ec.id::text)
+      WHERE es.id = $1 AND es.is_active = true AND NOT COALESCE(es.is_deleted, false)
     `;
 
     const result = await pool.query(query, [id]);
@@ -123,11 +129,11 @@ router.get("/slug/:slug", async (req, res) => {
         e.title as exam_title,
         e.exam_id as exam_code,
         e.category_id,
-        ec.name as category_name
+        ec.label as category_name
       FROM exam_seasons es
       JOIN exams e ON es.exam_id = e.id
-      LEFT JOIN exam_categories ec ON e.category_id = ec.category_id
-      WHERE es.season_slug = $1 AND es.is_active = true
+      LEFT JOIN exam_categories ec ON (e.category_id = ec.category_id OR e.category_id = ec.slug OR e.category_id = ec.id::text)
+      WHERE es.season_slug = $1 AND es.is_active = true AND NOT COALESCE(es.is_deleted, false)
     `;
 
     const result = await pool.query(query, [slug]);
@@ -166,11 +172,17 @@ router.get("/exam/:examId", async (req, res) => {
         e.exam_id as exam_code
       FROM exam_seasons es
       JOIN exams e ON es.exam_id = e.id
-      WHERE (es.exam_id = $1 OR e.exam_id = $2 OR e.slug = $3) AND es.is_active = true
+      WHERE (es.exam_id = $1 OR e.exam_id = $2 OR e.slug = $2)
+        AND es.is_active = true
+        AND NOT COALESCE(es.is_deleted, false)
       ORDER BY es.year DESC
     `;
 
-    const result = await pool.query(query, [examId, examId, examId]);
+    const numericExamId =
+      /^\d{1,10}$/.test(examId) && Number(examId) <= 2147483647
+        ? Number(examId)
+        : null;
+    const result = await pool.query(query, [numericExamId, examId]);
 
     res.json({
       success: true,

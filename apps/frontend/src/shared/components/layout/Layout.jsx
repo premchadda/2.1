@@ -7,6 +7,7 @@ import BottomNav from "./BottomNav";
 import Footer from "./Footer";
 import { useAuth } from "../../providers/AuthContext";
 import PageTransition from "../animations/PageTransition.jsx";
+import CursorAndScrollEffects from "../animations/CursorAndScrollEffects.jsx";
 
 function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -158,6 +159,13 @@ function Layout() {
         </header>
       )}
 
+      {/* Global Cursor Spotlight & Scroll Progress Bar — hidden in practice mode */}
+      {!isPracticeMode && (
+        <CursorAndScrollEffects
+          showLeftSidebarOffset={!isPracticeMode && isLeftNavMode}
+        />
+      )}
+
       {/* Desktop Left Sidebar — hidden in practice mode */}
       {!isPracticeMode && isLeftNavMode && <LeftSidebar />}
 
@@ -175,7 +183,7 @@ function Layout() {
         id="main-content"
         tabIndex={-1}
         className={`
-           ${isPracticeMode ? "p-0 m-0 w-full max-w-full" : "pb-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:pb-0"}
+           ${isPracticeMode ? "p-0 m-0 w-full max-w-full" : "pb-[calc(4.15rem+env(safe-area-inset-bottom,0px))] md:pb-0"}
            ${!isPracticeMode && isLeftNavMode ? "lg:ml-[260px]" : ""}
          `}
       >

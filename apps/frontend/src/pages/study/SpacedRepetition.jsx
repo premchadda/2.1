@@ -124,203 +124,197 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
 
   return (
     <div
-      className="w-full max-w-2xl mx-auto"
-      style={{ animationDelay: `${index * 0.05}s` }}
+      className="card-enter w-full max-w-2xl mx-auto"
+      style={{ "--card-index": index }}
     >
-      <div className="perspective-1000">
+      {!flipped ? (
+        /* ================= FRONT FACE (QUESTION) ================= */
         <div
-          className="relative w-full min-h-[380px] sm:min-h-[420px] transition-transform duration-500 transform-style-3d"
-          style={{
-            transformStyle: "preserve-3d",
-            transform: flipped ? "rotateY(180deg)" : "rotateY(0deg)",
-            transition: "transform 0.45s cubic-bezier(0.4, 0, 0.2, 1)",
-          }}
+          key="front"
+          className={`w-full min-h-[22rem] sm:min-h-[25rem] rounded-2xl sm:rounded-3xl border p-4 sm:p-6 flex flex-col justify-between shadow-soft transition-all duration-300 motion-reduce:transition-none animate-fadeIn motion-reduce:animate-none ${
+            answered
+              ? result === "known"
+                ? "bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800"
+                : "bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800"
+              : "bg-white dark:bg-gray-800 border-slate-200/90 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-lg"
+          }`}
         >
-          {/* ================= FRONT FACE (QUESTION) ================= */}
-          <div
-            className={`absolute inset-0 w-full h-full rounded-2xl sm:rounded-3xl border p-4 sm:p-6 md:p-7 flex flex-col justify-between shadow-soft transition-all duration-300 ${
-              answered
-                ? result === "known"
-                  ? "bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800"
-                  : "bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800"
-                : "bg-white dark:bg-gray-800 border-slate-200/90 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-lg"
-            }`}
-            style={{ backfaceVisibility: "hidden" }}
-          >
-            {/* Header Badges */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-3.5 flex-wrap">
-                <div className="flex items-center gap-1.5 flex-wrap">
+          {/* Header Badges */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-3.5 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full border shadow-2xs ${priority.badge}`}
+                >
                   <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full border shadow-2xs ${priority.badge}`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${priority.dot}`}
-                    />
-                    {priority.text}
-                  </span>
+                    className={`w-1.5 h-1.5 rounded-full ${priority.dot}`}
+                  />
+                  {priority.text}
+                </span>
 
-                  {card.difficulty && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full border shadow-2xs ${
-                        card.difficulty === "hard"
-                          ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 border-red-200/80 dark:border-red-800/60"
-                          : card.difficulty === "medium"
-                            ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200/80 dark:border-amber-800/60"
-                            : "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/60"
-                      }`}
-                    >
-                      {String(card.difficulty).toUpperCase()}
-                    </span>
-                  )}
-                </div>
-
-                {card.topic_name && (
+                {card.difficulty && (
                   <span
-                    className="px-2.5 py-1 text-[10px] sm:text-xs font-semibold rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 truncate max-w-[160px] sm:max-w-[220px]"
-                    title={card.topic_name}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full border shadow-2xs ${
+                      card.difficulty === "hard"
+                        ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 border-red-200/80 dark:border-red-800/60"
+                        : card.difficulty === "medium"
+                          ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200/80 dark:border-amber-800/60"
+                          : "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/60"
+                    }`}
                   >
-                    {card.topic_name}
+                    {String(card.difficulty).toUpperCase()}
                   </span>
                 )}
               </div>
 
-              {/* Question Text */}
-              <div className="py-2 sm:py-3">
-                <div className="text-gray-900 dark:text-white text-base sm:text-lg md:text-xl font-bold leading-relaxed">
-                  <MathRenderer text={card.question_text || ""} />
-                </div>
-              </div>
-
-              {/* Multiple Choice Options Preview (if present) */}
-              {options.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 sm:mt-3">
-                  {options.map((opt, i) => (
-                    <div
-                      key={i}
-                      className="px-3 py-2 bg-slate-50 dark:bg-gray-750/70 border border-slate-200/70 dark:border-gray-700/80 rounded-xl text-xs text-slate-700 dark:text-gray-300 flex items-center gap-2"
-                    >
-                      <span className="w-5 h-5 rounded-md bg-white dark:bg-gray-700 text-slate-600 dark:text-gray-300 font-bold text-[10px] flex items-center justify-center shrink-0 border border-slate-200 dark:border-gray-600">
-                        {String.fromCharCode(65 + i)}
-                      </span>
-                      <span className="truncate">
-                        <MathRenderer text={String(opt)} />
-                      </span>
-                    </div>
-                  ))}
-                </div>
+              {card.topic_name && (
+                <span
+                  className="px-2.5 py-1 text-[10px] sm:text-xs font-semibold rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 truncate max-w-[10rem] sm:max-w-[14rem]"
+                  title={card.topic_name}
+                >
+                  {card.topic_name}
+                </span>
               )}
             </div>
 
-            {/* Bottom Tap to Reveal Action */}
-            <div className="pt-4 border-t border-slate-100 dark:border-gray-700/60 mt-4">
-              <button
-                type="button"
-                onClick={handleFlip}
-                disabled={answered}
-                className="w-full py-3 px-4 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl sm:rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md hover:shadow-indigo-500/20 transition-all cursor-pointer group active:scale-[0.98]"
-              >
-                <RotateCw className="w-4 h-4 group-hover:rotate-180 transition-transform duration-500" />
-                <span>Reveal Answer & Explanation</span>
-              </button>
-              <div className="flex items-center justify-center gap-2 mt-2 text-[10px] sm:text-xs text-slate-400 dark:text-gray-500">
-                <span>Press Space or Tap button to flip</span>
+            {/* Question Text */}
+            <div className="py-2 sm:py-3">
+              <div className="text-gray-900 dark:text-white text-base sm:text-lg md:text-xl font-bold leading-relaxed break-words">
+                <MathRenderer text={card.question_text || ""} />
               </div>
             </div>
+
+            {/* Multiple Choice Options Preview (if present) */}
+            {options.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 sm:mt-3">
+                {options.map((opt, i) => (
+                  <div
+                    key={i}
+                    className="px-3 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-gray-700/80 rounded-xl text-xs text-slate-700 dark:text-gray-200 flex items-start gap-2"
+                  >
+                    <span className="w-5 h-5 rounded-md bg-white dark:bg-gray-700 text-slate-600 dark:text-gray-200 font-bold text-[10px] flex items-center justify-center shrink-0 border border-slate-200 dark:border-gray-600 mt-0.5 font-mono">
+                      {String.fromCharCode(65 + i)}
+                    </span>
+                    <span className="min-w-0 flex-1 break-words leading-snug">
+                      <MathRenderer text={String(opt)} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* ================= BACK FACE (ANSWER & EVALUATION) ================= */}
-          <div
-            className="absolute inset-0 w-full h-full rounded-2xl sm:rounded-3xl border border-indigo-200 dark:border-indigo-800 p-4 sm:p-6 md:p-7 flex flex-col justify-between shadow-soft bg-gradient-to-br from-indigo-50/70 via-white to-purple-50/60 dark:from-gray-800 dark:via-gray-800 dark:to-indigo-950/30"
-            style={{
-              backfaceVisibility: "hidden",
-              transform: "rotateY(180deg)",
-            }}
-          >
-            {/* Header: Answer Tag */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-full text-xs font-extrabold shadow-2xs">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Verified Answer</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleFlip}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>View Question</span>
-                </button>
-              </div>
-
-              {/* Correct Answer Display */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-gray-750 border border-emerald-200/80 dark:border-emerald-700/60 shadow-xs mb-3">
-                <div className="text-xs uppercase font-extrabold text-emerald-700 dark:text-emerald-400 mb-1">
-                  Correct Option:
-                </div>
-                <div className="text-gray-900 dark:text-white text-base sm:text-lg font-bold leading-relaxed">
-                  <MathRenderer
-                    text={card.correct_option || "No answer text available"}
-                  />
-                </div>
-              </div>
-
-              {/* Explanation (if provided) */}
-              {(card.explanation || card.metadata?.explanation) && (
-                <div className="p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/40 text-xs text-slate-700 dark:text-gray-300 leading-relaxed max-h-[140px] overflow-y-auto">
-                  <span className="font-bold text-indigo-700 dark:text-indigo-400 block mb-0.5">
-                    Concept Note:
-                  </span>
-                  <MathRenderer
-                    text={card.explanation || card.metadata?.explanation}
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Self-Assessment Buttons */}
-            <div className="pt-3 border-t border-slate-100 dark:border-gray-700/60 mt-3">
-              <p className="text-xs font-bold text-slate-600 dark:text-gray-400 text-center mb-2.5">
-                Did you recall this correctly?
-              </p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleNeedsReview}
-                  disabled={answered}
-                  className="py-3 px-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98]"
-                >
-                  <RotateCcw className="w-4 h-4 shrink-0" />
-                  <span>Needs Review</span>
-                  <span className="hidden sm:inline-block text-[10px] opacity-80">
-                    (1)
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleKnow}
-                  disabled={answered}
-                  className="py-3 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98]"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Know It</span>
-                  <span className="hidden sm:inline-block text-[10px] opacity-80">
-                    (2)
-                  </span>
-                </button>
-              </div>
-
-              <div className="flex items-center justify-center gap-3 mt-2 text-[10px] text-slate-400 dark:text-gray-500">
-                <span>[1] Repeat Soon</span>
-                <span>•</span>
-                <span>[2] Increase Interval</span>
-              </div>
+          {/* Bottom Tap to Reveal Action */}
+          <div className="pt-4 border-t border-slate-100 dark:border-gray-700/60 mt-4">
+            <button
+              type="button"
+              onClick={handleFlip}
+              disabled={answered}
+              className="w-full min-h-[44px] py-3 px-4 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl sm:rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md hover:shadow-indigo-500/20 transition-all motion-reduce:transition-none cursor-pointer group active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800 disabled:opacity-50"
+            >
+              <RotateCw
+                className="w-4 h-4 group-hover:rotate-180 transition-transform duration-500 motion-reduce:transition-none motion-reduce:group-hover:rotate-0"
+                aria-hidden="true"
+              />
+              <span>Reveal Answer & Explanation</span>
+            </button>
+            <div className="flex items-center justify-center gap-2 mt-2 text-[10px] sm:text-xs text-slate-500 dark:text-gray-400">
+              <span>Press Space or Tap button to flip</span>
             </div>
           </div>
         </div>
-      </div>
+      ) : (
+        /* ================= BACK FACE (ANSWER & EVALUATION) ================= */
+        <div
+          key="back"
+          className="w-full min-h-[22rem] sm:min-h-[25rem] rounded-2xl sm:rounded-3xl border border-indigo-200 dark:border-indigo-800 p-4 sm:p-6 flex flex-col justify-between shadow-soft bg-gradient-to-br from-indigo-50/70 via-white to-purple-50/60 dark:from-gray-800 dark:via-gray-800 dark:to-indigo-950/30 animate-fadeIn motion-reduce:animate-none"
+        >
+          {/* Header: Answer Tag */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-full text-xs font-extrabold shadow-2xs">
+                <CheckCircle2
+                  className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                <span>Verified Answer</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleFlip}
+                className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>View Question</span>
+              </button>
+            </div>
+
+            {/* Correct Answer Display */}
+            <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-slate-800 border border-emerald-200/80 dark:border-emerald-700/60 shadow-xs mb-3">
+              <div className="text-xs uppercase font-extrabold text-emerald-700 dark:text-emerald-400 mb-1">
+                Correct Option:
+              </div>
+              <div className="text-gray-900 dark:text-white text-base sm:text-lg font-bold leading-relaxed break-words">
+                <MathRenderer
+                  text={card.correct_option || "No answer text available"}
+                />
+              </div>
+            </div>
+
+            {/* Explanation (if provided) */}
+            {(card.explanation || card.metadata?.explanation) && (
+              <div className="p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/40 text-xs text-slate-700 dark:text-gray-200 leading-relaxed max-h-40 overflow-y-auto break-words">
+                <span className="font-bold text-indigo-700 dark:text-indigo-400 block mb-0.5">
+                  Concept Note:
+                </span>
+                <MathRenderer
+                  text={card.explanation || card.metadata?.explanation}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Self-Assessment Buttons */}
+          <div className="pt-3 border-t border-slate-100 dark:border-gray-700/60 mt-3">
+            <p className="text-xs font-bold text-slate-600 dark:text-gray-300 text-center mb-2.5">
+              Did you recall this correctly?
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleNeedsReview}
+                disabled={answered}
+                className="min-h-[44px] py-3 px-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition motion-reduce:transition-none flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Needs Review</span>
+                <span className="hidden sm:inline-block text-[10px] opacity-80">
+                  (1)
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleKnow}
+                disabled={answered}
+                className="min-h-[44px] py-3 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition motion-reduce:transition-none flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Know It</span>
+                <span className="hidden sm:inline-block text-[10px] opacity-80">
+                  (2)
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-center gap-3 mt-2 text-[10px] text-slate-500 dark:text-gray-400">
+              <span>[1] Repeat Soon</span>
+              <span>•</span>
+              <span>[2] Increase Interval</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -357,17 +351,21 @@ function StatsBar({ stats }) {
 
   return (
     <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
-      {items.map((item) => (
+      {items.map((item, idx) => (
         <div
           key={item.label}
-          className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-gray-700/80 p-2.5 sm:p-3.5 text-center shadow-2xs hover:shadow-xs transition"
+          style={{ "--card-index": idx }}
+          className="card-enter bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-gray-700/80 p-2.5 sm:p-3.5 text-center shadow-2xs hover:shadow-xs transition motion-reduce:transition-none"
         >
           <div
             className={`w-7 h-7 sm:w-8 sm:h-8 mx-auto mb-1 rounded-lg ${item.bg} border flex items-center justify-center shrink-0`}
           >
-            <item.icon className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${item.color}`} />
+            <item.icon
+              className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${item.color}`}
+              aria-hidden="true"
+            />
           </div>
-          <p className="text-base sm:text-2xl font-black text-slate-900 dark:text-white leading-tight">
+          <p className="text-base sm:text-2xl font-black text-slate-900 dark:text-white leading-tight font-mono tabular-nums">
             {item.value}
           </p>
           <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-gray-400 truncate mt-0.5">
@@ -387,11 +385,25 @@ function RevisionPlanCard({ plan, loading }) {
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-gray-800 rounded-2xl border border-slate-200/80 dark:border-gray-700 p-5 shadow-2xs">
-        <div className="animate-pulse space-y-3">
-          <div className="h-5 bg-gray-200 dark:bg-gray-700 rounded w-1/3"></div>
-          <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-2/3"></div>
-          <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-1/2"></div>
+      <div
+        className="bg-white dark:bg-gray-800 rounded-2xl border border-slate-200/80 dark:border-gray-700 p-5 shadow-2xs space-y-3"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading AI revision plan"
+      >
+        <span className="sr-only">Loading AI revision plan...</span>
+        <div aria-hidden="true" className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-lg skeleton-enhanced shrink-0" />
+          <div className="h-4 w-36 rounded skeleton-enhanced" />
+        </div>
+        <div aria-hidden="true" className="flex flex-wrap gap-1.5">
+          <div className="h-6 w-24 rounded-lg skeleton-enhanced" />
+          <div className="h-6 w-20 rounded-lg skeleton-enhanced" />
+        </div>
+        <div aria-hidden="true" className="space-y-2">
+          <div className="h-3.5 w-full rounded skeleton-enhanced" />
+          <div className="h-3.5 w-5/6 rounded skeleton-enhanced" />
+          <div className="h-3.5 w-2/3 rounded skeleton-enhanced" />
         </div>
       </div>
     );
@@ -467,8 +479,10 @@ function RevisionPlanCard({ plan, loading }) {
 
         {String(plan.revisionPlan || "").length > 200 && (
           <button
+            type="button"
             onClick={() => setExpanded(!expanded)}
-            className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer"
+            aria-expanded={expanded}
+            className="mt-2 min-h-[40px] px-2 -ml-2 inline-flex items-center rounded-lg text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             {expanded ? "Show less" : "Show more"}
           </button>
@@ -590,7 +604,7 @@ export default function SpacedRepetition() {
       : 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-gray-900 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-12 page-transition fade-in">
+    <div className="min-h-screen bg-slate-50 dark:bg-gray-900 pb-24 md:pb-8 page-transition fade-in">
       <Helmet>
         <title>Spaced Repetition | Trstprep</title>
         <meta
@@ -603,16 +617,16 @@ export default function SpacedRepetition() {
       <AnimatedHero pageType="dashboard">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-lg shrink-0">
-              <Brain className="w-6 h-6 sm:w-7 sm:h-7" />
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/20 dark:bg-white/15 backdrop-blur-md flex items-center justify-center text-white shadow-lg shrink-0">
+              <Brain className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl sm:text-2xl md:text-3xl font-black text-white">
                   Spaced Repetition
                 </h1>
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20 text-white backdrop-blur-xs border border-white/20">
-                  <Zap className="w-2.5 h-2.5" />
+                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20 dark:bg-white/15 text-white backdrop-blur-xs border border-white/20">
+                  <Zap className="w-2.5 h-2.5" aria-hidden="true" />
                   SM-2 Active Recall
                 </span>
               </div>
@@ -623,14 +637,15 @@ export default function SpacedRepetition() {
           </div>
 
           <button
+            type="button"
             onClick={generatePlan}
             disabled={planLoading}
-            className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 sm:py-2.5 bg-white/20 hover:bg-white/30 backdrop-blur-md text-white text-xs sm:text-sm font-bold rounded-xl border border-white/25 shadow-xs transition-all disabled:opacity-50 cursor-pointer shrink-0"
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white/20 dark:bg-white/15 hover:bg-white/30 dark:hover:bg-white/25 backdrop-blur-md text-white text-xs sm:text-sm font-bold rounded-xl border border-white/25 shadow-xs transition-all motion-reduce:transition-none disabled:opacity-50 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             {planLoading ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
+              <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
             ) : (
-              <Sparkles className="w-4 h-4" />
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
             )}
             <span>{planLoading ? "Analyzing..." : "Generate AI Plan"}</span>
           </button>
@@ -647,19 +662,49 @@ export default function SpacedRepetition() {
           {/* Main Flashcard Column */}
           <div className="lg:col-span-8">
             {loading ? (
-              <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-6 sm:p-8 shadow-2xs">
-                <div className="animate-pulse space-y-4">
-                  <div className="flex justify-between">
-                    <div className="h-5 bg-gray-200 dark:bg-gray-700 rounded-full w-1/4"></div>
-                    <div className="h-5 bg-gray-200 dark:bg-gray-700 rounded-full w-1/6"></div>
+              <div
+                className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-5 sm:p-6 shadow-2xs space-y-4"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading flashcards"
+              >
+                <span className="sr-only">Loading flashcards...</span>
+                <div
+                  aria-hidden="true"
+                  className="flex items-center justify-between gap-2"
+                >
+                  <div className="flex gap-2">
+                    <div className="h-6 w-28 rounded-full skeleton-enhanced" />
+                    <div className="h-6 w-16 rounded-full skeleton-enhanced" />
                   </div>
-                  <div className="h-44 bg-gray-200 dark:bg-gray-700 rounded-2xl"></div>
-                  <div className="h-12 bg-gray-200 dark:bg-gray-700 rounded-xl"></div>
+                  <div className="h-6 w-24 rounded-full skeleton-enhanced" />
+                </div>
+                <div aria-hidden="true" className="space-y-2 py-2">
+                  <div className="h-5 w-full rounded skeleton-enhanced" />
+                  <div className="h-5 w-5/6 rounded skeleton-enhanced" />
+                  <div className="h-5 w-2/3 rounded skeleton-enhanced" />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                >
+                  {[1, 2, 3, 4].map((opt) => (
+                    <div
+                      key={opt}
+                      className="h-11 rounded-xl skeleton-enhanced"
+                    />
+                  ))}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pt-4 border-t border-slate-100 dark:border-gray-700/60"
+                >
+                  <div className="h-11 w-full rounded-xl sm:rounded-2xl skeleton-enhanced" />
                 </div>
               </div>
             ) : dueCards.length === 0 ? (
               /* All Caught Up State */
-              <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-8 sm:p-12 text-center shadow-soft">
+              <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-5 sm:p-6 text-center shadow-soft">
                 <div className="w-16 h-16 sm:w-20 sm:h-20 mx-auto rounded-3xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-800/80 flex items-center justify-center text-3xl sm:text-4xl shadow-inner mb-4">
                   🎉
                 </div>
@@ -670,26 +715,27 @@ export default function SpacedRepetition() {
                   No revisions are due right now. Keep practicing questions to
                   build your active retention queue and maintain your streak.
                 </p>
-                <div className="flex items-center justify-center gap-3">
+                <div className="flex flex-wrap items-center justify-center gap-3">
                   <Link
                     to="/practice"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold rounded-xl transition shadow-xs"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold rounded-xl transition motion-reduce:transition-none shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
                   >
-                    <Target className="w-4 h-4" />
+                    <Target className="w-4 h-4" aria-hidden="true" />
                     <span>Practice Questions</span>
                   </Link>
                   <button
+                    type="button"
                     onClick={() => fetchDueRevisions()}
-                    className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-slate-100 dark:bg-gray-700 hover:bg-slate-200 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-gray-700 hover:bg-slate-200 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 text-xs sm:text-sm font-bold rounded-xl transition motion-reduce:transition-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Check Queue</span>
                   </button>
                 </div>
               </div>
             ) : sessionComplete ? (
               /* Session Complete State */
-              <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-6 sm:p-10 text-center shadow-soft">
+              <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-gray-700 p-5 sm:p-6 text-center shadow-soft">
                 <div className="w-16 h-16 mx-auto rounded-3xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-100 dark:border-emerald-800/80 flex items-center justify-center text-3xl shadow-inner mb-3.5">
                   🏆
                 </div>
@@ -704,7 +750,7 @@ export default function SpacedRepetition() {
                 {/* Score breakdown */}
                 <div className="grid grid-cols-2 gap-3 max-w-xs mx-auto mb-6">
                   <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 rounded-xl">
-                    <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                    <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                       {sessionStats.known}
                     </p>
                     <p className="text-[10px] sm:text-xs font-bold text-emerald-800 dark:text-emerald-300 mt-0.5">
@@ -712,7 +758,7 @@ export default function SpacedRepetition() {
                     </p>
                   </div>
                   <div className="p-3 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 rounded-xl">
-                    <p className="text-2xl font-black text-amber-600 dark:text-amber-400">
+                    <p className="text-2xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
                       {sessionStats.review}
                     </p>
                     <p className="text-[10px] sm:text-xs font-bold text-amber-800 dark:text-amber-300 mt-0.5">
@@ -721,20 +767,21 @@ export default function SpacedRepetition() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-center gap-3">
+                <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
+                    type="button"
                     onClick={() => fetchDueRevisions()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold rounded-xl transition shadow-xs cursor-pointer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold rounded-xl transition motion-reduce:transition-none shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
                   >
-                    <RefreshCw className="w-4 h-4" />
+                    <RefreshCw className="w-4 h-4" aria-hidden="true" />
                     <span>Check For More</span>
                   </button>
                   <Link
                     to="/practice"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-gray-700 hover:bg-slate-200 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 text-xs sm:text-sm font-bold rounded-xl transition"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-gray-700 hover:bg-slate-200 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 text-xs sm:text-sm font-bold rounded-xl transition motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     <span>Practice Lab</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </Link>
                 </div>
               </div>
@@ -744,17 +791,17 @@ export default function SpacedRepetition() {
                 {/* Progress Header */}
                 <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-gray-700 p-3 sm:p-4 shadow-2xs">
                   <div className="flex items-center justify-between text-xs font-bold mb-2">
-                    <span className="text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-indigo-600 animate-pulse" />
+                    <span className="text-slate-900 dark:text-white flex items-center gap-1.5 font-mono tabular-nums">
+                      <span className="w-2 h-2 rounded-full bg-indigo-600 animate-pulse motion-reduce:animate-none" />
                       Question {currentIndex + 1} of {dueCards.length}
                     </span>
-                    <span className="text-indigo-600 dark:text-indigo-400">
+                    <span className="text-indigo-600 dark:text-indigo-400 font-mono tabular-nums">
                       {progress}% Completed
                     </span>
                   </div>
                   <div className="w-full h-2 bg-slate-100 dark:bg-gray-700 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 rounded-full transition-all duration-400 ease-out"
+                      className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 rounded-full transition-all duration-400 ease-out motion-reduce:transition-none"
                       style={{ width: `${progress}%` }}
                     />
                   </div>
@@ -784,35 +831,53 @@ export default function SpacedRepetition() {
 
             {/* Quick Actions Hub */}
             <div className="bg-white dark:bg-gray-800 rounded-2xl border border-slate-200/80 dark:border-gray-700 p-4 sm:p-5 shadow-2xs">
-              <h3 className="font-extrabold text-gray-900 dark:text-white mb-3 text-xs sm:text-sm uppercase tracking-wider text-slate-400 dark:text-gray-400">
+              <h3 className="font-extrabold text-slate-700 dark:text-slate-300 mb-3 text-xs sm:text-sm uppercase tracking-wider">
                 Quick Shortcuts
               </h3>
               <div className="space-y-2">
                 <Link
                   to="/practice"
-                  className="flex items-center gap-3 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition text-xs sm:text-sm font-bold border border-indigo-100/70 dark:border-indigo-800/50"
+                  className="min-h-[44px] flex items-center gap-3 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition text-xs sm:text-sm font-bold border border-indigo-100/70 dark:border-indigo-800/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <Target className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <Target
+                    className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span>Practice Lab Topics</span>
-                  <ChevronRight className="w-4 h-4 ml-auto text-indigo-400" />
+                  <ChevronRight
+                    className="w-4 h-4 ml-auto text-indigo-400"
+                    aria-hidden="true"
+                  />
                 </Link>
 
                 <Link
                   to="/bookmarks"
-                  className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-gray-700/50 transition text-xs sm:text-sm font-semibold text-slate-700 dark:text-gray-300 border border-transparent hover:border-slate-200/60 dark:hover:border-gray-700"
+                  className="min-h-[44px] flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-gray-700/50 transition text-xs sm:text-sm font-semibold text-slate-700 dark:text-gray-300 border border-transparent hover:border-slate-200/60 dark:hover:border-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <BookOpen className="w-4 h-4 text-slate-500 shrink-0" />
+                  <BookOpen
+                    className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span>Saved Questions Hub</span>
-                  <ChevronRight className="w-4 h-4 ml-auto text-slate-400" />
+                  <ChevronRight
+                    className="w-4 h-4 ml-auto text-slate-400"
+                    aria-hidden="true"
+                  />
                 </Link>
 
                 <Link
                   to="/dashboard"
-                  className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-gray-700/50 transition text-xs sm:text-sm font-semibold text-slate-700 dark:text-gray-300 border border-transparent hover:border-slate-200/60 dark:hover:border-gray-700"
+                  className="min-h-[44px] flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-gray-700/50 transition text-xs sm:text-sm font-semibold text-slate-700 dark:text-gray-300 border border-transparent hover:border-slate-200/60 dark:hover:border-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <TrendingUp className="w-4 h-4 text-slate-500 shrink-0" />
+                  <TrendingUp
+                    className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span>Dashboard Overview</span>
-                  <ChevronRight className="w-4 h-4 ml-auto text-slate-400" />
+                  <ChevronRight
+                    className="w-4 h-4 ml-auto text-slate-400"
+                    aria-hidden="true"
+                  />
                 </Link>
               </div>
             </div>

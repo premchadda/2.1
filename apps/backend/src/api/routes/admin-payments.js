@@ -1,4 +1,5 @@
 import express from "express";
+import { createHash } from "node:crypto";
 import {
   dbHelpers,
   pool,
@@ -17,7 +18,13 @@ router.use(admin);
 // PII guard for list endpoints: mask emails (detail-by-id keeps full email)
 const maskEmail = () => "***@***";
 
-const PAYMENT_STATUSES = ["success", "failed", "pending", "refunded"];
+const PAYMENT_STATUSES = [
+  "success",
+  "failed",
+  "pending",
+  "refunded",
+  "partially_refunded",
+];
 
 let paymentsTableEnsured = false;
 
@@ -200,8 +207,12 @@ router.post(
   asyncHandler(async (req, res) => {
     await ensurePaymentsTable();
 
-    const paymentId = parseInt(req.params.id, 10);
-    if (!Number.isFinite(paymentId) || paymentId <= 0) {
+    const paymentId = Number(req.params.id);
+    if (
+      !/^\d+$/.test(req.params.id) ||
+      !Number.isSafeInteger(paymentId) ||
+      paymentId <= 0
+    ) {
       return res
         .status(400)
         .json({ success: false, message: "Invalid payment id" });
@@ -237,26 +248,52 @@ router.post(
     // refunds; default = full captured amount. Only full (>=captured)
     // revokes Pro; partial keeps Pro + note. Razorpay API stays OUTSIDE the
     // txn (network I/O must never hold the DB txn open).
-    const capturedAmount = parseFloat(payment.amount) || 0;
-    const requestedAmount = Number(req.body?.amount);
-    const refundAmountRupees =
-      Number.isFinite(requestedAmount) && requestedAmount > 0
-        ? Math.min(requestedAmount, capturedAmount)
-        : capturedAmount;
-    const isFullRefund = refundAmountRupees >= capturedAmount - 0.005;
+    const capturedPaise = Math.round(Number(payment.amount) * 100);
+    const recordedRefund = payment.metadata?.refund;
+    const priorRefundedPaise = Math.round(
+      Number(
+        recordedRefund?.totalRefunded ?? recordedRefund?.refundAmount ?? 0,
+      ) * 100,
+    );
+    const remainingPaise = capturedPaise - priorRefundedPaise;
+    const rawAmount = req.body?.amount;
+    const validAmount =
+      rawAmount === undefined ||
+      ((typeof rawAmount === "number" || typeof rawAmount === "string") &&
+        /^\d+(?:\.\d{1,2})?$/.test(String(rawAmount)));
+    const refundPaise =
+      rawAmount === undefined
+        ? remainingPaise
+        : Math.round(Number(rawAmount) * 100);
+    if (
+      !validAmount ||
+      !Number.isSafeInteger(capturedPaise) ||
+      !Number.isSafeInteger(priorRefundedPaise) ||
+      priorRefundedPaise < 0 ||
+      !Number.isSafeInteger(refundPaise) ||
+      refundPaise <= 0 ||
+      refundPaise > remainingPaise
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Enter a positive refund amount within the remaining payment balance",
+      });
+    }
+    const refundAmountRupees = refundPaise / 100;
 
     // Attempt Razorpay refund if real payment (not mock)
     let razorpayRefundId = null;
-    let razorpayRefundError = null;
-    let razorpayRefundAmount = null;
     const isMock =
       payment.gateway_payment_id?.startsWith("pay_mock_") ||
       payment.metadata?.isMock;
-    if (
-      !isMock &&
-      payment.gateway_payment_id &&
-      payment.gateway === "razorpay"
-    ) {
+    if (!isMock) {
+      if (!payment.gateway_payment_id || payment.gateway !== "razorpay") {
+        return res.status(409).json({
+          success: false,
+          message: "This payment has no supported gateway refund reference",
+        });
+      }
       try {
         const { getFullSettings } =
           await import("../../services/SettingsService.js");
@@ -269,29 +306,64 @@ router.post(
           full.payment?.razorpayKeySecret ||
           full.razorpayKeySecret ||
           process.env.RAZORPAY_KEY_SECRET;
-        if (keyId && keySecret) {
-          const Razorpay = (await import("razorpay")).default;
-          const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
-          const refund = await rzp.payments.refund(payment.gateway_payment_id, {
-            amount: Math.round(refundAmountRupees * 100),
-            notes: { reason: "admin_refund", adminId: String(req.user.id) },
+        if (!keyId || !keySecret) {
+          return res.status(503).json({
+            success: false,
+            message: "The refund gateway is not configured",
           });
-          razorpayRefundId = refund?.id || null;
-          razorpayRefundAmount =
-            refund?.amount != null ? Number(refund.amount) / 100 : null;
         }
+        const Razorpay = (await import("razorpay")).default;
+        const rzp = new Razorpay({ key_id: keyId, key_secret: keySecret });
+        const receipt = `admin-${createHash("sha256").update(`${paymentId}:${priorRefundedPaise}:${refundPaise}`).digest("hex").slice(0, 32)}`;
+        const { items = [] } = await rzp.payments.fetchMultipleRefund(
+          payment.gateway_payment_id,
+          { count: 100 },
+        );
+        const existingRefund = items.find((item) => item.receipt === receipt);
+        if (
+          !existingRefund &&
+          items.some((item) => item.status === "pending")
+        ) {
+          return res.status(409).json({
+            success: false,
+            message: "A refund is already pending for this payment",
+          });
+        }
+        const refund =
+          existingRefund ??
+          (await rzp.payments.refund(payment.gateway_payment_id, {
+            amount: refundPaise,
+            receipt,
+            notes: { reason: "admin_refund" },
+          }));
+        if (refund?.status === "pending" && refund.id) {
+          return res.status(202).json({
+            success: false,
+            pending: true,
+            message: "Razorpay is processing the refund",
+            refundId: refund.id,
+          });
+        }
+        if (
+          refund?.status !== "processed" ||
+          !refund.id ||
+          Number(refund.amount) !== refundPaise
+        ) {
+          return res.status(502).json({
+            success: false,
+            message: "Razorpay did not confirm a completed refund",
+          });
+        }
+        razorpayRefundId = refund.id;
       } catch (rzpErr) {
-        razorpayRefundError = rzpErr?.error?.description || rzpErr.message;
-        // If Razorpay reports already refunded, treat as success
-        if (razorpayRefundError && /already/i.test(razorpayRefundError)) {
-          razorpayRefundId = "already_refunded";
-          razorpayRefundError = null;
-        } else {
-          logger.warn(
-            `[Refund] Razorpay refund failed for ${payment.gateway_payment_id}:`,
-            razorpayRefundError,
-          );
-        }
+        logger.warn(
+          { paymentId, gatewayStatus: rzpErr?.statusCode },
+          "Razorpay refund could not be confirmed",
+        );
+        return res.status(502).json({
+          success: false,
+          message: "Razorpay did not confirm a completed refund",
+        });
       }
     }
 
@@ -300,6 +372,40 @@ router.post(
     let updated = null;
     try {
       updated = await dbHelpers.withTransaction(async (client) => {
+        if (payment.gateway_payment_id) {
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [`refund:payment:${payment.gateway_payment_id}`],
+          );
+        }
+        const current = await client.query(
+          "SELECT * FROM payments WHERE id = $1 FOR UPDATE",
+          [paymentId],
+        );
+        const latest = current.rows[0];
+        if (!latest) throw new Error("Payment no longer exists");
+        if (latest.status === "refunded") return latest;
+        const latestRefund = latest.metadata?.refund ?? {};
+        const refundIds = new Set(
+          [
+            ...(Array.isArray(latestRefund.refundIds)
+              ? latestRefund.refundIds
+              : []),
+            latestRefund.refundId ?? latestRefund.razorpayRefundId,
+          ].filter(Boolean),
+        );
+        if (razorpayRefundId && refundIds.has(razorpayRefundId)) return latest;
+        if (razorpayRefundId) refundIds.add(razorpayRefundId);
+        const latestRefundedPaise = Math.round(
+          Number(latestRefund.totalRefunded ?? latestRefund.refundAmount ?? 0) *
+            100,
+        );
+        const totalRefundedPaise = Math.min(
+          capturedPaise,
+          latestRefundedPaise + refundPaise,
+        );
+        const totalRefunded = totalRefundedPaise / 100;
+        const isFullRefund = totalRefundedPaise === capturedPaise;
         const payRes = await client.query(
           `UPDATE payments
            SET status = $4,
@@ -314,8 +420,9 @@ router.post(
             JSON.stringify({
               refund: {
                 razorpayRefundId,
-                razorpayRefundError,
-                refundAmount: razorpayRefundAmount ?? refundAmountRupees,
+                refundAmount: refundAmountRupees,
+                totalRefunded,
+                refundIds: [...refundIds],
                 isPartial: !isFullRefund,
                 refundedAt: new Date().toISOString(),
                 source: "admin",
@@ -327,54 +434,45 @@ router.post(
 
         // Sync transactions ledger (same txn).
         if (payment.gateway_payment_id) {
-          const tx = await dbHelpers.findOne("transactions", {
-            paymentId: payment.gateway_payment_id,
-          });
+          const {
+            rows: [tx],
+          } = await client.query(
+            `SELECT id FROM transactions
+             WHERE payment_id = $1 OR ($2::text IS NOT NULL AND order_id = $2)
+             ORDER BY (payment_id = $1) DESC NULLS LAST, id LIMIT 1`,
+            [payment.gateway_payment_id, payment.metadata?.orderId ?? null],
+          );
           if (tx) {
-            await dbHelpers.updateById(
+            const saved = await dbHelpers.updateById(
               "transactions",
               tx.id || tx._id,
               {
                 status: isFullRefund ? "refunded" : "partially_refunded",
                 refundId: razorpayRefundId,
-                refundAmount: razorpayRefundAmount ?? refundAmountRupees,
+                refundAmount: totalRefunded,
                 updatedAt: new Date().toISOString(),
               },
               client,
             );
-          } else if (payment.metadata?.orderId) {
-            // fallback by orderId
-            const tx2 = await dbHelpers.findOne("transactions", {
-              orderId: payment.metadata.orderId,
-            });
-            if (tx2)
-              await dbHelpers.updateById(
-                "transactions",
-                tx2.id || tx2._id,
-                {
-                  status: isFullRefund ? "refunded" : "partially_refunded",
-                  refundId: razorpayRefundId,
-                  refundAmount: razorpayRefundAmount ?? refundAmountRupees,
-                  updatedAt: new Date().toISOString(),
-                },
-                client,
-              );
+            if (!saved)
+              throw new Error("Refund transaction ledger update failed");
           }
         }
         if (payment.user_id && isFullRefund) {
           // Only revoke if no other active successful payment remains.
           // Partial refunds keep Pro (note stored in metadata above).
           const otherSuccess = await client.query(
-            `SELECT 1 FROM payments WHERE user_id=$1 AND status='success' AND id != $2 LIMIT 1`,
+            `SELECT 1 FROM payments WHERE user_id=$1 AND status IN ('success','partially_refunded') AND id != $2 LIMIT 1`,
             [payment.user_id, paymentId],
           );
           if (otherSuccess.rows.length === 0) {
-            await dbHelpers.updateById(
+            const saved = await dbHelpers.updateById(
               "users",
               payment.user_id,
               { isProUser: false, proExpiry: null },
               client,
             );
+            if (!saved) throw new Error("Refund entitlement update failed");
           }
         }
         return payRes.rows[0];
@@ -405,7 +503,7 @@ router.post(
           gateway: payment.gateway,
           gatewayPaymentId: payment.gateway_payment_id,
           previousStatus: payment.status,
-          newStatus: "refunded",
+          newStatus: updated.status,
         },
         status: "success",
         requestMethod: req.method,
@@ -416,14 +514,6 @@ router.post(
       logger.error("Audit log insert failed:", auditError);
     }
 
-    // If Razorpay call failed for non-mock real payment, surface warning but don't roll back local refund (manual follow-up needed)
-    if (razorpayRefundError && !isMock) {
-      return res.json({
-        success: true,
-        warning: `Local refund marked but Razorpay refund failed: ${razorpayRefundError}. Please refund manually in Razorpay dashboard.`,
-        data: updated,
-      });
-    }
     res.json({ success: true, data: updated });
   }),
 );

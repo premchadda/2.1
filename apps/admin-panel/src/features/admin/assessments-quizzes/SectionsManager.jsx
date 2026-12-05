@@ -17,6 +17,9 @@ import {
   Layers,
   GitBranch,
   Settings,
+  Search,
+  Tags,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { apiClient, adminAPI } from "../../../shared/lib/dataService";
@@ -390,6 +393,16 @@ function SectionsManager({ testId: propTestId } = {}) {
   const [formTab, setFormTab] = useState("basic");
   const [linkSectionPickerOpen, setLinkSectionPickerOpen] = useState(false);
   const [activePopover, setActivePopover] = useState(null); // { id: section.id, type: 'aliases'|'exams' }
+  const [showAliasesModal, setShowAliasesModal] = useState(false);
+  const [aliasesList, setAliasesList] = useState([]);
+  const [aliasesLoading, setAliasesLoading] = useState(false);
+  const [aliasSaving, setAliasSaving] = useState(false);
+  const [aliasForm, setAliasForm] = useState({
+    canonical_name: "",
+    alias_name: "",
+  });
+  const [editingAliasId, setEditingAliasId] = useState(null);
+  const [deduping, setDeduping] = useState(false);
 
   useEffect(() => {
     const handleGlobalClick = () => setActivePopover(null);
@@ -509,6 +522,10 @@ function SectionsManager({ testId: propTestId } = {}) {
 
   const switchTab = (tabId) => {
     setActiveTab(tabId);
+    setSelectedIds([]);
+    setSearchQuery("");
+    setActivePopover(null);
+    setLinkSectionPickerOpen(false);
     if (tabId !== "linking") {
       setLinkingExamCategoryId("");
       setLinkingExamId("");
@@ -522,6 +539,8 @@ function SectionsManager({ testId: propTestId } = {}) {
     ...section,
     name: section.name || section.title || "",
     category_id: section.category_id ?? section.categoryId ?? null,
+    exam_category_id:
+      section.exam_category_id ?? section.examCategoryId ?? null,
     test_id: section.test_id ?? section.testId ?? null,
     test_series_id: section.test_series_id ?? section.testSeriesId ?? null,
     stage_id: section.stage_id ?? section.stageId ?? null,
@@ -626,6 +645,75 @@ function SectionsManager({ testId: propTestId } = {}) {
     [sections, testId],
   );
 
+  // Build normalized token set for an exam category (handles numeric DB id vs slug/categoryId/label)
+  const getExamCategoryMatchTokens = useCallback(
+    (selectedVal) => {
+      if (!selectedVal) return null;
+      const needle = String(selectedVal).trim().toLowerCase();
+      const tokens = new Set([needle]);
+      const match = examCategories.find((c) =>
+        [c.id, c._id, c.categoryId, c.category_id, c.slug, c.name, c.label]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .some((v) => String(v).trim().toLowerCase() === needle),
+      );
+      if (match) {
+        [
+          match.id,
+          match._id,
+          match.categoryId,
+          match.category_id,
+          match.slug,
+          match.name,
+          match.label,
+        ]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .forEach((v) => tokens.add(String(v).trim().toLowerCase()));
+      }
+      return tokens;
+    },
+    [examCategories],
+  );
+
+  const seriesMatchesExamCategory = useCallback(
+    (series, selectedCategoryVal) => {
+      const tokens = getExamCategoryMatchTokens(selectedCategoryVal);
+      if (!tokens) return true;
+      const directMatches = [
+        series.examCategoryId,
+        series.exam_category_id,
+        series.category,
+        series.categoryId,
+        series.category_id,
+        series.subcategory,
+      ]
+        .filter((v) => v !== undefined && v !== null && v !== "")
+        .some((v) => tokens.has(String(v).trim().toLowerCase()));
+      if (directMatches) return true;
+
+      // Also match via test_categories.examCategoryId when series.category references a test category
+      const seriesCatIds = [
+        series.categoryId,
+        series.category_id,
+        series.category,
+      ]
+        .filter((v) => v !== undefined && v !== null && v !== "")
+        .map((v) => String(v).trim().toLowerCase());
+      if (seriesCatIds.length === 0) return false;
+
+      return categories.some((tc) => {
+        const tcMatchesSeries = [tc.id, tc._id, tc.slug, tc.name]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .some((v) => seriesCatIds.includes(String(v).trim().toLowerCase()));
+        if (!tcMatchesSeries) return false;
+        const tcExamCat = tc.examCategoryId ?? tc.exam_category_id ?? "";
+        return (
+          tcExamCat !== "" && tokens.has(String(tcExamCat).trim().toLowerCase())
+        );
+      });
+    },
+    [getExamCategoryMatchTokens, categories],
+  );
+
   // Filter stages based on selected series
   const linkedStages = useMemo(() => {
     if (!linkingSeriesId) return stages;
@@ -635,56 +723,71 @@ function SectionsManager({ testId: propTestId } = {}) {
     if (!selectedSeries) return stages;
     const stageIds = selectedSeries.stages || selectedSeries.stage_ids || [];
     if (!Array.isArray(stageIds) || stageIds.length === 0) return stages;
-    return stages.filter(
-      (s) => stageIds.includes(s.id) || stageIds.includes(Number(s.id)),
+    return stages.filter((s) =>
+      stageIds.some((id) => String(id) === String(s.id || s._id)),
     );
   }, [linkingSeriesId, seriesList, stages]);
+
+  // Filter exams by exam category (supports numeric ID or slug/categoryId match)
+  const linkedExams = useMemo(() => {
+    const tokens = getExamCategoryMatchTokens(linkingExamCategoryId);
+    if (!tokens) return exams;
+    return exams.filter((e) =>
+      [
+        e.categoryId,
+        e.category_id,
+        e.examCategoryId,
+        e.exam_category_id,
+        e.category,
+      ]
+        .filter((v) => v !== undefined && v !== null && v !== "")
+        .some((v) => tokens.has(String(v).trim().toLowerCase())),
+    );
+  }, [exams, linkingExamCategoryId, getExamCategoryMatchTokens]);
 
   // Filter series by exam category + exam
   const linkedSeriesList = useMemo(() => {
     let list = seriesList;
     if (linkingExamCategoryId) {
-      list = list.filter((s) => {
-        const cat =
-          s.category ||
-          s.examCategoryId ||
-          s.exam_category_id ||
-          s.subcategory ||
-          "";
-        return (
-          String(cat).toLowerCase() ===
-          String(linkingExamCategoryId).toLowerCase()
-        );
-      });
+      list = list.filter((s) =>
+        seriesMatchesExamCategory(s, linkingExamCategoryId),
+      );
     }
     if (linkingExamId) {
-      list = list.filter((s) => {
-        const exam = s.examId || s.exam_id || s.subcategory || "";
-        return (
-          String(exam).toLowerCase() === String(linkingExamId).toLowerCase()
-        );
-      });
+      const needle = String(linkingExamId).trim().toLowerCase();
+      const examObj = exams.find((e) =>
+        [e.id, e._id, e.examId, e.public_id, e.slug]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .some((v) => String(v).trim().toLowerCase() === needle),
+      );
+      const examTokens = new Set(
+        [
+          needle,
+          examObj?.id,
+          examObj?._id,
+          examObj?.examId,
+          examObj?.public_id,
+          examObj?.slug,
+          examObj?.name,
+          examObj?.title,
+        ]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .map((v) => String(v).trim().toLowerCase()),
+      );
+      list = list.filter((s) =>
+        [s.examId, s.exam_id, s.subcategory, s.exam]
+          .filter((v) => v !== undefined && v !== null && v !== "")
+          .some((v) => examTokens.has(String(v).trim().toLowerCase())),
+      );
     }
     return list;
-  }, [seriesList, linkingExamCategoryId, linkingExamId]);
-
-  // Filter exams by exam category
-  const linkedExams = useMemo(() => {
-    if (!linkingExamCategoryId) return exams;
-    return exams.filter((e) => {
-      const cat =
-        e.categoryId ??
-        e.category_id ??
-        e.examCategoryId ??
-        e.exam_category_id ??
-        e.category ??
-        "";
-      return (
-        String(cat).toLowerCase() ===
-        String(linkingExamCategoryId).toLowerCase()
-      );
-    });
-  }, [exams, linkingExamCategoryId]);
+  }, [
+    seriesList,
+    linkingExamCategoryId,
+    linkingExamId,
+    exams,
+    seriesMatchesExamCategory,
+  ]);
 
   // Filter stages for form modal based on formData.test_series_id
   const formStagesList = useMemo(() => {
@@ -697,30 +800,40 @@ function SectionsManager({ testId: propTestId } = {}) {
     if (!selectedSeries) return stages;
     const stageIds = selectedSeries.stages || selectedSeries.stage_ids || [];
     if (!Array.isArray(stageIds) || stageIds.length === 0) return stages;
-    return stages.filter(
-      (s) =>
-        stageIds.includes(s.id) ||
-        stageIds.includes(Number(s.id)) ||
-        stageIds.includes(String(s.id)),
+    return stages.filter((s) =>
+      stageIds.some((id) => String(id) === String(s.id || s._id)),
     );
   }, [formData.test_series_id, seriesList, stages]);
+
+  // Filter test categories for form modal by form's exam_category_id
+  const formCategoriesList = useMemo(() => {
+    const tokens = getExamCategoryMatchTokens(formData.exam_category_id);
+    if (!tokens) return categories;
+    const matched = categories.filter((c) => {
+      const ecId = c.examCategoryId ?? c.exam_category_id ?? "";
+      return ecId !== "" && tokens.has(String(ecId).trim().toLowerCase());
+    });
+    return matched.length > 0 ? matched : categories;
+  }, [categories, formData.exam_category_id, getExamCategoryMatchTokens]);
 
   // Filter series for form modal by form's exam_category_id
   const formSeriesList = useMemo(() => {
     if (!formData.exam_category_id) return seriesList;
-    return seriesList.filter((s) => {
-      const cat =
-        s.category ||
-        s.examCategoryId ||
-        s.exam_category_id ||
-        s.subcategory ||
-        "";
-      return (
-        String(cat).toLowerCase() ===
-        String(formData.exam_category_id).toLowerCase()
-      );
-    });
-  }, [seriesList, formData.exam_category_id]);
+    return seriesList.filter((s) =>
+      seriesMatchesExamCategory(s, formData.exam_category_id),
+    );
+  }, [seriesList, formData.exam_category_id, seriesMatchesExamCategory]);
+
+  // Filter specific tests for form modal when a test_series_id is chosen
+  const formTestsList = useMemo(() => {
+    if (!formData.test_series_id) return tests;
+    const matched = tests.filter(
+      (t) =>
+        String(t.test_series_id ?? t.seriesId ?? t.series_id ?? "") ===
+        String(formData.test_series_id),
+    );
+    return matched.length > 0 ? matched : tests;
+  }, [tests, formData.test_series_id]);
 
   const filteredSections = useMemo(() => {
     let normalized = sections.map(normalizeSection);
@@ -834,11 +947,24 @@ function SectionsManager({ testId: propTestId } = {}) {
     const norm = normalizeSection(section);
     setFormData({
       name: norm.name,
-      category_id: norm.category_id || "",
-      exam_category_id: norm.exam_category_id || norm.examCategoryId || "",
-      test_id: norm.test_id || "",
-      test_series_id: norm.test_series_id || "",
-      stage_id: norm.stage_id || "",
+      category_id:
+        norm.category_id != null && norm.category_id !== ""
+          ? String(norm.category_id)
+          : "",
+      exam_category_id:
+        norm.exam_category_id != null && norm.exam_category_id !== ""
+          ? String(norm.exam_category_id)
+          : "",
+      test_id:
+        norm.test_id != null && norm.test_id !== "" ? String(norm.test_id) : "",
+      test_series_id:
+        norm.test_series_id != null && norm.test_series_id !== ""
+          ? String(norm.test_series_id)
+          : "",
+      stage_id:
+        norm.stage_id != null && norm.stage_id !== ""
+          ? String(norm.stage_id)
+          : "",
       description: norm.description,
       duration: norm.duration,
       passing_marks: norm.passing_marks,
@@ -1098,16 +1224,6 @@ function SectionsManager({ testId: propTestId } = {}) {
 
     try {
       setSaving(true);
-      const existingNames = new Set(
-        sections
-          .filter((s) =>
-            scope.testId
-              ? String(s.test_id || "") === String(scope.testId)
-              : String(s.test_series_id || "") === String(scope.testSeriesId) &&
-                String(s.stage_id || "") === String(scope.stageId),
-          )
-          .map((s) => String(s.name || "").toLowerCase()),
-      );
       const baseOrder = sections
         .filter((s) =>
           scope.testId
@@ -1117,71 +1233,167 @@ function SectionsManager({ testId: propTestId } = {}) {
         )
         .reduce((max, s) => Math.max(max, Number(s.display_order) || 0), 0);
 
-      const rowsToCreate = preset.sections.filter(
-        ([alias]) => !existingNames.has(resolveCanonical(alias).toLowerCase()),
-      );
-      if (rowsToCreate.length === 0) {
+      const sectionsPayload = (preset.sections || []).map((row, index) => {
+        const [
+          alias,
+          examStage,
+          paper,
+          session,
+          sectionCode,
+          expectedQuestions,
+          totalMarks,
+          marksPerQuestion,
+          negativeMarks,
+          timeLimit,
+          isQualifying,
+        ] = row;
+        return {
+          name: alias,
+          description: `${preset.label}${sectionCode ? ` - Section ${sectionCode}` : ""}`,
+          duration: Math.max(1, Math.round(timeLimit / 60)),
+          passing_marks: 0,
+          marks_per_question: marksPerQuestion,
+          negative_marks: negativeMarks,
+          time_limit: timeLimit,
+          display_order: baseOrder + index + 1,
+          instructions: preset.description,
+          expected_questions: expectedQuestions,
+          total_marks: totalMarks,
+          exam_stage: examStage,
+          paper,
+          session,
+          section_code: sectionCode,
+          is_qualifying: isQualifying,
+        };
+      });
+
+      const response = await adminAPI.applySectionPreset({
+        testId: scope.testId || undefined,
+        testSeriesId: scope.testSeriesId || undefined,
+        stageId: scope.stageId || undefined,
+        examCategoryId: linkingExamCategoryId || undefined,
+        sections: sectionsPayload,
+      });
+
+      const resData = response.data?.data || {};
+      const createdCount = (resData.created || []).length;
+      const skippedCount = (resData.skipped || []).length;
+      if (createdCount === 0 && skippedCount > 0) {
         toast(
           "All sections from this scheme already exist for the selected scope",
         );
-        return;
+      } else {
+        toast.success(
+          `Applied scheme: ${createdCount} created${skippedCount > 0 ? `, ${skippedCount} skipped` : ""}`,
+        );
       }
-
-      await Promise.all(
-        rowsToCreate.map((row, index) => {
-          const [
-            alias,
-            examStage,
-            paper,
-            session,
-            sectionCode,
-            expectedQuestions,
-            totalMarks,
-            marksPerQuestion,
-            negativeMarks,
-            timeLimit,
-            isQualifying,
-          ] = row;
-          const canonicalName = resolveCanonical(alias);
-          return apiClient.post("/admin/sections", {
-            name: canonicalName,
-            exam_alias: alias !== canonicalName ? alias : null,
-            test_id: scope.testId || null,
-            test_series_id: scope.testSeriesId || null,
-            stage_id: scope.stageId || null,
-            description: `${preset.label}${sectionCode ? ` - Section ${sectionCode}` : ""}`,
-            duration: Math.max(1, Math.round(timeLimit / 60)),
-            passing_marks: 0,
-            marks_per_question: marksPerQuestion,
-            negative_marks: negativeMarks,
-            time_limit: timeLimit,
-            is_locked: false,
-            is_active: true,
-            display_order: baseOrder + index + 1,
-            instructions: preset.description,
-            difficulty: "medium",
-            shuffle_questions: false,
-            shuffle_options: false,
-            expected_questions: expectedQuestions,
-            total_marks: totalMarks,
-            exam_stage: examStage,
-            paper,
-            session,
-            section_code: sectionCode,
-            is_qualifying: isQualifying,
-          });
-        }),
-      );
-
-      toast.success(
-        `Created ${rowsToCreate.length} section${rowsToCreate.length > 1 ? "s" : ""} for ${scope.testId ? "this test" : `${getSeriesName(scope.testSeriesId)} / ${getStageName(scope.stageId)}`}`,
-      );
       await fetchData();
     } catch (error) {
       logger.error("Preset error:", error);
       toast.error(error.response?.data?.message || "Failed to apply scheme");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDedupSections = async () => {
+    const confirmed = await confirmOnce({
+      title: "Deduplicate Sections",
+      message:
+        "Merge duplicate sections within the same scope/name and remap references safely?",
+      confirmText: "Deduplicate",
+      confirmStyle: "danger",
+    });
+    if (!confirmed) return;
+
+    try {
+      setDeduping(true);
+      const res = await adminAPI.dedupSections();
+      const deletedCount = res.data?.data?.deleted ?? 0;
+      toast.success(
+        deletedCount > 0
+          ? `Removed ${deletedCount} duplicate section${deletedCount === 1 ? "" : "s"}.`
+          : "No duplicate sections found.",
+      );
+      await fetchData();
+    } catch (error) {
+      logger.error("Dedup sections error:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to deduplicate sections",
+      );
+    } finally {
+      setDeduping(false);
+    }
+  };
+
+  const loadAliasesModal = async () => {
+    setShowAliasesModal(true);
+    try {
+      setAliasesLoading(true);
+      const res = await adminAPI.getSectionAliases();
+      setAliasesList(res.data?.data || []);
+    } catch (error) {
+      logger.error("Failed to fetch section aliases:", error);
+      toast.error("Failed to load section aliases");
+    } finally {
+      setAliasesLoading(false);
+    }
+  };
+
+  const handleSaveAlias = async (e) => {
+    e.preventDefault();
+    const canonical = aliasForm.canonical_name.trim();
+    const aliasName = aliasForm.alias_name.trim();
+    if (!canonical || !aliasName) {
+      toast.error("Both canonical name and alias name are required");
+      return;
+    }
+    try {
+      setAliasSaving(true);
+      if (editingAliasId) {
+        await adminAPI.updateSectionAlias(editingAliasId, {
+          canonical_name: canonical,
+          alias_name: aliasName,
+        });
+        toast.success("Alias updated");
+      } else {
+        await adminAPI.createSectionAlias({
+          canonical_name: canonical,
+          alias_name: aliasName,
+        });
+        toast.success("Alias created");
+      }
+      setAliasForm({ canonical_name: "", alias_name: "" });
+      setEditingAliasId(null);
+      const res = await adminAPI.getSectionAliases();
+      setAliasesList(res.data?.data || []);
+      await fetchSectionAliases();
+      await fetchData();
+    } catch (error) {
+      logger.error("Failed to save alias:", error);
+      toast.error(error.response?.data?.message || "Failed to save alias");
+    } finally {
+      setAliasSaving(false);
+    }
+  };
+
+  const handleDeleteAlias = async (aliasId) => {
+    const confirmed = await confirmOnce({
+      title: "Delete Section Alias",
+      message: "Remove this section alias mapping?",
+      confirmText: "Delete",
+      confirmStyle: "danger",
+    });
+    if (!confirmed) return;
+    try {
+      await adminAPI.deleteSectionAlias(aliasId);
+      toast.success("Alias deleted");
+      setAliasesList((prev) => prev.filter((a) => a.id !== aliasId));
+      await fetchSectionAliases();
+      await fetchData();
+    } catch (error) {
+      logger.error("Failed to delete alias:", error);
+      toast.error(error.response?.data?.message || "Failed to delete alias");
     }
   };
 
@@ -1264,19 +1476,160 @@ function SectionsManager({ testId: propTestId } = {}) {
         </div>
 
         {/* Right Actions */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
+            onClick={loadAliasesModal}
+            className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            title="Manage section name aliases"
+          >
+            <Tags className="w-4 h-4 text-indigo-500" />
+            <span>Aliases</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDedupSections}
+            disabled={deduping || loading}
+            className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-medium disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            title="Merge duplicate sections cleanly"
+          >
+            <RefreshCw
+              className={`w-4 h-4 text-amber-500 ${deduping ? "animate-spin" : ""}`}
+            />
+            <span>{deduping ? "Deduping..." : "Deduplicate"}</span>
+          </button>
+          <button
+            type="button"
             onClick={openCreateForm}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm"
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <Plus className="w-4 h-4" /> New Section
           </button>
         </div>
       </div>
 
+      {!loading && errors.sections && (
+        <div
+          role="alert"
+          className="mb-4 flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errors.sections}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {loading ? (
-        <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+        <div role="status" aria-busy="true" aria-label="Loading sections">
+          <span className="sr-only">Loading sections...</span>
+
+          {/* 5 Stats Cards Skeleton */}
+          <div
+            aria-hidden="true"
+            className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6"
+          >
+            {[0, 1, 2, 3, 4].map((statIdx) => (
+              <div
+                key={statIdx}
+                className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 space-y-2"
+              >
+                <div className="skeleton-enhanced h-7 w-14 rounded" />
+                <div className="skeleton-enhanced h-4 w-24 rounded" />
+              </div>
+            ))}
+          </div>
+
+          {/* Sections Table Skeleton */}
+          <div
+            aria-hidden="true"
+            className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-x-auto"
+          >
+            <table className="w-full">
+              <thead className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
+                <tr>
+                  {[
+                    "w-4",
+                    "w-10",
+                    "w-28",
+                    "w-24",
+                    "w-24",
+                    "w-10",
+                    "w-14",
+                    "w-12",
+                    "w-12",
+                    "w-10",
+                    "w-12",
+                    "w-14",
+                    "w-16",
+                  ].map((widthClass, colIdx) => (
+                    <th key={colIdx} className="px-4 py-3 text-left">
+                      <div
+                        className={`skeleton-enhanced h-3 rounded ${widthClass} ${
+                          colIdx === 12 ? "ml-auto" : ""
+                        }`}
+                      />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {[0, 1, 2, 3, 4, 5].map((rowIdx) => (
+                  <tr key={rowIdx}>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced w-4 h-4 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-6 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-36 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-24 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-5 w-20 rounded-full" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-8 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-5 w-14 rounded-full" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-10 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-10 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-4 w-8 rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-5 w-10 rounded-full mx-auto" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="skeleton-enhanced h-5 w-14 rounded-full mx-auto" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div className="skeleton-enhanced h-6 w-6 rounded" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded" />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <>
@@ -1649,18 +2002,19 @@ function SectionsManager({ testId: propTestId } = {}) {
               </div>
 
               {/* Search */}
-              {activeTab !== "all sections" && (
-                <div className="mb-4">
+              <div className="mb-4">
+                <div className="relative w-full md:w-72">
+                  <Search className="w-4 h-4 text-gray-400 dark:text-gray-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     aria-label="Search sections"
                     placeholder="Search sections..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full md:w-64 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg"
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
-              )}
+              </div>
 
               {filteredSections.length === 0 ? (
                 <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-8 text-center">
@@ -2677,7 +3031,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                       <div>
                         <label
                           htmlFor="exam-category-2"
-                          className="block text-xs font-medium text-slate-600 mb-1"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
                         >
                           Exam Category
                         </label>
@@ -2685,12 +3039,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                           id="exam-category-2"
                           value={formData.exam_category_id || ""}
                           onChange={(e) =>
-                            setFormData({
-                              ...formData,
+                            setFormData((prev) => ({
+                              ...prev,
                               exam_category_id: e.target.value,
-                            })
+                              category_id: "",
+                              test_series_id: "",
+                              stage_id: "",
+                              test_id: "",
+                            }))
                           }
-                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
                         >
                           <option value="">Any category</option>
                           {examCategories.map((c) => (
@@ -2705,8 +3063,37 @@ function SectionsManager({ testId: propTestId } = {}) {
                       </div>
                       <div>
                         <label
+                          htmlFor="test-category-2"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          Test Category
+                        </label>
+                        <select
+                          id="test-category-2"
+                          value={formData.category_id || ""}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              category_id: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                        >
+                          <option value="">No test category</option>
+                          {formCategoriesList.map((cat) => (
+                            <option
+                              key={cat.id || cat._id}
+                              value={cat.id || cat._id}
+                            >
+                              {cat.name || cat.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label
                           htmlFor="test-series-2"
-                          className="block text-xs font-medium text-slate-600 mb-1"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
                         >
                           Test Series
                         </label>
@@ -2714,12 +3101,14 @@ function SectionsManager({ testId: propTestId } = {}) {
                           id="test-series-2"
                           value={formData.test_series_id}
                           onChange={(e) =>
-                            setFormData({
-                              ...formData,
+                            setFormData((prev) => ({
+                              ...prev,
                               test_series_id: e.target.value,
-                            })
+                              stage_id: "",
+                              test_id: "",
+                            }))
                           }
-                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
                         >
                           <option value="">No series (template)</option>
                           {formSeriesList.map((s) => (
@@ -2735,7 +3124,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                       <div>
                         <label
                           htmlFor="stage-3"
-                          className="block text-xs font-medium text-slate-600 mb-1"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
                         >
                           Stage
                         </label>
@@ -2743,12 +3132,12 @@ function SectionsManager({ testId: propTestId } = {}) {
                           id="stage-3"
                           value={formData.stage_id}
                           onChange={(e) =>
-                            setFormData({
-                              ...formData,
+                            setFormData((prev) => ({
+                              ...prev,
                               stage_id: e.target.value,
-                            })
+                            }))
                           }
-                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 transition-colors"
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:bg-slate-100 dark:disabled:bg-gray-900 disabled:cursor-not-allowed disabled:text-slate-400 transition-colors"
                           disabled={!formData.test_series_id}
                         >
                           <option value="">All stages</option>
@@ -2759,10 +3148,10 @@ function SectionsManager({ testId: propTestId } = {}) {
                           ))}
                         </select>
                       </div>
-                      <div>
+                      <div className="md:col-span-2">
                         <label
                           htmlFor="specific-test-override"
-                          className="block text-xs font-medium text-slate-600 mb-1"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
                         >
                           Specific Test (override)
                         </label>
@@ -2770,15 +3159,15 @@ function SectionsManager({ testId: propTestId } = {}) {
                           id="specific-test-override"
                           value={formData.test_id}
                           onChange={(e) =>
-                            setFormData({
-                              ...formData,
+                            setFormData((prev) => ({
+                              ...prev,
                               test_id: e.target.value,
-                            })
+                            }))
                           }
-                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-slate-300 dark:border-gray-600 rounded-lg shadow-sm hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-colors"
                         >
                           <option value="">No test</option>
-                          {tests.map((test) => (
+                          {formTestsList.map((test) => (
                             <option
                               key={test.id || test._id}
                               value={test.id || test._id}
@@ -2821,6 +3210,190 @@ function SectionsManager({ testId: propTestId } = {}) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Section Aliases Modal */}
+      {showAliasesModal && (
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="section-aliases-modal-title"
+          onClick={() => setShowAliasesModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 dark:border-gray-700">
+              <div>
+                <h2
+                  id="section-aliases-modal-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2"
+                >
+                  <Tags className="w-4 h-4 text-indigo-500" />
+                  Section Aliases
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  Map exam-specific alias names to canonical template sections.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close aliases modal"
+                onClick={() => {
+                  setShowAliasesModal(false);
+                  setEditingAliasId(null);
+                  setAliasForm({ canonical_name: "", alias_name: "" });
+                }}
+                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveAlias}
+              className="p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+            >
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="alias-canonical-name"
+                  className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1"
+                >
+                  Canonical Section *
+                </label>
+                <input
+                  id="alias-canonical-name"
+                  type="text"
+                  value={aliasForm.canonical_name}
+                  onChange={(e) =>
+                    setAliasForm((prev) => ({
+                      ...prev,
+                      canonical_name: e.target.value,
+                    }))
+                  }
+                  placeholder="e.g. Quantitative Aptitude"
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="alias-name-input"
+                  className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1"
+                >
+                  Alias Name *
+                </label>
+                <input
+                  id="alias-name-input"
+                  type="text"
+                  value={aliasForm.alias_name}
+                  onChange={(e) =>
+                    setAliasForm((prev) => ({
+                      ...prev,
+                      alias_name: e.target.value,
+                    }))
+                  }
+                  placeholder="e.g. Numerical Ability"
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="sm:col-span-2 flex gap-1.5">
+                <button
+                  type="submit"
+                  disabled={aliasSaving}
+                  className="flex-1 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+                >
+                  {aliasSaving ? "Saving..." : editingAliasId ? "Save" : "Add"}
+                </button>
+                {editingAliasId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingAliasId(null);
+                      setAliasForm({ canonical_name: "", alias_name: "" });
+                    }}
+                    className="px-2 py-2 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="flex-1 overflow-y-auto p-4 divide-y divide-gray-100 dark:divide-gray-700">
+              {aliasesLoading ? (
+                <div
+                  className="space-y-2"
+                  role="status"
+                  aria-busy="true"
+                  aria-label="Loading section aliases"
+                >
+                  {[0, 1, 2, 3].map((rowIdx) => (
+                    <div
+                      key={rowIdx}
+                      className="flex items-center justify-between py-2"
+                    >
+                      <div
+                        className="skeleton-enhanced h-4 w-48 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-6 w-16 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : aliasesList.length === 0 ? (
+                <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-8">
+                  No section aliases configured yet.
+                </p>
+              ) : (
+                aliasesList.map((row) => (
+                  <div
+                    key={row.id}
+                    className="py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-semibold text-gray-900 dark:text-white">
+                        {row.alias_name}
+                      </span>
+                      <span className="text-gray-400">→</span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 text-xs font-medium">
+                        {row.canonical_name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={`Edit alias ${row.alias_name}`}
+                        onClick={() => {
+                          setEditingAliasId(row.id);
+                          setAliasForm({
+                            canonical_name: row.canonical_name || "",
+                            alias_name: row.alias_name || "",
+                          });
+                        }}
+                        className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete alias ${row.alias_name}`}
+                        onClick={() => handleDeleteAlias(row.id)}
+                        className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

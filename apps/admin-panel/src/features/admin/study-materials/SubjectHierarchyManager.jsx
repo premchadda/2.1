@@ -17,10 +17,18 @@ import {
   Network,
   Copy,
   Download,
+  FileText,
+  GraduationCap,
+  Calculator,
+  Globe,
+  Code2,
+  Atom,
+  FlaskConical,
+  Scale,
+  Landmark,
 } from "lucide-react";
 import VirtualizedTree from "../../../shared/components/VirtualizedTree";
 import {
-  cloneHierarchyBranch,
   bulkDeleteBranch,
   createVersionSnapshot,
 } from "../../../shared/components/HierarchyOperations.js";
@@ -39,11 +47,47 @@ const LEVEL_LABELS = {
   subtopic: "Subtopic",
 };
 
-const _LEVEL_ICONS = {
+const LEVEL_ICONS = {
   subject: "📖",
   topic: "📚",
   subtopic: "📝",
 };
+
+const LUCIDE_ICON_MAP = {
+  bookopen: BookOpen,
+  folderopen: FolderOpen,
+  tag: Tag,
+  layers: Layers,
+  filetext: FileText,
+  graduationcap: GraduationCap,
+  calculator: Calculator,
+  globe: Globe,
+  code: Code2,
+  code2: Code2,
+  atom: Atom,
+  flask: FlaskConical,
+  flaskconical: FlaskConical,
+  scale: Scale,
+  landmark: Landmark,
+};
+
+function renderNodeIcon(iconValue, level = "topic", className = "w-4 h-4") {
+  const trimmed = String(iconValue || "").trim();
+  if (trimmed) {
+    const key = trimmed.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const IconComponent = LUCIDE_ICON_MAP[key];
+    if (IconComponent) {
+      return (
+        <IconComponent
+          className={`${className} text-indigo-500 dark:text-indigo-400 shrink-0`}
+          aria-hidden="true"
+        />
+      );
+    }
+    return <span className="shrink-0">{trimmed}</span>;
+  }
+  return <span className="shrink-0">{LEVEL_ICONS[level] || "📚"}</span>;
+}
 
 export default function SubjectHierarchyManager() {
   const [subjects, setSubjects] = useState([]);
@@ -66,6 +110,7 @@ export default function SubjectHierarchyManager() {
     order: 0,
     isActive: true,
     parentId: "",
+    chapterId: "",
   });
 
   useEffect(() => {
@@ -136,6 +181,7 @@ export default function SubjectHierarchyManager() {
       order: 0,
       isActive: true,
       parentId: parentStr || "",
+      chapterId: "",
     });
     setShowForm(true);
   };
@@ -154,6 +200,8 @@ export default function SubjectHierarchyManager() {
           ? (item.subjectId ?? item.subject_id ?? item.subject ?? null)
           : null;
     const parentStr = resolvedParent != null ? String(resolvedParent) : null;
+    const chId =
+      level === "topic" ? (item.chapterId ?? item.chapter_id ?? "") : "";
     setFormParentId(parentStr);
     setFormData({
       name: item.name || "",
@@ -174,6 +222,7 @@ export default function SubjectHierarchyManager() {
             ? Boolean(item.is_active)
             : true,
       parentId: parentStr || "",
+      chapterId: chId ? String(chId) : "",
     });
     setShowForm(true);
   };
@@ -190,11 +239,26 @@ export default function SubjectHierarchyManager() {
       toast.error("Name is required");
       return;
     }
+    const selectedChapterObj =
+      formLevel === "topic" && formData.chapterId
+        ? chapters.find(
+            (c) => String(c.id || c._id) === String(formData.chapterId),
+          )
+        : null;
+    const chapterDerivedSubjectId =
+      selectedChapterObj?.subjectId ??
+      selectedChapterObj?.subject_id ??
+      selectedChapterObj?.studyMaterialId ??
+      selectedChapterObj?.study_material_id ??
+      selectedChapterObj?.subject ??
+      "";
     if (
       formLevel !== "subject" &&
       !formParentId &&
+      !chapterDerivedSubjectId &&
       !editingItem?.subject &&
       !editingItem?.subjectId &&
+      !editingItem?.subject_id &&
       !editingItem?.parentTopic &&
       !editingItem?.parentId
     ) {
@@ -208,7 +272,12 @@ export default function SubjectHierarchyManager() {
 
     if (formLevel === "topic") {
       const effectiveSubjectId = String(
-        formParentId || editingItem?.subjectId || editingItem?.subject || "",
+        formParentId ||
+          chapterDerivedSubjectId ||
+          editingItem?.subjectId ||
+          editingItem?.subject_id ||
+          editingItem?.subject ||
+          "",
       );
       const validationData = {
         name: formData.name,
@@ -249,7 +318,9 @@ export default function SubjectHierarchyManager() {
       } else if (formLevel === "topic") {
         const rawSubjectId =
           formParentId ||
+          chapterDerivedSubjectId ||
           editingItem?.subjectId ||
+          editingItem?.subject_id ||
           editingItem?.subject ||
           null;
         const payload = {
@@ -260,7 +331,14 @@ export default function SubjectHierarchyManager() {
           order: Number(formData.order) || 0,
           isActive: formData.isActive !== false,
           subjectId: rawSubjectId,
+          subject_id: rawSubjectId,
           subject: rawSubjectId,
+          ...(formData.chapterId
+            ? {
+                chapterId: formData.chapterId,
+                chapter_id: formData.chapterId,
+              }
+            : { chapterId: null, chapter_id: null }),
         };
         if (editingItem) {
           await apiClient.put(
@@ -364,6 +442,18 @@ export default function SubjectHierarchyManager() {
     [subtopics, topics],
   );
 
+  const getSubtopicChildren = useCallback(
+    (subtopicId) => {
+      return subtopics.filter(
+        (st) =>
+          String(
+            st.parentSubtopicId ?? st.parent_subtopic_id ?? st.parentId ?? "",
+          ) === String(subtopicId),
+      );
+    },
+    [subtopics],
+  );
+
   const getSubjectTopics = useCallback(
     (subjectId) => {
       return topics.filter(
@@ -378,7 +468,15 @@ export default function SubjectHierarchyManager() {
   const getSubjectChapters = useCallback(
     (subjectId) => {
       return chapters.filter(
-        (c) => String(c.studyMaterialId || c.subject) === String(subjectId),
+        (c) =>
+          String(
+            c.subjectId ??
+              c.subject_id ??
+              c.studyMaterialId ??
+              c.study_material_id ??
+              c.subject ??
+              "",
+          ) === String(subjectId),
       );
     },
     [chapters],
@@ -427,21 +525,24 @@ export default function SubjectHierarchyManager() {
 
   const renderSubtopicTree = (subtopic, depth = 1, visited = new Set()) => {
     const subtopicId = subtopic.id || subtopic._id;
-    if (depth > 20 || visited.has(subtopicId)) return null;
-    const newVisited = new Set(visited).add(subtopicId);
-    const children = getTopicChildren(subtopicId);
-    const isExpanded = expandedNodes[subtopicId];
+    const nodeKey = `subtopic-${subtopicId}`;
+    if (depth > 20 || visited.has(nodeKey)) return null;
+    const newVisited = new Set(visited).add(nodeKey);
+    const children = getSubtopicChildren(subtopicId);
+    const isExpanded = Boolean(expandedNodes[nodeKey]);
 
     return (
-      <div key={subtopicId}>
+      <div key={nodeKey}>
         <div
           className="flex items-center gap-2 py-2 px-3 hover:bg-gray-50 dark:hover:bg-gray-800 group"
           style={{ paddingLeft: `${depth * 24 + 16}px` }}
         >
           {children.length > 0 ? (
             <button
-              onClick={() => toggleExpand(subtopicId)}
+              type="button"
+              onClick={() => toggleExpand(nodeKey)}
               className="p-0.5 hover:bg-gray-200 dark:hover:bg-gray-600 rounded"
+              aria-label={isExpanded ? "Collapse subtopic" : "Expand subtopic"}
             >
               {isExpanded ? (
                 <ChevronDown className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
@@ -452,20 +553,39 @@ export default function SubjectHierarchyManager() {
           ) : (
             <div className="w-5" />
           )}
-          <span className="text-sm">{subtopic.icon || "📝"}</span>
+          {renderNodeIcon(subtopic.icon, "subtopic", "w-3.5 h-3.5")}
           <span className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">
             {subtopic.name}
           </span>
-          <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
             <button
+              type="button"
+              onClick={() =>
+                handleCloneBranch({
+                  type: "subtopic",
+                  name: subtopic.name,
+                  raw: subtopic,
+                })
+              }
+              className="p-1 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded text-blue-500"
+              title="Duplicate Subtopic"
+              aria-label={`Duplicate ${subtopic.name}`}
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
               onClick={() => openEditForm(subtopic, "subtopic")}
               className="p-1 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded text-indigo-500"
+              aria-label={`Edit ${subtopic.name}`}
             >
               <Edit2 className="w-3 h-3" />
             </button>
             <button
+              type="button"
               onClick={() => handleDelete(subtopic, "subtopic")}
               className="p-1 hover:bg-red-50 dark:hover:bg-red-900/20 rounded text-red-500"
+              aria-label={`Delete ${subtopic.name}`}
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -481,19 +601,22 @@ export default function SubjectHierarchyManager() {
 
   const renderTopicRow = (topic, depth) => {
     const topicId = topic.id || topic._id;
-    const subtopics = getTopicChildren(topicId);
-    const isExpanded = expandedNodes[topicId];
+    const nodeKey = `topic-${topicId}`;
+    const topicSubtopics = getTopicChildren(topicId);
+    const isExpanded = Boolean(expandedNodes[nodeKey]);
 
     return (
-      <div key={topicId}>
+      <div key={nodeKey}>
         <div
-          className="flex items-center gap-2 py-2.5 px-3 hover:bg-gray-50 dark:hover:bg-gray-800 group border-b border-gray-50"
+          className="flex items-center gap-2 py-2.5 px-3 hover:bg-gray-50 dark:hover:bg-gray-800 group border-b border-gray-50 dark:border-gray-700/60"
           style={{ paddingLeft: `${depth * 24 + 16}px` }}
         >
-          {subtopics.length > 0 ? (
+          {topicSubtopics.length > 0 ? (
             <button
-              onClick={() => toggleExpand(topicId)}
+              type="button"
+              onClick={() => toggleExpand(nodeKey)}
               className="p-0.5 hover:bg-gray-200 dark:hover:bg-gray-600 rounded"
+              aria-label={isExpanded ? "Collapse topic" : "Expand topic"}
             >
               {isExpanded ? (
                 <ChevronDown className="w-4 h-4 text-gray-400 dark:text-gray-500" />
@@ -504,7 +627,7 @@ export default function SubjectHierarchyManager() {
           ) : (
             <div className="w-5" />
           )}
-          <span>{topic.icon || "📚"}</span>
+          {renderNodeIcon(topic.icon, "topic", "w-4 h-4")}
           <div className="flex-1 min-w-0">
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate block">
               {topic.name}
@@ -515,53 +638,76 @@ export default function SubjectHierarchyManager() {
               </span>
             )}
           </div>
-          {subtopics.length > 0 && (
-            <span className="text-[10px] px-1.5 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 rounded-full font-medium">
-              {subtopics.length} sub
+          {topicSubtopics.length > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-full font-medium">
+              {topicSubtopics.length} sub
             </span>
           )}
-          <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
             <button
+              type="button"
               onClick={() => openCreateForm("subtopic", topicId)}
               className="p-1 hover:bg-green-50 dark:hover:bg-green-900/20 rounded text-green-500"
               title="Add subtopic"
+              aria-label={`Add subtopic under ${topic.name}`}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
+              onClick={() =>
+                handleCloneBranch({
+                  type: "topic",
+                  name: topic.name,
+                  raw: topic,
+                })
+              }
+              className="p-1 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded text-blue-500"
+              title="Duplicate branch"
+              aria-label={`Duplicate ${topic.name}`}
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => openEditForm(topic, "topic")}
               className="p-1 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded text-indigo-500"
+              aria-label={`Edit ${topic.name}`}
             >
               <Edit2 className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => handleDelete(topic, "topic")}
               className="p-1 hover:bg-red-50 dark:hover:bg-red-900/20 rounded text-red-500"
+              aria-label={`Delete ${topic.name}`}
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
-        {isExpanded && subtopics.map((st) => renderSubtopicTree(st, depth + 1))}
+        {isExpanded &&
+          topicSubtopics.map((st) => renderSubtopicTree(st, depth + 1))}
       </div>
     );
   };
 
   const renderSubjectCard = (subject) => {
     const subjectId = subject.id || subject._id;
+    const nodeKey = `subject-${subjectId}`;
     const subjectTopics = getSubjectTopics(subjectId);
     const subjectChapters = getSubjectChapters(subjectId);
-    const isExpanded = expandedNodes[subjectId];
+    const isExpanded = Boolean(expandedNodes[nodeKey]);
     const totalChildren = subjectTopics.length + subjectChapters.length;
 
     return (
       <div
-        key={subjectId}
+        key={nodeKey}
         className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden"
       >
         <div
           className="flex items-center gap-3 p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer group"
-          onClick={() => toggleExpand(subjectId)}
+          onClick={() => toggleExpand(nodeKey)}
         >
           {totalChildren > 0 ? (
             isExpanded ? (
@@ -572,17 +718,19 @@ export default function SubjectHierarchyManager() {
           ) : (
             <div className="w-5" />
           )}
-          <span className="text-2xl">{subject.icon || "📖"}</span>
+          <span className="text-2xl flex items-center justify-center">
+            {renderNodeIcon(subject.icon, "subject", "w-6 h-6")}
+          </span>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="font-semibold text-gray-900 dark:text-white">
                 {subject.name}
               </h3>
-              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-50 text-indigo-600">
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300">
                 Subject
               </span>
               {subjectTopics.length > 0 && (
-                <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-green-50 dark:bg-green-900/20 text-green-600">
+                <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400">
                   {subjectTopics.length} topic
                   {subjectTopics.length !== 1 ? "s" : ""}
                 </span>
@@ -600,27 +748,48 @@ export default function SubjectHierarchyManager() {
             )}
           </div>
           <div
-            className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+            className="flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity"
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              type="button"
               onClick={() => openCreateForm("topic", subjectId)}
               className="p-1.5 hover:bg-green-50 dark:hover:bg-green-900/20 rounded text-green-500"
               title="Add topic"
+              aria-label={`Add topic under ${subject.name}`}
             >
               <Plus className="w-4 h-4" />
             </button>
             <button
+              type="button"
+              onClick={() =>
+                handleCloneBranch({
+                  type: "subject",
+                  name: subject.name,
+                  raw: subject,
+                })
+              }
+              className="p-1.5 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded text-blue-500"
+              title="Duplicate branch"
+              aria-label={`Duplicate ${subject.name}`}
+            >
+              <Copy className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => openEditForm(subject, "subject")}
               className="p-1.5 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded text-indigo-500"
               title="Edit"
+              aria-label={`Edit ${subject.name}`}
             >
               <Edit2 className="w-4 h-4" />
             </button>
             <button
+              type="button"
               onClick={() => handleDelete(subject, "subject")}
               className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded text-red-500"
               title="Delete"
+              aria-label={`Delete ${subject.name}`}
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -637,8 +806,8 @@ export default function SubjectHierarchyManager() {
                 </div>
                 {subjectChapters.map((ch) => (
                   <div
-                    key={ch.id || ch._id}
-                    className="flex items-center gap-2 py-2 px-4 pl-8 hover:bg-gray-50 dark:hover:bg-gray-800 group border-b border-gray-50"
+                    key={`chapter-${ch.id || ch._id}`}
+                    className="flex items-center gap-2 py-2 px-4 pl-8 hover:bg-gray-50 dark:hover:bg-gray-800 group border-b border-gray-50 dark:border-gray-700/60"
                   >
                     <span className="text-sm">📄</span>
                     <span className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">
@@ -678,8 +847,8 @@ export default function SubjectHierarchyManager() {
       const subTopics = topics.filter(
         (t) =>
           !t.parentTopic &&
-          (String(t.subjectId) === String(subId) ||
-            String(t.subject) === String(subId)),
+          String(t.subjectId ?? t.subject_id ?? t.subject ?? "") ===
+            String(subId),
       );
       return {
         id: `subject-${subId}`,
@@ -689,11 +858,7 @@ export default function SubjectHierarchyManager() {
         raw: sub,
         children: subTopics.map((top) => {
           const topId = top.id || top._id;
-          const subtopList = topics.filter(
-            (st) =>
-              String(st.parentTopic) === String(topId) ||
-              String(st.parentId) === String(topId),
-          );
+          const subtopList = getTopicChildren(topId);
           return {
             id: `topic-${topId}`,
             name: top.name,
@@ -712,38 +877,22 @@ export default function SubjectHierarchyManager() {
         }),
       };
     });
-  }, [displaySubjects, topics]);
+  }, [displaySubjects, topics, getTopicChildren]);
 
   const handleCloneBranch = async (node) => {
-    const isSubject = node.type === "subject";
-    const parentId = isSubject
-      ? undefined
-      : node.raw.subjectId || node.raw.subject;
-    const cloned = cloneHierarchyBranch(node.raw, parentId);
-
+    const nodeId = node.raw?.id || node.raw?._id;
     const confirmed = await confirmOnce({
       title: `Duplicate ${node.type}`,
-      message: `Create a copy of "${node.name}" and all its nested topics?`,
+      message: `Create a copy of "${node.name}" and all its nested items?`,
       confirmText: "Duplicate",
     });
     if (!confirmed) return;
 
     try {
-      if (isSubject) {
-        await apiClient.post("/admin/subjects", {
-          name: cloned.name,
-          description: cloned.description,
-          icon: cloned.icon,
-        });
-      } else {
-        await apiClient.post("/admin/topics", {
-          name: cloned.name,
-          subjectId: parentId,
-          subject: node.raw.subject || parentId,
-          description: cloned.description,
-          icon: cloned.icon,
-        });
-      }
+      await apiClient.post("/admin/curriculum/clone-branch", {
+        nodeType: node.type,
+        nodeId: Number(nodeId) || nodeId,
+      });
       toast.success(`${node.type} duplicated successfully`);
       await fetchAllData();
     } catch (error) {
@@ -781,8 +930,125 @@ export default function SubjectHierarchyManager() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[calc(100vh-4rem)]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+      <div
+        className="p-3 sm:p-4 space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading subject hierarchy"
+      >
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="space-y-2">
+            <div
+              className="skeleton-enhanced h-7 w-52 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-4 w-72 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <div
+              className="skeleton-enhanced h-9 w-32 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-9 w-32 rounded-lg"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 space-y-2"
+            >
+              <div
+                className="skeleton-enhanced h-7 w-16 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-4 w-24 rounded"
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-center gap-3">
+          <div
+            className="skeleton-enhanced h-10 w-full flex-1 rounded-lg"
+            aria-hidden="true"
+          />
+          <div
+            className="skeleton-enhanced h-10 w-64 rounded-lg shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="space-y-2.5">
+          {[0, 1, 2, 3].map((row) => (
+            <div
+              key={row}
+              className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
+            >
+              <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    className="skeleton-enhanced w-6 h-6 rounded shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-lg shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1.5 flex-1">
+                    <div
+                      className="skeleton-enhanced h-4 w-44 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-3 w-28 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    className="skeleton-enhanced w-7 h-7 rounded-lg"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-7 h-7 rounded-lg"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-7 h-7 rounded-lg"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+              {row === 0 && (
+                <div className="border-t border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/50 px-4 py-2.5 pl-10 space-y-2">
+                  {[0, 1].map((child) => (
+                    <div key={child} className="flex items-center gap-2.5 py-1">
+                      <div
+                        className="skeleton-enhanced w-4 h-4 rounded shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3.5 w-48 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -807,14 +1073,16 @@ export default function SubjectHierarchyManager() {
       ) : (
         <div className="w-5" />
       )}
-      <span className="text-base select-none">{node.icon}</span>
+      <span className="text-base select-none flex items-center">
+        {renderNodeIcon(node.icon, node.type, "w-4 h-4")}
+      </span>
       <span className="text-sm font-semibold text-gray-800 dark:text-gray-200 truncate flex-1">
         {node.name}
       </span>
       <span className="text-[10px] px-1.5 py-0.5 rounded uppercase font-bold text-gray-400 bg-gray-100 dark:bg-gray-700">
         {node.type}
       </span>
-      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
         {node.type === "subject" && (
           <button
             type="button"
@@ -915,7 +1183,9 @@ export default function SubjectHierarchyManager() {
         </div>
         <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
           <div className="text-2xl font-bold text-gray-900 dark:text-white">
-            {topics.filter((t) => t.parentTopic).length}
+            {subtopics.length > 0
+              ? subtopics.length
+              : topics.filter((t) => t.parentTopic).length}
           </div>
           <div className="text-sm text-gray-500 dark:text-gray-400">
             Subtopics
@@ -998,21 +1268,25 @@ export default function SubjectHierarchyManager() {
               </h3>
               {filteredTree.topics.map((topic) => (
                 <div
-                  key={topic._id}
+                  key={`topic-${topic._id || topic.id}`}
                   className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 flex items-center gap-3 mb-1"
                 >
-                  <span>{topic.icon || "📚"}</span>
+                  {renderNodeIcon(topic.icon, "topic", "w-4 h-4")}
                   <div className="flex-1">
                     <span className="font-medium text-gray-800 dark:text-gray-200">
                       {topic.name}
                     </span>
                     <span className="text-xs text-gray-400 dark:text-gray-500 ml-2">
-                      {getSubjectName(topic.subject)}
+                      {getSubjectName(
+                        topic.subjectId ?? topic.subject_id ?? topic.subject,
+                      )}
                     </span>
                   </div>
                   <button
+                    type="button"
                     onClick={() => openEditForm(topic, "topic")}
                     className="p-1 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded text-indigo-500"
+                    aria-label={`Edit ${topic.name}`}
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
@@ -1106,7 +1380,10 @@ export default function SubjectHierarchyManager() {
                         onChange={(e) => {
                           const val = e.target.value || null;
                           setFormParentId(val);
-                          setFormData((prev) => ({ ...prev, parentId: val }));
+                          setFormData((prev) => ({
+                            ...prev,
+                            parentId: val || "",
+                          }));
                         }}
                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
                         aria-label="Parent selection"
@@ -1117,6 +1394,74 @@ export default function SubjectHierarchyManager() {
                             {opt.label}
                           </option>
                         ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {formLevel === "topic" && (
+                    <div>
+                      <label
+                        htmlFor="topic-chapter"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Linked Chapter (Optional)
+                      </label>
+                      <select
+                        id="topic-chapter"
+                        value={formData.chapterId}
+                        onChange={(e) => {
+                          const nextChId = e.target.value;
+                          const chObj = chapters.find(
+                            (c) => String(c.id || c._id) === String(nextChId),
+                          );
+                          const chSubId =
+                            chObj?.subjectId ??
+                            chObj?.subject_id ??
+                            chObj?.studyMaterialId ??
+                            chObj?.study_material_id ??
+                            chObj?.subject;
+                          setFormData((prev) => ({
+                            ...prev,
+                            chapterId: nextChId,
+                            ...(chSubId && !formParentId
+                              ? { parentId: String(chSubId) }
+                              : {}),
+                          }));
+                          if (chSubId && !formParentId) {
+                            setFormParentId(String(chSubId));
+                          }
+                        }}
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
+                      >
+                        <option value="">No chapter link</option>
+                        {chapters
+                          .filter((ch) => {
+                            const activeSubId =
+                              formParentId || formData.parentId;
+                            if (!activeSubId) return true;
+                            const chSubId = String(
+                              ch.subjectId ??
+                                ch.subject_id ??
+                                ch.studyMaterialId ??
+                                ch.study_material_id ??
+                                ch.subject ??
+                                "",
+                            );
+                            return (
+                              !chSubId ||
+                              chSubId === String(activeSubId) ||
+                              String(ch.id || ch._id) ===
+                                String(formData.chapterId)
+                            );
+                          })
+                          .map((ch) => {
+                            const id = String(ch.id || ch._id);
+                            return (
+                              <option key={id} value={id}>
+                                {ch.title || ch.name}
+                              </option>
+                            );
+                          })}
                       </select>
                     </div>
                   )}
@@ -1149,7 +1494,7 @@ export default function SubjectHierarchyManager() {
                         htmlFor="icon-lucide-name"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Icon (Lucide name)
+                        Icon (Emoji or Lucide name)
                       </label>
                       <input
                         id="icon-lucide-name"
@@ -1162,7 +1507,7 @@ export default function SubjectHierarchyManager() {
                           }))
                         }
                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                        placeholder="e.g., BookOpen"
+                        placeholder="e.g., 📚 or BookOpen"
                       />
                     </div>
                     <div>

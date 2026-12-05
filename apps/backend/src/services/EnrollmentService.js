@@ -386,12 +386,22 @@ export async function getUserStudyMaterialEnrollments(dbHelpers, userId) {
  * @param {number} userId - User ID
  * @returns {Promise<number[]>} Array of series IDs
  */
-export async function getEnrolledSeriesIds(dbHelpers, userId) {
-  // Primary: query enrollments table
-  const enrollments = await dbHelpers.find("enrollments", {
-    userId,
-    isActive: true,
-  });
+export async function getEnrolledSeriesIds(
+  dbHelpers,
+  userId,
+  fallbackUser = null,
+) {
+  // Primary: query enrollments table with column projection to skip unused columns
+  const enrollments = await dbHelpers.find(
+    "enrollments",
+    {
+      userId,
+      isActive: true,
+    },
+    null,
+    null,
+    ["series_id"],
+  );
 
   const seriesIds = enrollments
     .filter((e) => e.seriesId !== null && e.seriesId !== undefined)
@@ -401,9 +411,9 @@ export async function getEnrolledSeriesIds(dbHelpers, userId) {
     return [...new Set(seriesIds)];
   }
 
-  // Fallback: read from users.enrolled_series
-  const user = await dbHelpers.findById("users", userId);
-  return parseLegacyArray(user.enrolledSeries ?? user.enrolled_series);
+  // Fallback: reuse caller's already-loaded user record when available before hitting DB
+  const user = fallbackUser || (await dbHelpers.findById("users", userId));
+  return parseLegacyArray(user?.enrolledSeries ?? user?.enrolled_series);
 }
 
 /**

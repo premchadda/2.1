@@ -28,7 +28,8 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import testControllerRouter from "./test.controller.js";
 import {
   resolveQuestionMarks,
-  scoreMcqAnswer,
+  scoreQuestionAnswer,
+  getQuestionResponseType,
 } from "../../shared/utils/scoreAttempt.js";
 import {
   SECTION_TIME_TOLERANCE,
@@ -46,6 +47,7 @@ import {
   publishEvent,
   enrichTestsWithBannerAssets,
   enrichQuestionsWithImageAssets,
+  refreshPinnedQuestionImages,
   sanitizeQuestionForAttempt,
   normalizeOptionIndex,
   getQuestionId,
@@ -66,6 +68,227 @@ const router = express.Router();
 router.use("/managed", testControllerRouter);
 
 export { toPublicTestDTO };
+
+const toPublicQuizDTO = (row, user = null) => {
+  const q = dbHelpers.toCamel(row);
+  const entitlement = EntitlementService.getTestEntitlement(user, q);
+  const qCount =
+    Number(q.totalQuestions ?? q.questionCount) ||
+    (Array.isArray(q.questionIds) ? q.questionIds.length : 0);
+  return {
+    id: q.id,
+    _id: q.id,
+    publicId: q.publicId || q.slug || String(q.id),
+    slug: q.slug || `quiz-${q.id}`,
+    title: q.title,
+    description: q.description || "",
+    subject: q.subject || null,
+    subjectId: q.subjectId ?? null,
+    chapter: q.chapter || null,
+    chapterId: q.chapterId ?? null,
+    topic: q.topic || null,
+    topicId: q.topicId ?? null,
+    category: q.category || "Quizzes",
+    difficulty: q.difficulty || "medium",
+    duration: Number(q.duration) || 15,
+    totalQuestions: qCount,
+    totalMarks: Number(q.totalMarks) || qCount,
+    passingMarks: q.passingMarks ?? q.passingScore ?? null,
+    negativeMarking: Number(q.negativeMarking ?? 0),
+    isPro: Boolean(q.isPro),
+    isPublic: q.isPublic !== false,
+    tags: Array.isArray(q.tags) ? q.tags : [],
+    type: "quiz",
+    testType: "quiz",
+    sourceTable: "quizzes",
+    entitlement,
+    createdAt: q.createdAt || null,
+  };
+};
+
+// @route   GET /api/tests/quizzes
+// @desc    Get published public quizzes (P1-11)
+// @access  Public (Optional Auth for Pro entitlement metadata)
+router.get(
+  "/quizzes",
+  optionalAuth,
+  responseCache("public-quizzes", 60, { userScoped: true }),
+  async (req, res) => {
+    try {
+      const {
+        subject,
+        subjectId,
+        chapterId,
+        topicId,
+        difficulty,
+        search,
+        page,
+        limit,
+      } = req.query;
+      const conditions = [
+        "is_active = true",
+        "COALESCE(is_deleted, false) = false",
+        "COALESCE(is_public, true) = true",
+        "(status IS NULL OR LOWER(status) IN ('active', 'published'))",
+      ];
+      const params = [];
+      const addParam = (val) => {
+        params.push(val);
+        return `$${params.length}`;
+      };
+
+      if (subjectId) {
+        const p = addParam(String(subjectId));
+        conditions.push(
+          `(subject_id::text = ${p} OR LOWER(COALESCE(subject, '')) = LOWER(${p}))`,
+        );
+      } else if (subject && subject !== "all") {
+        const p = addParam(String(subject));
+        conditions.push(`LOWER(COALESCE(subject, '')) = LOWER(${p})`);
+      }
+      if (chapterId) {
+        conditions.push(`chapter_id::text = ${addParam(String(chapterId))}`);
+      }
+      if (topicId) {
+        conditions.push(`topic_id::text = ${addParam(String(topicId))}`);
+      }
+      if (difficulty && difficulty !== "all") {
+        conditions.push(
+          `LOWER(COALESCE(difficulty, '')) = LOWER(${addParam(String(difficulty))})`,
+        );
+      }
+      if (search) {
+        const p = addParam(`%${String(search)}%`);
+        conditions.push(
+          `(title ILIKE ${p} OR COALESCE(description, '') ILIKE ${p} OR COALESCE(topic, '') ILIKE ${p})`,
+        );
+      }
+
+      const currentPage = Math.max(1, parseInt(page, 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+      const offset = (currentPage - 1) * pageSize;
+      const whereSql = conditions.join(" AND ");
+
+      const [countRes, rowsRes] = await Promise.all([
+        dbHelpers.pool.query(
+          `SELECT COUNT(*)::int AS total FROM quizzes WHERE ${whereSql}`,
+          params,
+        ),
+        dbHelpers.pool.query(
+          `SELECT * FROM quizzes WHERE ${whereSql}
+           ORDER BY "order" ASC NULLS LAST, created_at DESC NULLS LAST, id DESC
+           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, pageSize, offset],
+        ),
+      ]);
+
+      const total = countRes.rows[0]?.total || 0;
+      const data = (rowsRes.rows || []).map((row) =>
+        toPublicQuizDTO(row, req.user),
+      );
+      res.json({ success: true, count: data.length, total, data });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: sanitizeErrorMessage(error),
+      });
+    }
+  },
+);
+
+// @route   GET /api/tests/quizzes/:id
+// @desc    Get single published quiz with sanitized questions (Pro entitlement enforced)
+// @access  Public (Optional Auth)
+router.get("/quizzes/:id", optionalAuth, async (req, res) => {
+  try {
+    const rawId = String(req.params.id || "").trim();
+    const isInt = /^\d+$/.test(rawId);
+    const { rows } = await dbHelpers.pool.query(
+      `SELECT * FROM quizzes
+       WHERE is_active = true
+         AND COALESCE(is_deleted, false) = false
+         AND COALESCE(is_public, true) = true
+         AND (status IS NULL OR LOWER(status) IN ('active', 'published'))
+         AND (${isInt ? "id = $1::int OR" : ""} slug = $2 OR public_id = $2)
+       LIMIT 1`,
+      isInt ? [parseInt(rawId, 10), rawId] : [rawId],
+    );
+    if (!rows.length) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Quiz not found" });
+    }
+
+    const dto = toPublicQuizDTO(rows[0], req.user);
+    if (!dto.entitlement.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: dto.entitlement.reason || "PRO_REQUIRED",
+        requiresPro: dto.entitlement.requiresPro,
+        message: dto.entitlement.message || "Pro Pass required for this quiz",
+      });
+    }
+
+    let questionRows = [];
+    const quizId = dto.id;
+    try {
+      const regRes = await dbHelpers.pool.query(
+        "SELECT to_regclass('public.quiz_questions') IS NOT NULL AS enabled",
+      );
+      if (regRes?.rows?.[0]?.enabled) {
+        const m2mRes = await dbHelpers.pool.query(
+          `SELECT q.*
+           FROM quiz_questions qq
+           JOIN questions q ON q.id = qq.question_id
+           WHERE qq.quiz_id = $1
+             AND q.is_active = true
+             AND COALESCE(q.is_deleted, false) = false
+           ORDER BY qq.order_index ASC, q.id ASC`,
+          [quizId],
+        );
+        questionRows = m2mRes.rows || [];
+      }
+    } catch {
+      // Fall back to legacy linkage below
+    }
+
+    if (questionRows.length === 0) {
+      const legacyIds = Array.isArray(rows[0].question_ids)
+        ? rows[0].question_ids
+        : [];
+      const fallbackRes = await dbHelpers.pool.query(
+        `SELECT q.*
+         FROM questions q
+         WHERE q.is_active = true
+           AND COALESCE(q.is_deleted, false) = false
+           AND (q.quiz_id = $1 OR q.id = ANY($2::int[]))
+         ORDER BY array_position($2::int[], q.id) NULLS LAST, q.question_number ASC, q.id ASC`,
+        [quizId, legacyIds],
+      );
+      questionRows = fallbackRes.rows || [];
+    }
+
+    const enrichedQuestions = await enrichQuestionsWithImageAssets(
+      questionRows.map((r) => dbHelpers.toCamel(r)),
+    );
+    const sanitizedQuestions = enrichedQuestions.map(
+      sanitizeQuestionForAttempt,
+    );
+
+    res.json({
+      success: true,
+      data: {
+        ...dto,
+        questions: sanitizedQuestions,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: sanitizeErrorMessage(error),
+    });
+  }
+});
 
 // @route   GET /api/tests
 // @desc    Get all active AND published tests
@@ -205,128 +428,164 @@ router.get(
 // @route   GET /api/tests/tag/:tag
 // @desc    Get tests by tag (live-tests, pyps, quizzes, practice)
 // @access  Public
-router.get("/tag/:tag", responseCache("tests-tag-v2", 60), async (req, res) => {
-  try {
-    const { tag } = req.params;
-    const conditions = [
-      "is_active = true",
-      "(status = 'published' OR status = 'active' OR status IS NULL OR (is_live = true AND status = 'live'))",
-    ];
-    const params = [];
-    const addParam = (value) => {
-      params.push(value);
-      return `$${params.length}`;
-    };
+router.get(
+  "/tag/:tag",
+  optionalAuth,
+  responseCache("tests-tag-v2", 60),
+  async (req, res) => {
+    try {
+      const { tag } = req.params;
+      const conditions = [
+        "is_active = true",
+        "(status = 'published' OR status = 'active' OR status IS NULL OR (is_live = true AND status = 'live'))",
+      ];
+      const params = [];
+      const addParam = (value) => {
+        params.push(value);
+        return `$${params.length}`;
+      };
 
-    if (isPypSlug(tag)) {
-      conditions.push("is_pyq = true");
-    } else {
-      switch (tag) {
-        case "quizzes":
-        case "quiz":
-          conditions.push(`(
+      if (isPypSlug(tag)) {
+        conditions.push("is_pyq = true");
+      } else {
+        switch (tag) {
+          case "quizzes":
+          case "quiz":
+            conditions.push(`(
             LOWER(COALESCE(test_type, '')) IN ('quiz', 'quizzes')
             OR EXISTS (
               SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
               WHERE LOWER(tag_value) IN ('quiz', 'quizzes')
             )
           )`);
-          break;
-        case "live-tests":
-          conditions.push(`(
+            break;
+          case "live-tests":
+            conditions.push(`(
             (is_live = true
               OR LOWER(COALESCE(test_type, '')) IN ('live-tests', 'live'))
             AND LOWER(COALESCE(test_type, '')) NOT IN ('quiz', 'quizzes')
           )`);
-          break;
-        case "practice":
-          conditions.push(`(
+            break;
+          case "practice":
+            conditions.push(`(
             LOWER(COALESCE(test_type, '')) = 'practice'
             OR EXISTS (
               SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
               WHERE LOWER(tag_value) = 'practice'
             )
           )`);
-          break;
-        default:
-          conditions.push(`EXISTS (
+            break;
+          default:
+            conditions.push(`EXISTS (
             SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
             WHERE LOWER(tag_value) = LOWER(${addParam(String(tag))})
           )`);
+        }
       }
-    }
 
-    const requestedLimit = Math.min(
-      100,
-      Math.max(1, parseInt(req.query.limit, 10) || 100),
-    );
-    const whereSql = conditions.join(" AND ");
-    const { rows } = await dbHelpers.pool.query(
-      `SELECT * FROM tests WHERE ${whereSql}
+      const requestedLimit = Math.min(
+        100,
+        Math.max(1, parseInt(req.query.limit, 10) || 100),
+      );
+      const whereSql = conditions.join(" AND ");
+      const { rows } = await dbHelpers.pool.query(
+        `SELECT * FROM tests WHERE ${whereSql}
        ORDER BY created_at DESC NULLS LAST, id DESC
        LIMIT $${params.length + 1}`,
-      [...params, requestedLimit],
-    );
-    const filteredTests = rows.map((row) => dbHelpers.toCamel(row));
+        [...params, requestedLimit],
+      );
+      const filteredTests = rows.map((row) => dbHelpers.toCamel(row));
 
-    // Only hydrate series referenced by this page instead of loading the full
-    // series catalog for every tag request.
-    const seriesIds = Array.from(
-      new Set(
-        filteredTests
-          .map(getTestSeriesId)
-          .filter((id) => id !== null && id !== undefined),
-      ),
-    );
-    const testSeries = seriesIds.length
-      ? await dbHelpers.find("testSeries", { id: { $in: seriesIds } })
-      : [];
-    const seriesMap = {};
-    testSeries.forEach((series) => {
-      const seriesKey = series._id || series.id;
-      seriesMap[seriesKey] = series;
-      if (series.id !== undefined) seriesMap[String(series.id)] = series;
-      if (series._id !== undefined) seriesMap[String(series._id)] = series;
-    });
+      // Only hydrate series referenced by this page instead of loading the full
+      // series catalog for every tag request.
+      const seriesIds = Array.from(
+        new Set(
+          filteredTests
+            .map(getTestSeriesId)
+            .filter((id) => id !== null && id !== undefined),
+        ),
+      );
+      const testSeries = seriesIds.length
+        ? await dbHelpers.find("testSeries", { id: { $in: seriesIds } })
+        : [];
+      const seriesMap = {};
+      testSeries.forEach((series) => {
+        const seriesKey = series._id || series.id;
+        seriesMap[seriesKey] = series;
+        if (series.id !== undefined) seriesMap[String(series.id)] = series;
+        if (series._id !== undefined) seriesMap[String(series._id)] = series;
+      });
 
-    const testsWithSeries = filteredTests.map((test) => {
-      const rawSeriesId =
-        getTestSeriesId(test) || test.series_id || test.seriesId;
-      const matchedSeries = rawSeriesId
-        ? seriesMap[rawSeriesId] || seriesMap[String(rawSeriesId)] || null
-        : null;
-      const publicSeriesId = getPublicResponseId(
-        dbHelpers,
-        "testSeries",
-        matchedSeries,
-        rawSeriesId,
+      const testsWithSeries = filteredTests.map((test) => {
+        const rawSeriesId =
+          getTestSeriesId(test) || test.series_id || test.seriesId;
+        const matchedSeries = rawSeriesId
+          ? seriesMap[rawSeriesId] || seriesMap[String(rawSeriesId)] || null
+          : null;
+        const publicSeriesId = getPublicResponseId(
+          dbHelpers,
+          "testSeries",
+          matchedSeries,
+          rawSeriesId,
+        );
+
+        return {
+          ...test,
+          series: matchedSeries,
+          testSeriesId: publicSeriesId,
+          seriesId: publicSeriesId,
+        };
+      });
+
+      const enrichedTests = await enrichTestsWithBannerAssets(testsWithSeries);
+      const publicTests = enrichedTests.map(toPublicTestDTO);
+
+      // Merge published public quizzes from quizzes table when tag is quizzes/quiz (P1-11)
+      let mergedQuizzes = [];
+      if (tag === "quizzes" || tag === "quiz") {
+        try {
+          const quizRes = await dbHelpers.pool.query(
+            `SELECT * FROM quizzes
+           WHERE is_active = true
+             AND COALESCE(is_deleted, false) = false
+             AND COALESCE(is_public, true) = true
+             AND (status IS NULL OR LOWER(status) IN ('active', 'published'))
+           ORDER BY "order" ASC NULLS LAST, created_at DESC NULLS LAST, id DESC
+           LIMIT $1`,
+            [requestedLimit],
+          );
+          const existingSlugs = new Set(
+            publicTests
+              .map((t) => String(t.slug || "").toLowerCase())
+              .filter(Boolean),
+          );
+          mergedQuizzes = (quizRes.rows || [])
+            .map((q) => toPublicQuizDTO(q, req.user))
+            .filter(
+              (q) => !existingSlugs.has(String(q.slug || "").toLowerCase()),
+            );
+        } catch {
+          // Non-fatal in mocked or partial setups
+        }
+      }
+
+      const combined = [...publicTests, ...mergedQuizzes].sort(
+        (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
       );
 
-      return {
-        ...test,
-        series: matchedSeries,
-        testSeriesId: publicSeriesId,
-        seriesId: publicSeriesId,
-      };
-    });
-
-    const enrichedTests = await enrichTestsWithBannerAssets(testsWithSeries);
-    const publicTests = enrichedTests.map(toPublicTestDTO);
-
-    res.json({
-      success: true,
-      count: publicTests.length,
-      data: publicTests.sort(
-        (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
-      ),
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
-});
+      res.json({
+        success: true,
+        count: combined.length,
+        data: combined,
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: sanitizeErrorMessage(error),
+      });
+    }
+  },
+);
 
 // @route   GET /api/tests/:testId/policy
 // @desc    Get resolved test access & reattempt policy
@@ -672,9 +931,11 @@ router.get("/:testId/questions", protect, async (req, res) => {
       });
     }
 
-    const questions = rawQuestions.map(sanitizeQuestionForAttempt);
-
-    const questionsWithAssets = await enrichQuestionsWithImageAssets(questions);
+    const questionsWithAssets = (
+      questionsPinned
+        ? await refreshPinnedQuestionImages(rawQuestions)
+        : await enrichQuestionsWithImageAssets(rawQuestions)
+    ).map(sanitizeQuestionForAttempt);
 
     res.json({
       success: true,
@@ -1328,7 +1589,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       ? Array.isArray(answers)
         ? answers
         : []
-      : await normalizeSubmittedAnswers(answers);
+      : await normalizeSubmittedAnswers(answers, questions);
 
     let correct = 0;
     let wrong = 0;
@@ -1375,33 +1636,40 @@ router.put("/:testId/submit", protect, async (req, res) => {
             Number(entry.questionIndex) === idx,
         );
       }
-      const optionIds = getQuestionOptionIds(question);
-      const resolveOptionId = (id) => {
-        const position = optionIds.indexOf(id);
-        return position >= 0 ? position : -2;
-      };
-      let selectedOption = normalizeOptionIndex(answer?.selectedOption);
-      if (Array.isArray(answer?.selectedOptionIds)) {
-        selectedOption = answer.selectedOptionIds.map(resolveOptionId);
-        answer.selectedOption = selectedOption;
-      } else if (typeof answer?.selectedOptionId === "string") {
-        selectedOption = resolveOptionId(answer.selectedOptionId);
-        answer.selectedOption = selectedOption;
+      let selectedOption = answer?.selectedOption;
+      const correctOption = getCorrectOption(question);
+      if (getQuestionResponseType(question) === "choice") {
+        const optionIds = getQuestionOptionIds(question);
+        const resolveOptionId = (id) => {
+          const position = optionIds.indexOf(id);
+          return position >= 0 ? position : -2;
+        };
+        selectedOption = normalizeOptionIndex(selectedOption);
+        if (Array.isArray(answer?.selectedOptionIds)) {
+          selectedOption = answer.selectedOptionIds.map(resolveOptionId);
+        } else if (typeof answer?.selectedOptionId === "string") {
+          selectedOption = resolveOptionId(answer.selectedOptionId);
+        }
       }
-      const correctOption = normalizeOptionIndex(getCorrectOption(question));
 
       const { positive, negative } = resolveQuestionMarks(question, {
         marksPerQuestion,
         negativeMarking: testNeg,
       });
 
-      const scored = scoreMcqAnswer({
+      const scored = scoreQuestionAnswer({
+        question,
         selectedOption,
         correctOption,
         positive,
         negative,
       });
 
+      if (answer) {
+        answer.selectedOption = selectedOption ?? null;
+        answer.isCorrect = scored.isCorrect;
+        answer.isUnattempted = Boolean(scored.unattempted);
+      }
       correct += scored.correct;
       wrong += scored.wrong;
       unattempted += scored.unattempted;
@@ -1855,7 +2123,7 @@ router.get(
       const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
       const questions =
         snapshotQuestions.length > 0
-          ? snapshotQuestions
+          ? await refreshPinnedQuestionImages(snapshotQuestions)
           : await fetchTestQuestions(test);
 
       const isLive = Boolean(
@@ -1877,7 +2145,7 @@ router.get(
         isLive && scheduledEnd && new Date() < new Date(scheduledEnd);
       const isAdmin = req.user?.role === "admin";
 
-      const [rankData, communityStats] = await Promise.all([
+      const [rankData, communityStats, series] = await Promise.all([
         getRankAndPercentile(
           resolvedTestId || test._id || test.id || req.params.testId,
           attempt,
@@ -1887,6 +2155,7 @@ router.get(
         fetchTestCommunityQuestionStats(
           resolvedTestId || test._id || test.id || req.params.testId,
         ),
+        findSeriesByIdentifier(test.seriesId || test.series_id),
       ]);
       const result = buildResultPayload(
         test,
@@ -1897,9 +2166,6 @@ router.get(
         communityStats,
       );
       result.questionsPinned = areAttemptQuestionsPinned(snapshotQuestions);
-      const series = await findSeriesByIdentifier(
-        test.seriesId || test.series_id,
-      );
       result.seriesId = getPublicResponseId(
         dbHelpers,
         "testSeries",
@@ -1967,39 +2233,73 @@ router.get(
         )
         .map(Number)
         .filter((id, index, ids) => ids.indexOf(id) === index);
-      const attemptFilters = {
-        userId: req.user.id,
-        isCompleted: true,
-        ...(canonicalTestIds.length ? { testId: canonicalTestIds[0] } : {}),
-      };
-      const [resultRows, attemptRows] = await Promise.all([
-        dbHelpers.find("results", attemptFilters),
-        dbHelpers.find("attempts", attemptFilters),
-      ]);
-      // Match against both the URL param and the resolved numeric ID
-      const matchingResults = resultRows.filter(
-        (row) =>
-          idsMatch(row.testId, req.params.testId) ||
-          idsMatch(row.testId, numericTestId),
-      );
+      let attempt = null;
+      let latest = null;
+      let linkedAttemptId = null;
 
-      // Match against both the URL param and the resolved numeric ID
-      const matchingAttempts = attemptRows.filter(
-        (row) =>
-          idsMatch(row.testId, req.params.testId) ||
-          idsMatch(row.testId, numericTestId),
-      );
+      // Fast path: fetch only the single latest completed attempt directly instead of
+      // pulling up to 1000 historical rows from both `results` view and `attempts` table.
+      if (
+        canonicalTestIds.length > 0 &&
+        typeof dbHelpers.pool?.query === "function"
+      ) {
+        try {
+          const { rows } = await dbHelpers.pool.query(
+            `SELECT *
+             FROM attempts
+             WHERE user_id = $1
+               AND test_id = $2
+               AND (is_completed = true OR status IN ('completed', 'submitted', 'Completed', 'Submitted'))
+             ORDER BY COALESCE(submitted_at, created_at) DESC NULLS LAST, id DESC
+             LIMIT 1`,
+            [req.user.id, canonicalTestIds[0]],
+          );
+          if (rows && rows.length > 0) {
+            attempt = dbHelpers.toCamel(rows[0]);
+            latest = attempt;
+            linkedAttemptId =
+              attempt?.attemptId ?? attempt?.attempt_id ?? attempt?.id;
+          }
+        } catch {
+          // Fall through to legacy dbHelpers path below
+        }
+      }
 
-      const combined = [...matchingResults, ...matchingAttempts].sort(
-        (a, b) =>
-          new Date(b.submittedAt || b.createdAt || 0) -
-          new Date(a.submittedAt || a.createdAt || 0),
-      );
-      const latest = combined[0];
-      const linkedAttemptId = latest?.attemptId ?? latest?.attempt_id;
-      const attempt =
-        matchingAttempts.find((row) => idsMatch(row.id, linkedAttemptId)) ??
-        latest;
+      if (!attempt) {
+        const attemptFilters = {
+          userId: req.user.id,
+          isCompleted: true,
+          ...(canonicalTestIds.length ? { testId: canonicalTestIds[0] } : {}),
+        };
+        const [resultRows, attemptRows] = await Promise.all([
+          dbHelpers.find("results", attemptFilters, 25),
+          dbHelpers.find("attempts", attemptFilters, 25),
+        ]);
+        // Match against both the URL param and the resolved numeric ID
+        const matchingResults = resultRows.filter(
+          (row) =>
+            idsMatch(row.testId, req.params.testId) ||
+            idsMatch(row.testId, numericTestId),
+        );
+
+        // Match against both the URL param and the resolved numeric ID
+        const matchingAttempts = attemptRows.filter(
+          (row) =>
+            idsMatch(row.testId, req.params.testId) ||
+            idsMatch(row.testId, numericTestId),
+        );
+
+        const combined = [...matchingResults, ...matchingAttempts].sort(
+          (a, b) =>
+            new Date(b.submittedAt || b.createdAt || 0) -
+            new Date(a.submittedAt || a.createdAt || 0),
+        );
+        latest = combined[0];
+        linkedAttemptId = latest?.attemptId ?? latest?.attempt_id;
+        attempt =
+          matchingAttempts.find((row) => idsMatch(row.id, linkedAttemptId)) ??
+          latest;
+      }
 
       if (!attempt) {
         return res.status(404).json({
@@ -2008,22 +2308,24 @@ router.get(
         });
       }
 
-      const [snapshotQuestions, rankData, communityStats] = await Promise.all([
-        fetchPinnedAttemptQuestions(
-          linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
-        ),
-        getRankAndPercentile(
-          numericTestId || test._id || test.id || req.params.testId,
-          attempt,
-          test,
-          req.user?.category || "UR",
-        ),
-        fetchTestCommunityQuestionStats(
-          numericTestId || test._id || test.id || req.params.testId,
-        ),
-      ]);
+      const [snapshotQuestions, rankData, communityStats, series] =
+        await Promise.all([
+          fetchPinnedAttemptQuestions(
+            linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
+          ),
+          getRankAndPercentile(
+            numericTestId || test._id || test.id || req.params.testId,
+            attempt,
+            test,
+            req.user?.category || "UR",
+          ),
+          fetchTestCommunityQuestionStats(
+            numericTestId || test._id || test.id || req.params.testId,
+          ),
+          findSeriesByIdentifier(test.seriesId || test.series_id),
+        ]);
       const questions = snapshotQuestions.length
-        ? snapshotQuestions
+        ? await refreshPinnedQuestionImages(snapshotQuestions)
         : await fetchTestQuestions(test);
       const result = buildResultPayload(
         test,
@@ -2034,9 +2336,6 @@ router.get(
         communityStats,
       );
       result.questionsPinned = areAttemptQuestionsPinned(snapshotQuestions);
-      const series = await findSeriesByIdentifier(
-        test.seriesId || test.series_id,
-      );
       result.seriesId = getPublicResponseId(
         dbHelpers,
         "testSeries",

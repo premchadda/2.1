@@ -111,6 +111,17 @@ class SubscriptionService {
     };
   }
 
+  isProPlanSubscription(sub) {
+    if (!sub?.plan_type) return false;
+    return (
+      sub.plan_type.includes("pro_pass") ||
+      sub.plan_type.startsWith("pro_") ||
+      sub.plan_type === "pro_monthly" ||
+      sub.plan_type === "pro_yearly" ||
+      sub.plan_type === "pro_lifetime"
+    );
+  }
+
   async hasActiveProPass(userId) {
     const sub = await this.getUserSubscription(userId);
     if (!sub) {
@@ -124,13 +135,7 @@ class SubscriptionService {
       }
       return false;
     }
-    return (
-      sub.plan_type.includes("pro_pass") ||
-      sub.plan_type.startsWith("pro_") ||
-      sub.plan_type === "pro_monthly" ||
-      sub.plan_type === "pro_yearly" ||
-      sub.plan_type === "pro_lifetime"
-    );
+    return this.isProPlanSubscription(sub);
   }
 
   async hasFeature(userId, feature) {
@@ -148,16 +153,12 @@ class SubscriptionService {
     return featureResult.rows[0]?.is_enabled || false;
   }
 
-  async getUserFeatures(userId) {
-    const sub = await this.getUserSubscription(userId);
-    if (!sub) {
-      return {};
-    }
-
+  async getFeaturesForPlan(planType) {
+    if (!planType) return {};
     const featuresResult = await getRead().query(
       `SELECT feature_key, is_enabled, limit_value 
        FROM subscription_features WHERE plan_type = $1`,
-      [sub.plan_type],
+      [planType],
     );
 
     const features = {};
@@ -166,6 +167,14 @@ class SubscriptionService {
     });
 
     return features;
+  }
+
+  async getUserFeatures(userId) {
+    const sub = await this.getUserSubscription(userId);
+    if (!sub) {
+      return {};
+    }
+    return this.getFeaturesForPlan(sub.plan_type);
   }
 
   async getAttemptCount(userId, testId) {

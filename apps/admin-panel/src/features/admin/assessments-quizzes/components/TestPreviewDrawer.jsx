@@ -1,6 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { X, Edit2, Clock } from "lucide-react";
+import { Link } from "react-router-dom";
+import { X, Edit2, Clock, Shield } from "lucide-react";
 import { Badge } from "./Badge";
 
 export default function TestPreviewDrawer({
@@ -173,19 +174,23 @@ export default function TestPreviewDrawer({
                   <ul className="text-xs text-indigo-950 dark:text-indigo-300 space-y-1.5 list-disc pl-4">
                     <li>
                       Passing Criteria: Student must score at least{" "}
-                      <strong>{previewTest.passingMarks || 33}%</strong> to
-                      pass.
+                      <strong>
+                        {previewTest.passingMarks ??
+                          previewTest.passing_marks ??
+                          0}
+                      </strong>{" "}
+                      marks to pass.
                     </li>
                     <li>
                       Proctoring Mode:{" "}
-                      {previewTest.isPro
+                      {(previewTest.isPro ?? previewTest.is_pro)
                         ? "Enforced (Secure tab locking active)"
                         : "Standard Practice Mode"}
                       .
                     </li>
                     <li>
                       Live Mode:{" "}
-                      {previewTest.isLive
+                      {(previewTest.isLive ?? previewTest.is_live)
                         ? "Yes, scheduled slot enforcement active"
                         : "Self-paced practice, available anytime"}
                       .
@@ -193,7 +198,9 @@ export default function TestPreviewDrawer({
                     <li>
                       Tags:{" "}
                       <span className="font-semibold">
-                        {previewTest.tags || "none"}
+                        {Array.isArray(previewTest.tags)
+                          ? previewTest.tags.join(", ") || "none"
+                          : previewTest.tags || "none"}
                       </span>
                     </li>
                   </ul>
@@ -201,7 +208,16 @@ export default function TestPreviewDrawer({
               </div>
 
               {/* Footer */}
-              <div className="px-6 py-4 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-3 shrink-0">
+              <div className="px-6 py-4 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex flex-wrap justify-end gap-3 shrink-0">
+                {(previewTest.isLive ?? previewTest.is_live) && (
+                  <Link
+                    to={`/admin/live-proctoring/${encodeURIComponent(String(previewTest.id || previewTest._id))}`}
+                    onClick={onClose}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-lg hover:bg-rose-100 text-sm font-medium transition-colors"
+                  >
+                    <Shield className="w-4 h-4" /> Proctoring Console
+                  </Link>
+                )}
                 <button
                   onClick={() => {
                     const t = previewTest;

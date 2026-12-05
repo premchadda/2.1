@@ -1,3 +1,7 @@
+import {
+  isAttemptAnswerBlank,
+  serializeAttemptAnswers,
+} from "../../shared/utils/attemptAnswers.js";
 import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Helmet } from "react-helmet-async";
@@ -194,10 +198,23 @@ const PYPTest = () => {
 
   // Countdown clock — centralized in shared/lib/format.js
   // (renders h:mm:ss once >= 1h, mm:ss otherwise).
-  const handleAnswerChange = (optionIndex) => {
-    setAnswers({
-      ...answers,
-      [currentQuestion]: optionIndex,
+  const handleAnswerChange = (value) => {
+    setAnswers((previous) => {
+      const question = questions[currentQuestion];
+      let nextValue = value;
+      if (question?.type === "msq") {
+        const selected = Array.isArray(previous[currentQuestion])
+          ? previous[currentQuestion]
+          : [];
+        nextValue = selected.includes(value)
+          ? selected.filter((index) => index !== value)
+          : [...selected, value];
+      }
+      const next = { ...previous };
+      if (isAttemptAnswerBlank(question, nextValue))
+        delete next[currentQuestion];
+      else next[currentQuestion] = nextValue;
+      return next;
     });
   };
 
@@ -221,18 +238,7 @@ const PYPTest = () => {
       // FIX P0-1: Use the standard test submit endpoint instead of /api/pyp/:id/attempt
       const actualTestId = test?.id || test?._id || pypId;
 
-      const submittedAnswers = questions
-        .map((question, index) => {
-          const selectedOption = answers[index];
-          if (selectedOption === undefined || selectedOption === null)
-            return null;
-          return {
-            questionId: question.id || question._id,
-            questionIndex: index,
-            selectedOption,
-          };
-        })
-        .filter(Boolean);
+      const submittedAnswers = serializeAttemptAnswers(questions, answers);
 
       const response = await apiClient.put(
         `/api/tests/${actualTestId}/submit`,
@@ -263,7 +269,133 @@ const PYPTest = () => {
   handleSubmitRef.current = handleSubmit;
 
   if (loading) {
-    return <div className="test-loading">Loading test...</div>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading PYP test"
+        className="test-interface overscroll-none overscroll-y-none touch-pan-y"
+      >
+        <span className="sr-only">Loading test...</span>
+
+        {/* Header Skeleton */}
+        <div className="test-header">
+          <div className="test-header-left min-w-0 flex-1 pr-1">
+            <div
+              aria-hidden="true"
+              className="h-6 w-56 sm:w-80 max-w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+          </div>
+          <div className="test-header-right">
+            <div
+              aria-hidden="true"
+              className="h-10 w-32 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+            <div
+              aria-hidden="true"
+              className="h-9 w-28 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+          </div>
+        </div>
+
+        {/* Body Container Skeleton */}
+        <div className="test-container">
+          {/* Left Question Palette Skeleton */}
+          <aside className="test-sidebar">
+            <div className="test-sidebar-header">
+              <div
+                aria-hidden="true"
+                className="h-4 w-20 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-10 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+            <div className="test-questions-list">
+              {Array.from({ length: 20 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="w-8 h-8 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              ))}
+            </div>
+            <div className="test-progress space-y-2">
+              <div
+                aria-hidden="true"
+                className="h-1.5 w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-3 w-28 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+              />
+            </div>
+          </aside>
+
+          {/* Center Question Canvas Skeleton */}
+          <div className="test-main">
+            <div className="test-question space-y-4">
+              <div className="flex items-center gap-2 mb-3 pb-2.5 border-b border-slate-700/60">
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-14 rounded-full skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-24 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-20 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              </div>
+
+              <div className="space-y-2.5 mb-6">
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-4/5 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                />
+              </div>
+
+              <div className="test-options">
+                {[1, 2, 3, 4].map((opt) => (
+                  <div key={opt} className="test-option">
+                    <div
+                      aria-hidden="true"
+                      className="w-6 h-6 rounded-full skeleton-enhanced opacity-25 dark:opacity-80 mr-3 shrink-0"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-4 flex-1 max-w-md rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="test-navigation">
+              <div
+                aria-hidden="true"
+                className="h-9 w-28 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-32 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+              />
+              <div
+                aria-hidden="true"
+                className="h-9 w-24 rounded-md skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (!test || questions.length === 0) {
@@ -337,11 +469,11 @@ const PYPTest = () => {
                 key={q.id || q._id || idx}
                 className={`test-question-btn ${
                   idx === currentQuestion ? "active" : ""
-                } ${answers[idx] !== undefined ? "answered" : "unanswered"}`}
+                } ${!isAttemptAnswerBlank(q, answers[idx]) ? "answered" : "unanswered"}`}
                 onClick={() => setCurrentQuestion(idx)}
               >
                 <span className="test-question-number">{idx + 1}</span>
-                {answers[idx] !== undefined && (
+                {!isAttemptAnswerBlank(q, answers[idx]) && (
                   <span className="test-question-mark">✓</span>
                 )}
               </button>
@@ -419,40 +551,73 @@ const PYPTest = () => {
             </h2>
 
             <div className="test-options">
-              {questionOptions.map((option, idx) => {
-                const optionText =
-                  typeof option === "object"
-                    ? option.text || option.en || JSON.stringify(option)
-                    : option;
-                const isSelected = answers[currentQuestion] === idx;
-                return (
-                  <label
-                    key={idx}
-                    className={`test-option ${isSelected ? "border-indigo-500 bg-indigo-950/30 ring-1 ring-indigo-500" : ""}`}
+              {question.type === "numeric" && (
+                <input
+                  aria-label="Numeric answer"
+                  type="number"
+                  step="any"
+                  value={answers[currentQuestion] ?? ""}
+                  onChange={(event) => handleAnswerChange(event.target.value)}
+                />
+              )}
+              {question.type === "descriptive" && (
+                <textarea
+                  aria-label="Written answer"
+                  value={answers[currentQuestion] ?? ""}
+                  onChange={(event) => handleAnswerChange(event.target.value)}
+                />
+              )}
+              {question.type === "true-false" &&
+                questionOptions.length === 0 &&
+                [true, false].map((value) => (
+                  <button
+                    type="button"
+                    key={String(value)}
+                    aria-pressed={answers[currentQuestion] === value}
+                    className="test-option"
+                    onClick={() => handleAnswerChange(value)}
                   >
-                    <input
-                      type="radio"
-                      name="answer"
-                      value={idx}
-                      checked={isSelected}
-                      onChange={() => handleAnswerChange(idx)}
-                      className="sr-only"
-                    />
-                    <span
-                      className={`w-6 h-6 min-w-[24px] min-h-[24px] rounded-full border-2 flex-shrink-0 flex items-center justify-center aspect-square mr-3 text-xs font-bold transition-all ${
-                        isSelected
-                          ? "bg-indigo-600 border-indigo-600 text-white shadow-xs"
-                          : "border-slate-600 bg-slate-800 text-slate-300"
-                      }`}
+                    {value ? "True" : "False"}
+                  </button>
+                ))}
+              {["mcq", "msq", "true-false"].includes(question.type) &&
+                questionOptions.map((option, idx) => {
+                  const optionText =
+                    typeof option === "object"
+                      ? option.text || option.en || JSON.stringify(option)
+                      : option;
+                  const selected = answers[currentQuestion];
+                  const isSelected = Array.isArray(selected)
+                    ? selected.includes(idx)
+                    : selected === idx;
+                  return (
+                    <label
+                      key={question.optionIds?.[idx] ?? idx}
+                      className={`test-option ${isSelected ? "border-indigo-500 bg-indigo-950/30 ring-1 ring-indigo-500" : ""}`}
                     >
-                      {String.fromCharCode(65 + idx)}
-                    </span>
-                    <span className="test-option-label">
-                      <MathRenderer text={sanitizeHtml(optionText)} />
-                    </span>
-                  </label>
-                );
-              })}
+                      <input
+                        type={question.type === "msq" ? "checkbox" : "radio"}
+                        name="answer"
+                        value={idx}
+                        checked={isSelected}
+                        onChange={() => handleAnswerChange(idx)}
+                        className="sr-only"
+                      />
+                      <span
+                        className={`w-6 h-6 min-w-[24px] min-h-[24px] rounded-full border-2 flex-shrink-0 flex items-center justify-center aspect-square mr-3 text-xs font-bold transition-all ${
+                          isSelected
+                            ? "bg-indigo-600 border-indigo-600 text-white shadow-xs"
+                            : "border-slate-600 bg-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {String.fromCharCode(65 + idx)}
+                      </span>
+                      <span className="test-option-label">
+                        <MathRenderer text={sanitizeHtml(optionText)} />
+                      </span>
+                    </label>
+                  );
+                })}
             </div>
           </div>
 

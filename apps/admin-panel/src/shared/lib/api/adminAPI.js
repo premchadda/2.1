@@ -8,8 +8,24 @@ const requireId = (id, label = "ID") => {
   return enc(id);
 };
 
+export function emitCacheInvalidation(scopes = []) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent("admin:cache-invalidate", {
+      detail: { scopes: Array.isArray(scopes) ? scopes : [scopes] },
+    }),
+  );
+}
+
+const withInvalidation = (promise, scopes) =>
+  Promise.resolve(promise).then((res) => {
+    emitCacheInvalidation(scopes);
+    return res;
+  });
+
 export const adminAPI = {
   apiClient,
+  invalidateCache: emitCacheInvalidation,
   get: (url, config) => apiClient.get(url, config),
   post: (url, data, config) => apiClient.post(url, data, config),
   put: (url, data, config) => apiClient.put(url, data, config),
@@ -23,47 +39,139 @@ export const adminAPI = {
     apiClient.delete(`/admin/users/${requireId(userId, "userId")}`),
 
   // Stages
-  getStages: () => apiClient.get("/admin/stages/with-test-counts"),
+  getStages: (params) =>
+    apiClient.get("/admin/stages/with-test-counts", {
+      params: { includeInactive: true, ...params },
+    }),
   getStageDetails: (stageId) =>
     apiClient.get(`/admin/stages/${requireId(stageId, "stageId")}/details`),
-  createStage: (data) => apiClient.post("/admin/stages", data),
+  createStage: (data) =>
+    withInvalidation(apiClient.post("/admin/stages", data), [
+      "stages",
+      "exams",
+    ]),
   updateStage: (id, data) =>
-    apiClient.put(`/admin/stages/${requireId(id, "id")}`, data),
-  deleteStage: (id) => apiClient.delete(`/admin/stages/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.put(`/admin/stages/${requireId(id, "id")}`, data),
+      ["stages", "exams"],
+    ),
+  deleteStage: (id) =>
+    withInvalidation(apiClient.delete(`/admin/stages/${requireId(id, "id")}`), [
+      "stages",
+      "exams",
+    ]),
 
   // Test Series
   getTestSeries: (params) =>
     apiClient.get("/admin/test-series", {
       params: { includeInactive: true, ...params },
     }),
-  createTestSeries: (data) => apiClient.post("/admin/test-series", data),
+  createTestSeries: (data) =>
+    withInvalidation(apiClient.post("/admin/test-series", data), [
+      "test-series",
+    ]),
   updateTestSeries: (id, data) =>
-    apiClient.put(`/admin/test-series/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/test-series/${requireId(id, "id")}`, data),
+      ["test-series"],
+    ),
   deleteTestSeries: (id, permanent = false) =>
-    apiClient.delete(`/admin/test-series/${requireId(id, "id")}`, {
-      params: permanent ? { permanent: true } : {},
-    }),
+    withInvalidation(
+      apiClient.delete(`/admin/test-series/${requireId(id, "id")}`, {
+        params: permanent ? { permanent: true } : {},
+      }),
+      ["test-series", "tests"],
+    ),
 
   // Tests
-  getTests: (params) => apiClient.get("/admin/tests", { params }),
+  getTests: (params) =>
+    apiClient.get("/admin/tests", {
+      params: { includeInactive: true, ...params },
+    }),
   getTestCategories: (params) =>
-    apiClient.get("/admin/test-categories", { params }),
-  createTest: (data) => apiClient.post("/admin/tests", data),
+    apiClient.get("/admin/test-categories", {
+      params: { includeInactive: true, ...params },
+    }),
+  createTest: (data) =>
+    withInvalidation(apiClient.post("/admin/tests", data), [
+      "tests",
+      "test-series",
+    ]),
   updateTest: (id, data) =>
-    apiClient.put(`/admin/tests/${requireId(id, "id")}`, data),
-  deleteTest: (id) =>
-    apiClient.delete(`/admin/tests/${requireId(id, "id")}`, { timeout: 60000 }),
-  publishTest: (id) =>
-    apiClient.post(
-      `/admin/tests/${requireId(id, "id")}/publish`,
-      {},
-      { timeout: 60000 },
+    withInvalidation(
+      apiClient.put(`/admin/tests/${requireId(id, "id")}`, data),
+      ["tests", "test-series"],
     ),
-  unpublishTest: (id) =>
-    apiClient.post(
-      `/admin/tests/${requireId(id, "id")}/unpublish`,
-      {},
-      { timeout: 60000 },
+  deleteTest: (id) =>
+    withInvalidation(
+      apiClient.delete(`/admin/tests/${requireId(id, "id")}`, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series"],
+    ),
+  publishTest: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(`/admin/tests/${requireId(id, "id")}/publish`, data, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series", "live-tests"],
+    ),
+  unpublishTest: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(`/admin/tests/${requireId(id, "id")}/unpublish`, data, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series", "live-tests"],
+    ),
+  updateTestLifecycle: (id, data) =>
+    withInvalidation(
+      apiClient.put(`/admin/tests/${requireId(id, "id")}/lifecycle`, data, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series", "live-tests"],
+    ),
+  duplicateTest: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(`/admin/tests/${requireId(id, "id")}/duplicate`, data, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series"],
+    ),
+  archiveTest: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(`/admin/tests/${requireId(id, "id")}/archive`, data, {
+        timeout: 60000,
+      }),
+      ["tests", "test-series", "live-tests"],
+    ),
+  shufflePreviewTest: (id, data = {}) =>
+    apiClient.post(`/admin/tests/${requireId(id, "id")}/shuffle-preview`, data),
+  getTestQuestions: (testId, params = {}) =>
+    apiClient.get("/admin/questions", {
+      params: { testId, includeInactive: true, ...params },
+    }),
+  attachTestQuestions: (testId, data) =>
+    withInvalidation(
+      apiClient.post(
+        `/admin/tests/${requireId(testId, "testId")}/questions`,
+        data,
+      ),
+      ["tests", "questions"],
+    ),
+  updateTestQuestionPlacement: (testId, questionId, data) =>
+    withInvalidation(
+      apiClient.put(
+        `/admin/tests/${requireId(testId, "testId")}/questions/${requireId(questionId, "questionId")}`,
+        data,
+      ),
+      ["tests", "questions"],
+    ),
+  detachTestQuestion: (testId, questionId) =>
+    withInvalidation(
+      apiClient.delete(
+        `/admin/tests/${requireId(testId, "testId")}/questions/${requireId(questionId, "questionId")}`,
+      ),
+      ["tests", "questions"],
     ),
   bulkDeleteTests: (ids) =>
     apiClient.post("/admin/tests/bulk-delete", { ids }, { timeout: 60000 }),
@@ -121,14 +229,87 @@ export const adminAPI = {
     }),
 
   // Test Categories
-  createTestCategory: (data) => apiClient.post("/admin/test-categories", data),
+  createTestCategory: (data) =>
+    withInvalidation(apiClient.post("/admin/test-categories", data), [
+      "test-categories",
+    ]),
   updateTestCategory: (id, data) =>
-    apiClient.put(`/admin/test-categories/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/test-categories/${requireId(id, "id")}`, data),
+      ["test-categories"],
+    ),
   deleteTestCategory: (id) =>
-    apiClient.delete(`/admin/test-categories/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/test-categories/${requireId(id, "id")}`),
+      ["test-categories"],
+    ),
 
-  // Exams
-  getExams: () => apiClient.get("/exams"),
+  // Exams & Exam Seasons
+  getExams: (params) =>
+    apiClient.get("/admin/exams", {
+      params: { includeInactive: true, ...params },
+    }),
+  getExamInfo: (params) =>
+    apiClient.get("/admin/exam-info", {
+      params: { includeInactive: true, ...params },
+    }),
+  getExamSeasons: (params) =>
+    apiClient.get("/admin/exam-seasons", {
+      params: { includeInactive: true, ...params },
+    }),
+  createExamSeason: (data) =>
+    withInvalidation(apiClient.post("/admin/exam-seasons", data), [
+      "exam-seasons",
+      "exams",
+    ]),
+  updateExamSeason: (id, data) =>
+    withInvalidation(
+      apiClient.put(`/admin/exam-seasons/${requireId(id, "seasonId")}`, data),
+      ["exam-seasons", "exams"],
+    ),
+  deleteExamSeason: (id) =>
+    withInvalidation(
+      apiClient.delete(`/admin/exam-seasons/${requireId(id, "seasonId")}`),
+      ["exam-seasons", "exams"],
+    ),
+  previewSeasonRollover: (id, year) =>
+    apiClient.get(`/admin/exam-seasons/${requireId(id, "seasonId")}/rollover`, {
+      params: year !== undefined ? { year } : {},
+    }),
+  saveSeasonRollover: (id, year) =>
+    withInvalidation(
+      apiClient.post(
+        `/admin/exam-seasons/${requireId(id, "seasonId")}/rollover`,
+        {
+          year,
+        },
+      ),
+      ["exam-seasons"],
+    ),
+  saveSeasonConfiguration: (id, series) =>
+    withInvalidation(
+      apiClient.put(
+        `/admin/exam-seasons/${requireId(id, "seasonId")}/configuration`,
+        { series },
+      ),
+      ["exam-seasons"],
+    ),
+  publishSeasonRollover: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(
+        `/admin/exam-seasons/${requireId(id, "seasonId")}/publish`,
+        data,
+      ),
+      ["exam-seasons", "test-series", "tests", "exam-info"],
+    ),
+  materializeSeasonRollover: (id, data = {}) =>
+    withInvalidation(
+      apiClient.post(
+        `/admin/exam-seasons/${requireId(id, "seasonId")}/materialize`,
+        data,
+      ),
+      ["exam-seasons", "test-series", "tests", "exam-info"],
+    ),
 
   // Payments & Monetization
   getPaymentStats: () => apiClient.get("/admin/payments/stats"),
@@ -160,19 +341,37 @@ export const adminAPI = {
   seedTemplates: () => apiClient.post("/admin/sections/seed-templates"),
 
   // Study Materials
-  getStudyMaterials: (deleted = false) =>
-    apiClient.get("/admin/study-materials", {
-      params: deleted ? { deleted: true } : {},
-    }),
-  createStudyMaterial: (data) => apiClient.post("/admin/study-materials", data),
+  getStudyMaterials: (deletedOrParams = false) => {
+    const params =
+      typeof deletedOrParams === "object" && deletedOrParams !== null
+        ? { includeInactive: true, ...deletedOrParams }
+        : {
+            includeInactive: true,
+            ...(deletedOrParams ? { deleted: true } : {}),
+          };
+    return apiClient.get("/admin/study-materials", { params });
+  },
+  createStudyMaterial: (data) =>
+    withInvalidation(apiClient.post("/admin/study-materials", data), [
+      "study-materials",
+    ]),
   updateStudyMaterial: (id, data) =>
-    apiClient.put(`/admin/study-materials/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/study-materials/${requireId(id, "id")}`, data),
+      ["study-materials"],
+    ),
   deleteStudyMaterial: (id, permanent = false) =>
-    apiClient.delete(`/admin/study-materials/${requireId(id, "id")}`, {
-      params: permanent ? { permanent: true } : {},
-    }),
+    withInvalidation(
+      apiClient.delete(`/admin/study-materials/${requireId(id, "id")}`, {
+        params: permanent ? { permanent: true } : {},
+      }),
+      ["study-materials"],
+    ),
   restoreStudyMaterial: (id) =>
-    apiClient.put(`/admin/study-materials/${requireId(id, "id")}/restore`),
+    withInvalidation(
+      apiClient.put(`/admin/study-materials/${requireId(id, "id")}/restore`),
+      ["study-materials"],
+    ),
   reorderStudyMaterials: async (orderedIds) => {
     // Batch reorder to avoid thundering herd; limit concurrency to 3
     const batchSize = 3;
@@ -191,59 +390,162 @@ export const adminAPI = {
     const failed = results.filter((r) => r.status === "rejected");
     if (failed.length)
       throw new Error(`Reorder partially failed: ${failed.length} items`);
+    emitCacheInvalidation(["study-materials"]);
     return results;
   },
 
   // Chapters (for study materials)
-  getChapters: (studyMaterialId) =>
+  getChapters: (studyMaterialId, params = {}) =>
     apiClient.get("/admin/chapters", {
-      params: studyMaterialId ? { studyMaterialId } : {},
+      params: {
+        includeInactive: true,
+        ...(studyMaterialId ? { studyMaterialId } : {}),
+        ...params,
+      },
     }),
-  createChapter: (data) => apiClient.post("/admin/chapters", data),
+  createChapter: (data) =>
+    withInvalidation(apiClient.post("/admin/chapters", data), [
+      "chapters",
+      "study-materials",
+    ]),
   updateChapter: (id, data) =>
-    apiClient.put(`/admin/chapters/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/chapters/${requireId(id, "id")}`, data),
+      ["chapters", "study-materials"],
+    ),
   deleteChapter: (id) =>
-    apiClient.delete(`/admin/chapters/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/chapters/${requireId(id, "id")}`),
+      ["chapters", "study-materials"],
+    ),
 
   // Subject Videos
-  getSubjectVideos: (studyMaterialId, chapterId) =>
+  getSubjectVideos: (studyMaterialId, chapterId, params = {}) =>
     apiClient.get("/admin/subject-videos", {
       params: {
+        includeInactive: true,
         ...(studyMaterialId ? { studyMaterialId } : {}),
         ...(chapterId ? { chapterId } : {}),
+        ...params,
       },
     }),
-  createSubjectVideo: (data) => apiClient.post("/admin/subject-videos", data),
+  createSubjectVideo: (data) =>
+    withInvalidation(apiClient.post("/admin/subject-videos", data), [
+      "study-materials",
+    ]),
   updateSubjectVideo: (id, data) =>
-    apiClient.put(`/admin/subject-videos/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/subject-videos/${requireId(id, "id")}`, data),
+      ["study-materials"],
+    ),
   deleteSubjectVideo: (id) =>
-    apiClient.delete(`/admin/subject-videos/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/subject-videos/${requireId(id, "id")}`),
+      ["study-materials"],
+    ),
 
   // Subject PDFs
-  getSubjectPdfs: (studyMaterialId, chapterId) =>
+  getSubjectPdfs: (studyMaterialId, chapterId, params = {}) =>
     apiClient.get("/admin/subject-pdfs", {
       params: {
+        includeInactive: true,
         ...(studyMaterialId ? { studyMaterialId } : {}),
         ...(chapterId ? { chapterId } : {}),
+        ...params,
       },
     }),
-  createSubjectPdf: (data) => apiClient.post("/admin/subject-pdfs", data),
+  createSubjectPdf: (data) =>
+    withInvalidation(apiClient.post("/admin/subject-pdfs", data), [
+      "study-materials",
+    ]),
   updateSubjectPdf: (id, data) =>
-    apiClient.put(`/admin/subject-pdfs/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/subject-pdfs/${requireId(id, "id")}`, data),
+      ["study-materials"],
+    ),
   deleteSubjectPdf: (id) =>
-    apiClient.delete(`/admin/subject-pdfs/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/subject-pdfs/${requireId(id, "id")}`),
+      ["study-materials"],
+    ),
 
   // Topic Tests
-  getTopicTests: (studyMaterialId, chapterId) =>
+  getTopicTests: (studyMaterialId, chapterId, params = {}) =>
     apiClient.get("/admin/topic-tests", {
       params: {
+        includeInactive: true,
         ...(studyMaterialId ? { studyMaterialId } : {}),
         ...(chapterId ? { chapterId } : {}),
+        ...params,
       },
     }),
-  createTopicTest: (data) => apiClient.post("/admin/topic-tests", data),
+  createTopicTest: (data) =>
+    withInvalidation(apiClient.post("/admin/topic-tests", data), [
+      "study-materials",
+    ]),
   deleteTopicTest: (id) =>
-    apiClient.delete(`/admin/topic-tests/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/topic-tests/${requireId(id, "id")}`),
+      ["study-materials"],
+    ),
+
+  // Curriculum Clone & Passages
+  cloneCurriculum: (data) =>
+    withInvalidation(apiClient.post("/admin/curriculum/clone", data), [
+      "curriculum",
+      "study-materials",
+      "chapters",
+    ]),
+  cloneCurriculumBranch: (data) =>
+    withInvalidation(apiClient.post("/admin/curriculum/clone-branch", data), [
+      "curriculum",
+      "study-materials",
+      "chapters",
+    ]),
+  getPassages: (params = {}) =>
+    apiClient.get("/admin/passages", {
+      params: { includeInactive: true, ...params },
+    }),
+  getPassageById: (id) =>
+    apiClient.get(`/admin/passages/${requireId(id, "passageId")}`),
+  createPassage: (data) =>
+    withInvalidation(apiClient.post("/admin/passages", data), [
+      "passages",
+      "curriculum",
+    ]),
+  updatePassage: (id, data) =>
+    withInvalidation(
+      apiClient.put(`/admin/passages/${requireId(id, "passageId")}`, data),
+      ["passages", "curriculum"],
+    ),
+  deletePassage: (id, force = false) =>
+    withInvalidation(
+      apiClient.delete(`/admin/passages/${requireId(id, "passageId")}`, {
+        params: force ? { force: true } : {},
+      }),
+      ["passages", "curriculum"],
+    ),
+
+  // Current Affairs & CA Quiz
+  getCurrentAffairsQuiz: (id) =>
+    apiClient.get(
+      `/admin/current-affairs/${requireId(id, "currentAffairsId")}/quiz`,
+    ),
+  upsertCurrentAffairsQuiz: (id, data) =>
+    withInvalidation(
+      apiClient.put(
+        `/admin/current-affairs/${requireId(id, "currentAffairsId")}/quiz`,
+        data,
+      ),
+      ["current-affairs"],
+    ),
+  deleteCurrentAffairsQuiz: (id) =>
+    withInvalidation(
+      apiClient.delete(
+        `/admin/current-affairs/${requireId(id, "currentAffairsId")}/quiz`,
+      ),
+      ["current-affairs"],
+    ),
 
   // Trash
   getTrash: () => apiClient.get("/admin/trash"),
@@ -264,21 +566,40 @@ export const adminAPI = {
     apiClient.post(`/admin/users/${requireId(userId, "userId")}/2fa/disable`),
 
   // Questions
-  getQuestions: (params) => apiClient.get("/admin/questions", { params }),
+  getQuestions: (params) =>
+    apiClient.get("/admin/questions", {
+      params: { includeInactive: true, ...params },
+    }),
   getQuestionCountsByTest: () =>
     apiClient.get("/admin/questions/count-by-test"),
-  createQuestion: (data) => apiClient.post("/admin/questions", data),
+  createQuestion: (data) =>
+    withInvalidation(apiClient.post("/admin/questions", data), [
+      "questions",
+      "tests",
+    ]),
   updateQuestion: (id, data) =>
-    apiClient.put(`/admin/questions/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/questions/${requireId(id, "id")}`, data),
+      ["questions", "tests"],
+    ),
   deleteQuestion: (id) =>
-    apiClient.delete(`/admin/questions/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/questions/${requireId(id, "id")}`),
+      ["questions", "tests"],
+    ),
   bulkDeleteQuestions: (ids) =>
-    apiClient.delete("/admin/questions/bulk", { data: { ids } }),
+    withInvalidation(
+      apiClient.delete("/admin/questions/bulk", { data: { ids } }),
+      ["questions", "tests"],
+    ),
   bulkUploadQuestions: (formData, config = {}) =>
-    apiClient.post("/admin/questions/bulk", formData, {
-      timeout: 300000,
-      ...config,
-    }),
+    withInvalidation(
+      apiClient.post("/admin/questions/bulk", formData, {
+        timeout: 300000,
+        ...config,
+      }),
+      ["questions", "tests"],
+    ),
 
   // Import
   getImportHistory: (limit = 20) =>
@@ -300,16 +621,30 @@ export const adminAPI = {
   },
 
   // Exam Categories
-  getExamCategories: () => apiClient.get("/admin/exam-categories"),
-  createExamCategory: (data) => apiClient.post("/admin/exam-categories", data),
+  getExamCategories: (params) =>
+    apiClient.get("/admin/exam-categories", {
+      params: { includeInactive: true, ...params },
+    }),
+  createExamCategory: (data) =>
+    withInvalidation(apiClient.post("/admin/exam-categories", data), [
+      "exam-categories",
+    ]),
   updateExamCategory: (id, data) =>
-    apiClient.put(`/admin/exam-categories/${requireId(id, "id")}`, data),
+    withInvalidation(
+      apiClient.put(`/admin/exam-categories/${requireId(id, "id")}`, data),
+      ["exam-categories"],
+    ),
   deleteExamCategory: (id) =>
-    apiClient.delete(`/admin/exam-categories/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.delete(`/admin/exam-categories/${requireId(id, "id")}`),
+      ["exam-categories"],
+    ),
 
   // Leaderboards
   getLeaderboards: (params) =>
     apiClient.get("/admin/leaderboards/list", { params }),
+  getLeaderboardAttempts: (params) =>
+    apiClient.get("/admin/leaderboards/attempts", { params }),
   getLeaderboardStats: () => apiClient.get("/admin/leaderboards/stats"),
   createLeaderboard: (data) => apiClient.post("/admin/leaderboards", data),
   updateLeaderboard: (id, data) =>
@@ -318,8 +653,14 @@ export const adminAPI = {
     apiClient.delete(`/admin/leaderboards/${requireId(id, "id")}`),
   recalculateLeaderboard: (id) =>
     apiClient.post(`/admin/leaderboards/${requireId(id, "id")}/recalculate`),
+  recalculateDailyLeaderboard: () =>
+    apiClient.post("/admin/leaderboards/recalculate/daily"),
+  recalculateWeeklyLeaderboard: () =>
+    apiClient.post("/admin/leaderboards/recalculate/weekly"),
   resetLeaderboard: (id) =>
     apiClient.post(`/admin/leaderboards/${requireId(id, "id")}/reset`),
+  archiveLeaderboard: (id) =>
+    apiClient.post(`/admin/leaderboards/${requireId(id, "id")}/archive`),
 
   // Banners
   getBanners: () => apiClient.get("/admin/banners"),
@@ -345,11 +686,44 @@ export const adminAPI = {
     apiClient.delete(`/admin/promotions/${requireId(id, "id")}`),
 
   // Quizzes
-  getQuizzes: () => apiClient.get("/admin/quizzes"),
-  createQuiz: (data) => apiClient.post("/admin/quizzes", data),
+  getQuizzes: (params = {}) =>
+    apiClient.get("/admin/quizzes", {
+      params: { includeInactive: true, ...params },
+    }),
+  createQuiz: (data) =>
+    withInvalidation(apiClient.post("/admin/quizzes", data), ["quizzes"]),
   updateQuiz: (id, data) =>
-    apiClient.put(`/admin/quizzes/${requireId(id, "id")}`, data),
-  deleteQuiz: (id) => apiClient.delete(`/admin/quizzes/${requireId(id, "id")}`),
+    withInvalidation(
+      apiClient.put(`/admin/quizzes/${requireId(id, "id")}`, data),
+      ["quizzes"],
+    ),
+  deleteQuiz: (id) =>
+    withInvalidation(
+      apiClient.delete(`/admin/quizzes/${requireId(id, "id")}`),
+      ["quizzes"],
+    ),
+  duplicateQuiz: (id) =>
+    withInvalidation(
+      apiClient.post(`/admin/quizzes/${requireId(id, "id")}/duplicate`),
+      ["quizzes"],
+    ),
+  bulkStatusQuizzes: (idsOrPayload, statusOrOptions) => {
+    const payload =
+      idsOrPayload &&
+      typeof idsOrPayload === "object" &&
+      !Array.isArray(idsOrPayload)
+        ? idsOrPayload
+        : {
+            ids: idsOrPayload,
+            ...(typeof statusOrOptions === "string"
+              ? { status: statusOrOptions }
+              : statusOrOptions),
+          };
+    return withInvalidation(
+      apiClient.post("/admin/quizzes/bulk-status", payload),
+      ["quizzes"],
+    );
+  },
 
   // Live Tests
   getLiveTests: () => apiClient.get("/admin/live-tests"),

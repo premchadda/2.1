@@ -1,5 +1,17 @@
 import express from "express";
+import { normalizeFields } from "../../middleware/normalize-fields.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
+import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
 import questionBuilderService from "./questionBuilder.service.js";
 import Question from "../../data/models/question/Question.js";
@@ -8,6 +20,23 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { generateQuestions } from "./questionGenerator.service.js";
 
 const router = express.Router();
+
+// Enforce canonical admin security chain for all question-builder routes
+router.use(normalizeFields({ methods: ["POST", "PUT", "PATCH"] }));
+router.use(restrictAdminOrigin);
+router.use(validateAdminApiKey);
+router.use(protect);
+router.use(admin);
+router.use(adminLimiter);
+router.use(validateCsrfToken);
+router.use(loadAdminPermissions);
+router.use(requireAdminPermission);
+router.use((req, res, next) => {
+  if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+    return next();
+  }
+  return auditMiddleware({ includeBody: true })(req, res, next);
+});
 
 // AI Question Generator endpoint (Wave 17)
 router.post("/ai-generate", protect, admin, aiRateLimiter, async (req, res) => {

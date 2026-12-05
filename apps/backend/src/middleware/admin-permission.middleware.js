@@ -2,53 +2,80 @@ import { pool } from "../infrastructure/database/postgres-helpers.js";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+// Dropdown / taxonomy paths shared across Group 3-4-5 editors that may be
+// read by admins holding read/view/manage on EITHER `tests` or `content`.
+// Write operations remain strictly scoped to the route's owning resource.
+const CROSS_GROUP_READ_RESOURCES = new Set([
+  "subjects",
+  "chapters",
+  "topics",
+  "subtopics",
+  "passages",
+  "tests",
+  "quizzes",
+  "test-series",
+  "exam-info",
+  "exam-categories",
+  "exam-categories-list",
+  "test-categories",
+  "stages",
+]);
+
+const TESTS_RESOURCES = new Set([
+  "tests",
+  "test-series",
+  "test-categories",
+  "questions",
+  "question-builder",
+  "test-builder",
+  "test-templates",
+  "quizzes",
+  "sections",
+  "stages",
+  "exam-categories",
+  "exam-categories-list",
+  "exam-info",
+  "exams",
+  "exam-seasons",
+  "practice-questions",
+  "categories",
+  "tag-configs",
+  "ai",
+  "import",
+  "full-test",
+  "full-tests",
+  "live",
+  "live-tests",
+  "live-monitor",
+  "live-proctoring",
+  "proctoring",
+]);
+
+const SETTINGS_RESOURCES = new Set([
+  "settings",
+  "system-settings",
+  "system",
+  "backups",
+  "navigation",
+  "two-factor",
+  "trash",
+  "recycle-bin",
+  "system-health",
+  "coming-soon",
+  "logs",
+  "terminal",
+]);
+
 const resourceForPath = (path = "") => {
   if (path.includes("..")) {
     return null;
   }
   const segments = path.split("?")[0].split("/").filter(Boolean);
-  const resource = segments[0] || "content";
+  const resource = (segments[0] || "content").toLowerCase();
   if (["roles", "permissions"].includes(resource)) return "roles";
   if (["users", "enrollments", "sessions"].includes(resource)) return "users";
-  // Assessment/taxonomy group. Maps to the single "tests" resource so the
-  // existing tests:* grants keep working. NOTE (frontend alignment): the
-  // admin-panel rbac.js maps practice-questions/categories/tag-configs to
-  // tests and live*/proctoring to live/proctoring — the backend has no
-  // "live"/"proctoring" resources, so those paths are folded into "tests"
-  // here instead of introducing new resource names that no grant contains.
-  if (
-    [
-      "tests",
-      "test-series",
-      "questions",
-      "quizzes",
-      "sections",
-      "stages",
-      "exam-categories",
-      "exam-info",
-      "exams",
-      "practice-questions",
-      "categories",
-      "tag-configs",
-      "live",
-      "live-tests",
-      "live-monitor",
-      "live-proctoring",
-      "proctoring",
-    ].includes(resource)
-  )
-    return "tests";
-  if (
-    [
-      "settings",
-      "system-settings",
-      "system",
-      "backups",
-      "navigation",
-      "two-factor",
-    ].includes(resource)
-  )
-    return "settings";
+  if (TESTS_RESOURCES.has(resource)) return "tests";
+  if (SETTINGS_RESOURCES.has(resource)) return "settings";
   if (
     [
       "monetization",
@@ -71,7 +98,8 @@ const resourceForPath = (path = "") => {
   )
     return "communications";
   if (["moderation"].includes(resource)) return "moderation";
-  if (["audit", "audit-trail", "results"].includes(resource)) return "audit";
+  if (["audit", "audit-trail", "audit-logs", "results"].includes(resource))
+    return "audit";
   if (["analytics", "deep-analytics", "leaderboards"].includes(resource))
     return "analytics";
   return "content";
@@ -213,24 +241,38 @@ export const loadAdminPermissions = async (req, res, next) => {
 };
 
 export const requireAdminPermission = (req, res, next) => {
-  const path = req.path || "";
-  if (path.includes("..")) {
+  const rawPath = req.path || "";
+  if (rawPath.includes("..") || (req.baseUrl && req.baseUrl.includes(".."))) {
     return res.status(400).json({ error: "Invalid path" });
   }
+
+  // When an admin router is mounted directly at /api/<resource> (e.g.
+  // /api/leaderboards/admin, /api/enrollments, /api/question-builder, /api/blogs,
+  // /api/stages), req.path omits the mount segment; prepend it so resource
+  // classification matches /api/admin/<resource> mounts.
+  const mountSuffix =
+    typeof req.baseUrl === "string"
+      ? req.baseUrl.replace(/^\/api(?:\/admin)?/i, "")
+      : "";
+  const effectivePath = mountSuffix
+    ? `${mountSuffix}${rawPath === "/" ? "" : rawPath}`
+    : rawPath;
 
   const permissions = req.user?.permissions || [];
   // Wildcard bypass requires verified admin state — a bare "*" without isAdmin
   // must never pass (single-admin model, no role-name bypass).
   if (permissions.includes("*") && req.user?.isAdmin === true) return next();
 
-  const segments = path.split("?")[0].split("/").filter(Boolean);
-  const rawResource = segments[0] || "content";
+  const segments = effectivePath.split("?")[0].split("/").filter(Boolean);
+  const rawResource = (segments[0] || "content").toLowerCase();
 
-  const resource = resourceForPath(path);
+  const resource = resourceForPath(effectivePath);
   if (resource === null) {
     return res.status(400).json({ error: "Invalid path" });
   }
-  const action = actionForMethod(req.method);
+  const method = String(req.method || "GET").toUpperCase();
+  const isReadMethod = READ_METHODS.has(method);
+  const action = actionForMethod(method);
   const required = `${resource}:${action}`;
 
   // Action aliases: view <-> read, create/edit <-> write/update
@@ -260,11 +302,30 @@ export const requireAdminPermission = (req, res, next) => {
     }
   }
 
-  // Content fallback for general content resources
+  // Content fallback for general content resources — strictly read-only verbs
   if (
     resource === "content" &&
+    isReadMethod &&
     (permissions.includes("content:read") ||
-      permissions.includes("content:view"))
+      permissions.includes("content:view") ||
+      permissions.includes("content:manage"))
+  ) {
+    return next();
+  }
+
+  // Cross-group read dropdowns (e.g. subjects/chapters/topics for test authors,
+  // tests/stages/exam-categories for content authors). Mutations stay scoped.
+  if (
+    isReadMethod &&
+    CROSS_GROUP_READ_RESOURCES.has(rawResource) &&
+    (permissions.includes("tests:view") ||
+      permissions.includes("tests:read") ||
+      permissions.includes("tests:manage") ||
+      permissions.includes("tests:*") ||
+      permissions.includes("content:view") ||
+      permissions.includes("content:read") ||
+      permissions.includes("content:manage") ||
+      permissions.includes("content:*"))
   ) {
     return next();
   }
@@ -273,9 +334,9 @@ export const requireAdminPermission = (req, res, next) => {
     "[RBAC] DENIED:",
     required,
     "- path:",
-    req.path,
+    effectivePath,
     "- method:",
-    req.method,
+    method,
     "- permissions:",
     permissions,
     "- user:",

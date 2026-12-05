@@ -543,13 +543,17 @@ export const protect = async (req, res, next) => {
       } else {
         // Cache miss — fall back to DB and hydrate cache.
         try {
+          const sessionIdStr = String(decoded.sessionId);
+          const isNumericSessionId = /^\d+$/.test(sessionIdStr);
+          const sessionSql = isNumericSessionId
+            ? "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id = $2 LIMIT 1"
+            : "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 LIMIT 1";
+          const sessionParams = isNumericSessionId
+            ? [sessionIdStr, Number(sessionIdStr)]
+            : [sessionIdStr];
           const sessionCheck = await runWithRequestIdentity(
             { userId: decoded.id },
-            () =>
-              dbHelpers.pool.query(
-                "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-                [String(decoded.sessionId)],
-              ),
+            () => dbHelpers.pool.query(sessionSql, sessionParams),
           );
           if (sessionCheck.rows.length === 0) {
             await setCachedSession(
@@ -1020,7 +1024,7 @@ export const optionalAuth = async (req, res, next) => {
         if (typeof res?.clearCookie === "function") {
           try {
             clearAuthCookies(res);
-          } catch (_) {
+          } catch {
             // Best effort cookie cleanup
           }
         }

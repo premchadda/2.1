@@ -794,6 +794,14 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
 
     await fetch(`${base}/api/admin/subject-videos?topicId=42`);
     expect(mockFind).toHaveBeenCalledWith("subjectVideos", {
+      includeInactive: true,
+      topicId: "42",
+    });
+
+    await fetch(
+      `${base}/api/admin/subject-videos?topicId=42&includeInactive=false`,
+    );
+    expect(mockFind).toHaveBeenCalledWith("subjectVideos", {
       isActive: true,
       topicId: "42",
     });

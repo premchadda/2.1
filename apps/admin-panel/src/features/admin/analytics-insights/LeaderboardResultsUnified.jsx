@@ -87,6 +87,9 @@ export default function LeaderboardResultsUnified() {
   const [realtimeSearch, setRealtimeSearch] = useState("");
   const [selectedTestFilter, setSelectedTestFilter] = useState("all");
   const [availableTests, setAvailableTests] = useState([]);
+  const [testListTotal, setTestListTotal] = useState(0);
+  const [testListOffset, setTestListOffset] = useState(0);
+  const [testListLoading, setTestListLoading] = useState(false);
   const [sortBy, setSortBy] = useState("score"); // 'score' | 'time' | 'attempts'
   const [autoRefresh, setAutoRefresh] = useState(true);
 
@@ -120,9 +123,7 @@ export default function LeaderboardResultsUnified() {
         if (selectedTestFilter !== "all") {
           params.testId = selectedTestFilter;
         }
-        const res = await apiClient.get("/leaderboards/admin/attempts", {
-          params,
-        });
+        const res = await adminAPI.getLeaderboardAttempts(params);
         const data = res.data?.data || [];
         setRealtimeRankings(Array.isArray(data) ? data : []);
         setRealtimeSummary(
@@ -150,7 +151,7 @@ export default function LeaderboardResultsUnified() {
       const params = {};
       if (filterType !== "all") params.type = filterType;
       if (filterActive !== "all") params.isActive = filterActive === "active";
-      const res = await apiClient.get("/leaderboards/admin/list", { params });
+      const res = await adminAPI.getLeaderboards(params);
       setLeaderboards(res.data?.data || []);
     } catch (err) {
       logger.warn("Leaderboards fetch error:", err?.message);
@@ -161,27 +162,44 @@ export default function LeaderboardResultsUnified() {
 
   const fetchStats = useCallback(async () => {
     try {
-      const res = await apiClient.get("/leaderboards/admin/stats");
+      const res = await adminAPI.getLeaderboardStats();
       setStats(res.data?.data || null);
     } catch (err) {
       logger.warn("Stats fetch error:", err?.message);
     }
   }, []);
 
-  const fetchTestsList = useCallback(async () => {
+  const fetchTestsList = useCallback(async (offset = 0, signal) => {
     try {
+      setTestListLoading(true);
       const res = await apiClient.get("/admin/tests", {
-        params: { limit: 100 },
+        params: { limit: 100, offset },
+        signal,
       });
       const tests = res.data?.data?.tests || res.data?.data || [];
-      if (Array.isArray(tests)) {
-        setAvailableTests(tests);
+      if (!signal?.aborted && Array.isArray(tests)) {
+        setAvailableTests((previous) =>
+          offset === 0
+            ? tests
+            : [
+                ...new Map(
+                  [...previous, ...tests].map((test) => [
+                    String(test.id ?? test._id),
+                    test,
+                  ]),
+                ).values(),
+              ],
+        );
+        setTestListTotal(Number(res.data?.total ?? offset + tests.length));
+        setTestListOffset(offset + tests.length);
       }
     } catch (e) {
       logger.warn(
         "Failed to load tests list for leaderboard filter:",
         e?.message,
       );
+    } finally {
+      if (!signal?.aborted) setTestListLoading(false);
     }
   }, []);
 
@@ -191,15 +209,14 @@ export default function LeaderboardResultsUnified() {
       fetchRealtimeRankings(true);
       fetchLeaderboards();
       fetchStats();
-      fetchTestsList();
     }
-  }, [
-    isAdmin,
-    fetchRealtimeRankings,
-    fetchLeaderboards,
-    fetchStats,
-    fetchTestsList,
-  ]);
+  }, [isAdmin, fetchRealtimeRankings, fetchLeaderboards, fetchStats]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (isAdmin()) fetchTestsList(0, controller.signal);
+    return () => controller.abort();
+  }, [isAdmin, fetchTestsList]);
 
   // Auto-refresh interval (every 10s for real-time live data)
   useEffect(() => {
@@ -328,6 +345,25 @@ export default function LeaderboardResultsUnified() {
 
     return list;
   }, [realtimeRankings, realtimeSearch, sortBy]);
+
+  const filteredLeaderboards = useMemo(() => {
+    const q = configSearch.trim().toLowerCase();
+    if (!q) return leaderboards;
+    return leaderboards.filter((lb) => {
+      const name = String(lb.name || "").toLowerCase();
+      const type = String(lb.type || "").toLowerCase();
+      const period = String(lb.period || "").toLowerCase();
+      const scope = String(lb.scope || "").toLowerCase();
+      const id = String(lb.id || "").toLowerCase();
+      return (
+        name.includes(q) ||
+        type.includes(q) ||
+        period.includes(q) ||
+        scope.includes(q) ||
+        id.includes(q)
+      );
+    });
+  }, [leaderboards, configSearch]);
 
   const topThree = useMemo(() => {
     return filteredRealtimeRankings.slice(0, 3);
@@ -725,6 +761,16 @@ export default function LeaderboardResultsUnified() {
                     </option>
                   ))}
                 </select>
+                {testListOffset < testListTotal && (
+                  <button
+                    type="button"
+                    disabled={testListLoading}
+                    onClick={() => fetchTestsList(testListOffset)}
+                    className="px-2 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 disabled:opacity-50"
+                  >
+                    {testListLoading ? "Loading…" : "Load more tests"}
+                  </button>
+                )}
               </div>
 
               {/* Sort By Pills */}
@@ -753,11 +799,120 @@ export default function LeaderboardResultsUnified() {
           {/* Real-time Rankings Table */}
           <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
             {realtimeLoading ? (
-              <div className="p-6 sm:p-8 text-center">
-                <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                <p className="text-xs text-gray-500 font-bold">
-                  Computing live candidate standings...
-                </p>
+              <div
+                className="overflow-x-auto"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading live leaderboard rankings"
+              >
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800">
+                    <tr>
+                      <th className="px-4 py-3">
+                        <div
+                          className="skeleton-enhanced h-3 w-10 rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3">
+                        <div
+                          className="skeleton-enhanced h-3 w-20 rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        <div
+                          className="skeleton-enhanced h-3 w-16 ml-auto rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        <div
+                          className="skeleton-enhanced h-3 w-16 ml-auto rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        <div
+                          className="skeleton-enhanced h-3 w-14 ml-auto rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        <div
+                          className="skeleton-enhanced h-3 w-16 ml-auto rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                      <th className="px-4 py-3 text-right">
+                        <div
+                          className="skeleton-enhanced h-3 w-16 ml-auto rounded"
+                          aria-hidden="true"
+                        />
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                    {[0, 1, 2, 3, 4, 5].map((row) => (
+                      <tr key={row}>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-4 w-10 rounded"
+                            aria-hidden="true"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className="skeleton-enhanced w-7 h-7 rounded-lg shrink-0"
+                              aria-hidden="true"
+                            />
+                            <div className="space-y-1">
+                              <div
+                                className="skeleton-enhanced h-3.5 w-28 rounded"
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="skeleton-enhanced h-2.5 w-36 rounded"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-4 w-12 ml-auto rounded"
+                            aria-hidden="true"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-4 w-14 ml-auto rounded"
+                            aria-hidden="true"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-5 w-10 ml-auto rounded-md"
+                            aria-hidden="true"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-5 w-16 ml-auto rounded-lg"
+                            aria-hidden="true"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            className="skeleton-enhanced h-3.5 w-16 ml-auto rounded"
+                            aria-hidden="true"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             ) : filteredRealtimeRankings.length === 0 ? (
               <div className="p-6 sm:p-8 text-center">
@@ -912,27 +1067,99 @@ export default function LeaderboardResultsUnified() {
 
           {/* Configs List */}
           {loadingConfigs ? (
-            <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
-              <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-              <p className="text-xs text-gray-500">Loading leaderboards...</p>
+            <div
+              className="space-y-2.5"
+              role="status"
+              aria-busy="true"
+              aria-label="Loading leaderboard configurations"
+            >
+              {[0, 1, 2, 3].map((card) => (
+                <div
+                  key={card}
+                  className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-3.5 shadow-xs flex items-center justify-between gap-3 flex-wrap"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div
+                      className="skeleton-enhanced w-9 h-9 rounded-xl shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div
+                          className="skeleton-enhanced h-4 w-44 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-5 w-14 rounded-lg"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-5 w-16 rounded-lg"
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="skeleton-enhanced h-3 w-16 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-3 w-24 rounded"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div
+                      className="skeleton-enhanced h-7 w-24 rounded-xl"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-7 w-20 rounded-xl"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-7 h-7 rounded-xl"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-6 h-6 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
-          ) : leaderboards.length === 0 ? (
+          ) : filteredLeaderboards.length === 0 ? (
             <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
               <Trophy className="mx-auto h-10 w-10 text-gray-300 mb-2" />
               <p className="text-sm font-bold text-gray-700 dark:text-gray-300">
-                No leaderboard configurations found
+                {configSearch.trim()
+                  ? `No leaderboard configurations match "${configSearch.trim()}"`
+                  : "No leaderboard configurations found"}
               </p>
-              <button
-                onClick={() => setCreateModalOpen(true)}
-                className="mt-3 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all tap-feedback inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create First Leaderboard</span>
-              </button>
+              {configSearch.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setConfigSearch("")}
+                  className="mt-3 px-4 py-2 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-bold transition-all"
+                >
+                  Clear Search
+                </button>
+              ) : (
+                <button
+                  onClick={() => setCreateModalOpen(true)}
+                  className="mt-3 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all tap-feedback inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Create First Leaderboard</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-2.5">
-              {leaderboards.map((lb) => {
+              {filteredLeaderboards.map((lb) => {
                 const PeriodIcon = PERIOD_ICONS[lb.period] || Globe;
                 const isExpanded = expandedId === lb.id;
                 const rankings = lb.rankings || [];

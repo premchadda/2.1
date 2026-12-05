@@ -223,7 +223,10 @@ const validateCouponHelper = async (couponCode, amount, userId, planId) => {
     Array.isArray(coupon.applicablePlans) &&
     coupon.applicablePlans.length > 0
   ) {
-    if (!coupon.applicablePlans.includes(planId)) {
+    if (
+      !coupon.applicablePlans.includes("all") &&
+      !coupon.applicablePlans.map(String).includes(String(planId))
+    ) {
       return { valid: false, message: "Coupon is not applicable to this plan" };
     }
   }
@@ -1261,12 +1264,21 @@ router.post(
             /* receipt mail is non-fatal */
           }
         }
-      } else if (event === "refund.created" || event === "refund.processed") {
+      } else if (
+        event === "refund.processed" ||
+        (event === "refund.created" &&
+          req.body.payload?.refund?.entity?.status === "processed")
+      ) {
         const refundEntity = req.body.payload?.refund?.entity || {};
         const gatewayPaymentId = refundEntity.payment_id || paymentEntity?.id;
         const refundId = refundEntity.id;
 
-        if (gatewayPaymentId) {
+        if (
+          gatewayPaymentId &&
+          refundId &&
+          Number(refundEntity.amount) > 0 &&
+          (!refundEntity.status || refundEntity.status === "processed")
+        ) {
           // HIGH webhook refund: payment-key advisory lock + in-txn re-probe
           // + all 3 writes (transactions + users + payments) via txn client.
           await dbHelpers.withTransaction(async (client) => {
@@ -1283,15 +1295,43 @@ router.post(
             if (!txRow) return;
             if (txRow.status === "refunded") return;
 
-            // HIGH partials: full (>=captured) revokes Pro; partial keeps Pro.
-            const capturedPaise = Math.round(Number(txRow.amount || 0) * 100);
+            const {
+              rows: [paymentRow],
+            } = await client.query(
+              "SELECT amount, status, metadata FROM payments WHERE gateway_payment_id = $1 LIMIT 1 FOR UPDATE",
+              [gatewayPaymentId],
+            );
+            if (paymentRow?.status === "refunded") return;
+            const previous = paymentRow?.metadata?.refund ?? {};
+            const priorIds = new Set(
+              [
+                ...(Array.isArray(previous.refundIds)
+                  ? previous.refundIds
+                  : []),
+                previous.refundId ?? previous.razorpayRefundId,
+              ].filter(Boolean),
+            );
+            if (priorIds.has(refundId)) return;
+            const capturedPaise = Math.round(
+              Number(paymentRow?.amount ?? txRow.amount) * 100,
+            );
             const refundPaise = Number(refundEntity.amount || 0);
-            const isFull =
-              !refundPaise || capturedPaise <= 0
-                ? true
-                : refundPaise >= capturedPaise;
-            const refundAmountRupees =
-              refundPaise > 0 ? refundPaise / 100 : Number(txRow.amount) || 0;
+            if (
+              !Number.isSafeInteger(refundPaise) ||
+              !Number.isSafeInteger(capturedPaise) ||
+              capturedPaise <= 0
+            )
+              return;
+            const previousPaise = Math.round(
+              Number(previous.totalRefunded ?? previous.refundAmount ?? 0) *
+                100,
+            );
+            const totalRefundedPaise = Math.min(
+              capturedPaise,
+              previousPaise + refundPaise,
+            );
+            const isFull = totalRefundedPaise >= capturedPaise;
+            const refundAmountRupees = totalRefundedPaise / 100;
 
             // Resolve internal id for dbHelpers (accepts numeric id).
             let fullTx = null;
@@ -1320,8 +1360,8 @@ router.post(
                 // MED webhook otherSuccess: mirror admin guard — only revoke
                 // when no other successful payment remains.
                 const otherSuccess = await client.query(
-                  `SELECT 1 FROM payments WHERE user_id=$1 AND status='success' LIMIT 1`,
-                  [txRow.user_id],
+                  `SELECT 1 FROM payments WHERE user_id=$1 AND status IN ('success','partially_refunded') AND gateway_payment_id IS DISTINCT FROM $2 LIMIT 1`,
+                  [txRow.user_id, gatewayPaymentId],
                 );
                 if (otherSuccess.rows.length === 0) {
                   await dbHelpers.updateById(
@@ -1348,7 +1388,9 @@ router.post(
                 JSON.stringify({
                   refund: {
                     refundId: refundId || null,
-                    refundAmount: refundAmountRupees,
+                    refundAmount: refundPaise / 100,
+                    totalRefunded: refundAmountRupees,
+                    refundIds: [...priorIds, refundId],
                     isPartial: !isFull,
                     source: "webhook",
                     refundedAt: new Date().toISOString(),

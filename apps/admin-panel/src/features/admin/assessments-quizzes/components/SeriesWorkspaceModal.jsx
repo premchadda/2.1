@@ -83,6 +83,9 @@ export default function SeriesWorkspaceModal({
   handleEdit,
   openVersionHistory,
   handleDelete,
+  onDetachQuestion,
+  onReorderQuestion,
+  onAttachQuestions,
   questions = [],
 }) {
   const [subcatCompactView, setSubcatCompactView] = useState(false);
@@ -605,6 +608,9 @@ export default function SeriesWorkspaceModal({
             handleEdit={handleEdit}
             openVersionHistory={openVersionHistory}
             handleDelete={handleDelete}
+            onDetachQuestion={onDetachQuestion}
+            onReorderQuestion={onReorderQuestion}
+            onAttachQuestions={onAttachQuestions}
             setShowBulkImport={setShowBulkImport}
             onAddQuestion={onAddQuestion}
           />
@@ -665,5 +671,8 @@ SeriesWorkspaceModal.propTypes = {
   handleEdit: PropTypes.func,
   openVersionHistory: PropTypes.func,
   handleDelete: PropTypes.func,
+  onDetachQuestion: PropTypes.func,
+  onReorderQuestion: PropTypes.func,
+  onAttachQuestions: PropTypes.func,
   questions: PropTypes.array,
 };

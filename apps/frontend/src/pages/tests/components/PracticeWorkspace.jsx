@@ -831,8 +831,152 @@ export default function PracticeWorkspace({
 
   if (!question) {
     return (
-      <div className="min-h-[400px] flex items-center justify-center">
-        <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading practice question"
+        className="min-h-screen bg-slate-50 dark:bg-slate-900 pb-12"
+      >
+        <span className="sr-only">Loading practice question...</span>
+
+        {/* Top Sticky App Bar Skeleton */}
+        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-800/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-700 px-2.5 sm:px-6 py-2 sm:py-2.5 shadow-xs mb-4 sm:mb-6">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+            <div
+              aria-hidden="true"
+              className="h-8 w-28 sm:w-36 rounded-xl skeleton-enhanced"
+            />
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="h-7 w-20 rounded-lg skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-7 w-20 rounded-lg skeleton-enhanced hidden sm:block"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div
+                aria-hidden="true"
+                className="h-8 w-24 rounded-xl skeleton-enhanced hidden md:block"
+              />
+              <div
+                aria-hidden="true"
+                className="h-8 w-8 rounded-xl skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-8 w-20 rounded-xl skeleton-enhanced"
+              />
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace Split Skeleton */}
+        <div className="max-w-7xl mx-auto py-2 sm:py-4 px-3 sm:px-4">
+          <div className="lg:grid lg:grid-cols-12 lg:gap-6 items-start">
+            {/* Left Question Card + Options + Action Footer */}
+            <div className="lg:col-span-8 space-y-6">
+              <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 sm:p-6 shadow-xs space-y-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-24 rounded skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-5 w-20 rounded-md skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-5 w-16 rounded-md skeleton-enhanced"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-40 rounded-lg skeleton-enhanced"
+                  />
+                </div>
+
+                {/* Question Prompt Skeleton */}
+                <div className="space-y-2.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-full rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-11/12 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-2/3 rounded skeleton-enhanced"
+                  />
+                </div>
+
+                {/* 4 Option Cards Skeleton */}
+                <div className="space-y-3 pt-1">
+                  {[1, 2, 3, 4].map((opt) => (
+                    <div
+                      key={opt}
+                      className="w-full p-4 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-3"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="w-6 h-6 rounded-full skeleton-enhanced shrink-0"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-4 flex-1 max-w-md rounded skeleton-enhanced"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Action Footer Skeleton */}
+                <div className="flex items-center justify-between gap-3 pt-2">
+                  <div
+                    aria-hidden="true"
+                    className="h-10 w-24 rounded-xl skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-10 w-28 rounded-xl skeleton-enhanced"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Right Question Palette Sidebar Skeleton */}
+            <aside className="hidden lg:block lg:col-span-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-xs space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700">
+                <div
+                  aria-hidden="true"
+                  className="h-4 w-32 rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-14 rounded skeleton-enhanced"
+                />
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {Array.from({ length: 15 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    aria-hidden="true"
+                    className="h-9 rounded-lg skeleton-enhanced"
+                  />
+                ))}
+              </div>
+              <div
+                aria-hidden="true"
+                className="h-10 w-full rounded-xl skeleton-enhanced"
+              />
+            </aside>
+          </div>
+        </div>
       </div>
     );
   }

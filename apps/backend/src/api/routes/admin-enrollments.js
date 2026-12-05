@@ -86,26 +86,46 @@ router.get("/enrollments", async (req, res) => {
 
     const userIds = paginatedUsers.map((u) => u.id);
 
-    // Fetch details for only the paginated users' enrollments, plus other catalog definitions
-    const [
-      enrollmentsResult,
-      allSeries,
-      allStudyMaterials,
-      allExams,
-      allPlans,
-    ] = await Promise.all([
-      dbHelpers.pool.query(
-        `SELECT id, user_id, series_id, enrolled_at, expires_at, status, progress, exam_id, study_material_id, is_paid, payment_id, amount, is_active, updated_at, created_at, is_deleted, deleted_at, deleted_by FROM enrollments 
-         WHERE is_active = true AND user_id = ANY($1)`,
-        [userIds],
-      ),
-      dbHelpers.find("testSeries"),
-      dbHelpers.find("studyMaterials"),
-      dbHelpers.find("exams"),
-      dbHelpers.find("subscriptionPlans"),
-    ]);
-
+    // Fetch only this page's enrollments first, then load catalog records
+    // referenced by those rows instead of loading every catalog table.
+    const enrollmentsResult = await dbHelpers.pool.query(
+      `SELECT id, user_id, series_id, enrolled_at, expires_at, status, progress, exam_id, study_material_id, is_paid, payment_id, amount, is_active, updated_at, created_at, is_deleted, deleted_at, deleted_by FROM enrollments
+       WHERE is_active = true AND user_id = ANY($1)`,
+      [userIds],
+    );
     const allEnrollments = enrollmentsResult.rows;
+
+    const seriesIds = [
+      ...new Set(
+        allEnrollments.map((e) => e.seriesId || e.series_id).filter(Boolean),
+      ),
+    ];
+    const materialIds = [
+      ...new Set(
+        allEnrollments
+          .map((e) => e.studyMaterialId || e.study_material_id)
+          .filter(Boolean),
+      ),
+    ];
+    const examIds = [
+      ...new Set(
+        allEnrollments.map((e) => e.examId || e.exam_id).filter(Boolean),
+      ),
+    ];
+
+    const [allSeries, allStudyMaterials, allExams, allPlans] =
+      await Promise.all([
+        seriesIds.length
+          ? dbHelpers.find("testSeries", { id: { $in: seriesIds } }, 5000)
+          : [],
+        materialIds.length
+          ? dbHelpers.find("studyMaterials", { id: { $in: materialIds } }, 5000)
+          : [],
+        examIds.length
+          ? dbHelpers.find("exams", { id: { $in: examIds } }, 5000)
+          : [],
+        dbHelpers.find("subscriptionPlans", {}, 500),
+      ]);
 
     const seriesMap = {};
     for (const s of allSeries) seriesMap[s.id || s._id] = s;
@@ -268,50 +288,164 @@ router.get("/enrollments", async (req, res) => {
   }
 });
 
-// List results - FIX B10: Use SQL pagination instead of loading ALL attempts into memory
+// List results - filtered SQL pagination with rank, passingMarks & series metadata
 router.get("/results", async (req, res) => {
   try {
-    const { limit = 100, page = 1 } = req.query;
-    const limitNum = Math.min(parseInt(limit, 10) || 100, 500); // Cap at 500
+    const {
+      limit = 100,
+      page = 1,
+      testId,
+      seriesId,
+      status,
+      search,
+      from,
+      to,
+      includeIncomplete,
+    } = req.query;
+    const limitNum = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
     const pageNum = Math.max(parseInt(page, 10) || 1, 1);
     const offset = (pageNum - 1) * limitNum;
 
-    // Get total count first
-    const countResult = await dbHelpers.pool.query(
-      "SELECT COUNT(*) FROM attempts",
-    );
-    const total = parseInt(countResult.rows[0].count, 10);
+    const conditions = ["NOT COALESCE(a.is_deleted, false)"];
+    if (String(includeIncomplete || "").toLowerCase() !== "true") {
+      conditions.push("a.is_completed = true");
+    }
+    const params = [];
+    const addParam = (val) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
 
-    // Get paginated results with user names via SQL JOIN
-    const resultsResult = await dbHelpers.pool.query(
-      `SELECT 
-         a.id, a.user_id, a.test_id,
-         a.score, a.time_spent,
-         a.submitted_at, a.created_at,
-         t.title as test_title, t.total_marks as test_total_marks,
-         u.name as user_name, u.email as user_email
-       FROM attempts a
-       LEFT JOIN tests t ON a.test_id = t.id
-       LEFT JOIN users u ON a.user_id = u.id
-       ORDER BY COALESCE(a.submitted_at, a.created_at) DESC
-       LIMIT $1 OFFSET $2`,
-      [limitNum, offset],
-    );
+    if (testId && testId !== "all") {
+      const p = addParam(String(testId).trim());
+      if (/^\d+$/.test(String(testId).trim())) {
+        conditions.push(`a.test_id = ${p}::int`);
+      } else {
+        conditions.push(`(t.slug = ${p} OR t.public_id = ${p})`);
+      }
+    }
+    if (seriesId && seriesId !== "all") {
+      const p = addParam(String(seriesId).trim());
+      if (/^\d+$/.test(String(seriesId).trim())) {
+        conditions.push(`COALESCE(a.series_id, t.series_id) = ${p}::int`);
+      } else {
+        conditions.push(`(ts.slug = ${p} OR ts.public_id = ${p})`);
+      }
+    }
+    if (status && status !== "all") {
+      const st = String(status).trim().toLowerCase();
+      if (st === "passed" || st === "pass") {
+        conditions.push(
+          `(LOWER(COALESCE(a.qualifying_status, '')) = 'passed' OR (t.passing_marks IS NOT NULL AND a.score >= t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (a.score / COALESCE(a.total_marks, t.total_marks)) >= 0.4))`,
+        );
+      } else if (st === "failed" || st === "fail") {
+        conditions.push(
+          `(LOWER(COALESCE(a.qualifying_status, '')) = 'failed' OR (t.passing_marks IS NOT NULL AND COALESCE(a.score, 0) < t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (COALESCE(a.score, 0) / COALESCE(a.total_marks, t.total_marks)) < 0.4))`,
+        );
+      } else {
+        conditions.push(
+          `LOWER(COALESCE(a.status, '')) = LOWER(${addParam(st)})`,
+        );
+      }
+    }
+    if (search && String(search).trim() !== "") {
+      const p = addParam(`%${String(search).trim()}%`);
+      conditions.push(
+        `(u.name ILIKE ${p} OR t.title ILIKE ${p} OR ts.title ILIKE ${p} OR a.id::text ILIKE ${p})`,
+      );
+    }
+    if (from) {
+      const fromDate = new Date(from);
+      if (!Number.isNaN(fromDate.getTime())) {
+        conditions.push(
+          `COALESCE(a.submitted_at, a.created_at) >= ${addParam(fromDate.toISOString())}::timestamptz`,
+        );
+      }
+    }
+    if (to) {
+      const toDate = new Date(to);
+      if (!Number.isNaN(toDate.getTime())) {
+        conditions.push(
+          `COALESCE(a.submitted_at, a.created_at) <= ${addParam(toDate.toISOString())}::timestamptz`,
+        );
+      }
+    }
+
+    const whereSql = `WHERE ${conditions.join(" AND ")}`;
+    const baseJoins = `
+      FROM attempts a
+      LEFT JOIN tests t ON a.test_id = t.id
+      LEFT JOIN test_series ts ON ts.id = COALESCE(a.series_id, t.series_id)
+      LEFT JOIN users u ON a.user_id = u.id
+    `;
+
+    const [countResult, resultsResult] = await Promise.all([
+      dbHelpers.pool.query(
+        `SELECT COUNT(*)::int AS total ${baseJoins} ${whereSql}`,
+        params,
+      ),
+      dbHelpers.pool.query(
+        `SELECT 
+           a.id, a.user_id, a.test_id,
+           COALESCE(a.series_id, t.series_id) AS series_id,
+           a.score, a.total_marks, a.time_spent, a.rank, a.percentile,
+           a.status, a.is_completed, a.qualifying_status,
+           a.correct, a.wrong, a.unattempted, a.accuracy,
+           a.submitted_at, a.created_at,
+           t.title AS test_title, t.total_marks AS test_total_marks, t.passing_marks,
+           ts.title AS series_title,
+           u.name AS user_name
+         ${baseJoins}
+         ${whereSql}
+         ORDER BY COALESCE(a.submitted_at, a.created_at) DESC, a.id DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limitNum, offset],
+      ),
+    ]);
+
+    const total = parseInt(countResult.rows[0]?.total || 0, 10);
 
     const data = resultsResult.rows.map((a) => {
       const score = parseFloat(a.score) || 0;
-      const totalMarks = parseFloat(a.test_total_marks) || 100;
+      const resolvedTotal = parseFloat(a.total_marks ?? a.test_total_marks);
+      const totalMarks =
+        Number.isFinite(resolvedTotal) && resolvedTotal > 0 ? resolvedTotal : 0;
+      const passingMarks =
+        a.passing_marks !== null && a.passing_marks !== undefined
+          ? parseFloat(a.passing_marks)
+          : null;
+      const percentage =
+        totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
+      const passed =
+        a.qualifying_status != null
+          ? String(a.qualifying_status).toLowerCase() === "passed"
+          : passingMarks != null
+            ? score >= passingMarks
+            : percentage >= 50;
+
       return {
         _id: a.id,
         id: a.id,
+        userId: a.user_id,
+        testId: a.test_id,
+        seriesId: a.series_id ?? null,
         // PII: never leak user_email into userName fallback on list endpoint
         userName: a.user_name || "User " + a.user_id,
         testName: a.test_title || "Mock Test",
+        seriesName: a.series_title || null,
         score,
         totalMarks,
-        percentage: totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0,
-        rank: a.rank || 0,
-        timeTaken: Math.round((parseFloat(a.time_spent) || 0) / 60) || 1,
+        passingMarks,
+        passed,
+        percentage,
+        rank: a.rank ?? 0,
+        percentile: a.percentile != null ? parseFloat(a.percentile) : null,
+        status: a.status || (a.is_completed ? "completed" : "in_progress"),
+        isCompleted: Boolean(a.is_completed),
+        timeTaken: Math.max(
+          0,
+          Math.round((parseFloat(a.time_spent) || 0) / 60),
+        ),
         attemptedAt: a.submitted_at || a.created_at,
       };
     });
@@ -333,7 +467,55 @@ router.get("/results", async (req, res) => {
   }
 });
 
-// Get single result detail with per-question rows
+const extractSnapshotOptions = (rawOptions) => {
+  if (Array.isArray(rawOptions)) return rawOptions;
+  if (rawOptions && typeof rawOptions === "object") {
+    if (Array.isArray(rawOptions.en)) return rawOptions.en;
+    if (Array.isArray(rawOptions.hi)) return rawOptions.hi;
+  }
+  return [];
+};
+
+const formatOptionLabel = (option) => {
+  if (option === null || option === undefined) return null;
+  if (typeof option === "object") {
+    return (
+      option.text ??
+      option.optionText ??
+      option.label ??
+      option.value ??
+      JSON.stringify(option)
+    );
+  }
+  return String(option);
+};
+
+const resolveOptionMetadata = (rawVal, options = [], optionIds = []) => {
+  if (rawVal === null || rawVal === undefined || rawVal === "") {
+    return { index: null, letter: null, text: null };
+  }
+  let idx = null;
+  if (Array.isArray(optionIds) && typeof rawVal === "string") {
+    const foundIdx = optionIds.indexOf(rawVal);
+    if (foundIdx >= 0) idx = foundIdx;
+  }
+  if (idx === null) {
+    const num = Number(rawVal);
+    if (Number.isInteger(num) && num >= 0) {
+      idx = num;
+    } else if (typeof rawVal === "string" && /^[A-Za-z]$/.test(rawVal.trim())) {
+      idx = rawVal.trim().toUpperCase().charCodeAt(0) - 65;
+    }
+  }
+  if (idx !== null && Number.isInteger(idx) && idx >= 0) {
+    const letter = idx < 26 ? String.fromCharCode(65 + idx) : String(idx + 1);
+    const text = idx < options.length ? formatOptionLabel(options[idx]) : null;
+    return { index: idx, letter, text };
+  }
+  return { index: null, letter: null, text: String(rawVal) };
+};
+
+// Get single result detail with per-question rows (reads snapshots first, preserving historical attempts)
 router.get("/results/:id", async (req, res) => {
   try {
     const attemptId = Number(req.params.id);
@@ -346,14 +528,20 @@ router.get("/results/:id", async (req, res) => {
     const attemptResult = await dbHelpers.pool.query(
       `SELECT
          a.id, a.user_id, a.test_id,
-         a.score, a.total_marks,
+         COALESCE(a.series_id, t.series_id) AS series_id,
+         a.score, a.total_marks, a.rank, a.percentile,
+         a.time_spent, a.answers, a.status, a.is_completed,
          a.submitted_at, a.created_at,
          u.name AS user_name,
-         t.total_marks AS test_total_marks
+         t.title AS test_title,
+         t.total_marks AS test_total_marks,
+         t.passing_marks,
+         ts.title AS series_title
        FROM attempts a
        LEFT JOIN users u ON u.id = a.user_id
        LEFT JOIN tests t ON t.id = a.test_id
-       WHERE a.id = $1`,
+       LEFT JOIN test_series ts ON ts.id = COALESCE(a.series_id, t.series_id)
+       WHERE a.id = $1 AND NOT COALESCE(a.is_deleted, false)`,
       [attemptId],
     );
 
@@ -365,48 +553,145 @@ router.get("/results/:id", async (req, res) => {
 
     const a = attemptResult.rows[0];
     const score = parseFloat(a.score) || 0;
+    const resolvedTotal = parseFloat(a.total_marks ?? a.test_total_marks);
     const totalMarks =
-      parseFloat(a.total_marks) || parseFloat(a.test_total_marks) || 100;
+      Number.isFinite(resolvedTotal) && resolvedTotal > 0 ? resolvedTotal : 100;
+    const attemptAnswersJson =
+      a.answers && typeof a.answers === "object" && !Array.isArray(a.answers)
+        ? a.answers
+        : {};
 
     const answersResult = await dbHelpers.pool.query(
-      `SELECT
-         aa.question_id,
-         aa.selected_option,
-         aa.selected_option_id,
-         aa.is_correct,
-         aa.is_unattempted,
-         q.question_text,
-         q.options,
-         q.correct_option,
-         q.correct_answer,
-         q.marks,
-         q.explanation
-       FROM attempt_answers aa
-       LEFT JOIN questions q ON q.id = aa.question_id
-       WHERE aa.attempt_id = $1
-       ORDER BY aa.id`,
+      `WITH snap_or_ans AS (
+         SELECT
+           COALESCE(aqs.question_id, aa.question_id) AS question_id,
+           aqs.id AS snapshot_id,
+           aqs.question_number,
+           aqs.order_index,
+           aqs.question_version_id,
+           aqs.section,
+           aqs.section_id,
+           aqs.text AS snap_text,
+           aqs.options AS snap_options,
+           aqs.correct_answer AS snap_correct_answer,
+           aqs.explanation AS snap_explanation,
+           aqs.marks AS snap_marks,
+           aqs.negative_marks AS snap_negative_marks,
+           aqs.metadata AS snap_metadata,
+           aa.id AS answer_row_id,
+           aa.selected_option,
+           aa.selected_option_id,
+           aa.is_correct,
+           aa.is_unattempted
+         FROM attempt_question_snapshots aqs
+         FULL OUTER JOIN attempt_answers aa
+           ON aa.attempt_id = aqs.attempt_id AND aa.question_id = aqs.question_id
+         WHERE COALESCE(aqs.attempt_id, aa.attempt_id) = $1
+       )
+       SELECT s.*,
+              q.question_text AS live_question_text,
+              q.options AS live_options,
+              q.correct_option AS live_correct_option,
+              q.correct_answer AS live_correct_answer,
+              q.marks AS live_marks,
+              q.negative_marks AS live_negative_marks,
+              q.explanation AS live_explanation
+       FROM snap_or_ans s
+       LEFT JOIN questions q ON q.id = s.question_id
+       ORDER BY COALESCE(s.order_index, s.question_number, s.answer_row_id, s.question_id) ASC`,
       [attemptId],
     );
 
     const questions = answersResult.rows.map((row) => {
-      const selectedOption =
-        row.selected_option ?? row.selected_option_id ?? null;
-      const correctOption = row.correct_option ?? row.correct_answer ?? null;
+      const snapMeta =
+        row.snap_metadata && typeof row.snap_metadata === "object"
+          ? row.snap_metadata
+          : {};
+      const snapOpts = extractSnapshotOptions(row.snap_options);
+      const liveOpts = extractSnapshotOptions(row.live_options);
+      const options = snapOpts.length > 0 ? snapOpts : liveOpts;
+      const optionIds = Array.isArray(snapMeta.optionIds)
+        ? snapMeta.optionIds
+        : [];
+
+      const jsonFallbackAnswer =
+        attemptAnswersJson[String(row.question_id)] ?? null;
+      const rawSelected =
+        row.selected_option ??
+        row.selected_option_id ??
+        (jsonFallbackAnswer !== null && typeof jsonFallbackAnswer === "object"
+          ? (jsonFallbackAnswer.selectedOption ??
+            jsonFallbackAnswer.optionIndex ??
+            jsonFallbackAnswer.answer ??
+            null)
+          : jsonFallbackAnswer);
+
+      const rawCorrect =
+        row.snap_correct_answer ??
+        snapMeta.correctAnswer ??
+        row.live_correct_option ??
+        row.live_correct_answer ??
+        null;
+
+      const selectedMeta = resolveOptionMetadata(
+        rawSelected,
+        options,
+        optionIds,
+      );
+      const correctMeta = resolveOptionMetadata(rawCorrect, options, optionIds);
+
+      const selectedOption = selectedMeta.index ?? rawSelected ?? null;
+      const correctOption = correctMeta.index ?? rawCorrect ?? null;
+
       const skipped =
         row.is_unattempted === true ||
         selectedOption === null ||
         selectedOption === undefined ||
         selectedOption === "";
-      const isCorrect = skipped ? false : row.is_correct === true;
+      const isCorrect = skipped
+        ? false
+        : row.is_correct !== null && row.is_correct !== undefined
+          ? row.is_correct === true
+          : selectedMeta.index !== null &&
+            correctMeta.index !== null &&
+            selectedMeta.index === correctMeta.index;
+
+      const marks =
+        row.snap_marks !== null && row.snap_marks !== undefined
+          ? parseFloat(row.snap_marks)
+          : row.live_marks !== null && row.live_marks !== undefined
+            ? parseFloat(row.live_marks)
+            : null;
+      const negativeMarks =
+        row.snap_negative_marks !== null &&
+        row.snap_negative_marks !== undefined
+          ? parseFloat(row.snap_negative_marks)
+          : row.live_negative_marks !== null &&
+              row.live_negative_marks !== undefined
+            ? parseFloat(row.live_negative_marks)
+            : 0;
+
       return {
         questionId: row.question_id,
-        questionText: row.question_text || "",
-        options: row.options || [],
+        questionNumber: row.question_number ?? null,
+        questionVersionId: row.question_version_id ?? null,
+        section: row.section || null,
+        sectionId: row.section_id ?? null,
+        fromSnapshot: Boolean(row.snapshot_id),
+        questionText: row.snap_text ?? row.live_question_text ?? "",
+        options,
         selectedOption,
+        selectedOptionIndex: selectedMeta.index,
+        selectedOptionLetter: selectedMeta.letter,
+        selectedOptionText: selectedMeta.text,
         correctOption,
+        correctOptionIndex: correctMeta.index,
+        correctOptionLetter: correctMeta.letter,
+        correctOptionText: correctMeta.text,
         isCorrect,
-        marks: row.marks ?? null,
-        explanation: row.explanation || "",
+        marks,
+        negativeMarks,
+        explanation: row.snap_explanation ?? row.live_explanation ?? "",
       };
     });
 
@@ -417,6 +702,10 @@ router.get("/results/:id", async (req, res) => {
       return s === null || s === undefined || s === "";
     }).length;
     const wrong = total - correct - skipped;
+    const passingMarks =
+      a.passing_marks !== null && a.passing_marks !== undefined
+        ? parseFloat(a.passing_marks)
+        : null;
 
     return res.json({
       success: true,
@@ -426,8 +715,15 @@ router.get("/results/:id", async (req, res) => {
           userId: a.user_id,
           userName: a.user_name || "User " + a.user_id,
           testId: a.test_id,
+          testName: a.test_title || "Mock Test",
+          seriesId: a.series_id ?? null,
+          seriesName: a.series_title || null,
           score,
           totalMarks,
+          passingMarks,
+          passed: passingMarks != null ? score >= passingMarks : null,
+          rank: a.rank ?? 0,
+          percentile: a.percentile != null ? parseFloat(a.percentile) : null,
           submittedAt: a.submitted_at || a.created_at,
         },
         questions,

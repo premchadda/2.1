@@ -37,7 +37,8 @@ const COLORS = [
 ];
 
 export default function SubjectRelationsManager() {
-  const [subjects, setSubjects] = useState([]); // study_materials rows
+  const [subjects, setSubjects] = useState([]); // canonical subjects rows
+  const [studyMaterials, setStudyMaterials] = useState([]); // study_materials bridge rows
   const [allChapters, setAllChapters] = useState([]);
   const [allTopics, setAllTopics] = useState([]);
   const [allVideos, setAllVideos] = useState([]);
@@ -66,10 +67,11 @@ export default function SubjectRelationsManager() {
         api.get("/admin/subject-pdfs"),
         api.get("/admin/topic-tests"),
         api.get("/admin/test-series"),
+        api.get("/admin/study-materials"),
       ]);
 
       const ok = (r) =>
-        r.status === "fulfilled" ? r.value.data?.data || [] : [];
+        r?.status === "fulfilled" ? r.value?.data?.data || [] : [];
 
       setSubjects(ok(responses[0]));
       setAllChapters(ok(responses[1]));
@@ -78,6 +80,7 @@ export default function SubjectRelationsManager() {
       setAllPdfs(ok(responses[4]));
       setAllTests(ok(responses[5]));
       setAllSeries(ok(responses[6]));
+      setStudyMaterials(ok(responses[7]));
     } catch (error) {
       logger.error("Failed to fetch relation data:", error);
       toast.error("Failed to load subject relations");
@@ -90,6 +93,51 @@ export default function SubjectRelationsManager() {
     fetchAllData();
   }, [fetchAllData]);
 
+  // Map study_materials.id -> study_materials.subject_id to avoid serial ID 1..4 collisions
+  const materialIdToSubjectId = useMemo(() => {
+    const map = new Map();
+    for (const sm of studyMaterials) {
+      const matId = sm._id ?? sm.id;
+      const subId = sm.subjectId ?? sm.subject_id;
+      if (
+        matId !== null &&
+        matId !== undefined &&
+        subId !== null &&
+        subId !== undefined &&
+        subId !== ""
+      ) {
+        map.set(String(matId), String(subId));
+      }
+    }
+    return map;
+  }, [studyMaterials]);
+
+  const resolveItemSubjectId = useCallback(
+    (item) => {
+      if (!item) return "";
+      const directSubId = item.subjectId ?? item.subject_id ?? item.subject;
+      if (
+        directSubId !== null &&
+        directSubId !== undefined &&
+        directSubId !== ""
+      ) {
+        return String(directSubId);
+      }
+      const matId = item.studyMaterialId ?? item.study_material_id;
+      if (matId !== null && matId !== undefined && matId !== "") {
+        if (materialIdToSubjectId.has(String(matId))) {
+          return materialIdToSubjectId.get(String(matId));
+        }
+        // Only fall back to raw studyMaterialId when bridge data is unavailable
+        if (studyMaterials.length === 0) {
+          return String(matId);
+        }
+      }
+      return "";
+    },
+    [materialIdToSubjectId, studyMaterials.length],
+  );
+
   // Precomputed stats map for all subjects to avoid O(subjects * items) scans during render
   const subjectStatsMap = useMemo(() => {
     const chaptersBySm = new Map();
@@ -100,13 +148,7 @@ export default function SubjectRelationsManager() {
     const seriesBySm = new Map();
 
     for (const c of allChapters) {
-      const smId = String(
-        c.subjectId ||
-          c.subject_id ||
-          c.studyMaterialId ||
-          c.study_material_id ||
-          "",
-      );
+      const smId = resolveItemSubjectId(c);
       if (!chaptersBySm.has(smId)) chaptersBySm.set(smId, []);
       chaptersBySm.get(smId).push(c);
     }
@@ -118,46 +160,22 @@ export default function SubjectRelationsManager() {
     }
 
     for (const v of allVideos) {
-      const smId = String(
-        v.subjectId ||
-          v.subject_id ||
-          v.studyMaterialId ||
-          v.study_material_id ||
-          "",
-      );
+      const smId = resolveItemSubjectId(v);
       videosBySm.set(smId, (videosBySm.get(smId) || 0) + 1);
     }
 
     for (const p of allPdfs) {
-      const smId = String(
-        p.subjectId ||
-          p.subject_id ||
-          p.studyMaterialId ||
-          p.study_material_id ||
-          "",
-      );
+      const smId = resolveItemSubjectId(p);
       pdfsBySm.set(smId, (pdfsBySm.get(smId) || 0) + 1);
     }
 
     for (const t of allTests) {
-      const smId = String(
-        t.subjectId ||
-          t.subject_id ||
-          t.studyMaterialId ||
-          t.study_material_id ||
-          "",
-      );
+      const smId = resolveItemSubjectId(t);
       testsBySm.set(smId, (testsBySm.get(smId) || 0) + 1);
     }
 
     for (const s of allSeries) {
-      const smId = String(
-        s.subjectId ||
-          s.subject_id ||
-          s.studyMaterialId ||
-          s.study_material_id ||
-          "",
-      );
+      const smId = resolveItemSubjectId(s);
       seriesBySm.set(smId, (seriesBySm.get(smId) || 0) + 1);
     }
 
@@ -199,6 +217,7 @@ export default function SubjectRelationsManager() {
     allPdfs,
     allTests,
     allSeries,
+    resolveItemSubjectId,
   ]);
 
   // Precomputed resource lists per subject for the detail panel (avoids O(subjects * items) scans)
@@ -211,54 +230,10 @@ export default function SubjectRelationsManager() {
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(item);
     };
-    for (const v of allVideos)
-      push(
-        videosBySm,
-        String(
-          v.subjectId ||
-            v.subject_id ||
-            v.studyMaterialId ||
-            v.study_material_id ||
-            "",
-        ),
-        v,
-      );
-    for (const p of allPdfs)
-      push(
-        pdfsBySm,
-        String(
-          p.subjectId ||
-            p.subject_id ||
-            p.studyMaterialId ||
-            p.study_material_id ||
-            "",
-        ),
-        p,
-      );
-    for (const t of allTests)
-      push(
-        testsBySm,
-        String(
-          t.subjectId ||
-            t.subject_id ||
-            t.studyMaterialId ||
-            t.study_material_id ||
-            "",
-        ),
-        t,
-      );
-    for (const s of allSeries)
-      push(
-        seriesBySm,
-        String(
-          s.subjectId ||
-            s.subject_id ||
-            s.studyMaterialId ||
-            s.study_material_id ||
-            "",
-        ),
-        s,
-      );
+    for (const v of allVideos) push(videosBySm, resolveItemSubjectId(v), v);
+    for (const p of allPdfs) push(pdfsBySm, resolveItemSubjectId(p), p);
+    for (const t of allTests) push(testsBySm, resolveItemSubjectId(t), t);
+    for (const s of allSeries) push(seriesBySm, resolveItemSubjectId(s), s);
 
     const map = new Map();
     for (const s of subjects) {
@@ -271,7 +246,7 @@ export default function SubjectRelationsManager() {
       });
     }
     return map;
-  }, [subjects, allVideos, allPdfs, allTests, allSeries]);
+  }, [subjects, allVideos, allPdfs, allTests, allSeries, resolveItemSubjectId]);
 
   // Open detail panel for a subject — load its chapters with topic counts
   const openPanel = async (subject) => {
@@ -285,18 +260,9 @@ export default function SubjectRelationsManager() {
       if (rows.length > 0) {
         setPanelChapters(rows);
       } else {
-        // Fallback filter from loaded chapters in case studyMaterialId was used
+        // Fallback filter from loaded chapters using canonical subject mapping
         setPanelChapters(
-          allChapters.filter(
-            (c) =>
-              String(
-                c.subjectId ||
-                  c.subject_id ||
-                  c.studyMaterialId ||
-                  c.study_material_id ||
-                  "",
-              ) === String(subId),
-          ),
+          allChapters.filter((c) => resolveItemSubjectId(c) === String(subId)),
         );
       }
     } catch {
@@ -376,12 +342,163 @@ export default function SubjectRelationsManager() {
 
   if (loading)
     return (
-      <div className="p-6 flex items-center justify-center min-h-96">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-gray-500 dark:text-gray-400">
-            Loading subject relations…
-          </p>
+      <div
+        className="p-3 sm:p-5 lg:p-6 space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading subject relations"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 sm:gap-4">
+          <div className="space-y-2">
+            <div
+              className="skeleton-enhanced h-3 w-28 rounded"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-7 w-52 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-4 w-80 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <div
+              className="skeleton-enhanced h-10 w-32 rounded-xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-10 w-10 rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="bg-white dark:bg-gray-800 rounded-xl p-3 sm:p-4 border border-gray-200 dark:border-gray-700 shadow-sm flex items-center gap-3"
+            >
+              <div
+                className="skeleton-enhanced w-9 h-9 rounded-lg shrink-0"
+                aria-hidden="true"
+              />
+              <div className="space-y-1.5 flex-1">
+                <div
+                  className="skeleton-enhanced h-6 w-14 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced h-3 w-20 rounded"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-3 sm:p-4 border border-gray-200 dark:border-gray-700">
+          <div className="flex flex-col md:flex-row gap-2.5 sm:gap-4">
+            <div
+              className="skeleton-enhanced h-10 flex-1 rounded-xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-10 md:w-56 rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        <div className="hidden md:block bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
+          <div className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 px-4 py-3 grid grid-cols-9 gap-4">
+            {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((col) => (
+              <div
+                key={col}
+                className={`skeleton-enhanced h-3 rounded ${col === 0 ? "col-span-2" : ""}`}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+          <div className="divide-y divide-gray-100 dark:divide-gray-700">
+            {[0, 1, 2, 3, 4, 5].map((row) => (
+              <div
+                key={row}
+                className="px-4 py-3.5 grid grid-cols-9 gap-4 items-center"
+              >
+                <div className="col-span-2 flex items-center gap-3">
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-full shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1.5 flex-1">
+                    <div
+                      className="skeleton-enhanced h-4 w-32 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-3 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                {[0, 1, 2, 3, 4, 5].map((cell) => (
+                  <div
+                    key={cell}
+                    className="skeleton-enhanced h-5 w-10 mx-auto rounded-full"
+                    aria-hidden="true"
+                  />
+                ))}
+                <div
+                  className="skeleton-enhanced h-7 w-20 mx-auto rounded-lg"
+                  aria-hidden="true"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="md:hidden space-y-2.5">
+          {[0, 1, 2, 3].map((card) => (
+            <div
+              key={card}
+              className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-3 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="skeleton-enhanced w-9 h-9 rounded-xl shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1.5">
+                    <div
+                      className="skeleton-enhanced h-4 w-28 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-3 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div
+                  className="skeleton-enhanced h-8 w-20 rounded-lg shrink-0"
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[0, 1, 2, 3, 4, 5].map((m) => (
+                  <div
+                    key={m}
+                    className="skeleton-enhanced h-8 rounded-lg"
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -832,9 +949,39 @@ function SubjectLinkPanel({
             bgColor="bg-blue-50"
           >
             {chaptersLoading ? (
-              <div className="flex items-center gap-2 text-gray-400 dark:text-gray-500 text-sm py-2">
-                <div className="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
-                Loading chapters…
+              <div
+                className="space-y-2.5 py-1"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading chapters and topics"
+              >
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="border border-gray-100 dark:border-gray-700 rounded-xl p-3 bg-gray-50/50 dark:bg-gray-700/30 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div
+                        className="skeleton-enhanced h-4 w-44 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-16 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="pl-3 border-l-2 border-indigo-200 dark:border-indigo-800 space-y-1.5">
+                      <div
+                        className="skeleton-enhanced h-3 w-36 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-28 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : chapters.length === 0 ? (
               <EmptyState title="No chapters linked to this subject." />
@@ -881,36 +1028,39 @@ function SubjectLinkPanel({
             title="Videos"
             count={videos.length}
             iconColor="text-red-600 dark:text-red-400"
-            bgColor="bg-red-50"
+            bgColor="bg-red-50 dark:bg-red-900/20"
           >
             {videos.length === 0 ? (
               <EmptyState title="No videos linked to this subject." />
             ) : (
               <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                {videos.map((v) => (
-                  <div
-                    key={v.id || v._id}
-                    onClick={() =>
-                      (v.videoUrl || v.url) &&
-                      setPreviewVideo({
-                        title: v.title,
-                        url: v.videoUrl || v.url,
-                      })
-                    }
-                    className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg text-xs cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
-                    title="Click to preview video"
-                  >
-                    <Play className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                    <span className="truncate flex-1 font-medium text-gray-700 dark:text-gray-300">
-                      {v.title}
-                    </span>
-                    {v.duration && (
-                      <span className="text-gray-400 dark:text-gray-500 shrink-0">
-                        {Math.round(v.duration / 60)}m
+                {videos.map((v) => {
+                  const videoUrl = v.videoUrl || v.video_url || v.url;
+                  return (
+                    <div
+                      key={v.id || v._id}
+                      onClick={() =>
+                        videoUrl &&
+                        setPreviewVideo({
+                          title: v.title,
+                          url: videoUrl,
+                        })
+                      }
+                      className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-700/30 rounded-lg text-xs cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
+                      title="Click to preview video"
+                    >
+                      <Play className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      <span className="truncate flex-1 font-medium text-gray-700 dark:text-gray-300">
+                        {v.title}
                       </span>
-                    )}
-                  </div>
-                ))}
+                      {v.duration && (
+                        <span className="text-gray-400 dark:text-gray-500 shrink-0">
+                          {Math.round(v.duration / 60)}m
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </Section>
@@ -927,25 +1077,29 @@ function SubjectLinkPanel({
               <EmptyState title="No PDFs linked." />
             ) : (
               <ul className="space-y-1">
-                {pdfs.map((p) => (
-                  <li
-                    key={p._id || p.id}
-                    onClick={() =>
-                      (p.pdfUrl || p.fileUrl || p.url) &&
-                      setPreviewPdf({
-                        title: p.title || p.name,
-                        url: p.pdfUrl || p.fileUrl || p.url,
-                      })
-                    }
-                    className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 p-1.5 rounded-lg hover:bg-cyan-50 dark:hover:bg-cyan-950/30 cursor-pointer transition-colors"
-                    title="Click to preview PDF"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                    <span className="truncate flex-1">
-                      {p.title || p.name || "Untitled PDF"}
-                    </span>
-                  </li>
-                ))}
+                {pdfs.map((p) => {
+                  const pdfUrl =
+                    p.pdfUrl || p.pdf_url || p.fileUrl || p.file_url || p.url;
+                  return (
+                    <li
+                      key={p._id || p.id}
+                      onClick={() =>
+                        pdfUrl &&
+                        setPreviewPdf({
+                          title: p.title || p.name,
+                          url: pdfUrl,
+                        })
+                      }
+                      className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 p-1.5 rounded-lg hover:bg-cyan-50 dark:hover:bg-cyan-950/30 cursor-pointer transition-colors"
+                      title="Click to preview PDF"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                      <span className="truncate flex-1">
+                        {p.title || p.name || "Untitled PDF"}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Section>

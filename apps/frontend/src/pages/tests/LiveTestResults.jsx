@@ -37,7 +37,121 @@ const LiveTestResults = () => {
   }, [liveTestId, result]);
 
   if (loading) {
-    return <div className="test-results-loading">Loading results...</div>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading live test results"
+        className="test-results-container"
+      >
+        <span className="sr-only">Loading results...</span>
+
+        {/* Header Skeleton */}
+        <div className="test-results-header flex flex-col items-center space-y-2.5">
+          <div
+            aria-hidden="true"
+            className="h-8 w-64 sm:w-80 max-w-full rounded-lg skeleton-enhanced opacity-25 dark:opacity-80"
+          />
+          <div
+            aria-hidden="true"
+            className="h-4 w-48 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+          />
+        </div>
+
+        <div className="test-results-main">
+          {/* Score Hero Card Skeleton */}
+          <div className="test-results-card primary">
+            <div className="flex justify-center">
+              <div
+                aria-hidden="true"
+                className="w-40 h-40 sm:w-44 sm:h-44 rounded-full skeleton-enhanced opacity-25 dark:opacity-80"
+              />
+            </div>
+            <div className="test-results-details">
+              {[1, 2, 3, 4].map((item) => (
+                <div key={item} className="test-results-detail">
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-20 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-7 w-16 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* KPI Stat Grid Skeleton */}
+          <div className="test-results-grid">
+            {[1, 2, 3, 4, 5, 6].map((kpi) => (
+              <div key={kpi} className="test-results-stat">
+                <div
+                  aria-hidden="true"
+                  className="w-12 h-12 rounded-lg skeleton-enhanced opacity-25 dark:opacity-80 shrink-0"
+                />
+                <div className="test-results-stat-content space-y-2">
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-14 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-24 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Section Breakdown Skeleton */}
+          <div className="test-results-analysis space-y-6">
+            <div
+              aria-hidden="true"
+              className="h-6 w-48 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+            />
+            <div className="test-results-subjects">
+              {[1, 2, 3].map((sec) => (
+                <div key={sec} className="test-results-subject space-y-2.5">
+                  <div className="flex justify-between items-center">
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-36 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-3.5 w-14 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="h-2 w-full rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="test-results-comparison">
+              {[1, 2, 3].map((cmp) => (
+                <div
+                  key={cmp}
+                  className="test-results-comparison-item flex flex-col items-center space-y-2"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-20 rounded skeleton-enhanced opacity-20 dark:opacity-70"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-7 w-14 rounded skeleton-enhanced opacity-25 dark:opacity-80"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (!result) {

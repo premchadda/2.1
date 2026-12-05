@@ -1,4 +1,5 @@
-import { Plus, CheckCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle, Plus, X } from "lucide-react";
+import { moveOption } from "./questionOptionEdits";
 
 // Option Editor Component
 export const OptionEditor = ({
@@ -6,9 +7,15 @@ export const OptionEditor = ({
   correctOption,
   onChange,
   onCorrectChange,
+  onOptionOrderChange,
   type,
 }) => {
-  const letters = ["A", "B", "C", "D", "E", "F"];
+  const labels = options.map((_, index) =>
+    index < 26 ? String.fromCharCode(65 + index) : String(index + 1),
+  );
+  const minOptions = 2;
+  const isTrueFalse = type === "true_false" || type === "true-false";
+  const canReorder = onOptionOrderChange && !isTrueFalse;
 
   if (type === "numeric") {
     return (
@@ -53,73 +60,122 @@ export const OptionEditor = ({
     );
   }
 
+  const isMultiple = type === "msq";
+  const selections = isMultiple
+    ? Array.isArray(correctOption)
+      ? correctOption.map(Number)
+      : []
+    : correctOption == null || correctOption === ""
+      ? []
+      : [Number(correctOption)];
+
   return (
     <div>
       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
         Options <span className="text-red-500">*</span>
         <span className="text-xs text-gray-500 dark:text-gray-400 font-normal ml-2">
-          (Click the radio button to mark the correct answer)
+          {type === "msq"
+            ? "(Select each correct answer)"
+            : "(Select the correct answer)"}
         </span>
       </label>
       <div className="space-y-2">
-        {options.map((option, index) => (
-          <div key={index} className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() =>
-                onCorrectChange(
-                  type === "msq"
-                    ? Array.isArray(correctOption)
-                      ? correctOption.includes(index)
-                        ? correctOption.filter((i) => i !== index)
-                        : [...correctOption, index]
-                      : [index]
-                    : index,
-                )
-              }
-              className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors
-                ${
-                  (
-                    type === "msq"
-                      ? Array.isArray(correctOption) &&
-                        correctOption.includes(index)
-                      : correctOption === index
+        {options.map((option, index) => {
+          const isCorrect = selections.includes(index);
+          return (
+            <div key={index} className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label={`Mark Option ${labels[index]} as correct`}
+                aria-pressed={isCorrect}
+                onClick={() =>
+                  onCorrectChange(
+                    isMultiple
+                      ? isCorrect
+                        ? selections.filter((value) => value !== index)
+                        : [...selections, index]
+                      : index,
                   )
+                }
+                className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
+                  isCorrect
                     ? "bg-green-100 dark:bg-green-900/60 border-green-500 text-white"
                     : "border-gray-300 dark:border-gray-600 hover:border-indigo-400"
                 }`}
-            >
-              {(type === "msq"
-                ? Array.isArray(correctOption) && correctOption.includes(index)
-                : correctOption === index) && (
-                <CheckCircle className="w-4 h-4" />
+              >
+                {isCorrect && <CheckCircle className="w-4 h-4" />}
+              </button>
+              <span className="text-sm font-medium text-gray-500 dark:text-gray-400 w-6">
+                {labels[index]}
+              </span>
+              <input
+                type="text"
+                aria-label={`Option ${labels[index]}`}
+                value={option}
+                onChange={(e) => {
+                  const newOptions = [...options];
+                  newOptions[index] = e.target.value;
+                  onChange(newOptions);
+                }}
+                className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                placeholder={`Option ${labels[index]}`}
+              />
+              {canReorder && (
+                <div className="flex gap-1 text-gray-500">
+                  <button
+                    type="button"
+                    aria-label={`Move Option ${labels[index]} up`}
+                    disabled={index === 0}
+                    onClick={() =>
+                      onOptionOrderChange(moveOption(options, index, index - 1))
+                    }
+                    className="p-1 disabled:opacity-30"
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move Option ${labels[index]} down`}
+                    disabled={index === options.length - 1}
+                    onClick={() =>
+                      onOptionOrderChange(moveOption(options, index, index + 1))
+                    }
+                    className="p-1 disabled:opacity-30"
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove Option ${labels[index]}`}
+                    disabled={options.length <= minOptions}
+                    onClick={() =>
+                      onOptionOrderChange(
+                        options.map((_, i) => i).filter((i) => i !== index),
+                      )
+                    }
+                    className="p-1 disabled:opacity-30"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               )}
-            </button>
-            <span className="text-sm font-medium text-gray-500 dark:text-gray-400 w-6">
-              {letters[index]}
-            </span>
-            <input
-              type="text"
-              aria-label={`Option ${letters[index]}`}
-              value={option}
-              onChange={(e) => {
-                const newOptions = [...options];
-                newOptions[index] = e.target.value;
-                onChange(newOptions);
-              }}
-              className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
-              placeholder={`Option ${letters[index]}`}
-            />
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
-      <button
-        type="button"
-        onClick={() => onChange([...options, ""])}
-        className="mt-3 text-sm text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 flex items-center gap-1"
-      >
-        <Plus className="w-4 h-4" /> Add Option
-      </button>
+      {!isTrueFalse && (
+        <button
+          type="button"
+          onClick={() =>
+            onOptionOrderChange
+              ? onOptionOrderChange([...options.map((_, index) => index), -1])
+              : onChange([...options, ""])
+          }
+          className="mt-3 text-sm text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 flex items-center gap-1"
+        >
+          <Plus className="w-4 h-4" /> Add Option
+        </button>
+      )}
     </div>
   );
 };

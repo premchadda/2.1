@@ -186,49 +186,27 @@ export default function NavigationManager() {
     }
   };
 
-  const handleMoveUp = async (item, index, list) => {
-    if (index === 0) return;
-    const prevItem = list[index - 1];
-    const itemId = item.id || item._id;
-    const prevItemId = prevItem.id || prevItem._id;
-    const prevOrder = prevItem.order;
-    const currOrder = item.order;
+  const moveNavigationItem = async (item, adjacentItem) => {
+    if (!adjacentItem) return;
     try {
-      await Promise.all([
-        apiClient.patch(`/admin/navigation/${itemId}`, { order: prevOrder }),
-        apiClient.patch(`/admin/navigation/${prevItemId}`, {
-          order: currOrder,
-        }),
-      ]);
-      fetchNavItems();
+      await apiClient.post("/admin/navigation/swap-order", {
+        firstId: String(item.id ?? item._id),
+        secondId: String(adjacentItem.id ?? adjacentItem._id),
+        firstOrder: item.order,
+        secondOrder: adjacentItem.order,
+      });
     } catch (error) {
-      logger.error("Failed to reorder:", error);
-      toast.error("Failed to reorder — refreshing");
+      logger.error("Failed to reorder navigation:", error);
+      toast.error("Could not reorder navigation");
+    } finally {
       fetchNavItems();
     }
   };
 
-  const handleMoveDown = async (item, index, list) => {
-    if (index === list.length - 1) return;
-    const nextItem = list[index + 1];
-    const itemId = item.id || item._id;
-    const nextItemId = nextItem.id || nextItem._id;
-    const nextOrder = nextItem.order;
-    const currOrder = item.order;
-    try {
-      await Promise.all([
-        apiClient.patch(`/admin/navigation/${itemId}`, { order: nextOrder }),
-        apiClient.patch(`/admin/navigation/${nextItemId}`, {
-          order: currOrder,
-        }),
-      ]);
-      fetchNavItems();
-    } catch (error) {
-      logger.error("Failed to reorder:", error);
-      toast.error("Failed to reorder — refreshing");
-      fetchNavItems();
-    }
-  };
+  const handleMoveUp = (item, index, list) =>
+    moveNavigationItem(item, list[index - 1]);
+  const handleMoveDown = (item, index, list) =>
+    moveNavigationItem(item, list[index + 1]);
 
   const resetForm = () => {
     setFormData({

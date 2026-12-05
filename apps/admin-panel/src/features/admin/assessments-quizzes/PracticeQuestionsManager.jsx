@@ -1,4 +1,12 @@
 import SubtopicSelect from "./components/SubtopicSelect";
+import { OptionEditor } from "./components/OptionEditor";
+import RichQuestionField from "./components/RichQuestionField";
+import MathRenderer from "../../../shared/components/MathRenderer";
+import {
+  alignOptionTranslations,
+  editOptionOrder,
+  getChoiceOptionIds,
+} from "./components/questionOptionEdits";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import {
@@ -40,6 +48,7 @@ const DEFAULT_FORM_DATA = {
   category: "practice",
   isPractice: true,
   subject: "",
+  subjectId: null,
   chapter: "",
   chapterId: null,
   topic: "",
@@ -60,6 +69,7 @@ const DEFAULT_FORM_DATA = {
   tags: [],
   imageUrl: "",
   imageAssetId: null,
+  expectedVersion: null,
 };
 
 export default function PracticeQuestionsManager() {
@@ -74,7 +84,9 @@ export default function PracticeQuestionsManager() {
   const [activeSubjectTab, setActiveSubjectTab] = useState("all"); // 'all' or subjectId
   const [selectedChapter, setSelectedChapter] = useState("all");
   const [selectedTopic, setSelectedTopic] = useState("all");
+  const [selectedSubtopic, setSelectedSubtopic] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -83,6 +95,14 @@ export default function PracticeQuestionsManager() {
   // Pagination & Selection State
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [serverTotalCount, setServerTotalCount] = useState(0);
+  const [serverTotalPages, setServerTotalPages] = useState(1);
+  const [serverStats, setServerStats] = useState({
+    total: null,
+    active: null,
+    drafts: null,
+  });
+  const [usedFallbackEndpoint, setUsedFallbackEndpoint] = useState(false);
   const [selectedQuestions, setSelectedQuestions] = useState([]);
 
   // Modal / Drawer State
@@ -94,20 +114,116 @@ export default function PracticeQuestionsManager() {
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiPromptTopic, setAiPromptTopic] = useState("");
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiFallbackBanner, setAiFallbackBanner] = useState(null);
   const [activeFormTab, setActiveFormTab] = useState("english"); // 'english' | 'hindi' | 'scoring'
 
-  // Fetch Questions (paginated beyond 200), Chapters, and Topics
-  const fetchAllPracticeQuestions = useCallback(async (signal) => {
-    const pageLimit = 100;
-    const maxPages = 25;
-    let allRows = [];
-    let useFallbackEndpoint = false;
+  // Debounce search query before querying backend pagination
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
-    const fetchPage = async (pageNum) => {
-      if (!useFallbackEndpoint) {
+  // Fetch Chapters, Topics & Practice Question Totals
+  const fetchMetadataAndStats = useCallback(async (signal) => {
+    try {
+      const [cRes, tRes, totalRes, activeRes, draftRes] = await Promise.all([
+        adminAPI.apiClient
+          .get("/admin/chapters", { signal })
+          .catch(() => ({ data: { data: [] } })),
+        adminAPI.apiClient
+          .get("/admin/topics", { signal })
+          .catch(() => ({ data: { data: [] } })),
+        adminAPI.apiClient
+          .get("/admin/questions", {
+            params: {
+              isPractice: "true",
+              includeInactive: true,
+              limit: 1,
+              page: 1,
+            },
+            signal,
+          })
+          .catch(() => null),
+        adminAPI.apiClient
+          .get("/admin/questions", {
+            params: { isPractice: "true", status: "active", limit: 1, page: 1 },
+            signal,
+          })
+          .catch(() => null),
+        adminAPI.apiClient
+          .get("/admin/questions", {
+            params: { isPractice: "true", status: "draft", limit: 1, page: 1 },
+            signal,
+          })
+          .catch(() => null),
+      ]);
+
+      const rawChapters =
+        cRes.data?.data?.data ||
+        cRes.data?.data ||
+        (Array.isArray(cRes.data) ? cRes.data : []);
+      setChapters(Array.isArray(rawChapters) ? rawChapters : []);
+
+      const rawTopics =
+        tRes.data?.data?.data ||
+        tRes.data?.data ||
+        (Array.isArray(tRes.data) ? tRes.data : []);
+      setTopics(Array.isArray(rawTopics) ? rawTopics : []);
+
+      const totalCount = totalRes?.data?.pagination?.totalCount;
+      const activeCount = activeRes?.data?.pagination?.totalCount;
+      const draftCount = draftRes?.data?.pagination?.totalCount;
+      if (
+        totalCount !== undefined ||
+        activeCount !== undefined ||
+        draftCount !== undefined
+      ) {
+        setServerStats({
+          total: totalCount ?? null,
+          active: activeCount ?? null,
+          drafts: draftCount ?? null,
+        });
+      }
+    } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "CanceledError" ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      ) {
+        return;
+      }
+      logger.error("Failed to load practice metadata:", err);
+    }
+  }, []);
+
+  // Server-side paginated fetch (removes 2,500-row client ceiling)
+  const fetchQuestionsPage = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        const params = {
+          isPractice: "true",
+          includeInactive: true,
+          page: currentPage,
+          limit: pageSize,
+        };
+        if (activeSubjectTab !== "all") params.subjectId = activeSubjectTab;
+        if (selectedChapter !== "all") params.chapterId = selectedChapter;
+        if (selectedTopic !== "all") params.topicId = selectedTopic;
+        if (selectedSubtopic) params.subtopicId = selectedSubtopic;
+        if (difficultyFilter !== "all") params.difficulty = difficultyFilter;
+        if (typeFilter !== "all") params.type = typeFilter;
+        if (statusFilter !== "all") params.status = statusFilter;
+        if (debouncedSearch) params.search = debouncedSearch;
+
+        let res;
+        let isFallback = false;
         try {
-          return await adminAPI.apiClient.get("/admin/questions/practice", {
-            params: { page: pageNum, limit: pageLimit },
+          res = await adminAPI.apiClient.get("/admin/questions", {
+            params,
             signal,
           });
         } catch (err) {
@@ -119,67 +235,31 @@ export default function PracticeQuestionsManager() {
           ) {
             throw err;
           }
-          useFallbackEndpoint = true;
+          isFallback = true;
+          res = await adminAPI.apiClient.get("/admin/questions/practice", {
+            params: {
+              offset: (currentPage - 1) * pageSize,
+              limit: pageSize,
+              includeInactive: true,
+              ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+            },
+            signal,
+          });
         }
-      }
-      return adminAPI.apiClient.get("/admin/questions", {
-        params: { category: "practice", page: pageNum, limit: pageLimit },
-        signal,
-      });
-    };
 
-    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-      const res = await fetchPage(pageNum);
-      const batch = res.data?.data || (Array.isArray(res.data) ? res.data : []);
-      if (!Array.isArray(batch) || batch.length === 0) break;
-      allRows = allRows.concat(batch);
-      const pag = res.data?.pagination;
-      if (pag) {
-        if ((pag.page || pageNum) >= (pag.totalPages || 1)) break;
-      } else if (batch.length < pageLimit) {
-        break;
-      }
-    }
-    return allRows;
-  }, []);
+        const rows =
+          res.data?.data || (Array.isArray(res.data) ? res.data : []);
+        const normalizedRows = Array.isArray(rows) ? rows : [];
+        setQuestions(normalizedRows);
+        setUsedFallbackEndpoint(isFallback);
 
-  const fetchAllData = useCallback(
-    async (signal) => {
-      try {
-        setLoading(true);
-        const [rawQuestions, cRes, tRes] = await Promise.all([
-          fetchAllPracticeQuestions(signal).catch((err) => {
-            if (
-              signal?.aborted ||
-              err?.name === "CanceledError" ||
-              err?.name === "AbortError" ||
-              err?.code === "ERR_CANCELED"
-            ) {
-              return [];
-            }
-            return [];
-          }),
-          adminAPI.apiClient
-            .get("/admin/chapters", { signal })
-            .catch(() => ({ data: { data: [] } })),
-          adminAPI.apiClient
-            .get("/admin/topics", { signal })
-            .catch(() => ({ data: { data: [] } })),
-        ]);
-
-        setQuestions(Array.isArray(rawQuestions) ? rawQuestions : []);
-
-        const rawChapters =
-          cRes.data?.data?.data ||
-          cRes.data?.data ||
-          (Array.isArray(cRes.data) ? cRes.data : []);
-        setChapters(Array.isArray(rawChapters) ? rawChapters : []);
-
-        const rawTopics =
-          tRes.data?.data?.data ||
-          tRes.data?.data ||
-          (Array.isArray(tRes.data) ? tRes.data : []);
-        setTopics(Array.isArray(rawTopics) ? rawTopics : []);
+        const pag = res.data?.pagination;
+        const total =
+          pag?.totalCount ?? res.data?.total ?? normalizedRows.length;
+        const pages =
+          pag?.totalPages ?? Math.max(1, Math.ceil(total / pageSize) || 1);
+        setServerTotalCount(total);
+        setServerTotalPages(Math.max(1, pages));
       } catch (err) {
         if (
           signal?.aborted ||
@@ -197,14 +277,71 @@ export default function PracticeQuestionsManager() {
         }
       }
     },
-    [fetchAllPracticeQuestions],
+    [
+      currentPage,
+      pageSize,
+      activeSubjectTab,
+      selectedChapter,
+      selectedTopic,
+      selectedSubtopic,
+      difficultyFilter,
+      typeFilter,
+      statusFilter,
+      debouncedSearch,
+    ],
+  );
+
+  const fetchAllData = useCallback(
+    async (signal) => {
+      await Promise.all([
+        fetchMetadataAndStats(signal),
+        fetchQuestionsPage(signal),
+      ]);
+    },
+    [fetchMetadataAndStats, fetchQuestionsPage],
   );
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchAllData(controller.signal);
+    fetchMetadataAndStats(controller.signal);
     return () => controller.abort();
-  }, [fetchAllData]);
+  }, [fetchMetadataAndStats]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchQuestionsPage(controller.signal);
+    return () => controller.abort();
+  }, [fetchQuestionsPage]);
+
+  // Resolve stored subject name/slug/ID to canonical subject ID so <select> matches on edit
+  const resolveSubjectId = useCallback(
+    (rawSubject) => {
+      if (
+        rawSubject === null ||
+        rawSubject === undefined ||
+        rawSubject === ""
+      ) {
+        return "";
+      }
+      const rawStr = String(rawSubject).trim().toLowerCase();
+      const found = subjects.find(
+        (s) =>
+          String(s.id ?? "") === String(rawSubject) ||
+          String(s._id ?? "") === String(rawSubject) ||
+          String(s.label || "")
+            .trim()
+            .toLowerCase() === rawStr ||
+          String(s.name || "")
+            .trim()
+            .toLowerCase() === rawStr ||
+          String(s.slug || "")
+            .trim()
+            .toLowerCase() === rawStr,
+      );
+      return found ? String(found.id ?? found._id) : String(rawSubject);
+    },
+    [subjects],
+  );
 
   // Normalization Helpers
   const getSubjectName = useCallback(
@@ -213,7 +350,11 @@ export default function PracticeQuestionsManager() {
       const found = subjects.find(
         (s) =>
           String(s.id) === String(subjectId) ||
-          String(s._id) === String(subjectId),
+          String(s._id) === String(subjectId) ||
+          String(s.label || "").toLowerCase() ===
+            String(subjectId).toLowerCase() ||
+          String(s.name || "").toLowerCase() ===
+            String(subjectId).toLowerCase(),
       );
       return found?.label || found?.name || subjectId;
     },
@@ -268,94 +409,94 @@ export default function PracticeQuestionsManager() {
     );
   }, [topics, selectedChapter, activeSubjectTab, availableChapters]);
 
-  // Statistics Calculation
+  // Statistics Calculation (server-backed totals when available, page fallback otherwise)
   const stats = useMemo(() => {
-    const total = questions.length;
-    const active = questions.filter(
-      (q) => q.status === "active" || q.is_active === true,
-    ).length;
-    const drafts = questions.filter(
-      (q) => q.status === "draft" || !q.status,
-    ).length;
-    const subjectSet = new Set(
-      questions
-        .map((q) => q.subject || q.subject_id || q.subjectId)
-        .filter(Boolean),
-    );
-    return { total, active, drafts, subjectsCovered: subjectSet.size };
-  }, [questions]);
+    const total = serverStats.total ?? serverTotalCount ?? questions.length;
+    const active =
+      serverStats.active ??
+      questions.filter((q) => q.status === "active" || q.is_active === true)
+        .length;
+    const drafts =
+      serverStats.drafts ??
+      questions.filter(
+        (q) => q.status === "draft" || (!q.status && q.is_active === false),
+      ).length;
+    const subjectsCovered =
+      subjects.length ||
+      new Set(
+        questions
+          .map((q) => q.subject || q.subject_id || q.subjectId)
+          .filter(Boolean),
+      ).size;
+    return { total, active, drafts, subjectsCovered };
+  }, [serverStats, serverTotalCount, questions, subjects.length]);
 
-  // Subject Question Counts - O(S+Q) indexed
-  const subjectCounts = useMemo(() => {
-    const index = new Map();
-    for (const q of questions) {
-      const key = String(
-        q.subject || q.subject_id || q.subjectId || "",
-      ).toLowerCase();
-      index.set(key, (index.get(key) || 0) + 1);
-    }
-    const map = { all: questions.length };
-    for (const s of subjects) {
-      const sId = String(s.id || s._id || "").toLowerCase();
-      const sName = String(s.label || s.name || "").toLowerCase();
-      map[s.id] =
-        (index.get(sId) || 0) +
-        (sName && sName !== sId ? index.get(sName) || 0 : 0);
-    }
-    return map;
-  }, [questions, subjects]);
-
-  // Filtered Questions
+  // Filtered Questions (client-side langFilter + fallback filter when /questions/practice was used)
   const filteredQuestions = useMemo(() => {
     return questions.filter((q) => {
-      // 1. Subject Tab Filter
-      if (activeSubjectTab !== "all") {
-        const qSub = String(q.subject || q.subject_id || q.subjectId || "");
-        const activeSubObj = subjects.find(
-          (s) => String(s.id) === String(activeSubjectTab),
-        );
-        const sName = String(
-          activeSubObj?.label || activeSubObj?.name || "",
-        ).toLowerCase();
-        const matchesSubject =
-          qSub === String(activeSubjectTab) ||
-          (sName && qSub.toLowerCase() === sName);
-        if (!matchesSubject) return false;
+      if (usedFallbackEndpoint) {
+        if (activeSubjectTab !== "all") {
+          const qSub = String(q.subject || q.subject_id || q.subjectId || "");
+          const activeSubObj = subjects.find(
+            (s) => String(s.id) === String(activeSubjectTab),
+          );
+          const sName = String(
+            activeSubObj?.label || activeSubObj?.name || "",
+          ).toLowerCase();
+          const matchesSubject =
+            qSub === String(activeSubjectTab) ||
+            (sName && qSub.toLowerCase() === sName);
+          if (!matchesSubject) return false;
+        }
+        if (selectedChapter !== "all") {
+          const qChap = String(q.chapter || q.chapter_id || q.chapterId || "");
+          if (qChap !== String(selectedChapter)) return false;
+        }
+        if (selectedTopic !== "all") {
+          const qTop = String(q.topic || q.topic_id || q.topicId || "");
+          if (qTop !== String(selectedTopic)) return false;
+        }
+        if (difficultyFilter !== "all") {
+          const diff = (q.difficulty || "medium").toLowerCase();
+          if (diff !== difficultyFilter.toLowerCase()) return false;
+        }
+        if (typeFilter !== "all") {
+          const t = (q.type || "mcq").toLowerCase();
+          if (t !== typeFilter.toLowerCase()) return false;
+        }
+        if (statusFilter !== "all") {
+          const st = (
+            q.status || (q.is_active ? "active" : "draft")
+          ).toLowerCase();
+          if (st !== statusFilter.toLowerCase()) return false;
+        }
+        if (searchQuery.trim()) {
+          const query = searchQuery.toLowerCase();
+          const enText = (
+            q.questionText ||
+            q.question_text ||
+            q.text ||
+            ""
+          ).toLowerCase();
+          const hiText = (
+            q.questionTextHi ||
+            q.question_text_hi ||
+            ""
+          ).toLowerCase();
+          const exp = (q.explanation || q.explanation_hi || "").toLowerCase();
+          const id = String(q.id || q._id || "");
+          if (
+            !enText.includes(query) &&
+            !hiText.includes(query) &&
+            !exp.includes(query) &&
+            !id.includes(query)
+          ) {
+            return false;
+          }
+        }
       }
 
-      // 2. Chapter Filter
-      if (selectedChapter !== "all") {
-        const qChap = String(q.chapter || q.chapter_id || q.chapterId || "");
-        if (qChap !== String(selectedChapter)) return false;
-      }
-
-      // 3. Topic Filter
-      if (selectedTopic !== "all") {
-        const qTop = String(q.topic || q.topic_id || q.topicId || "");
-        if (qTop !== String(selectedTopic)) return false;
-      }
-
-      // 4. Difficulty Filter
-      if (difficultyFilter !== "all") {
-        const diff = (q.difficulty || "medium").toLowerCase();
-        if (diff !== difficultyFilter.toLowerCase()) return false;
-      }
-
-      // 5. Type Filter
-      if (typeFilter !== "all") {
-        const t = (q.type || "mcq").toLowerCase();
-        if (t !== typeFilter.toLowerCase()) return false;
-      }
-
-      // 6. Status Filter
-      if (statusFilter !== "all") {
-        const st = (
-          q.status || (q.is_active ? "active" : "draft")
-        ).toLowerCase();
-        if (st !== statusFilter.toLowerCase()) return false;
-      }
-
-      // 7. Language Filter
+      // Language Filter (always applied client-side on current page)
       if (langFilter !== "all") {
         const hasEn = !!(q.questionText || q.question_text || q.text);
         const hasHi = !!(q.questionTextHi || q.question_text_hi);
@@ -364,39 +505,11 @@ export default function PracticeQuestionsManager() {
         if (langFilter === "en" && !hasEn) return false;
       }
 
-      // 8. Search Query
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
-        const enText = (
-          q.questionText ||
-          q.question_text ||
-          q.text ||
-          ""
-        ).toLowerCase();
-        const hiText = (
-          q.questionTextHi ||
-          q.question_text_hi ||
-          ""
-        ).toLowerCase();
-        const exp = (q.explanation || q.explanation_hi || "").toLowerCase();
-        const id = String(q.id || q._id || "");
-        const tagStr = (
-          Array.isArray(q.tags) ? q.tags.join(" ") : q.tags || ""
-        ).toLowerCase();
-
-        return (
-          enText.includes(query) ||
-          hiText.includes(query) ||
-          exp.includes(query) ||
-          id.includes(query) ||
-          tagStr.includes(query)
-        );
-      }
-
       return true;
     });
   }, [
     questions,
+    usedFallbackEndpoint,
     activeSubjectTab,
     selectedChapter,
     selectedTopic,
@@ -408,22 +521,51 @@ export default function PracticeQuestionsManager() {
     subjects,
   ]);
 
-  // Paginated Questions
-  const totalPages = Math.ceil(filteredQuestions.length / pageSize) || 1;
+  // Server-paginated view (if single-page fallback returned more rows than pageSize, slice gracefully)
+  const totalPages = Math.max(
+    1,
+    serverTotalPages || Math.ceil(filteredQuestions.length / pageSize) || 1,
+  );
+  const totalMatchingCount =
+    langFilter === "all" && !usedFallbackEndpoint
+      ? Math.max(serverTotalCount, filteredQuestions.length)
+      : filteredQuestions.length;
   const paginatedQuestions = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredQuestions.slice(start, start + pageSize);
-  }, [filteredQuestions, currentPage, pageSize]);
+    if (serverTotalPages <= 1 && filteredQuestions.length > pageSize) {
+      const start = (currentPage - 1) * pageSize;
+      return filteredQuestions.slice(start, start + pageSize);
+    }
+    return filteredQuestions;
+  }, [filteredQuestions, serverTotalPages, currentPage, pageSize]);
 
   // Form Handlers
   const handleOpenCreateModal = () => {
     setEditingQuestion(null);
+    const defaultSub =
+      activeSubjectTab !== "all" ? activeSubjectTab : subjects[0]?.id || "";
     setFormData({
       ...DEFAULT_FORM_DATA,
-      subject:
-        activeSubjectTab !== "all" ? activeSubjectTab : subjects[0]?.id || "",
+      subject: defaultSub ? String(defaultSub) : "",
+      subjectId: defaultSub
+        ? /^\d+$/.test(String(defaultSub))
+          ? Number(defaultSub)
+          : defaultSub
+        : null,
       chapter: selectedChapter !== "all" ? selectedChapter : "",
+      chapterId:
+        selectedChapter !== "all"
+          ? /^\d+$/.test(String(selectedChapter))
+            ? Number(selectedChapter)
+            : selectedChapter
+          : null,
       topic: selectedTopic !== "all" ? selectedTopic : "",
+      topicId:
+        selectedTopic !== "all"
+          ? /^\d+$/.test(String(selectedTopic))
+            ? Number(selectedTopic)
+            : selectedTopic
+          : null,
+      subtopicId: selectedSubtopic ?? null,
     });
     setActiveFormTab("english");
     setShowFormModal(true);
@@ -443,6 +585,9 @@ export default function PracticeQuestionsManager() {
       // Option A for questions whose stored answer field was missing,
       // and a careless save persisted that fabrication.
       null;
+    const matchedSubjectId = resolveSubjectId(
+      q.subjectId ?? q.subject_id ?? q.subject ?? "",
+    );
     setEditingQuestion(q);
     setFormData({
       questionText: q.questionText || q.question_text || q.text || "",
@@ -450,10 +595,14 @@ export default function PracticeQuestionsManager() {
       type: q.type || "mcq",
       category: "practice",
       isPractice: true,
-      subject: q.subject || q.subject_id || q.subjectId || "",
-      chapter: q.chapter || q.chapter_id || q.chapterId || "",
+      subject: matchedSubjectId,
+      subjectId:
+        matchedSubjectId && /^\d+$/.test(matchedSubjectId)
+          ? Number(matchedSubjectId)
+          : matchedSubjectId || null,
+      chapter: q.chapterId ?? q.chapter_id ?? q.chapter ?? "",
       chapterId: q.chapterId ?? q.chapter_id ?? null,
-      topic: q.topic || q.topic_id || q.topicId || "",
+      topic: q.topicId ?? q.topic_id ?? q.topic ?? "",
       topicId: q.topicId ?? q.topic_id ?? null,
       subtopicId: q.subtopicId ?? q.subtopic_id ?? null,
       difficulty: q.difficulty || "medium",
@@ -463,6 +612,7 @@ export default function PracticeQuestionsManager() {
         Array.isArray(q.options) && q.options.length > 0
           ? q.options
           : ["", "", "", ""],
+      optionIds: getChoiceOptionIds(q),
       optionsHi: Array.isArray(q.optionsHi || q.options_hi)
         ? q.optionsHi || q.options_hi
         : ["", "", "", ""],
@@ -481,6 +631,7 @@ export default function PracticeQuestionsManager() {
           : [],
       imageUrl: q.imageUrl || q.image_url || q.image || "",
       imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
+      expectedVersion: q.version ?? null,
     });
     setActiveFormTab("english");
     setShowFormModal(true);
@@ -500,6 +651,9 @@ export default function PracticeQuestionsManager() {
       // Option A for questions whose stored answer field was missing,
       // and a careless save persisted that fabrication.
       null;
+    const matchedSubjectId = resolveSubjectId(
+      q.subjectId ?? q.subject_id ?? q.subject ?? "",
+    );
     setEditingQuestion(null);
     setFormData({
       questionText:
@@ -511,12 +665,17 @@ export default function PracticeQuestionsManager() {
       type: q.type || "mcq",
       category: "practice",
       isPractice: true,
-      subject: q.subject || q.subject_id || q.subjectId || "",
-      chapter: q.chapter || q.chapter_id || q.chapterId || "",
+      subject: matchedSubjectId,
+      subjectId:
+        matchedSubjectId && /^\d+$/.test(matchedSubjectId)
+          ? Number(matchedSubjectId)
+          : matchedSubjectId || null,
+      chapter: q.chapterId ?? q.chapter_id ?? q.chapter ?? "",
       chapterId: q.chapterId ?? q.chapter_id ?? null,
-      topic: q.topic || q.topic_id || q.topicId || "",
+      topic: q.topicId ?? q.topic_id ?? q.topic ?? "",
       topicId: q.topicId ?? q.topic_id ?? null,
       subtopicId: q.subtopicId ?? q.subtopic_id ?? null,
+      expectedVersion: null,
       difficulty: q.difficulty || "medium",
       marks: q.marks ?? 2,
       negativeMarks: q.negativeMarks ?? q.negative_marks ?? 0.5,
@@ -631,8 +790,35 @@ export default function PracticeQuestionsManager() {
               ? null
               : Number(formData.correctOption);
 
+    const matchedSubject = subjects.find(
+      (s) =>
+        String(s.id ?? s._id) ===
+          String(formData.subjectId || formData.subject) ||
+        String(s.label || s.name || "").toLowerCase() ===
+          String(formData.subject || "").toLowerCase(),
+    );
+    const resolvedSubjectId =
+      matchedSubject?.id ??
+      matchedSubject?._id ??
+      formData.subjectId ??
+      (formData.subject && /^\d+$/.test(String(formData.subject))
+        ? Number(formData.subject)
+        : null);
+    const resolvedSubjectLabel =
+      matchedSubject?.label || matchedSubject?.name || String(formData.subject);
+
+    const { optionIds, expectedVersion, ...fields } = formData;
     const payload = {
-      ...formData,
+      ...fields,
+      subject: resolvedSubjectLabel,
+      subjectId: resolvedSubjectId,
+      optionsHi: alignOptionTranslations(formData.options, formData.optionsHi),
+      ...(editingQuestion &&
+        Array.isArray(optionIds) && {
+          optionIds: formData.options.map(
+            (_, index) => optionIds[index] ?? null,
+          ),
+        }),
       chapterId: resolvedChapterId,
       topicId: resolvedTopicId,
       imageAssetId: formData.imageAssetId ?? null,
@@ -642,6 +828,9 @@ export default function PracticeQuestionsManager() {
       correctOption: resolvedCorrectOption,
       marks: Number.isFinite(rawMarks) ? rawMarks : 2,
       negativeMarks: Number.isFinite(rawNeg) ? rawNeg : 0,
+      ...(editingQuestion && expectedVersion != null
+        ? { expectedVersion }
+        : {}),
     };
 
     try {
@@ -657,6 +846,17 @@ export default function PracticeQuestionsManager() {
       fetchAllData();
     } catch (err) {
       logger.error("Failed to save practice question:", err);
+      if (
+        err.response?.status === 409 &&
+        err.response?.data?.code === "VERSION_CONFLICT"
+      ) {
+        toast.error(
+          "This question was modified elsewhere. Refreshing latest data...",
+        );
+        setShowFormModal(false);
+        fetchAllData();
+        return;
+      }
       toast.error(err.response?.data?.message || "Failed to save question");
     } finally {
       setSaving(false);
@@ -818,19 +1018,37 @@ export default function PracticeQuestionsManager() {
       formDataObj.append("file", file);
       formDataObj.append("category", "practice");
       formDataObj.append("isPractice", "true");
-      if (activeSubjectTab !== "all")
-        formDataObj.append("subject", activeSubjectTab);
+      if (activeSubjectTab !== "all") {
+        const activeSubObj = subjects.find(
+          (s) => String(s.id) === String(activeSubjectTab),
+        );
+        formDataObj.append("subjectId", String(activeSubjectTab));
+        formDataObj.append(
+          "subject",
+          activeSubObj?.label || activeSubObj?.name || String(activeSubjectTab),
+        );
+      }
+      if (selectedChapter !== "all") {
+        formDataObj.append("chapterId", String(selectedChapter));
+      }
+      if (selectedTopic !== "all") {
+        formDataObj.append("topicId", String(selectedTopic));
+      }
+      if (selectedSubtopic) {
+        formDataObj.append("subtopicId", String(selectedSubtopic));
+      }
 
       const res = await adminAPI.bulkUploadQuestions(formDataObj);
       const count = res.data?.count ?? res.data?.data?.length ?? 0;
       const skipped = res.data?.skipped ?? 0;
       if (count === 0) {
-        toast.error(
+        const msg =
           skipped > 0
             ? `No questions imported (${skipped} rows were skipped)`
-            : "No valid questions were imported from file",
-        );
-        return;
+            : "No valid questions were imported from file";
+        const zeroErr = new Error(msg);
+        zeroErr.skipDetails = res.data?.skipDetails || res.data?.errors || [];
+        throw zeroErr;
       }
       toast.success(
         `Imported ${count} practice questions successfully!${skipped > 0 ? ` (${skipped} rows skipped)` : ""}`,
@@ -839,9 +1057,17 @@ export default function PracticeQuestionsManager() {
       fetchAllData();
     } catch (err) {
       logger.error("Failed to bulk import practice questions:", err);
-      toast.error(
-        err.response?.data?.message || "Failed to import practice questions",
+      const customErr = new Error(
+        err.response?.data?.message ||
+          err.message ||
+          "Failed to import practice questions",
       );
+      customErr.skipDetails =
+        err.skipDetails ||
+        err.response?.data?.skipDetails ||
+        err.response?.data?.errors;
+      toast.error(customErr.message);
+      throw customErr;
     }
   };
 
@@ -856,21 +1082,93 @@ export default function PracticeQuestionsManager() {
       const activeSubjectObj = subjects.find(
         (s) => String(s.id) === String(activeSubjectTab),
       );
+      const resolvedSubjectId =
+        activeSubjectTab !== "all"
+          ? (activeSubjectObj?.id ?? activeSubjectTab)
+          : null;
+      const resolvedChapterId =
+        selectedChapter !== "all" ? selectedChapter : null;
+      const resolvedTopicId = selectedTopic !== "all" ? selectedTopic : null;
+      const resolvedSubtopicId = selectedSubtopic || null;
+
       const res = await adminAPI.apiClient.post(
         "/admin/ai/generate-questions",
         {
           topic: aiPromptTopic,
-          subject: activeSubjectObj?.label || "General",
+          subject:
+            activeSubjectObj?.label || activeSubjectObj?.name || "General",
+          ...(resolvedSubjectId != null
+            ? { subjectId: resolvedSubjectId }
+            : {}),
+          ...(resolvedChapterId != null
+            ? { chapterId: resolvedChapterId }
+            : {}),
+          ...(resolvedTopicId != null ? { topicId: resolvedTopicId } : {}),
+          ...(resolvedSubtopicId != null
+            ? { subtopicId: resolvedSubtopicId }
+            : {}),
           count: 3,
           difficulty: "medium",
           isPractice: true,
         },
       );
 
-      if (res.data?.success && res.data?.data) {
-        toast.success(
-          `Generated ${res.data.data.length || 1} practice questions!`,
+      if (res.data?.success && Array.isArray(res.data?.data)) {
+        const rows = res.data.data;
+        if (
+          resolvedSubjectId != null ||
+          resolvedChapterId != null ||
+          resolvedTopicId != null ||
+          resolvedSubtopicId != null
+        ) {
+          await Promise.allSettled(
+            rows
+              .filter((r) => r?.id || r?._id)
+              .map((r) =>
+                adminAPI.apiClient.put(`/admin/questions/${r.id || r._id}`, {
+                  ...(resolvedSubjectId != null
+                    ? { subjectId: resolvedSubjectId }
+                    : {}),
+                  ...(resolvedChapterId != null
+                    ? { chapterId: resolvedChapterId }
+                    : {}),
+                  ...(resolvedTopicId != null
+                    ? { topicId: resolvedTopicId }
+                    : {}),
+                  ...(resolvedSubtopicId != null
+                    ? { subtopicId: resolvedSubtopicId }
+                    : {}),
+                  isPractice: true,
+                }),
+              ),
+          );
+        }
+
+        const isFallback = Boolean(
+          res.data?.isTemplateFallback ||
+          res.data?.fallback ||
+          rows.some(
+            (r) =>
+              r?.generatedBy === "template_fallback" ||
+              r?.generated_by === "template_fallback" ||
+              r?.isActive === false ||
+              r?.is_active === false,
+          ),
         );
+
+        if (isFallback) {
+          setAiFallbackBanner({
+            count: rows.length || 1,
+            topic: aiPromptTopic.trim(),
+          });
+          toast(
+            `AI fallback used: ${rows.length || 1} draft template question(s) created (inactive until reviewed).`,
+            { icon: "⚠️" },
+          );
+        } else {
+          setAiFallbackBanner(null);
+          toast.success(`Generated ${rows.length || 1} practice questions!`);
+        }
         setShowAiModal(false);
         setAiPromptTopic("");
         fetchAllData();
@@ -887,9 +1185,41 @@ export default function PracticeQuestionsManager() {
     }
   };
 
-  // Export to CSV
-  const handleExportCSV = () => {
-    if (filteredQuestions.length === 0) {
+  // Export to CSV (queries up to 1,000 matching rows from server when available)
+  const handleExportCSV = async () => {
+    let exportRows = filteredQuestions;
+    try {
+      const exportParams = {
+        isPractice: "true",
+        includeInactive: true,
+        export: "true",
+        limit: 1000,
+        page: 1,
+      };
+      if (activeSubjectTab !== "all") exportParams.subjectId = activeSubjectTab;
+      if (selectedChapter !== "all") exportParams.chapterId = selectedChapter;
+      if (selectedTopic !== "all") exportParams.topicId = selectedTopic;
+      if (selectedSubtopic) exportParams.subtopicId = selectedSubtopic;
+      if (difficultyFilter !== "all")
+        exportParams.difficulty = difficultyFilter;
+      if (typeFilter !== "all") exportParams.type = typeFilter;
+      if (statusFilter !== "all") exportParams.status = statusFilter;
+      if (debouncedSearch) exportParams.search = debouncedSearch;
+
+      const exportRes = await adminAPI.apiClient.get("/admin/questions", {
+        params: exportParams,
+      });
+      if (
+        Array.isArray(exportRes.data?.data) &&
+        exportRes.data.data.length > 0
+      ) {
+        exportRows = exportRes.data.data;
+      }
+    } catch {
+      // Fall back to currently loaded rows if export endpoint fails
+    }
+
+    if (exportRows.length === 0) {
       toast.error("No questions to export");
       return;
     }
@@ -912,7 +1242,7 @@ export default function PracticeQuestionsManager() {
       "Status",
     ];
 
-    const rows = filteredQuestions.map((q) => [
+    const rows = exportRows.map((q) => [
       q.id || q._id,
       getSubjectName(q.subject || q.subject_id),
       getChapterName(q.chapter || q.chapter_id),
@@ -1019,6 +1349,37 @@ export default function PracticeQuestionsManager() {
       </div>
 
       {/* 2. Top Stats Overview */}
+      {aiFallbackBanner && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl text-xs text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                Template Fallback Used ({aiFallbackBanner.count} draft question
+                {aiFallbackBanner.count === 1 ? "" : "s"} created)
+              </p>
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                AI generation fell back to structured templates for &ldquo;
+                {aiFallbackBanner.topic}&rdquo;. These questions are saved as
+                inactive drafts — review and activate them before students see
+                them.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAiFallbackBanner(null)}
+            aria-label="Dismiss template fallback warning"
+            className="p-1 rounded-lg text-amber-600 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatsCard
           icon={BookOpen}
@@ -1057,6 +1418,7 @@ export default function PracticeQuestionsManager() {
               setActiveSubjectTab("all");
               setSelectedChapter("all");
               setSelectedTopic("all");
+              setSelectedSubtopic(null);
               setCurrentPage(1);
             }}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
@@ -1073,12 +1435,11 @@ export default function PracticeQuestionsManager() {
                   : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"
               }`}
             >
-              {subjectCounts.all || 0}
+              {stats.total || 0}
             </span>
           </button>
 
           {subjects.map((sub) => {
-            const count = subjectCounts[sub.id] || 0;
             const isActive = String(activeSubjectTab) === String(sub.id);
             return (
               <button
@@ -1087,6 +1448,7 @@ export default function PracticeQuestionsManager() {
                   setActiveSubjectTab(sub.id);
                   setSelectedChapter("all");
                   setSelectedTopic("all");
+                  setSelectedSubtopic(null);
                   setCurrentPage(1);
                 }}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
@@ -1098,15 +1460,11 @@ export default function PracticeQuestionsManager() {
                 <span>
                   {sub.icon || "▪"} {sub.label || sub.name}
                 </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
-                    isActive
-                      ? "bg-white/20 text-white"
-                      : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"
-                  }`}
-                >
-                  {count}
-                </span>
+                {isActive && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-white/20 text-white">
+                    {totalMatchingCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1335,9 +1693,101 @@ export default function PracticeQuestionsManager() {
       {/* 6. Questions Data Table */}
       <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-6 sm:p-8 text-center text-gray-400">
-            <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-amber-500" />
-            <p className="text-xs font-medium">Loading practice questions...</p>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading practice questions"
+            className="overflow-x-auto"
+          >
+            <span className="sr-only">Loading practice questions...</span>
+            {/* Filter strip indicator */}
+            <div
+              aria-hidden="true"
+              className="px-4 py-2.5 border-b border-gray-100 dark:border-gray-700/60 flex items-center justify-between gap-3 bg-gray-50/60 dark:bg-gray-900/30"
+            >
+              <div className="flex items-center gap-2">
+                <div className="skeleton-enhanced h-6 w-24 rounded-lg" />
+                <div className="skeleton-enhanced h-6 w-24 rounded-lg" />
+                <div className="skeleton-enhanced h-6 w-20 rounded-lg hidden sm:block" />
+              </div>
+              <div className="skeleton-enhanced h-4 w-28 rounded" />
+            </div>
+            <table
+              aria-hidden="true"
+              className="w-full text-left border-collapse text-xs"
+            >
+              <thead>
+                <tr className="bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
+                  <th className="p-3.5 w-10">
+                    <div className="skeleton-enhanced w-4 h-4 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-12">
+                    <div className="skeleton-enhanced h-3 w-4 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 min-w-[280px]">
+                    <div className="skeleton-enhanced h-3 w-32 rounded" />
+                  </th>
+                  <th className="p-3.5 min-w-[160px]">
+                    <div className="skeleton-enhanced h-3 w-28 rounded" />
+                  </th>
+                  <th className="p-3.5 w-20">
+                    <div className="skeleton-enhanced h-3 w-10 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 min-w-[140px]">
+                    <div className="skeleton-enhanced h-3 w-28 rounded" />
+                  </th>
+                  <th className="p-3.5 w-24">
+                    <div className="skeleton-enhanced h-3 w-14 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-20">
+                    <div className="skeleton-enhanced h-3 w-12 rounded mx-auto" />
+                  </th>
+                  <th className="p-3.5 w-28">
+                    <div className="skeleton-enhanced h-3 w-14 rounded ml-auto" />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700/60">
+                {[0, 1, 2, 3, 4, 5].map((rowIdx) => (
+                  <tr key={rowIdx}>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced w-4 h-4 rounded mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-3.5 w-5 rounded mx-auto" />
+                    </td>
+                    <td className="p-3.5 space-y-1.5">
+                      <div className="skeleton-enhanced h-4 w-64 rounded" />
+                      <div className="skeleton-enhanced h-3 w-44 rounded" />
+                    </td>
+                    <td className="p-3.5 space-y-1">
+                      <div className="skeleton-enhanced h-3.5 w-24 rounded" />
+                      <div className="skeleton-enhanced h-3 w-32 rounded" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-12 rounded-md mx-auto" />
+                    </td>
+                    <td className="p-3.5 space-y-1">
+                      <div className="skeleton-enhanced h-3.5 w-28 rounded" />
+                      <div className="skeleton-enhanced h-3 w-20 rounded" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-16 rounded-full mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="skeleton-enhanced h-5 w-14 rounded-full mx-auto" />
+                    </td>
+                    <td className="p-3.5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : filteredQuestions.length === 0 ? (
           <div className="p-6 sm:p-8 text-center">
@@ -1607,11 +2057,11 @@ export default function PracticeQuestionsManager() {
         )}
 
         {/* Pagination Footer */}
-        {filteredQuestions.length > 0 && (
+        {paginatedQuestions.length > 0 && (
           <div className="p-4 bg-gray-50 dark:bg-gray-900/50 border-t border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
             <div className="text-gray-500 dark:text-gray-400">
               Page <strong>{currentPage}</strong> of{" "}
-              <strong>{totalPages}</strong> ({filteredQuestions.length} total
+              <strong>{totalPages}</strong> ({totalMatchingCount} total
               questions)
             </div>
 
@@ -1694,20 +2144,34 @@ export default function PracticeQuestionsManager() {
                     <select
                       id="subject"
                       value={formData.subject}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setFormData((prev) => ({
                           ...prev,
-                          subject: e.target.value,
+                          subject: val,
+                          subjectId: val
+                            ? /^\d+$/.test(val)
+                              ? Number(val)
+                              : val
+                            : null,
                           chapter: "",
                           chapterId: null,
                           topic: "",
                           topicId: null,
                           subtopicId: null,
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
                     >
                       <option value="">— Select Subject —</option>
+                      {formData.subject &&
+                        !subjects.some(
+                          (s) => String(s.id) === String(formData.subject),
+                        ) && (
+                          <option value={formData.subject}>
+                            {formData.subject} (saved)
+                          </option>
+                        )}
                       {subjects.map((s, idx) => (
                         <option
                           key={s.id || s.label || s.name || idx}
@@ -1751,10 +2215,11 @@ export default function PracticeQuestionsManager() {
                       {chapters
                         .filter(
                           (c) =>
-                            !formData.subject ||
+                            !(formData.subjectId || formData.subject) ||
                             String(
                               c.subjectId || c.subject_id || c.studyMaterialId,
-                            ) === String(formData.subject),
+                            ) ===
+                              String(formData.subjectId || formData.subject),
                         )
                         .map((c, idx) => (
                           <option
@@ -1861,29 +2326,16 @@ export default function PracticeQuestionsManager() {
               {/* Tab 1: English Content */}
               {activeFormTab === "english" && (
                 <div className="space-y-4">
-                  {/* Question Text */}
-                  <div>
-                    <label
-                      htmlFor="question-text-english"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Question Text (English){" "}
-                      <span className="text-red-500">*</span>
-                    </label>
-                    <textarea
-                      id="question-text-english"
-                      rows={4}
-                      value={formData.questionText}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          questionText: e.target.value,
-                        }))
-                      }
-                      placeholder="Enter question text in English... (Markdown & LaTeX formulas supported)"
-                      className="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 leading-relaxed"
-                    />
-                  </div>
+                  <RichQuestionField
+                    id="question-text-english"
+                    label="Question Text (English)"
+                    rows={4}
+                    required
+                    value={formData.questionText ?? ""}
+                    onChange={(questionText) =>
+                      setFormData((previous) => ({ ...previous, questionText }))
+                    }
+                  />
 
                   {/* Image URL */}
                   <div>
@@ -1956,187 +2408,56 @@ export default function PracticeQuestionsManager() {
                       />
                     </div>
                   ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
-                          Options &amp; Correct Answer (Click{" "}
-                          {formData.type === "msq"
-                            ? "checkbox to mark each correct option"
-                            : "radio to mark correct option"}
-                          )
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFormData((prev) => ({
-                              ...prev,
-                              options: [...prev.options, ""],
-                              optionsHi: [...prev.optionsHi, ""],
-                            }));
-                          }}
-                          className="text-xs text-amber-600 hover:text-amber-700 font-bold cursor-pointer"
-                        >
-                          + Add Option
-                        </button>
-                      </div>
-
-                      <div className="space-y-2">
-                        {formData.options.map((opt, i) => {
-                          const correctArray = Array.isArray(
-                            formData.correctOption,
-                          )
-                            ? formData.correctOption
-                            : [formData.correctOption];
-                          const isCorrect =
-                            formData.type === "msq"
-                              ? correctArray.includes(i)
-                              : Number(formData.correctOption) === i;
-                          return (
-                            <div key={i} className="flex items-center gap-2">
-                              <input
-                                type={
-                                  formData.type === "msq" ? "checkbox" : "radio"
-                                }
-                                aria-label={`Mark Option ${String.fromCharCode(65 + i)} as correct`}
-                                name="correctOption"
-                                checked={isCorrect}
-                                onChange={() => {
-                                  if (formData.type === "msq") {
-                                    const arr = Array.isArray(
-                                      formData.correctOption,
-                                    )
-                                      ? [...formData.correctOption]
-                                      : [];
-                                    setFormData((prev) => ({
-                                      ...prev,
-                                      correctOption: arr.includes(i)
-                                        ? arr.filter((x) => x !== i)
-                                        : [...arr, i],
-                                    }));
-                                  } else {
-                                    setFormData((prev) => ({
-                                      ...prev,
-                                      correctOption: i,
-                                    }));
-                                  }
-                                }}
-                                className="w-4 h-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                                title={
-                                  formData.type === "msq"
-                                    ? "Toggle as correct answer"
-                                    : "Mark as correct answer"
-                                }
-                              />
-
-                              <span className="w-6 text-xs font-bold text-gray-500 font-mono text-center">
-                                {String.fromCharCode(65 + i)}
-                              </span>
-                              <input
-                                type="text"
-                                aria-label={`Option ${String.fromCharCode(65 + i)}`}
-                                value={opt}
-                                onChange={(e) => {
-                                  const newOpts = [...formData.options];
-                                  newOpts[i] = e.target.value;
-                                  setFormData((prev) => ({
-                                    ...prev,
-                                    options: newOpts,
-                                  }));
-                                }}
-                                placeholder={`Option ${String.fromCharCode(65 + i)}`}
-                                className={`flex-1 px-3 py-2 bg-gray-50 dark:bg-gray-900 border rounded-xl text-xs text-gray-900 dark:text-white outline-none ${
-                                  isCorrect
-                                    ? "border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20"
-                                    : "border-gray-300 dark:border-gray-700 focus:border-amber-500"
-                                }`}
-                              />
-
-                              {formData.options.length > 2 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFormData((prev) => ({
-                                      ...prev,
-                                      options: prev.options.filter(
-                                        (_, idx) => idx !== i,
-                                      ),
-                                      optionsHi: prev.optionsHi.filter(
-                                        (_, idx) => idx !== i,
-                                      ),
-                                      correctOption: Array.isArray(
-                                        prev.correctOption,
-                                      )
-                                        ? prev.correctOption
-                                            .filter((x) => x !== i)
-                                            .map((x) => (x > i ? x - 1 : x))
-                                        : prev.correctOption >= i &&
-                                            prev.correctOption > 0
-                                          ? prev.correctOption - 1
-                                          : prev.correctOption,
-                                    }));
-                                  }}
-                                  className="p-1.5 text-gray-400 hover:text-rose-500 rounded-lg"
-                                >
-                                  ✕
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Explanation */}
-                  <div>
-                    <label
-                      htmlFor="explanation-and-amp-detailed-solution-en"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Explanation &amp; Detailed Solution (English)
-                    </label>
-                    <textarea
-                      id="explanation-and-amp-detailed-solution-en"
-                      rows={3}
-                      value={formData.explanation}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          explanation: e.target.value,
+                    <OptionEditor
+                      options={formData.options}
+                      correctOption={formData.correctOption}
+                      onChange={(options) =>
+                        setFormData((previous) => ({ ...previous, options }))
+                      }
+                      onCorrectChange={(correctOption) =>
+                        setFormData((previous) => ({
+                          ...previous,
+                          correctOption,
                         }))
                       }
-                      placeholder="Step-by-step solution and explanation..."
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 leading-relaxed"
+                      onOptionOrderChange={(order) =>
+                        setFormData((previous) =>
+                          editOptionOrder(previous, order),
+                        )
+                      }
+                      type={formData.type}
                     />
-                  </div>
+                  )}
+
+                  <RichQuestionField
+                    id="explanation-and-amp-detailed-solution-en"
+                    label="Explanation & Detailed Solution (English)"
+                    rows={3}
+
+                    value={formData.explanation ?? ""}
+                    onChange={(explanation) =>
+                      setFormData((previous) => ({ ...previous, explanation }))
+                    }
+                  />
                 </div>
               )}
 
               {/* Tab 2: Hindi Content */}
               {activeFormTab === "hindi" && (
                 <div className="space-y-4">
-                  {/* Hindi Question Text */}
-                  <div>
-                    <label
-                      htmlFor="hindi-question-text"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      प्रश्न (हिंदी में - Hindi Question Text)
-                    </label>
-                    <textarea
-                      id="hindi-question-text"
-                      rows={4}
-                      value={formData.questionTextHi}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          questionTextHi: e.target.value,
-                        }))
-                      }
-                      placeholder="हिंदी में प्रश्न दर्ज करें..."
-                      className="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 leading-relaxed"
-                    />
-                  </div>
+                  <RichQuestionField
+                    id="hindi-question-text"
+                    label="प्रश्न (हिंदी में - Hindi Question Text)"
+                    rows={4}
+
+                    value={formData.questionTextHi ?? ""}
+                    onChange={(questionTextHi) =>
+                      setFormData((previous) => ({
+                        ...previous,
+                        questionTextHi,
+                      }))
+                    }
+                  />
 
                   {/* Hindi Options */}
                   <div className="space-y-2">
@@ -2169,28 +2490,19 @@ export default function PracticeQuestionsManager() {
                     </div>
                   </div>
 
-                  {/* Hindi Explanation */}
-                  <div>
-                    <label
-                      htmlFor="hindi-solution"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      व्याख्या / हल (हिंदी में - Hindi Solution)
-                    </label>
-                    <textarea
-                      id="hindi-solution"
-                      rows={3}
-                      value={formData.explanationHi}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          explanationHi: e.target.value,
-                        }))
-                      }
-                      placeholder="विस्तृत व्याख्या एवं हल हिंदी में..."
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 leading-relaxed"
-                    />
-                  </div>
+                  <RichQuestionField
+                    id="hindi-solution"
+                    label="व्याख्या / हल (हिंदी में - Hindi Solution)"
+                    rows={3}
+
+                    value={formData.explanationHi ?? ""}
+                    onChange={(explanationHi) =>
+                      setFormData((previous) => ({
+                        ...previous,
+                        explanationHi,
+                      }))
+                    }
+                  />
                 </div>
               )}
 
@@ -2241,10 +2553,17 @@ export default function PracticeQuestionsManager() {
                           setFormData((prev) => {
                             if (nt === "numeric" || nt === "descriptive") {
                               return {
-                                ...prev,
+                                ...editOptionOrder(prev, []),
                                 type: nt,
-                                options: [],
                                 correctOption: nt === "numeric" ? "" : null,
+                              };
+                            }
+                            if (nt === "true_false" || nt === "true-false") {
+                              return {
+                                ...editOptionOrder(prev, [-1, -1]),
+                                type: nt,
+                                options: ["True", "False"],
+                                correctOption: null,
                               };
                             }
                             if (nt === "msq") {
@@ -2465,12 +2784,15 @@ export default function PracticeQuestionsManager() {
                 <h4 className="font-bold text-gray-400 uppercase text-[10px]">
                   English Question
                 </h4>
-                <p className="text-sm font-semibold text-gray-900 dark:text-white leading-relaxed">
-                  {previewQuestion.questionText ||
+                <MathRenderer
+                  content={
+                    previewQuestion.questionText ||
                     previewQuestion.question_text ||
-                    previewQuestion.text}
-                </p>
-                {previewQuestion.imageUrl && (
+                    previewQuestion.text
+                  }
+                  className="text-sm font-semibold text-gray-900 dark:text-white leading-relaxed"
+                />
+                {isSafeImageUrl(previewQuestion.imageUrl) && (
                   <img
                     loading="lazy"
                     decoding="async"
@@ -2488,10 +2810,13 @@ export default function PracticeQuestionsManager() {
                   <h4 className="font-bold text-gray-400 uppercase text-[10px]">
                     Hindi Question (हिंदी प्रश्न)
                   </h4>
-                  <p className="text-sm font-semibold text-gray-900 dark:text-white leading-relaxed">
-                    {previewQuestion.questionTextHi ||
-                      previewQuestion.question_text_hi}
-                  </p>
+                  <MathRenderer
+                    content={
+                      previewQuestion.questionTextHi ||
+                      previewQuestion.question_text_hi
+                    }
+                    className="text-sm font-semibold text-gray-900 dark:text-white leading-relaxed"
+                  />
                 </div>
               )}
 
@@ -2504,11 +2829,17 @@ export default function PracticeQuestionsManager() {
                   ? previewQuestion.options
                   : []
                 ).map((opt, i) => {
-                  const isCorrect =
-                    Number(
-                      previewQuestion.correctOption ??
-                        previewQuestion.correct_option,
-                    ) === i;
+                  const answer =
+                    previewQuestion.correctOption ??
+                    previewQuestion.correct_option;
+                  const isCorrect = (
+                    Array.isArray(answer) ? answer : [answer]
+                  ).some(
+                    (choice) =>
+                      choice != null && choice !== "" && Number(choice) === i,
+                  );
+                  const hindiOption = (previewQuestion.optionsHi ??
+                    previewQuestion.options_hi)?.[i];
                   return (
                     <div
                       key={i}
@@ -2527,7 +2858,14 @@ export default function PracticeQuestionsManager() {
                       >
                         {String.fromCharCode(65 + i)}
                       </span>
-                      <span className="flex-1">{opt}</span>
+                      <div className="min-w-0 flex-1">
+                        <MathRenderer content={opt} />
+                        {hindiOption && (
+                          <div lang="hi" className="mt-1">
+                            <MathRenderer content={hindiOption} />
+                          </div>
+                        )}
+                      </div>
                       {isCorrect && (
                         <span className="text-[10px] font-bold text-emerald-600">
                           ✓ Correct
@@ -2544,9 +2882,28 @@ export default function PracticeQuestionsManager() {
                   <h4 className="font-bold text-indigo-700 dark:text-indigo-400 uppercase text-[10px]">
                     Solution &amp; Explanation
                   </h4>
-                  <p className="text-xs text-gray-800 dark:text-gray-200 leading-relaxed">
-                    {previewQuestion.explanation}
-                  </p>
+                  <MathRenderer
+                    content={previewQuestion.explanation}
+                    className="text-xs text-gray-800 dark:text-gray-200 leading-relaxed"
+                  />
+                </div>
+              )}
+              {(previewQuestion.explanationHi ??
+                previewQuestion.explanation_hi) && (
+                <div
+                  lang="hi"
+                  className="space-y-1 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 dark:border-indigo-900 dark:bg-indigo-950/30"
+                >
+                  <h4 className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400">
+                    Explanation (Hindi)
+                  </h4>
+                  <MathRenderer
+                    content={
+                      previewQuestion.explanationHi ??
+                      previewQuestion.explanation_hi
+                    }
+                    className="text-xs leading-relaxed text-gray-800 dark:text-gray-200"
+                  />
                 </div>
               )}
             </div>

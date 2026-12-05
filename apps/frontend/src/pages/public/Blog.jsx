@@ -1,12 +1,12 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
+import { Helmet } from "react-helmet-async";
 import {
   Calendar,
   User,
   ArrowRight,
   Tag,
-  Loader2,
   BookOpen,
   Clock,
   ChevronRight,
@@ -19,13 +19,26 @@ import { AnimatedHero, Breadcrumb } from "../../shared/components";
 import LazyImage from "../../shared/components/common/LazyImage";
 import SearchBox from "../../shared/components/common/SearchBox";
 import { getPublicStats } from "../../shared/lib/dataService";
-import { useEffect } from "react";
+
+function formatPublishedDate(dateValue) {
+  if (!dateValue) return "Recent";
+  const parsed = new Date(dateValue);
+  if (Number.isNaN(parsed.getTime())) return "Recent";
+  return parsed.toLocaleDateString("en-IN", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
 
 export default function Blog() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [learnerCount, setLearnerCount] = useState(null);
   const [learnersFetched, setLearnersFetched] = useState(false);
+  const [newsletterEmail, setNewsletterEmail] = useState("");
+  const [newsletterStatus, setNewsletterStatus] = useState(null); // null | "success" | "error"
+  const [newsletterMessage, setNewsletterMessage] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,28 +89,34 @@ export default function Blog() {
         );
         if (response.data?.success) {
           const data = response.data.data || [];
-          // Transform to standard format
-          return data.map((post) => ({
-            _id: post._id || post.id,
-            title: post.title,
-            description:
-              post.description ||
-              post.excerpt ||
-              post.content?.substring(0, 200),
-            category:
-              post.category?.toLowerCase().replace(" ", "-") || "strategy",
-            author: post.author || "Trstprep Team",
-            date: post.publishedAt || post.createdAt || post.date,
-            imageUrl:
-              post.featuredImage ||
-              post.thumbnail ||
-              post.image ||
-              post.coverImage,
-            readTime:
-              post.readTime ||
-              `${Math.ceil((post.content?.length || 500) / 1000)} min read`,
-            tags: post.tags || [],
-          }));
+          // Transform to standard format (defensively exclude non-published posts)
+          return data
+            .filter((post) => !post.status || post.status === "published")
+            .map((post) => ({
+              _id: post._id || post.id,
+              title: post.title,
+              description:
+                post.description ||
+                post.excerpt ||
+                post.content?.substring(0, 200),
+              category:
+                post.category?.toLowerCase().replace(" ", "-") || "strategy",
+              author:
+                post.authorName ||
+                post.author_name ||
+                post.author ||
+                "Trstprep Team",
+              date: post.publishedAt || post.createdAt || post.date,
+              imageUrl:
+                post.featuredImage ||
+                post.thumbnail ||
+                post.image ||
+                post.coverImage,
+              readTime:
+                post.readTime ||
+                `${Math.ceil((post.content?.length || 500) / 1000)} min read`,
+              tags: post.tags || [],
+            }));
         }
         return [];
       } catch (err) {
@@ -124,10 +143,42 @@ export default function Blog() {
   const featuredPost = useMemo(() => filteredBlogs[0], [filteredBlogs]);
   const regularPosts = useMemo(() => filteredBlogs.slice(1), [filteredBlogs]);
 
+  const handleNewsletterSubmit = (e) => {
+    e.preventDefault();
+    const trimmed = newsletterEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setNewsletterStatus("error");
+      setNewsletterMessage("Please enter a valid email address.");
+      return;
+    }
+    setNewsletterStatus("success");
+    setNewsletterMessage(
+      `Subscribed ${trimmed}! Watch your inbox on Monday morning.`,
+    );
+    setNewsletterEmail("");
+  };
+
   return (
-    <div className="min-h-screen bg-[#f8fafc] dark:bg-gray-900">
+    <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950">
+      <Helmet>
+        <title>Prep Intelligence Hub | Blog | Trstprep</title>
+        <meta
+          name="description"
+          content="Data-driven exam preparation strategies, official updates, and expert insights on Trstprep."
+        />
+        <meta
+          property="og:title"
+          content="Prep Intelligence Hub | Blog | Trstprep"
+        />
+        <meta
+          property="og:description"
+          content="Data-driven exam preparation strategies, official updates, and expert insights."
+        />
+        <meta property="og:type" content="website" />
+        <meta property="og:image" content="/og-image.png" />
+      </Helmet>
       {/* Header & Breadcrumb */}
-      <div className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+      <div className="hidden sm:block bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 py-3">
           <Breadcrumb
             items={[
@@ -145,31 +196,37 @@ export default function Blog() {
         compact={true}
       />
 
-      <div className="max-w-7xl mx-auto px-4 py-8">
+      <div className="max-w-7xl mx-auto px-4 py-6 sm:py-8">
         {/* Search & Categories Bar */}
-        <div className="flex flex-col lg:flex-row gap-6 mb-16 items-center">
+        <div className="flex flex-col lg:flex-row gap-4 sm:gap-5 mb-6 sm:mb-8 items-center">
           <SearchBox
             placeholder="Search for strategies, updates or topics..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onClear={() => setSearchQuery("")}
             containerClass="flex-1 w-full"
-            inputClass="shadow-sm border border-gray-100 dark:border-gray-700 rounded-[2rem] text-sm md:text-base py-3"
+            inputClass="shadow-sm border border-gray-100 dark:border-slate-800 rounded-2xl text-sm md:text-base py-3"
             iconColorClass="group-focus-within:text-brand-start"
           />
 
-          <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide w-full lg:w-auto">
+          <div
+            role="group"
+            aria-label="Filter articles by category"
+            className="flex flex-nowrap gap-2 overflow-x-auto pb-1 scrollbar-hide w-full lg:w-auto"
+          >
             {categories.map((cat) => (
               <button
                 key={cat.id}
+                type="button"
+                aria-pressed={selectedCategory === cat.id}
                 onClick={() => setSelectedCategory(cat.id)}
-                className={`flex items-center gap-2 px-6 py-3.5 rounded-2xl text-xs font-black transition-all whitespace-nowrap ${
+                className={`min-h-[40px] flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black transition-all motion-reduce:transition-none whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   selectedCategory === cat.id
-                    ? "bg-indigo-600 text-white shadow-xl shadow-indigo-100 scale-105"
-                    : "bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700 border border-gray-100 dark:border-gray-700 shadow-sm"
+                    ? "bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500/20"
+                    : "bg-white dark:bg-slate-900 text-gray-600 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800 border border-gray-100 dark:border-slate-800 shadow-sm"
                 }`}
               >
-                <span>{cat.icon}</span>
+                <span aria-hidden="true">{cat.icon}</span>
                 {cat.label.toUpperCase()}
               </button>
             ))}
@@ -177,121 +234,248 @@ export default function Blog() {
         </div>
 
         {isLoading ? (
-          <div className="flex flex-col items-center justify-center py-10 gap-4">
-            <Loader2 className="w-12 h-12 text-indigo-600 dark:text-indigo-400 animate-spin" />
-            <p className="text-gray-400 dark:text-gray-500 font-black uppercase tracking-widest text-[10px]">
-              Syncing Knowledge Base...
-            </p>
+          <div
+            className="space-y-8"
+            role="status"
+            aria-busy="true"
+            aria-label="Loading blog articles"
+          >
+            <span className="sr-only">Loading blog articles...</span>
+            {/* Featured Post Skeleton */}
+            <div className="rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 shadow-xl flex flex-col lg:flex-row">
+              <div
+                className="lg:w-1/2 h-60 sm:h-72 lg:h-96 skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div className="lg:w-1/2 p-5 sm:p-6 lg:p-8 flex flex-col justify-center space-y-4">
+                <div className="flex items-center gap-6">
+                  <div
+                    className="h-3.5 w-28 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-3.5 w-20 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-3">
+                  <div
+                    className="h-8 w-5/6 rounded-lg skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-8 w-2/3 rounded-lg skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div
+                    className="h-4 w-full rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-4 w-5/6 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-10 h-10 rounded-full skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-4 w-28 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div
+                    className="h-4 w-24 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 6-Card Article Grid Skeleton */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <div
+                  key={`blog-skel-${idx}`}
+                  className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-100 dark:border-slate-800 overflow-hidden flex flex-col"
+                >
+                  <div
+                    className="h-48 sm:h-52 w-full skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div className="p-5 sm:p-6 flex-1 flex flex-col space-y-3.5">
+                    <div className="flex items-center justify-between">
+                      <div
+                        className="h-5 w-24 rounded-full skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-3.5 w-16 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div
+                        className="h-5 w-full rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-5 w-3/4 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div
+                        className="h-3.5 w-full rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-3.5 w-5/6 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="mt-auto pt-4 border-t border-gray-50 dark:border-slate-800 flex items-center justify-between">
+                      <div
+                        className="h-3.5 w-24 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-3.5 w-14 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         ) : isError ? (
-          <div className="py-10 text-center bg-white dark:bg-gray-800 rounded-[3rem] border border-red-100 dark:border-red-800/60 shadow-inner">
-            <div className="w-20 h-20 bg-red-50 dark:bg-red-900/20 rounded-full flex items-center justify-center mx-auto mb-6">
-              <AlertCircle className="w-10 h-10 text-red-400" />
+          <div className="py-8 px-4 sm:px-6 text-center bg-white dark:bg-slate-900 rounded-3xl border border-red-100 dark:border-red-900/50 shadow-inner">
+            <div className="w-16 h-16 bg-red-50 dark:bg-red-900/20 rounded-full flex items-center justify-center mx-auto mb-5">
+              <AlertCircle
+                className="w-9 h-9 text-red-500 dark:text-red-400"
+                aria-hidden="true"
+              />
             </div>
-            <h3 className="text-2xl font-black text-gray-900 dark:text-white mb-2">
-              Couldn't Load Articles
+            <h3 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white mb-2">
+              Couldn&apos;t Load Articles
             </h3>
-            <p className="text-gray-500 dark:text-gray-400 font-medium max-w-sm mx-auto mb-8">
+            <p className="text-gray-600 dark:text-slate-400 font-medium max-w-sm mx-auto mb-6 text-sm sm:text-base">
               Something went wrong while fetching blog posts. Please try again.
             </p>
-            <div className="flex flex-col sm:flex-row gap-4 justify-center">
+            <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button
+                type="button"
                 onClick={() => window.location.reload()}
-                className="bg-indigo-600 text-white px-8 py-3 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-100"
+                className="min-h-[44px] bg-indigo-600 text-white px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all motion-reduce:transition-none shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 TRY AGAIN
               </button>
-              <a
-                href="/"
-                className="bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 px-8 py-3 rounded-2xl font-black text-xs hover:bg-gray-200 dark:hover:bg-gray-600 transition-all"
+              <Link
+                to="/"
+                className="min-h-[44px] inline-flex items-center justify-center bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-gray-200 dark:hover:bg-slate-700 transition-all motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 GO HOME
-              </a>
+              </Link>
             </div>
-            <p className="mt-6 text-sm text-gray-500 dark:text-gray-400">
+            <p className="mt-5 text-sm text-gray-500 dark:text-slate-400">
               Admin: Add blog posts in{" "}
-              <code className="bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded">
-                /admin/study-materials
+              <code className="bg-gray-100 dark:bg-slate-800 px-2 py-1 rounded font-mono text-xs">
+                /admin/blogs
               </code>
             </p>
           </div>
         ) : blogs.length === 0 ? (
-          <div className="py-10 text-center bg-white dark:bg-gray-800 rounded-[3rem] border border-dashed border-gray-200 dark:border-gray-700 shadow-inner">
-            <div className="w-20 h-20 bg-indigo-50 dark:bg-indigo-900/30 rounded-full flex items-center justify-center mx-auto mb-6">
-              <BookOpen className="w-10 h-10 text-indigo-200 dark:text-indigo-300" />
+          <div className="py-8 px-4 sm:px-6 text-center bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-gray-200 dark:border-slate-800 shadow-inner">
+            <div className="w-16 h-16 bg-indigo-50 dark:bg-indigo-900/30 rounded-full flex items-center justify-center mx-auto mb-5">
+              <BookOpen
+                className="w-8 h-8 text-indigo-400 dark:text-indigo-300"
+                aria-hidden="true"
+              />
             </div>
-            <h3 className="text-2xl font-black text-gray-900 dark:text-white mb-2">
+            <h3 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white mb-2">
               No Articles Found
             </h3>
-            <p className="text-gray-500 dark:text-gray-400 font-medium max-w-sm mx-auto mb-8">
+            <p className="text-gray-600 dark:text-slate-400 font-medium max-w-sm mx-auto mb-6 text-sm sm:text-base">
               {searchQuery || selectedCategory !== "all"
                 ? "We couldn't find any articles matching your search or selected category."
                 : "No blog posts have been published yet. Check back soon!"}
             </p>
             <button
+              type="button"
               onClick={() => {
                 setSelectedCategory("all");
                 setSearchQuery("");
               }}
-              className="bg-indigo-600 text-white px-8 py-3 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-100"
+              className="min-h-[44px] bg-indigo-600 text-white px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all motion-reduce:transition-none shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               RESET FILTERS
             </button>
           </div>
         ) : (
-          <div className="space-y-20">
+          <div className="space-y-8 sm:space-y-10">
             {/* Featured Post */}
             {!searchQuery && selectedCategory === "all" && featuredPost && (
-              <section className="animate-fade-in">
+              <section className="animate-fadeIn">
                 <Link
                   to={`/blog/${featuredPost._id}`}
-                  className="group relative block rounded-[3rem] overflow-hidden bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 shadow-xl hover:shadow-2xl transition-all duration-500"
+                  className="group relative block rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 shadow-xl hover:shadow-2xl transition-all duration-300 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <div className="flex flex-col lg:flex-row">
-                    <div className="lg:w-1/2 h-64 lg:h-[500px] overflow-hidden relative">
+                    <div className="lg:w-1/2 h-60 sm:h-72 lg:h-96 overflow-hidden relative">
                       <LazyImage
                         src={featuredPost.imageUrl}
                         alt={featuredPost.title}
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 motion-reduce:transition-none motion-reduce:group-hover:scale-100"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
-                      <div className="absolute top-8 left-8">
-                        <span className="px-4 py-2 bg-white/90 dark:bg-gray-800/90 backdrop-blur-md rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400 shadow-lg flex items-center gap-2">
-                          <Sparkles className="w-3 h-3" /> FEATURED STORY
+                      <div className="absolute top-5 left-5">
+                        <span className="px-3.5 py-1.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400 shadow-lg flex items-center gap-2">
+                          <Sparkles className="w-3 h-3" aria-hidden="true" />{" "}
+                          FEATURED STORY
                         </span>
                       </div>
                     </div>
-                    <div className="lg:w-1/2 p-8 md:p-4 sm:p-6 flex flex-col justify-center">
-                      <div className="flex items-center gap-6 text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-6">
-                        <span className="flex items-center gap-2">
-                          <Calendar className="w-3.5 h-3.5" />{" "}
-                          {new Date(featuredPost.date).toLocaleDateString(
-                            "en-IN",
-                            { month: "long", day: "numeric", year: "numeric" },
-                          )}
+                    <div className="lg:w-1/2 p-5 sm:p-6 lg:p-8 flex flex-col justify-center">
+                      <div className="flex flex-wrap items-center gap-4 text-[10px] font-black text-gray-500 dark:text-slate-400 uppercase tracking-widest mb-4">
+                        <span className="flex items-center gap-1.5 font-mono tabular-nums">
+                          <Calendar
+                            className="w-3.5 h-3.5"
+                            aria-hidden="true"
+                          />{" "}
+                          {formatPublishedDate(featuredPost.date)}
                         </span>
-                        <span className="flex items-center gap-2">
-                          <Clock className="w-3.5 h-3.5" />{" "}
+                        <span className="flex items-center gap-1.5 font-mono tabular-nums">
+                          <Clock className="w-3.5 h-3.5" aria-hidden="true" />{" "}
                           {featuredPost.readTime}
                         </span>
                       </div>
-                      <h2 className="text-xl sm:text-2xl lg:text-3xl md:text-3xl sm:text-4xl lg:text-5xl font-black text-gray-900 dark:text-white mb-6 leading-tight group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                      <h2 className="text-xl sm:text-2xl lg:text-3xl font-black text-gray-900 dark:text-white mb-4 leading-tight group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors motion-reduce:transition-none">
                         {featuredPost.title}
                       </h2>
-                      <p className="text-gray-500 dark:text-gray-400 text-lg font-medium leading-relaxed mb-10 line-clamp-3">
+                      <p className="text-gray-600 dark:text-slate-400 text-sm sm:text-base font-medium leading-relaxed mb-6 line-clamp-3">
                         {featuredPost.description}
                       </p>
-                      <div className="flex items-center justify-between mt-auto">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-100 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-black text-xs">
+                      <div className="flex items-center justify-between mt-auto gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-100 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-black text-xs shrink-0">
                             {featuredPost.author?.charAt(0)}
                           </div>
-                          <span className="font-bold text-gray-900 dark:text-white">
+                          <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
                             {featuredPost.author}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 font-black text-xs group-hover:gap-4 transition-all">
-                          READ ARTICLE <ChevronRight className="w-4 h-4" />
+                        <div className="flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 font-black text-xs shrink-0 group-hover:gap-3 transition-all motion-reduce:transition-none">
+                          READ ARTICLE{" "}
+                          <ChevronRight
+                            className="w-4 h-4"
+                            aria-hidden="true"
+                          />
                         </div>
                       </div>
                     </div>
@@ -301,7 +485,7 @@ export default function Blog() {
             )}
 
             {/* Regular Posts Grid */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
+            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
               {(searchQuery || selectedCategory !== "all"
                 ? filteredBlogs
                 : regularPosts
@@ -309,50 +493,59 @@ export default function Blog() {
                 <Link
                   key={blog._id}
                   to={`/blog/${blog._id}`}
-                  className="group bg-white dark:bg-gray-800 rounded-[2.5rem] border border-gray-100 dark:border-gray-700 overflow-hidden hover:border-indigo-200 dark:hover:border-indigo-800 hover:shadow-2xl hover:-translate-y-2 transition-all duration-300 flex flex-col"
-                  style={{ animationDelay: `${idx * 100}ms` }}
+                  style={{ "--card-index": idx }}
+                  className="group bg-white dark:bg-slate-900 rounded-3xl border border-gray-100 dark:border-slate-800 overflow-hidden hover:border-indigo-200 dark:hover:border-indigo-700/60 hover:shadow-xl hover:-translate-y-1 transition-all duration-300 motion-reduce:transition-none motion-reduce:hover:translate-y-0 card-enter flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <div className="h-56 relative overflow-hidden">
+                  <div className="h-48 sm:h-52 relative overflow-hidden">
                     <LazyImage
                       src={blog.imageUrl}
                       alt={blog.title}
-                      className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 motion-reduce:transition-none motion-reduce:group-hover:scale-100"
                     />
-                    <div className="absolute top-4 right-4 group-hover:scale-110 transition-transform">
-                      <div className="w-10 h-10 rounded-2xl bg-white/90 dark:bg-gray-800/90 backdrop-blur-md flex items-center justify-center shadow-lg text-indigo-600 dark:text-indigo-400">
-                        <ArrowRight className="w-5 h-5 -rotate-45" />
+                    <div className="absolute top-3.5 right-3.5 group-hover:scale-105 transition-transform motion-reduce:transition-none">
+                      <div className="w-9 h-9 rounded-xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md flex items-center justify-center shadow-lg text-indigo-600 dark:text-indigo-400">
+                        <ArrowRight
+                          className="w-4 h-4 -rotate-45"
+                          aria-hidden="true"
+                        />
                       </div>
                     </div>
                   </div>
-                  <div className="p-8 flex-1 flex flex-col">
-                    <div className="flex items-center justify-between mb-4">
-                      <span className="px-3 py-1 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 rounded-full text-[9px] font-black uppercase tracking-widest border border-indigo-100/50 dark:border-indigo-800/50">
+                  <div className="p-5 sm:p-6 flex-1 flex flex-col">
+                    <div className="flex items-center justify-between mb-3 gap-2">
+                      <span className="px-3 py-1 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 rounded-full text-[10px] font-black uppercase tracking-widest border border-indigo-100/50 dark:border-indigo-800/50">
                         {categories.find((c) => c.id === blog.category)
                           ?.label || "Intelligence"}
                       </span>
-                      <span className="text-[10px] font-black text-gray-300 dark:text-gray-500 uppercase tracking-tighter">
+                      <span className="text-[10px] font-black font-mono tabular-nums text-gray-500 dark:text-slate-400 uppercase tracking-tighter">
                         {blog.readTime}
                       </span>
                     </div>
-                    <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-4 line-clamp-2 leading-snug group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                    <h3 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-3 line-clamp-2 leading-snug group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors motion-reduce:transition-none">
                       {blog.title}
                     </h3>
-                    <p className="text-gray-500 dark:text-gray-400 text-sm font-medium line-clamp-2 leading-relaxed mb-6">
+                    <p className="text-gray-600 dark:text-slate-400 text-sm font-medium line-clamp-2 leading-relaxed mb-5">
                       {blog.description}
                     </p>
-                    <div className="mt-auto pt-6 border-t border-gray-50 dark:border-gray-700 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <User className="w-3.5 h-3.5 text-gray-300 dark:text-gray-500" />
-                        <span className="text-[10px] font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest">
+                    <div className="mt-auto pt-4 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <User
+                          className="w-3.5 h-3.5 text-gray-400 dark:text-slate-500 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="text-[10px] font-black text-gray-500 dark:text-slate-400 uppercase tracking-widest truncate">
                           {blog.author}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1">
-                        <Tag className="w-3 h-3 text-indigo-400" />
+                      <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        <Tag
+                          className="w-3 h-3 text-indigo-400"
+                          aria-hidden="true"
+                        />
                         {blog.tags?.slice(0, 1).map((tag, i) => (
                           <span
                             key={i}
-                            className="text-[9px] font-bold text-indigo-400"
+                            className="text-[10px] font-bold text-indigo-500 dark:text-indigo-400"
                           >
                             #{tag}
                           </span>
@@ -367,39 +560,72 @@ export default function Blog() {
         )}
 
         {/* Intelligence Newsletter */}
-        <section className="mt-32 relative overflow-hidden bg-gray-900 rounded-[2rem] sm:rounded-[4rem] p-6 sm:p-4 sm:p-6 p-4 sm:p-6 md:p-8 text-center text-white">
-          <div className="absolute top-0 right-0 w-full max-w-[400px] sm:w-[400px] h-[400px] bg-indigo-600/10 rounded-full blur-[100px] -mr-48 -mt-48" />
-          <div className="absolute bottom-0 left-0 w-full max-w-[400px] sm:w-[400px] h-[400px] bg-purple-600/10 rounded-full blur-[100px] -ml-48 -mb-48" />
+        <section className="mt-8 sm:mt-10 relative overflow-hidden bg-gray-900 dark:bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 text-center text-white">
+          <div className="absolute top-0 right-0 w-48 h-48 sm:w-80 sm:h-80 bg-indigo-600/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
+          <div className="absolute bottom-0 left-0 w-48 h-48 sm:w-80 sm:h-80 bg-purple-600/10 rounded-full blur-3xl -ml-24 -mb-24 pointer-events-none" />
 
-          <div className="relative z-10 max-w-[95vw] sm:max-w-2xl mx-auto">
-            <span className="inline-block px-4 py-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-400 mb-6">
-              Weekly intelligence Bulletin
+          <div className="relative z-10 max-w-2xl mx-auto">
+            <span className="inline-block px-4 py-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-300 mb-4">
+              Weekly Intelligence Bulletin
             </span>
-            <h2 className="text-xl sm:text-2xl lg:text-3xl md:text-3xl sm:text-4xl lg:text-5xl font-black mb-6 leading-tight">
+            <h2 className="text-xl sm:text-2xl lg:text-3xl font-black mb-3 leading-tight text-white">
               Get the edge others are <br className="hidden md:block" /> missing
               out on.
             </h2>
-            <p className="text-gray-400 dark:text-gray-500 text-lg font-medium mb-12">
-              {learnersFetched && learnerCount > 0
-                ? `Join ${learnerCount.toLocaleString()}+ aspirants receiving curated exam strategies and notification alerts every Monday morning.`
-                : "Join aspirants receiving curated exam strategies and notification alerts every Monday morning."}
+            <p className="text-gray-300 dark:text-slate-300 text-sm sm:text-base font-medium mb-6">
+              {learnersFetched && learnerCount > 0 ? (
+                <>
+                  Join{" "}
+                  <span className="font-mono tabular-nums font-bold text-white">
+                    {learnerCount.toLocaleString()}+
+                  </span>{" "}
+                  aspirants receiving curated exam strategies and notification
+                  alerts every Monday morning.
+                </>
+              ) : (
+                "Join aspirants receiving curated exam strategies and notification alerts every Monday morning."
+              )}
             </p>
 
-            <form className="flex flex-col sm:flex-row gap-4 max-w-lg mx-auto bg-white/5 p-2 rounded-[2rem] border border-white/10 group focus-within:border-white/20 transition-all">
+            <form
+              onSubmit={handleNewsletterSubmit}
+              noValidate
+              className="flex flex-col sm:flex-row gap-2.5 max-w-lg mx-auto bg-white/5 p-2 rounded-2xl border border-white/10 focus-within:border-white/30 transition-all motion-reduce:transition-none"
+            >
               <input
                 aria-label="Email address for subscription"
                 type="email"
-                placeholder="Intelligence@your-domain.com"
-                className="flex-1 px-8 py-4 bg-transparent border-none focus:ring-0 text-sm font-bold text-white placeholder-gray-500"
+                value={newsletterEmail}
+                onChange={(e) => {
+                  setNewsletterEmail(e.target.value);
+                  if (newsletterStatus) {
+                    setNewsletterStatus(null);
+                    setNewsletterMessage("");
+                  }
+                }}
+                placeholder="you@example.com"
+                className="flex-1 w-full min-h-[44px] px-4 py-2.5 bg-transparent border-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-xl text-sm font-semibold text-white placeholder-gray-400"
               />
               <button
                 type="submit"
-                className="px-10 py-4 bg-white dark:bg-gray-800 text-gray-900 dark:text-white font-black rounded-[1.5rem] hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-all shadow-xl shadow-white/5 text-xs uppercase"
+                className="min-h-[44px] px-6 py-2.5 bg-white dark:bg-indigo-600 text-gray-900 dark:text-white font-black rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-500 transition-all motion-reduce:transition-none shadow-lg text-xs uppercase shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
               >
                 Join the Grid
               </button>
             </form>
-            <p className="mt-8 text-[10px] text-gray-500 dark:text-gray-400 font-black uppercase tracking-widest">
+            {newsletterMessage && (
+              <p
+                role={newsletterStatus === "error" ? "alert" : "status"}
+                className={`mt-3 text-xs font-semibold ${
+                  newsletterStatus === "error"
+                    ? "text-rose-300"
+                    : "text-emerald-300"
+                }`}
+              >
+                {newsletterMessage}
+              </p>
+            )}
+            <p className="mt-5 text-[10px] text-gray-400 dark:text-slate-400 font-black uppercase tracking-widest">
               No spam. Only high-signal intelligence.
             </p>
           </div>

@@ -233,10 +233,13 @@ export default function TestSeriesManager() {
   const [activeTab, setActiveTab] = useState("");
   const [activeExamFilter, setActiveExamFilter] = useState(null); // null = show all, or exam ID
   const [stages, setStages] = useState([]);
+  const [examSeasons, setExamSeasons] = useState([]);
   const [orphanedTests, setOrphanedTests] = useState([]);
   const [showOrphanModal, setShowOrphanModal] = useState(false);
   const [reassignSelections, setReassignSelections] = useState({});
+  const [deletingOrphanId, setDeletingOrphanId] = useState(null);
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+  const manualExamFilterRef = useRef(false);
 
   // Inline stage editing state
   const [editingStagesId, setEditingStagesId] = useState(null);
@@ -248,7 +251,9 @@ export default function TestSeriesManager() {
     title: "",
     slug: "",
     category: "",
+    examCategoryId: "",
     examId: "",
+    seasonId: "",
     stages: [],
     description: "",
     isPro: false,
@@ -258,6 +263,22 @@ export default function TestSeriesManager() {
     isActive: true,
     isPinned: false,
   });
+
+  const resolveExamCategoryId = useCallback(
+    (categoryVal) => {
+      const key = normalizeCatKey(categoryVal);
+      if (!key) return "";
+      const match = categories.find(
+        (c) =>
+          normalizeCatKey(c.categoryId) === key ||
+          normalizeCatKey(c.slug) === key ||
+          normalizeCatKey(c.id) === key ||
+          normalizeCatKey(c.label) === key,
+      );
+      return match?.id != null ? String(match.id) : "";
+    },
+    [categories],
+  );
 
   // Memoized lookup: normalized category key -> canonical categoryId (alias-aware)
   const categoryKeyToCanonical = useMemo(() => {
@@ -383,9 +404,14 @@ export default function TestSeriesManager() {
     seriesCanonCategory,
   ]);
 
-  // Auto-select first exam if only one exam has series
+  // Auto-select first exam only when category has a single exam and user has not manually cleared filter
   useEffect(() => {
-    if (activeTab && examsForActiveCategory.length === 1 && !activeExamFilter) {
+    if (
+      activeTab &&
+      examsForActiveCategory.length === 1 &&
+      !activeExamFilter &&
+      !manualExamFilterRef.current
+    ) {
       setActiveExamFilter(examsForActiveCategory[0].value);
     }
   }, [activeTab, examsForActiveCategory, activeExamFilter]);
@@ -437,6 +463,18 @@ export default function TestSeriesManager() {
     }
   };
 
+  const fetchExamSeasons = async () => {
+    try {
+      const response = await adminAPI.getExamSeasons();
+      const rows = response.data?.data;
+      if (Array.isArray(rows)) {
+        setExamSeasons(rows);
+      }
+    } catch (error) {
+      logger.error("Failed to fetch exam seasons:", error);
+    }
+  };
+
   const isInitialLoadRef = useRef(true);
 
   const fetchSeries = useCallback(async () => {
@@ -476,6 +514,7 @@ export default function TestSeriesManager() {
   useEffect(() => {
     fetchSeries();
     fetchStages();
+    fetchExamSeasons();
     fetchOrphanedTests();
   }, [fetchSeries]);
 
@@ -532,7 +571,9 @@ export default function TestSeriesManager() {
       title: "",
       slug: "",
       category: activeTab || "",
+      examCategoryId: resolveExamCategoryId(activeTab),
       examId: "",
+      seasonId: "",
       stages: [],
       description: "",
       isPro: false,
@@ -546,7 +587,7 @@ export default function TestSeriesManager() {
     setEditingId(null);
     setShowForm(false);
     setSlugManuallyEdited(false);
-  }, [activeTab]);
+  }, [activeTab, resolveExamCategoryId]);
 
   // Modal keyboard listener & body scroll lock
   useEffect(() => {
@@ -586,11 +627,27 @@ export default function TestSeriesManager() {
       )
       .filter(Boolean)
       .slice(0, 20);
+    const resolvedExamCategoryId =
+      formData.examCategoryId || resolveExamCategoryId(formData.category);
     const payload = {
       ...formData,
       title: String(formData.title || "").trim(),
       examId: formData.examId ? String(formData.examId).trim() : "",
       category: String(formData.category || "").trim(),
+      ...(resolvedExamCategoryId
+        ? {
+            examCategoryId:
+              Number(resolvedExamCategoryId) || resolvedExamCategoryId,
+          }
+        : editingId
+          ? { examCategoryId: null }
+          : {}),
+      ...(formData.seasonId
+        ? { seasonId: Number(formData.seasonId) || formData.seasonId }
+        : editingId
+          ? { seasonId: null }
+          : {}),
+      stages: Array.isArray(formData.stages) ? formData.stages.map(String) : [],
       tags: cleanTags,
       price:
         Number.isFinite(parsedPrice) &&
@@ -623,12 +680,20 @@ export default function TestSeriesManager() {
   };
 
   const handleEdit = (item) => {
+    const rawEcId = item.examCategoryId ?? item.exam_category_id;
+    const rawSeasonId = item.seasonId ?? item.season_id;
     setFormData({
       title: item.title || "",
       slug: item.slug || "",
       category: item.category || "",
+      examCategoryId:
+        rawEcId != null && rawEcId !== ""
+          ? String(rawEcId)
+          : resolveExamCategoryId(item.category),
       examId: item.examId || item.exam_id || "",
-      stages: Array.isArray(item.stages) ? item.stages : [],
+      seasonId:
+        rawSeasonId != null && rawSeasonId !== "" ? String(rawSeasonId) : "",
+      stages: Array.isArray(item.stages) ? item.stages.map(String) : [],
       description: item.description || "",
       isPro: item.isPro ?? item.is_pro ?? false,
       price: item.price || 0,
@@ -689,6 +754,8 @@ export default function TestSeriesManager() {
         setSeries((prev) =>
           prev.filter((s) => !succeededIds.includes(seriesId(s))),
         );
+        fetchOrphanedTests();
+        fetchSeries();
       }
       if (failed === 0) {
         setSelectedIds([]);
@@ -774,7 +841,7 @@ export default function TestSeriesManager() {
   const startEditingStages = (item) => {
     const id = seriesId(item);
     setEditingStagesId(id);
-    setInlineStages(Array.isArray(item.stages) ? [...item.stages] : []);
+    setInlineStages(Array.isArray(item.stages) ? item.stages.map(String) : []);
   };
 
   const cancelEditingStages = () => {
@@ -783,17 +850,18 @@ export default function TestSeriesManager() {
   };
 
   const toggleInlineStage = (stageId) => {
+    const sid = String(stageId);
     setInlineStages((prev) =>
-      prev.includes(stageId)
-        ? prev.filter((id) => id !== stageId)
-        : [...prev, stageId],
+      prev.some((id) => String(id) === sid)
+        ? prev.filter((id) => String(id) !== sid)
+        : [...prev, sid],
     );
   };
 
   const saveInlineStages = async (itemId) => {
     try {
       const response = await adminAPI.updateTestSeries(itemId, {
-        stages: inlineStages,
+        stages: inlineStages.map(String),
       });
       if (response.data.success) {
         fetchSeries();
@@ -818,10 +886,12 @@ export default function TestSeriesManager() {
       );
     }
     return item.stages.slice(0, 3).map((stageId) => {
-      const stage = stages.find((s) => (s._id || s.id) === stageId);
+      const stage = stages.find(
+        (s) => String(s._id || s.id) === String(stageId),
+      );
       return stage ? (
         <span
-          key={stageId}
+          key={String(stageId)}
           className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 rounded text-[11px] font-medium"
         >
           {stage.icon || "🎯"} {stage.name}
@@ -858,14 +928,126 @@ export default function TestSeriesManager() {
       }
     } catch (error) {
       logger.error("Failed to reassign test:", error);
-      toast.error("Failed to reassign test");
+      toast.error(error.response?.data?.message || "Failed to reassign test");
+    }
+  };
+
+  const handleDeleteOrphan = async (test) => {
+    const testId = test.id || test._id;
+    const confirmed = await confirmOnce({
+      title: "Delete Orphaned Test",
+      message: `Move orphaned test "${test.title || test.name || testId}" to trash?`,
+      confirmText: "Delete",
+      confirmStyle: "danger",
+    });
+    if (!confirmed) return;
+    try {
+      setDeletingOrphanId(testId);
+      await adminAPI.deleteTest(testId);
+      toast.success("Orphaned test deleted");
+      setReassignSelections((prev) => {
+        const next = { ...prev };
+        delete next[testId];
+        return next;
+      });
+      await Promise.all([fetchOrphanedTests(), fetchSeries()]);
+    } catch (error) {
+      logger.error("Failed to delete orphaned test:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to delete orphaned test",
+      );
+    } finally {
+      setDeletingOrphanId(null);
     }
   };
 
   if (loading || categoriesLoading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading test series"
+        className="p-3.5 sm:p-5 md:p-6 pb-24 sm:pb-8 max-w-7xl mx-auto"
+      >
+        <span className="sr-only">Loading test series...</span>
+
+        {/* Header Action Bar Skeleton */}
+        <div
+          aria-hidden="true"
+          className="flex items-center justify-between gap-3 mb-4 sm:mb-6"
+        >
+          <div className="space-y-2 min-w-0">
+            <div className="skeleton-enhanced h-7 w-36 rounded-lg" />
+            <div className="skeleton-enhanced h-4 w-72 max-w-full rounded" />
+          </div>
+          <div className="skeleton-enhanced h-9 w-36 rounded-xl shrink-0" />
+        </div>
+
+        {/* Category Tabs & Series List Card Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 shadow-2xs mb-4 sm:mb-6 overflow-hidden"
+        >
+          {/* Main Category Tabs */}
+          <div className="flex overflow-hidden border-b border-gray-100 dark:border-gray-700/60 py-2 px-2 gap-2">
+            {[0, 1, 2, 3, 4].map((tabIdx) => (
+              <div
+                key={tabIdx}
+                className="skeleton-enhanced h-9 w-28 rounded-xl shrink-0"
+              />
+            ))}
+          </div>
+
+          {/* Exam Sub-Tabs */}
+          <div className="flex overflow-hidden border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/70 dark:bg-gray-900/60 px-2 sm:px-4 py-2 gap-1.5">
+            {[0, 1, 2, 3, 4, 5].map((subIdx) => (
+              <div
+                key={subIdx}
+                className="skeleton-enhanced h-7 w-24 rounded-lg shrink-0"
+              />
+            ))}
+          </div>
+
+          {/* Series Card Rows */}
+          <div className="p-4 space-y-3">
+            <div className="flex items-center gap-2 mb-2">
+              <div className="skeleton-enhanced w-4 h-4 rounded" />
+              <div className="skeleton-enhanced h-3.5 w-20 rounded" />
+            </div>
+
+            {[0, 1, 2, 3, 4].map((cardIdx) => (
+              <div
+                key={cardIdx}
+                className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 p-3 sm:p-4 flex flex-col gap-3"
+              >
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                    <div className="skeleton-enhanced w-4 h-4 rounded mt-0.5 shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div className="skeleton-enhanced h-5 w-48 max-w-[60%] rounded" />
+                        <div className="skeleton-enhanced h-4 w-14 rounded-full" />
+                        <div className="skeleton-enhanced h-4 w-16 rounded-full" />
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div className="skeleton-enhanced h-4 w-28 rounded" />
+                        <div className="skeleton-enhanced h-4 w-24 rounded" />
+                        <div className="skeleton-enhanced h-4 w-20 rounded-full" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="skeleton-enhanced h-8 w-16 rounded-xl shrink-0" />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-gray-700/60">
+                  <div className="skeleton-enhanced h-7 w-16 rounded-lg" />
+                  <div className="skeleton-enhanced h-7 w-16 rounded-lg" />
+                  <div className="skeleton-enhanced h-7 w-7 rounded-lg" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -936,12 +1118,12 @@ export default function TestSeriesManager() {
           <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
             Create exam categories first before managing test series.
           </p>
-          <a
-            href="/admin/exam-categories"
+          <Link
+            to="/admin/exam-categories"
             className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-semibold hover:bg-indigo-700"
           >
             Go to Categories
-          </a>
+          </Link>
         </div>
       </div>
     );
@@ -961,7 +1143,12 @@ export default function TestSeriesManager() {
         </div>
         <button
           onClick={() => {
-            setFormData((prev) => ({ ...prev, category: activeTab }));
+            setFormData((prev) => ({
+              ...prev,
+              category: activeTab,
+              examCategoryId: resolveExamCategoryId(activeTab),
+              seasonId: "",
+            }));
             setSlugManuallyEdited(false);
             setShowForm(true);
           }}
@@ -1007,6 +1194,7 @@ export default function TestSeriesManager() {
             <button
               key={tab.id}
               onClick={() => {
+                manualExamFilterRef.current = false;
                 setActiveTab(tab.id);
                 setActiveExamFilter(null); // Reset exam filter when changing category
               }}
@@ -1035,7 +1223,10 @@ export default function TestSeriesManager() {
         {activeTab && examsForActiveCategory.length > 0 && (
           <div className="flex overflow-x-auto border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/70 dark:bg-gray-900/60 scrollbar-hide px-2 sm:px-4 py-2 gap-1.5">
             <button
-              onClick={() => setActiveExamFilter(null)}
+              onClick={() => {
+                manualExamFilterRef.current = true;
+                setActiveExamFilter(null);
+              }}
               className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${
                 activeExamFilter === null
                   ? "bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-bold shadow-2xs"
@@ -1065,9 +1256,15 @@ export default function TestSeriesManager() {
               return (
                 <button
                   key={exam.value}
-                  onClick={() =>
-                    setActiveExamFilter(isActive ? null : exam.value)
-                  }
+                  onClick={() => {
+                    if (isActive) {
+                      manualExamFilterRef.current = true;
+                      setActiveExamFilter(null);
+                    } else {
+                      manualExamFilterRef.current = false;
+                      setActiveExamFilter(exam.value);
+                    }
+                  }}
                   className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-all ${
                     isActive
                       ? "bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-bold shadow-2xs"
@@ -1113,7 +1310,9 @@ export default function TestSeriesManager() {
                   setFormData((prev) => ({
                     ...prev,
                     category: activeTab,
+                    examCategoryId: resolveExamCategoryId(activeTab),
                     examId: activeExamFilter || "",
+                    seasonId: "",
                   }));
                   setSlugManuallyEdited(false);
                   setShowForm(true);
@@ -1352,9 +1551,10 @@ export default function TestSeriesManager() {
                             </div>
                             <div className="space-y-1 max-h-40 overflow-y-auto">
                               {getFilteredStagesForSeries(item).map((stage) => {
-                                const stageId = stage._id || stage.id;
-                                const isChecked =
-                                  inlineStages.includes(stageId);
+                                const stageId = String(stage._id || stage.id);
+                                const isChecked = inlineStages.some(
+                                  (id) => String(id) === stageId,
+                                );
                                 return (
                                   <label
                                     key={stageId}
@@ -1638,6 +1838,9 @@ export default function TestSeriesManager() {
                           setFormData({
                             ...formData,
                             category: e.target.value,
+                            examCategoryId: resolveExamCategoryId(
+                              e.target.value,
+                            ),
                             examId: "",
                           })
                         }
@@ -1727,6 +1930,34 @@ export default function TestSeriesManager() {
                         className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                       />
                     </div>
+
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="series-season"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Exam Season
+                      </label>
+                      <select
+                        id="series-season"
+                        value={formData.seasonId}
+                        onChange={(e) =>
+                          setFormData({ ...formData, seasonId: e.target.value })
+                        }
+                        className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                      >
+                        <option value="">No Season</option>
+                        {examSeasons.map((season) => {
+                          const sid = String(season.id ?? season._id ?? "");
+                          return (
+                            <option key={sid} value={sid}>
+                              {season.name || season.title || season.slug}
+                              {season.year ? ` (${season.year})` : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   </div>
 
                   <div>
@@ -1734,40 +1965,46 @@ export default function TestSeriesManager() {
                       Stages/Tiers
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 p-3 bg-gray-50 dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 max-h-36 overflow-y-auto">
-                      {availableStagesForForm.map((stage) => (
-                        <label
-                          key={stage._id || stage.id}
-                          className="flex items-center gap-2 cursor-pointer p-2 hover:bg-white dark:hover:bg-gray-800 rounded-lg transition"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={formData.stages.includes(
-                              stage._id || stage.id,
-                            )}
-                            onChange={(e) => {
-                              const stageId = stage._id || stage.id;
-                              if (e.target.checked) {
-                                setFormData({
-                                  ...formData,
-                                  stages: [...formData.stages, stageId],
-                                });
-                              } else {
-                                setFormData({
-                                  ...formData,
-                                  stages: formData.stages.filter(
-                                    (id) => id !== stageId,
-                                  ),
-                                });
-                              }
-                            }}
-                            className="w-4 h-4 text-indigo-600 dark:text-indigo-400 rounded"
-                          />
+                      {availableStagesForForm.map((stage) => {
+                        const stageId = String(stage._id || stage.id);
+                        const isChecked = formData.stages.some(
+                          (id) => String(id) === stageId,
+                        );
+                        return (
+                          <label
+                            key={stageId}
+                            className="flex items-center gap-2 cursor-pointer p-2 hover:bg-white dark:hover:bg-gray-800 rounded-lg transition"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setFormData({
+                                    ...formData,
+                                    stages: [
+                                      ...formData.stages.map(String),
+                                      stageId,
+                                    ],
+                                  });
+                                } else {
+                                  setFormData({
+                                    ...formData,
+                                    stages: formData.stages.filter(
+                                      (id) => String(id) !== stageId,
+                                    ),
+                                  });
+                                }
+                              }}
+                              className="w-4 h-4 text-indigo-600 dark:text-indigo-400 rounded"
+                            />
 
-                          <span className="text-sm text-gray-800 dark:text-gray-200">
-                            {stage.icon} {stage.name}
-                          </span>
-                        </label>
-                      ))}
+                            <span className="text-sm text-gray-800 dark:text-gray-200">
+                              {stage.icon} {stage.name}
+                            </span>
+                          </label>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1946,7 +2183,7 @@ export default function TestSeriesManager() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 w-full md:w-auto">
+                      <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
                         <select
                           aria-label={`Reassign test to series${test.title ? `: ${test.title}` : ""}`}
                           value={reassignSelections[test.id || test._id] || ""}
@@ -2000,6 +2237,17 @@ export default function TestSeriesManager() {
                           className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           Reassign
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingOrphanId === (test.id || test._id)}
+                          onClick={() => handleDeleteOrphan(test)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-sm font-medium hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {deletingOrphanId === (test.id || test._id)
+                            ? "Deleting..."
+                            : "Delete"}
                         </button>
                       </div>
                     </div>

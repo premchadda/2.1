@@ -47,6 +47,7 @@ export default function BlogManager() {
 
   // Filters & Pagination
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -56,6 +57,7 @@ export default function BlogManager() {
     total: 0,
     totalPages: 1,
   });
+  const [summaryCounts, setSummaryCounts] = useState(null);
 
   // Modal State
   const [showModal, setShowModal] = useState(false);
@@ -77,7 +79,9 @@ export default function BlogManager() {
 
   const fetchCategories = useCallback(async () => {
     try {
-      const res = await apiClient.get("/blogs/categories");
+      const res = await apiClient.get("/blogs/categories", {
+        params: { includeDrafts: true },
+      });
       if (res.data?.success && Array.isArray(res.data?.data)) {
         setCategories(res.data.data);
       }
@@ -85,6 +89,13 @@ export default function BlogManager() {
       logger.warn("Failed to fetch blog categories:", err);
     }
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const fetchBlogs = useCallback(async () => {
     try {
@@ -95,21 +106,41 @@ export default function BlogManager() {
       if (selectedCategory && selectedCategory !== "all") {
         params.set("category", selectedCategory);
       }
+      if (selectedStatus && selectedStatus !== "all") {
+        params.set("status", selectedStatus);
+      }
+      if (debouncedSearch) {
+        params.set("search", debouncedSearch);
+      }
 
       const res = await apiClient.get(`/blogs/admin/list?${params.toString()}`);
       if (res.data?.success) {
-        setBlogs(res.data.data || []);
+        const list = res.data.data || [];
+        setBlogs(list);
+        const rawSummary =
+          res.data.summary || res.data.counts || res.data.stats || null;
+        setSummaryCounts(rawSummary);
+        const total = Number(
+          res.data.pagination?.total ??
+            res.data.total ??
+            rawSummary?.total ??
+            list.length,
+        );
         if (res.data.pagination) {
-          setPagination(res.data.pagination);
+          setPagination({
+            page: res.data.pagination.page ?? currentPage,
+            limit: res.data.pagination.limit ?? 20,
+            total,
+            totalPages:
+              res.data.pagination.totalPages ??
+              (Math.ceil(total / (res.data.pagination.limit || 20)) || 1),
+          });
         } else {
           setPagination({
             page: currentPage,
             limit: 20,
-            total: res.data.total || (res.data.data || []).length,
-            totalPages:
-              Math.ceil(
-                (res.data.total || (res.data.data || []).length) / 20,
-              ) || 1,
+            total,
+            totalPages: Math.ceil(total / 20) || 1,
           });
         }
       }
@@ -119,7 +150,7 @@ export default function BlogManager() {
     } finally {
       setLoading(false);
     }
-  }, [currentPage, selectedCategory]);
+  }, [currentPage, selectedCategory, selectedStatus, debouncedSearch]);
 
   useEffect(() => {
     fetchBlogs();
@@ -201,7 +232,9 @@ export default function BlogManager() {
       excerpt: formData.excerpt.trim(),
       content: formData.content.trim(),
       author_name: formData.author_name.trim(),
+      authorName: formData.author_name.trim(),
       featured_image: formData.featured_image.trim(),
+      featuredImage: formData.featured_image.trim(),
       status: formData.status,
       tags: formData.tags
         ? formData.tags
@@ -209,7 +242,8 @@ export default function BlogManager() {
             .map((t) => t.trim())
             .filter(Boolean)
         : [],
-      is_featured: formData.is_featured,
+      is_featured: Boolean(formData.is_featured),
+      isFeatured: Boolean(formData.is_featured),
     };
 
     const validationError = validateBlogPost(payload);
@@ -352,7 +386,7 @@ export default function BlogManager() {
             <FileText className="w-4 h-4 text-indigo-500" />
           </div>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-1">
-            {pagination.total || blogs.length}
+            {pagination.total ?? blogs.length}
           </p>
         </div>
 
@@ -364,7 +398,8 @@ export default function BlogManager() {
             <CheckCircle className="w-4 h-4 text-emerald-500" />
           </div>
           <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-            {blogs.filter((b) => b.status === "published").length}
+            {summaryCounts?.published ??
+              blogs.filter((b) => b.status === "published").length}
           </p>
         </div>
 
@@ -376,7 +411,8 @@ export default function BlogManager() {
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
           <p className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
-            {blogs.filter((b) => b.status !== "published").length}
+            {summaryCounts?.draft ??
+              blogs.filter((b) => b.status !== "published").length}
           </p>
         </div>
 
@@ -398,16 +434,21 @@ export default function BlogManager() {
         <div className="relative flex-1 w-full">
           <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
+            aria-label="Search blog articles"
             type="text"
             placeholder="Search by title, slug, or keywords..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full pl-9 pr-3 py-2 text-sm bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
         <div className="flex items-center gap-2 w-full md:w-auto">
           <select
+            aria-label="Filter blog articles by category"
             value={selectedCategory}
             onChange={(e) => {
               setSelectedCategory(e.target.value);
@@ -424,8 +465,12 @@ export default function BlogManager() {
           </select>
 
           <select
+            aria-label="Filter blog articles by status"
             value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
+            onChange={(e) => {
+              setSelectedStatus(e.target.value);
+              setCurrentPage(1);
+            }}
             className="px-3 py-2 text-sm bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white"
           >
             <option value="all">All Statuses</option>
@@ -438,8 +483,106 @@ export default function BlogManager() {
       {/* Articles Table */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-xs overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-gray-400">
-            Loading articles...
+          <div
+            className="overflow-x-auto"
+            role="status"
+            aria-busy="true"
+            aria-label="Loading blog articles"
+          >
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 dark:border-gray-700 bg-gray-50/75 dark:bg-gray-900/50">
+                  <th className="py-3 px-4">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-24 rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-20 rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                  <th className="py-3 px-4 text-right">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-16 ml-auto rounded"
+                      aria-hidden="true"
+                    />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                {[0, 1, 2, 3, 4, 5].map((row) => (
+                  <tr key={row}>
+                    <td className="py-3.5 px-4 max-w-sm space-y-1.5">
+                      <div
+                        className="skeleton-enhanced h-4 w-56 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-36 rounded"
+                        aria-hidden="true"
+                      />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div
+                        className="skeleton-enhanced h-6 w-20 rounded-full"
+                        aria-hidden="true"
+                      />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-20 rounded"
+                        aria-hidden="true"
+                      />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div
+                        className="skeleton-enhanced h-6 w-20 rounded-full"
+                        aria-hidden="true"
+                      />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-20 rounded"
+                        aria-hidden="true"
+                      />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div
+                          className="skeleton-enhanced w-7 h-7 rounded-lg"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced w-7 h-7 rounded-lg"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : filteredBlogs.length === 0 ? (
           <div className="p-12 text-center">
@@ -508,8 +651,10 @@ export default function BlogManager() {
                       </button>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-gray-400">
-                      {blog.created_at
-                        ? new Date(blog.created_at).toLocaleDateString()
+                      {blog.created_at || blog.createdAt
+                        ? new Date(
+                            blog.created_at || blog.createdAt,
+                          ).toLocaleDateString()
                         : "—"}
                     </td>
                     <td className="py-3.5 px-4 text-right">
@@ -590,10 +735,14 @@ export default function BlogManager() {
               className="flex-1 overflow-y-auto p-6 space-y-4"
             >
               <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1">
+                <label
+                  htmlFor="blog-title"
+                  className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1"
+                >
                   Article Title *
                 </label>
                 <input
+                  id="blog-title"
                   type="text"
                   required
                   placeholder="e.g. How to Crack UPSC 2026 in First Attempt"
@@ -604,10 +753,14 @@ export default function BlogManager() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1">
+                <label
+                  htmlFor="blog-slug"
+                  className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1"
+                >
                   URL Slug *
                 </label>
                 <input
+                  id="blog-slug"
                   type="text"
                   required
                   placeholder="how-to-crack-upsc-2026"
@@ -647,10 +800,14 @@ export default function BlogManager() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1">
+                  <label
+                    htmlFor="blog-category"
+                    className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1"
+                  >
                     Category *
                   </label>
                   <select
+                    id="blog-category"
                     value={formData.category}
                     onChange={(e) =>
                       setFormData({ ...formData, category: e.target.value })
@@ -666,6 +823,8 @@ export default function BlogManager() {
                   </select>
                   {formData.category === "other" && (
                     <input
+                      id="blog-custom-category"
+                      aria-label="Custom category name"
                       type="text"
                       placeholder="Enter new category name"
                       value={formData.customCategory}
@@ -714,11 +873,13 @@ export default function BlogManager() {
 
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase mb-1">
-                  Article Body (Markdown or Plain Text) *
+                  Article Body (Markdown or Plain Text)
+                  {formData.status === "published" ? " *" : ""}
                 </label>
                 <textarea
                   rows={8}
-                  placeholder="Write the full content of your article here..."
+                  required={formData.status === "published"}
+                  placeholder="Write the full content of your article here... (optional while saving as draft)"
                   value={formData.content}
                   onChange={(e) =>
                     setFormData({ ...formData, content: e.target.value })

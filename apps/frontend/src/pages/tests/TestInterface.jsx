@@ -1,4 +1,10 @@
 import {
+  isAttemptAnswerBlank,
+  matchesTypedAnswer,
+  getAttemptQuestionType,
+  serializeAttemptAnswers,
+} from "../../shared/utils/attemptAnswers.js";
+import {
   useState,
   useEffect,
   useRef,
@@ -211,9 +217,8 @@ const isReviewAnswerCorrect = (question, answer) => {
     question?.correct ??
     question?.answer;
 
-  if (question?.type === "true-false") {
-    return String(answer).toLowerCase() === String(rawCorrect).toLowerCase();
-  }
+  const typedMatch = matchesTypedAnswer(question, answer, rawCorrect);
+  if (typedMatch !== null) return typedMatch;
 
   if (Array.isArray(answer) || Array.isArray(rawCorrect)) {
     const selected = (Array.isArray(answer) ? answer : [answer])
@@ -243,7 +248,8 @@ const normalizeReviewAnswer = (question, answer) => {
   if (question?.type === "msq" && Array.isArray(answer)) {
     return answer.map(normalizeAnswerIndex).filter((value) => value !== null);
   }
-  if (question?.type === "true-false") return answer;
+  if (["true-false", "numeric", "descriptive"].includes(question?.type))
+    return answer;
   return normalizeAnswerIndex(answer) ?? answer;
 };
 
@@ -696,6 +702,7 @@ function TestInterface() {
                       },
                 section: rawSection,
                 subject: q.subject || rawSection,
+                type: getAttemptQuestionType(q),
                 correctOption:
                   q.correctOption ??
                   q.correct_option ??
@@ -751,19 +758,22 @@ function TestInterface() {
                 (rawResultData.timeSpent || rawResultData.timeTaken || 0) / 60,
               ),
             });
+            const rawInitialIdx = Number(location.state?.initialQuestionIndex);
+            const startIdx =
+              Number.isInteger(rawInitialIdx) &&
+              rawInitialIdx >= 0 &&
+              rawInitialIdx < finalQuestions.length
+                ? rawInitialIdx
+                : 0;
             setQuestions(finalQuestions);
-            setCurrentSection(finalQuestions[0]?.section || "General");
+            setCurrentQuestion(startIdx);
+            setCurrentSection(finalQuestions[startIdx]?.section || "General");
             setVisitedQuestions(
               new Set(finalQuestions.map((_, index) => index)),
             );
             const restoredAnswers = {};
             finalQuestions.forEach((question, index) => {
-              if (
-                question.userAnswer !== undefined &&
-                question.userAnswer !== null &&
-                question.userAnswer !== "" &&
-                question.userAnswer !== -1
-              ) {
+              if (!isAttemptAnswerBlank(question, question.userAnswer)) {
                 restoredAnswers[index] = normalizeReviewAnswer(
                   question,
                   question.userAnswer,
@@ -2205,7 +2215,15 @@ function TestInterface() {
       }));
       return;
     }
-    setAnswers((prev) => ({ ...prev, [currentQuestion]: optionIndex }));
+    setAnswers((previous) => {
+      const next = { ...previous };
+      if (isAttemptAnswerBlank(questions[currentQuestion], optionIndex)) {
+        delete next[currentQuestion];
+      } else {
+        next[currentQuestion] = optionIndex;
+      }
+      return next;
+    });
   };
 
   const toggleReview = () => {
@@ -2302,20 +2320,7 @@ function TestInterface() {
 
     setIsSubmitting(true);
     try {
-      const submittedAnswers = questions
-        .map((question, index) => {
-          const selectedOption = answers[index];
-          if (selectedOption === undefined || selectedOption === null) {
-            return null;
-          }
-
-          return {
-            questionId: question.id || question._id,
-            questionIndex: index,
-            selectedOption,
-          };
-        })
-        .filter(Boolean);
+      const submittedAnswers = serializeAttemptAnswers(questions, answers);
 
       // Use test.id or test._id (actual database ID) instead of URL param testId
       // The URL param testId might be a slug or different identifier. Every
@@ -2422,28 +2427,214 @@ function TestInterface() {
     }
   }
 
-  // Loading state — seamless dark transition that blends with the countdown overlay
+  // Loading state — CBT layout-matched skeleton
   if (loading)
     return (
-      <div className="min-h-screen bg-slate-900 text-white flex flex-col items-center justify-center p-4">
-        <div className="text-center space-y-4 max-w-sm w-full animate-fade-in">
-          <div className="relative inline-flex items-center justify-center">
-            <div className="w-16 h-16 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin" />
-            <div className="absolute w-8 h-8 rounded-full bg-indigo-500/20 animate-ping" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-base font-bold text-white tracking-wide">
-              {reviewMode
-                ? "Loading Test Review..."
-                : "Preparing Assessment..."}
-            </h3>
-            <p className="text-xs text-slate-400">
-              {reviewMode
-                ? "Fetching your submitted solutions"
-                : "Loading questions, sections & timer"}
-            </p>
-          </div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label={reviewMode ? "Loading Test Review" : "Loading Assessment"}
+        className="h-[100dvh] md:overflow-hidden flex flex-col md:flex-row bg-gray-50 dark:bg-gray-900 test-interface overscroll-none overscroll-y-none touch-pan-y"
+      >
+        <span className="sr-only">
+          {reviewMode ? "Loading Test Review..." : "Preparing Assessment..."}
+        </span>
+
+        {/* Left Column: Header + Main Question Canvas + Bottom Bar */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+          {/* Top Exam Timer/Title Header Skeleton */}
+          <header className="bg-white dark:bg-gray-800 shadow-sm z-30 flex-none min-h-[3.25rem] sm:min-h-[3.5rem] md:h-14 py-1 border-b border-gray-200 dark:border-gray-700">
+            <div className="h-full px-2 md:px-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <div
+                  aria-hidden="true"
+                  className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-4 sm:h-5 w-44 sm:w-72 max-w-full rounded skeleton-enhanced"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  aria-hidden="true"
+                  className="h-8 w-24 sm:w-28 rounded-lg skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-8 w-16 rounded-lg skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-8 w-8 rounded-lg skeleton-enhanced md:hidden"
+                />
+              </div>
+            </div>
+          </header>
+
+          {/* Main Question Area Skeleton */}
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-gray-50 dark:bg-gray-900">
+            {/* Section Tabs Strip Skeleton */}
+            <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-3 py-2 flex items-center gap-2 overflow-hidden shrink-0">
+              {[1, 2, 3, 4].map((tab) => (
+                <div
+                  key={tab}
+                  aria-hidden="true"
+                  className="h-8 w-24 sm:w-32 rounded-lg skeleton-enhanced shrink-0"
+                />
+              ))}
+            </div>
+
+            {/* Question Canvas + 4 Option Rows */}
+            <div className="flex-1 p-3 pb-10 md:pb-3 overflow-hidden">
+              <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 shadow-xs space-y-5">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-gray-700">
+                  <div className="flex items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="h-6 w-14 rounded-full skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-6 w-20 rounded-md skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-6 w-24 rounded-md skeleton-enhanced hidden sm:block"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div
+                      aria-hidden="true"
+                      className="h-7 w-7 rounded-lg skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-7 w-7 rounded-lg skeleton-enhanced"
+                    />
+                  </div>
+                </div>
+
+                {/* Question Prompt Lines */}
+                <div className="space-y-2.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-full rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-11/12 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-2/3 rounded skeleton-enhanced"
+                  />
+                </div>
+
+                {/* 4 Option Rows */}
+                <div className="space-y-3 pt-2">
+                  {[1, 2, 3, 4].map((opt) => (
+                    <div
+                      key={opt}
+                      className="p-3.5 sm:p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex items-center gap-3"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="w-7 h-7 rounded-full skeleton-enhanced shrink-0"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-4 flex-1 max-w-md rounded skeleton-enhanced"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Navigation Bar Skeleton */}
+            <div className="border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2.5 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <div
+                  aria-hidden="true"
+                  className="h-9 w-28 sm:w-36 rounded-lg skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-9 w-20 sm:w-28 rounded-lg skeleton-enhanced"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <div
+                  aria-hidden="true"
+                  className="h-9 w-20 sm:w-24 rounded-lg skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-9 w-24 sm:w-32 rounded-lg skeleton-enhanced"
+                />
+              </div>
+            </div>
+          </main>
         </div>
+
+        {/* Right Question-Palette Grid Sidebar Skeleton */}
+        <aside className="hidden md:flex md:flex-col w-72 md:flex-shrink-0 bg-sky-50 dark:bg-gray-800 md:border-l border-gray-200 dark:border-gray-700">
+          <div className="flex items-center gap-2.5 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 h-14 shrink-0">
+            <div
+              aria-hidden="true"
+              className="h-10 w-10 rounded-full skeleton-enhanced shrink-0"
+            />
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <div
+                aria-hidden="true"
+                className="h-3.5 w-28 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-2.5 w-36 rounded skeleton-enhanced"
+              />
+            </div>
+          </div>
+
+          <div className="border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 grid grid-cols-2 gap-2.5 shrink-0">
+            {[1, 2, 3, 4].map((legend) => (
+              <div key={legend} className="flex items-center gap-2">
+                <div
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-full skeleton-enhanced shrink-0"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-3 w-16 rounded skeleton-enhanced"
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="flex-1 p-3 space-y-3 overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="h-4 w-32 rounded skeleton-enhanced"
+            />
+            <div className="grid grid-cols-5 gap-2">
+              {Array.from({ length: 20 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="h-9 rounded-lg skeleton-enhanced"
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="p-3 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shrink-0">
+            <div
+              aria-hidden="true"
+              className="h-10 w-full rounded-xl skeleton-enhanced"
+            />
+          </div>
+        </aside>
       </div>
     );
 

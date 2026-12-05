@@ -2,8 +2,16 @@ import express from "express";
 import {
   testQuestionPlacementFilter,
   testQuestionPlacementJoin,
+  testQuestionNumber,
+  testQuestionDisplayOrder,
+  testQuestionSectionId,
+  flagQuestionsOrphanedByTest,
 } from "../../modules/tests/questionPlacements.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
+import {
+  getQuestionResponseType,
+  getStoredResponseKey,
+} from "../../shared/utils/scoreAttempt.js";
 import {
   dbHelpers,
   pool,
@@ -40,7 +48,166 @@ const invalidateTestCaches = async () => {
     invalidateResponseCache("tests-list-v2"),
     invalidateResponseCache("tests-tag-v2"),
     invalidateResponseCache("admin-sections-batch"),
+    invalidateResponseCache("res:public:live:"),
+    invalidateResponseCache("series-list-v2"),
+    invalidateResponseCache("series-detail"),
+    invalidateResponseCache("tests-series-v3"),
   ]);
+};
+
+const checkExpectedVersionConflict = (test, rawExpectedVersion) => {
+  if (
+    rawExpectedVersion === undefined ||
+    rawExpectedVersion === null ||
+    rawExpectedVersion === ""
+  ) {
+    return null;
+  }
+  const expected = Number(rawExpectedVersion);
+  const current = Number(test?.version ?? 1);
+  if (!Number.isInteger(expected) || expected !== current) {
+    return {
+      status: 409,
+      body: {
+        success: false,
+        code: "VERSION_CONFLICT",
+        message: `Test has been modified by another user (expected version ${rawExpectedVersion}, current version ${current})`,
+        expectedVersion: rawExpectedVersion,
+        currentVersion: current,
+      },
+    };
+  }
+  return null;
+};
+
+const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
+  if (!client || typeof client.query !== "function" || !testRow?.id) return;
+  try {
+    const testId = Number(testRow.id);
+    if (!Number.isInteger(testId) || testId <= 0) return;
+
+    const status = String(testRow.status || "published").toLowerCase();
+    const isLive = Boolean(testRow.isLive ?? testRow.is_live);
+    const isActive =
+      testRow.isActive !== false &&
+      testRow.is_active !== false &&
+      !deleted &&
+      !testRow.isDeleted &&
+      !testRow.is_deleted;
+    const isPublishedOrScheduled = [
+      "published",
+      "scheduled",
+      "active",
+    ].includes(status);
+    const shouldBeActive = isLive && isActive && isPublishedOrScheduled;
+
+    if (shouldBeActive) {
+      const startRaw =
+        testRow.startTime ??
+        testRow.start_time ??
+        testRow.scheduledAt ??
+        testRow.scheduled_at ??
+        testRow.liveSchedule ??
+        testRow.live_schedule ??
+        new Date();
+      const startTime = new Date(startRaw);
+      const validStart = Number.isNaN(startTime.getTime())
+        ? new Date()
+        : startTime;
+      const durationMinutes = Number(testRow.duration) || 60;
+      const endRaw =
+        testRow.endTime ??
+        testRow.end_time ??
+        testRow.availability?.scheduledEnd ??
+        new Date(validStart.getTime() + durationMinutes * 60 * 1000);
+      const endTimeObj = new Date(endRaw);
+      const validEnd = Number.isNaN(endTimeObj.getTime())
+        ? new Date(validStart.getTime() + durationMinutes * 60 * 1000)
+        : endTimeObj;
+
+      const existing = await client.query(
+        `SELECT id FROM live_tests WHERE test_id = $1 ORDER BY id DESC LIMIT 1`,
+        [testId],
+      );
+      if (existing?.rows?.length > 0) {
+        await client.query(
+          `UPDATE live_tests
+           SET start_time = $2,
+               end_time = $3,
+               is_active = true,
+               is_deleted = false,
+               deleted_at = NULL,
+               is_archived = false,
+               name = COALESCE($4, name),
+               description = COALESCE($5, description),
+               category = COALESCE($6, category),
+               duration_minutes = COALESCE($7, duration_minutes),
+               total_questions = COALESCE($8, total_questions),
+               negative_marking = COALESCE($9, negative_marking),
+               status = $10,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [
+            existing.rows[0].id,
+            validStart.toISOString(),
+            validEnd.toISOString(),
+            testRow.title || testRow.name || null,
+            testRow.description ?? null,
+            testRow.category ?? null,
+            durationMinutes,
+            Number(testRow.totalQuestions ?? testRow.total_questions ?? 0) ||
+              null,
+            testRow.negativeMarking ?? testRow.negative_marking ?? null,
+            status,
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO live_tests (
+            test_id, start_time, end_time, is_active, is_deleted, is_archived,
+            name, description, category, duration_minutes, total_questions,
+            negative_marking, status, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, true, false, false,
+            $4, $5, $6, $7, $8,
+            $9, $10, NOW(), NOW()
+          )`,
+          [
+            testId,
+            validStart.toISOString(),
+            validEnd.toISOString(),
+            testRow.title || testRow.name || `Live Test #${testId}`,
+            testRow.description ?? null,
+            testRow.category ?? null,
+            durationMinutes,
+            Number(testRow.totalQuestions ?? testRow.total_questions ?? 0) ||
+              null,
+            testRow.negativeMarking ?? testRow.negative_marking ?? null,
+            status,
+          ],
+        );
+      }
+    } else if (deleted) {
+      await client.query(
+        `UPDATE live_tests
+         SET is_active = false, is_deleted = true, deleted_at = NOW(), updated_at = NOW()
+         WHERE test_id = $1`,
+        [testId],
+      );
+    } else {
+      await client.query(
+        `UPDATE live_tests
+         SET is_active = false,
+             is_archived = $2,
+             status = $3,
+             updated_at = NOW()
+         WHERE test_id = $1 AND is_active = true`,
+        [testId, status === LIFECYCLE_STATES.ARCHIVED, status],
+      );
+    }
+  } catch (err) {
+    logger.warn("[LiveTestSync] Non-fatal sync warning:", err.message);
+  }
 };
 
 const runInTransaction = async (fn) => {
@@ -342,24 +509,28 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
   }
 
   // Handle scheduledEnd / scheduled_end: map to end_time column & availability JSONB to avoid DB column error
-  if (payload.scheduledEnd || payload.scheduled_end) {
-    const endVal = payload.scheduledEnd || payload.scheduled_end;
+  // Explicitly allow null / "" to clear end_time & availability.scheduledEnd
+  if ("scheduledEnd" in payload || "scheduled_end" in payload) {
+    const endVal = payload.scheduledEnd ?? payload.scheduled_end ?? null;
     delete payload.scheduledEnd;
     delete payload.scheduled_end;
 
-    payload.end_time = endVal;
+    const cleared = endVal === null || endVal === "";
+    payload.end_time = cleared ? null : endVal;
 
     let existingAvailability = {};
     if (
       typeof payload.availability === "object" &&
       payload.availability !== null
     ) {
-      existingAvailability = payload.availability;
+      existingAvailability = { ...payload.availability };
     }
-    payload.availability = {
-      ...existingAvailability,
-      scheduledEnd: endVal,
-    };
+    if (cleared) {
+      delete existingAvailability.scheduledEnd;
+    } else {
+      existingAvailability.scheduledEnd = endVal;
+    }
+    payload.availability = existingAvailability;
   }
 
   // Handle Sectional Timing: store in timing_config JSONB column to avoid non-existent top-level column error
@@ -659,16 +830,48 @@ router.get(
     const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
     const filters = { isActive: true };
+    const countConds = [
+      "is_active = true",
+      "COALESCE(is_deleted, false) = false",
+    ];
+    const countParams = [];
+
     const queryTestSeriesId = getTestSeriesId(req.query);
-    if (queryTestSeriesId) filters.seriesId = queryTestSeriesId;
-    if (req.query.stageId) filters.stageId = req.query.stageId;
-    if (req.query.testCategoryId)
+    if (queryTestSeriesId) {
+      filters.seriesId = queryTestSeriesId;
+      countParams.push(queryTestSeriesId);
+      countConds.push(`series_id = $${countParams.length}`);
+    }
+    if (req.query.stageId) {
+      filters.stageId = req.query.stageId;
+      countParams.push(req.query.stageId);
+      countConds.push(`stage_id = $${countParams.length}`);
+    }
+    if (req.query.testCategoryId) {
       filters.testCategoryId = req.query.testCategoryId;
-    if (req.query.categoryId) filters.categoryId = req.query.categoryId;
-    if (req.query._orphaned === "true") filters._orphaned = true;
+      countParams.push(req.query.testCategoryId);
+      countConds.push(`test_category_id = $${countParams.length}`);
+    }
+    if (req.query.categoryId) {
+      filters.categoryId = req.query.categoryId;
+      countParams.push(req.query.categoryId);
+      countConds.push(`exam_category_id = $${countParams.length}`);
+    }
+    if (req.query._orphaned === "true") {
+      filters._orphaned = true;
+      countConds.push(`_orphaned = true`);
+    }
+    if (req.query.status && req.query.status !== "all") {
+      filters.status = req.query.status;
+      countParams.push(req.query.status);
+      countConds.push(`status = $${countParams.length}`);
+    }
 
     const [countRows, tests] = await Promise.all([
-      pool.query("SELECT COUNT(*)::int AS c FROM tests WHERE is_active = true"),
+      pool.query(
+        `SELECT COUNT(*)::int AS c FROM tests WHERE ${countConds.join(" AND ")}`,
+        countParams,
+      ),
       dbHelpers.find("tests", filters, limit, offset),
     ]);
     const total = countRows.rows[0]?.c ?? 0;
@@ -807,7 +1010,10 @@ router.delete("/tests/bulk", async (req, res) => {
     const deletedIds = [];
     for (const id of ids) {
       try {
-        await dbHelpers.softDelete("tests", id, req.user?.id);
+        await runInTransaction(async (client) => {
+          await dbHelpers.softDelete("tests", id, req.user?.id, client);
+          await syncLiveTestRow(client, { id }, { deleted: true });
+        });
         deletedIds.push(id);
       } catch (e) {
         logger.error(`Failed to delete test ${id}:`, e);
@@ -836,7 +1042,10 @@ router.post("/tests/bulk-delete", async (req, res) => {
     const deletedIds = [];
     for (const id of ids) {
       try {
-        await dbHelpers.softDelete("tests", id, req.user?.id);
+        await runInTransaction(async (client) => {
+          await dbHelpers.softDelete("tests", id, req.user?.id, client);
+          await syncLiveTestRow(client, { id }, { deleted: true });
+        });
         deletedIds.push(id);
       } catch (e) {
         logger.error(`Failed to delete test ${id}:`, e);
@@ -909,11 +1118,19 @@ router.post("/tests/bulk-status", async (req, res) => {
     const result = await updateBulkTestStatus(
       validIds,
       targetStatus,
-      (client) =>
-        client.query(
-          `UPDATE tests SET status = $1, is_active = $2, updated_at = NOW() WHERE id = ANY($3)`,
+      async (client) => {
+        const resUpdate = await client.query(
+          `UPDATE tests SET status = $1, is_active = $2, is_live = CASE WHEN $1 = 'draft' THEN false ELSE is_live END, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = ANY($3)`,
           [targetStatus, isActive, validIds],
-        ),
+        );
+        if (targetStatus === "draft") {
+          await client.query(
+            `UPDATE live_tests SET is_active = false, status = 'draft', updated_at = NOW() WHERE test_id = ANY($1) AND is_active = true`,
+            [validIds],
+          );
+        }
+        return resUpdate;
+      },
     );
     if (result.errors) return sendPublicationErrors(res, result.errors);
 
@@ -1055,6 +1272,17 @@ router.post("/tests", validateBody(testSchema), async (req, res) => {
       if (sectionIds.length > 0 && inserted?.id) {
         await syncTestSections(client, inserted.id, sectionIds);
       }
+      if (
+        inserted &&
+        Boolean(
+          inserted.isLive ??
+          inserted.is_live ??
+          payload.isLive ??
+          payload.is_live,
+        )
+      ) {
+        await syncLiveTestRow(client, { ...payload, ...inserted });
+      }
       return inserted;
     });
 
@@ -1076,6 +1304,13 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Test not found" });
+    }
+
+    const expectedVersion =
+      req.body.expectedVersion ?? req.body.expected_version;
+    const versionConflict = checkExpectedVersionConflict(test, expectedVersion);
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
     }
 
     if (req.body.slug && req.body.slug !== test.slug) {
@@ -1173,18 +1408,74 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
         return res.status(400).json({ success: false, message: categoryError });
     }
 
+    const currentStatus = String(test.status || "draft").toLowerCase();
+    const rawRequestedStatus =
+      req.body.status !== undefined && req.body.status !== ""
+        ? String(req.body.status).trim().toLowerCase()
+        : null;
+    const targetStatus =
+      rawRequestedStatus === "active"
+        ? LIFECYCLE_STATES.PUBLISHED
+        : rawRequestedStatus || currentStatus;
+
+    if (!Object.values(LIFECYCLE_STATES).includes(targetStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid target status '${req.body.status}'. Allowed states: ${Object.values(LIFECYCLE_STATES).join(", ")}`,
+      });
+    }
+
+    if (targetStatus !== currentStatus) {
+      const allowed = ALLOWED_TRANSITIONS[currentStatus] || [];
+      const allowDirectPublishFromDraft =
+        currentStatus === LIFECYCLE_STATES.DRAFT &&
+        targetStatus === LIFECYCLE_STATES.PUBLISHED;
+      if (!allowed.includes(targetStatus) && !allowDirectPublishFromDraft) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid transition from '${currentStatus}' to '${targetStatus}'. Allowed transitions: ${allowed.join(", ") || "none"}`,
+        });
+      }
+    }
+
     const updateInput = {
       ...req.body,
       stageIds,
       stage_ids: stageIds,
       stage_id: stageId,
       stageId,
-      // Preserve existing status when omitted instead of silently publishing drafts
-      status:
-        req.body.status !== undefined && req.body.status !== ""
-          ? req.body.status
-          : test.status || "draft",
+      status: targetStatus,
+      version: Number(test.version ?? 1) + 1,
     };
+    delete updateInput.expectedVersion;
+    delete updateInput.expected_version;
+
+    if (
+      ("scheduledEnd" in req.body || "scheduled_end" in req.body) &&
+      updateInput.availability === undefined &&
+      test.availability &&
+      typeof test.availability === "object"
+    ) {
+      updateInput.availability = { ...test.availability };
+    }
+
+    if (
+      targetStatus === LIFECYCLE_STATES.PUBLISHED &&
+      currentStatus !== LIFECYCLE_STATES.PUBLISHED
+    ) {
+      updateInput.publishedAt = new Date().toISOString();
+      updateInput.published_at = updateInput.publishedAt;
+    } else if (targetStatus === LIFECYCLE_STATES.ARCHIVED) {
+      updateInput.archivedAt = new Date().toISOString();
+      updateInput.archived_at = updateInput.archivedAt;
+      updateInput.isActive = false;
+      updateInput.is_active = false;
+      updateInput.isLive = false;
+      updateInput.is_live = false;
+    } else if (targetStatus === LIFECYCLE_STATES.DRAFT) {
+      updateInput.isLive = false;
+      updateInput.is_live = false;
+    }
 
     if ("bannerAssetId" in req.body || "banner_asset_id" in req.body) {
       updateInput.bannerAssetId = parseAssetId(
@@ -1227,8 +1518,33 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
             .map((id) => Number.parseInt(id, 10))
             .filter(Number.isInteger)
         : [];
+    const liveTouched =
+      "isLive" in req.body ||
+      "is_live" in req.body ||
+      Boolean(test.isLive ?? test.is_live) ||
+      Boolean(payload.isLive ?? payload.is_live);
 
     const updated = await runInTransaction(async (client) => {
+      if (
+        expectedVersion !== undefined &&
+        expectedVersion !== null &&
+        expectedVersion !== ""
+      ) {
+        const lockRes = await client.query(
+          "SELECT version FROM tests WHERE id = $1 FOR UPDATE",
+          [test.id],
+        );
+        const dbVer = lockRes?.rows?.[0]?.version;
+        if (dbVer !== undefined && Number(dbVer) !== Number(expectedVersion)) {
+          const err = new Error(
+            `Test has been modified by another user (expected version ${expectedVersion}, current version ${dbVer})`,
+          );
+          err.statusCode = 409;
+          err.code = "VERSION_CONFLICT";
+          err.currentVersion = Number(dbVer);
+          throw err;
+        }
+      }
       const updatedRow = await dbHelpers.updateById(
         "tests",
         test.id,
@@ -1240,12 +1556,28 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
           unlinkMissing: true,
         });
       }
+      if (liveTouched) {
+        await syncLiveTestRow(client, {
+          ...test,
+          ...payload,
+          ...(updatedRow || {}),
+          id: test.id,
+        });
+      }
       return updatedRow;
     });
 
     await invalidateTestCaches();
     res.json({ success: true, data: updated });
   } catch (error) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        code: error.code || "VERSION_CONFLICT",
+        message: error.message,
+        currentVersion: error.currentVersion,
+      });
+    }
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1281,6 +1613,13 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Test not found" });
+    }
+
+    const expectedVersion =
+      req.body.expectedVersion ?? req.body.expected_version;
+    const versionConflict = checkExpectedVersionConflict(test, expectedVersion);
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
     }
 
     const currentStatus = String(test.status || "draft").toLowerCase();
@@ -1352,17 +1691,27 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       version: newVersion,
     };
 
+    const explicitIsLive = body.isLive ?? body.is_live;
     if (targetStatus === LIFECYCLE_STATES.SCHEDULED) {
       updatePayload.scheduledAt = new Date(scheduledAt).toISOString();
       updatePayload.scheduled_at = new Date(scheduledAt).toISOString();
+      if (explicitIsLive !== undefined) {
+        updatePayload.isLive = Boolean(explicitIsLive);
+        updatePayload.is_live = Boolean(explicitIsLive);
+      }
     } else if (targetStatus === LIFECYCLE_STATES.PUBLISHED) {
       updatePayload.publishedAt = new Date().toISOString();
       updatePayload.published_at = new Date().toISOString();
-      updatePayload.isLive = true;
-      updatePayload.is_live = true;
+      if (explicitIsLive !== undefined) {
+        updatePayload.isLive = Boolean(explicitIsLive);
+        updatePayload.is_live = Boolean(explicitIsLive);
+      }
     } else if (targetStatus === LIFECYCLE_STATES.ARCHIVED) {
       updatePayload.archivedAt = new Date().toISOString();
       updatePayload.archived_at = new Date().toISOString();
+      updatePayload.isLive = false;
+      updatePayload.is_live = false;
+    } else if (targetStatus === LIFECYCLE_STATES.DRAFT) {
       updatePayload.isLive = false;
       updatePayload.is_live = false;
     }
@@ -1372,11 +1721,27 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       updatePayload.shuffle_seed = String(shuffleSeed);
     }
 
-    const updated = await dbHelpers.updateById(
-      "tests",
-      test.id,
-      normalizeTestPayloadForDb(updatePayload),
-    );
+    const liveTouched =
+      explicitIsLive !== undefined ||
+      Boolean(test.isLive ?? test.is_live) ||
+      Boolean(updatePayload.isLive ?? updatePayload.is_live);
+
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "tests",
+        test.id,
+        normalizeTestPayloadForDb(updatePayload),
+      );
+      if (liveTouched) {
+        await syncLiveTestRow(client, {
+          ...test,
+          ...updatePayload,
+          ...(updatedRow || {}),
+          id: test.id,
+        });
+      }
+      return updatedRow;
+    });
 
     try {
       await logAuditEvent({
@@ -1479,141 +1844,163 @@ router.post("/tests/:id/duplicate", async (req, res) => {
     const newTitle = `${test.title || test.name || "Untitled"} (Copy)`;
 
     const result = await dbHelpers.withTransaction(async (client) => {
-      // 1. Insert the duplicated test row (preserve all columns, override identity/audit fields)
-      const testColsResult = await client.query(
-        `SELECT column_name FROM information_schema.columns
-         WHERE table_name = 'tests' AND column_name NOT IN
-         ('id','_id','public_id','created_at','updated_at','published_at','live_at','archived_at','expired_at','attempt_count')
-         ORDER BY ordinal_position`,
-      );
-      const testCols = testColsResult.rows.map((r) => r.column_name);
-      const testColList = testCols.join(", ");
-
-      const testSelectCols = testCols
-        .map((c) => {
-          if (c === "title") return `$${testCols.length + 1} AS title`;
-          if (c === "slug") return `$${testCols.length + 2} AS slug`;
-          if (c === "status") return `'draft' AS status`;
-          if (c === "is_active") return `false AS is_active`;
-          if (c === "is_live") return `false AS is_live`;
-          if (c === "is_coming_soon") return `false AS is_coming_soon`;
-          return c;
-        })
-        .join(", ");
-
-      const insertTestSql = `INSERT INTO tests (${testColList}) SELECT ${testSelectCols} FROM tests WHERE id = $${testCols.length + 3} RETURNING id, title`;
-      const insertedTest = await client.query(insertTestSql, [
-        newTitle,
-        duplicateSlug,
-        sourceTestId,
-      ]);
-      const newTestId = insertedTest.rows[0].id;
-
-      // 2. Copy test_sections linked to the source test
-      const sectionColsResult = await client.query(
-        `SELECT column_name FROM information_schema.columns
-         WHERE table_name = 'test_sections'
-         AND column_name NOT IN ('id','_id','created_at','updated_at')
-         ORDER BY ordinal_position`,
-      );
-      const sectionCols = sectionColsResult.rows.map((r) => r.column_name);
-      if (sectionCols.length > 0) {
-        const sectionSelectCols = sectionCols
-          .map((c) => (c === "test_id" ? `$1 AS test_id` : c))
-          .join(", ");
-        const sectionColList = sectionCols.join(", ");
-        await client.query(
-          `INSERT INTO test_sections (${sectionColList}) SELECT ${sectionSelectCols} FROM test_sections WHERE test_id = $2`,
-          [newTestId, sourceTestId],
-        );
-      }
-
-      // 3. Copy questions linked to the source test (via questions.test_id) and re-link via test_questions
-      const questionsResult = await client.query(
-        `SELECT id, test_id, question_number, question_text, question_text_hi, options, options_hi, correct_option, marks, negative_marks, section, explanation, difficulty, image, is_active, created_at, updated_at, subject, chapter_id, topic, image_asset_id, series_id, category_id, sub_category_id, study_material_id, topic_id, quiz_id, public_id_uuid, public_id, category, type, status, tags, passage_id, chapter, is_practice, is_deleted, deleted_by, deleted_at, _orphaned, orphaned_at, _deleted_test_id, moderation_status, reviewed_by, reviewed_at, review_notes, submitted_for_review_at, submitted_by, external_question_id, language, solution_image_url, source, imported_from, section_id, subtopic_id, subject_id, estimated_time, explanation_hi, source_config, exam_category_ids, exam_ids, question_stage_ids, concept_ids, skill_ids, ai_generated, _deleted_series_id, created_by, correct_answer, question_type FROM questions WHERE test_id = $1 AND is_active = true`,
-        [sourceTestId],
-      );
-
-      const sectionIdMap = new Map();
-      if (sectionCols.includes("test_id")) {
-        const newSections = await client.query(
-          `SELECT id, name FROM test_sections WHERE test_id = $1`,
-          [newTestId],
-        );
-        const oldSections = await client.query(
-          `SELECT id, name FROM test_sections WHERE test_id = $1`,
-          [sourceTestId],
-        );
-        const oldByName = new Map(oldSections.rows.map((r) => [r.name, r.id]));
-        for (const ns of newSections.rows) {
-          const oldId = oldByName.get(ns.name);
-          if (oldId) sectionIdMap.set(oldId, ns.id);
-        }
-      }
-
-      const questionColsResult = await client.query(
-        `SELECT column_name FROM information_schema.columns
-         WHERE table_name = 'questions'
-         AND column_name NOT IN ('id','_id','created_at','updated_at','deleted_at','deleted_by')
-         ORDER BY ordinal_position`,
-      );
-      const questionCols = questionColsResult.rows.map((r) => r.column_name);
-      const questionColList = questionCols.join(", ");
-
-      const oldToNewQuestionIds = new Map();
-      for (const q of questionsResult.rows) {
-        const overrides = {
-          test_id: newTestId,
-          external_question_id: q.external_question_id
-            ? `${q.external_question_id}-copy`
-            : null,
-          status: "draft",
-          is_active: false,
-        };
-        const selectParts = questionCols.map((c) => {
-          if (c in overrides) {
-            const idx = questionCols.indexOf(c) + 1;
-            return `$${idx} AS ${c}`;
-          }
-          return c;
-        });
-        const selectSql = `SELECT ${selectParts.join(", ")} FROM questions WHERE id = $${questionCols.length + 1}`;
-        const params = questionCols.map((c) => overrides[c] ?? null);
-        params.push(q.id);
-        const insertSql = `INSERT INTO questions (${questionColList}) ${selectSql} RETURNING id`;
-        const inserted = await client.query(insertSql, params);
-        if (inserted.rows[0])
-          oldToNewQuestionIds.set(q.id, inserted.rows[0].id);
-      }
-
-      // 4. Re-link via test_questions junction (preserve section_id mapping + order)
-      const junctionResult = await client.query(
-        `SELECT id, test_id, question_id, order_index, marks, negative_marks, section_id, created_at, is_active, question_number, is_deleted, deleted_at, deleted_by FROM test_questions WHERE test_id = $1`,
-        [sourceTestId],
-      );
-      for (const tq of junctionResult.rows) {
-        const newQuestionId = oldToNewQuestionIds.get(tq.question_id);
-        if (!newQuestionId) continue;
-        const newSectionId = tq.section_id
-          ? sectionIdMap.get(tq.section_id) || null
-          : null;
-        await client
-          .query(
-            `INSERT INTO test_questions (test_id, question_id, section_id, order_index, marks, negative_marks)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT DO NOTHING`,
+      const getCopyColumns = async (table, excluded) => {
+        const { rows } = await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_schema = current_schema() AND table_name = $1
+             AND is_generated = 'NEVER' AND is_identity = 'NO'
+             AND NOT (column_name = ANY($2::text[]))
+           ORDER BY ordinal_position`,
+          [
+            table,
             [
-              newTestId,
-              newQuestionId,
-              newSectionId,
-              tq.order_index || 0,
-              tq.marks,
-              tq.negative_marks,
+              "id",
+              "_id",
+              "public_id",
+              "public_id_uuid",
+              "created_at",
+              "updated_at",
+              ...excluded,
             ],
-          )
-          .catch(() => {
-            /* ignore junction conflicts */
-          });
+          ],
+        );
+        return rows.map(({ column_name }) => column_name);
+      };
+
+      const copyRow = async (table, columns, sourceId, overrides) => {
+        const params = [];
+        const quoted = (name) => `"${name.replaceAll('"', '""')}"`;
+        const projections = columns.map((column) => {
+          if (!Object.hasOwn(overrides, column)) return quoted(column);
+          return `$${params.push(overrides[column])}`;
+        });
+        params.push(sourceId);
+        const { rows } = await client.query(
+          `INSERT INTO ${table} (${columns.map(quoted).join(", ")})
+           SELECT ${projections.join(", ")} FROM ${table} WHERE id = $${params.length}
+           RETURNING id`,
+          params,
+        );
+        return rows[0].id;
+      };
+
+      const testColumns = await getCopyColumns("tests", [
+        "published_at",
+        "live_at",
+        "archived_at",
+        "expired_at",
+        "attempt_count",
+        "scheduled_at",
+        "deleted_at",
+        "deleted_by",
+        "is_deleted",
+        "source_test_id",
+      ]);
+      const testSource =
+        test.metadata && typeof test.metadata === "object"
+          ? { ...test.metadata }
+          : {};
+      for (const key of [
+        "officialPaperId",
+        "officialRevision",
+        "previousTestId",
+        "importFingerprint",
+      ]) {
+        delete testSource[key];
+      }
+      const newTestId = await copyRow("tests", testColumns, sourceTestId, {
+        title: newTitle,
+        slug: duplicateSlug,
+        status: "draft",
+        is_active: false,
+        is_live: false,
+        is_coming_soon: false,
+        version: 1,
+        metadata: { ...testSource, duplicatedFromTestId: sourceTestId },
+      });
+
+      const sectionColumns = await getCopyColumns("test_sections", [
+        "deleted_at",
+        "deleted_by",
+      ]);
+      const { rows: sections } = await client.query(
+        "SELECT id FROM test_sections WHERE test_id = $1 ORDER BY id",
+        [sourceTestId],
+      );
+      const sectionIds = new Map();
+      for (const { id } of sections) {
+        sectionIds.set(
+          id,
+          await copyRow("test_sections", sectionColumns, id, {
+            test_id: newTestId,
+          }),
+        );
+      }
+
+      const { rows: placements } = await client.query(
+        `SELECT q.id, q.source_config,
+                ${testQuestionNumber} AS placement_number,
+                ${testQuestionDisplayOrder} AS placement_order,
+                ${testQuestionSectionId} AS placement_section_id,
+                COALESCE(tq.marks, q.marks) AS placement_marks,
+                COALESCE(tq.negative_marks, q.negative_marks) AS placement_negative_marks
+         FROM questions q ${testQuestionPlacementJoin}
+         WHERE ${testQuestionPlacementFilter}
+         ORDER BY placement_order, q.id`,
+        [sourceTestId],
+      );
+      const questionColumns = await getCopyColumns("questions", [
+        "deleted_at",
+        "deleted_by",
+        "external_question_id",
+        "imported_from",
+        "reviewed_by",
+        "reviewed_at",
+        "submitted_by",
+        "submitted_for_review_at",
+      ]);
+      for (const placement of placements) {
+        const sectionId =
+          sectionIds.get(placement.placement_section_id) ?? null;
+        const source =
+          placement.source_config && typeof placement.source_config === "object"
+            ? { ...placement.source_config }
+            : {};
+        for (const key of [
+          "officialPaperId",
+          "officialQuestionId",
+          "officialRevision",
+          "questionOptionIdentity",
+        ]) {
+          delete source[key];
+        }
+        const questionId = await copyRow(
+          "questions",
+          questionColumns,
+          placement.id,
+          {
+            test_id: newTestId,
+            section_id: sectionId,
+            question_number: placement.placement_number,
+            status: "draft",
+            is_active: false,
+            source_config: { ...source, copiedFromQuestionId: placement.id },
+          },
+        );
+        await client.query(
+          `INSERT INTO test_questions
+             (test_id, question_id, section_id, question_number, order_index, marks, negative_marks)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            newTestId,
+            questionId,
+            sectionId,
+            placement.placement_number,
+            placement.placement_order,
+            placement.placement_marks,
+            placement.placement_negative_marks,
+          ],
+        );
       }
 
       return { newTestId, newTitle };
@@ -1696,7 +2083,8 @@ const getPublicationValidation = async (
     const questionsCheckResult = fileQuestions
       ? { rows: fileQuestions }
       : await db.query(
-          `SELECT q.id, q.question_number, q.correct_option, q.correct_answer, q.options, q.type, q.question_type
+          `SELECT q.id, q.question_number, q.correct_option, q.correct_answer,
+                  q.options, q.options_hi, q.type, q.question_type, q.source_config
        FROM questions q
        ${testQuestionPlacementJoin}
        WHERE ${testQuestionPlacementFilter}`,
@@ -1707,11 +2095,13 @@ const getPublicationValidation = async (
     const invalidOptions = [];
 
     for (const q of questionsCheckResult?.rows || []) {
-      const qType = String(
-        q.question_type || q.questionType || q.type || "mcq",
-      ).toLowerCase();
+      const qType = getQuestionResponseType(q);
       const effectiveAnswer =
-        q.correct_option ?? q.correctOption ?? q.correct_answer;
+        getStoredResponseKey(q) ??
+        q.correct_option ??
+        q.correctOption ??
+        q.correct_answer ??
+        q.correctAnswer;
       if (
         qType !== "descriptive" &&
         (effectiveAnswer === null ||
@@ -1720,10 +2110,11 @@ const getPublicationValidation = async (
       ) {
         missingAnswers.push(q.question_number || q.id);
       }
-      const options = q.options;
+      const options = q.options?.length
+        ? q.options
+        : (q.optionsHi ?? q.options_hi);
       if (
-        qType !== "numeric" &&
-        qType !== "descriptive" &&
+        qType === "choice" &&
         (!Array.isArray(options) || options.length < 2)
       ) {
         invalidOptions.push(q.question_number || q.id);
@@ -1757,6 +2148,22 @@ router.post("/tests/:id/publish", async (req, res) => {
         .json({ success: false, message: "Test not found" });
     }
 
+    const expectedVersion =
+      req.body?.expectedVersion ?? req.body?.expected_version;
+    const versionConflict = checkExpectedVersionConflict(test, expectedVersion);
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
+    }
+
+    const currentStatus = String(test.status || "draft").toLowerCase();
+    if (currentStatus === LIFECYCLE_STATES.ARCHIVED) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Invalid transition from 'archived' to 'published'. Restore test to draft first.",
+      });
+    }
+
     const { errors: validationErrors, questionCount } =
       await getPublicationValidation(test);
 
@@ -1770,7 +2177,9 @@ router.post("/tests/:id/publish", async (req, res) => {
     }
 
     const totalMarks = test.total_marks || test.totalMarks || questionCount * 2;
-    const updated = await dbHelpers.updateById("tests", test.id, {
+    const nextVersion = Number(test.version ?? 1) + 1;
+    const explicitIsLive = req.body?.isLive ?? req.body?.is_live;
+    const publishPayload = {
       status: "published",
       publishedAt: new Date().toISOString(),
       published_at: new Date().toISOString(),
@@ -1778,6 +2187,31 @@ router.post("/tests/:id/publish", async (req, res) => {
       is_active: true,
       total_questions: questionCount,
       total_marks: totalMarks,
+      version: nextVersion,
+    };
+    if (explicitIsLive !== undefined) {
+      publishPayload.isLive = Boolean(explicitIsLive);
+      publishPayload.is_live = Boolean(explicitIsLive);
+    }
+
+    const liveTouched =
+      explicitIsLive !== undefined || Boolean(test.isLive ?? test.is_live);
+
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "tests",
+        test.id,
+        publishPayload,
+      );
+      if (liveTouched) {
+        await syncLiveTestRow(client, {
+          ...test,
+          ...publishPayload,
+          ...(updatedRow || {}),
+          id: test.id,
+        });
+      }
+      return updatedRow;
     });
 
     await invalidateTestCaches();
@@ -1788,6 +2222,7 @@ router.post("/tests/:id/publish", async (req, res) => {
       data: {
         ...updated,
         status: "published",
+        version: nextVersion,
         total_questions: questionCount,
         total_marks: totalMarks,
       },
@@ -1809,16 +2244,44 @@ router.post("/tests/:id/unpublish", async (req, res) => {
         .json({ success: false, message: "Test not found" });
     }
 
-    const updated = await dbHelpers.updateById("tests", test.id, {
+    const expectedVersion =
+      req.body?.expectedVersion ?? req.body?.expected_version;
+    const versionConflict = checkExpectedVersionConflict(test, expectedVersion);
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
+    }
+
+    const nextVersion = Number(test.version ?? 1) + 1;
+    const unpublishPayload = {
       status: "draft",
       isActive: true,
+      isLive: false,
+      is_live: false,
+      version: nextVersion,
+    };
+
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "tests",
+        test.id,
+        unpublishPayload,
+      );
+      if (test.isLive ?? test.is_live) {
+        await syncLiveTestRow(client, {
+          ...test,
+          ...unpublishPayload,
+          ...(updatedRow || {}),
+          id: test.id,
+        });
+      }
+      return updatedRow;
     });
 
     await invalidateTestCaches();
     res.json({
       success: true,
       message: "Test unpublished successfully",
-      data: { ...updated, status: "draft" },
+      data: { ...updated, status: "draft", version: nextVersion },
     });
   } catch (error) {
     res
@@ -1837,17 +2300,50 @@ router.post("/tests/:id/archive", async (req, res) => {
         .json({ success: false, message: "Test not found" });
     }
 
-    const updated = await dbHelpers.updateById("tests", test.id, {
+    const expectedVersion =
+      req.body?.expectedVersion ?? req.body?.expected_version;
+    const versionConflict = checkExpectedVersionConflict(test, expectedVersion);
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
+    }
+
+    const nextVersion = Number(test.version ?? 1) + 1;
+    const archivePayload = {
       status: "archived",
       archivedAt: new Date().toISOString(),
       isActive: false,
+      isLive: false,
+      is_live: false,
+      version: nextVersion,
+    };
+
+    const updated = await runInTransaction(async (client) => {
+      const updatedRow = await dbHelpers.updateById(
+        "tests",
+        test.id,
+        archivePayload,
+      );
+      if (test.isLive ?? test.is_live) {
+        await syncLiveTestRow(client, {
+          ...test,
+          ...archivePayload,
+          ...(updatedRow || {}),
+          id: test.id,
+        });
+      }
+      return updatedRow;
     });
 
     await invalidateTestCaches();
     res.json({
       success: true,
       message: "Test archived successfully",
-      data: { ...updated, status: "archived", isActive: false },
+      data: {
+        ...updated,
+        status: "archived",
+        isActive: false,
+        version: nextVersion,
+      },
     });
   } catch (error) {
     res
@@ -1868,34 +2364,19 @@ router.delete("/tests/:id", async (req, res) => {
 
     const testId = test.id;
 
-    // Cascade: Flag questions as orphaned
-    try {
-      const allQuestions = await dbHelpers.find("questions", {
+    const deleted = await dbHelpers.withTransaction(async (client) => {
+      const deletedTest = await dbHelpers.softDelete(
+        "tests",
         testId,
-        isActive: true,
-      });
-      const combinedIds = new Set(allQuestions.map((q) => q.id));
-
-      if (combinedIds.size > 0) {
-        const idsArray = Array.from(combinedIds);
-        await pool.query(
-          `UPDATE questions 
-           SET _orphaned = true, _deleted_test_id = $1, orphaned_at = NOW(), updated_at = NOW() 
-           WHERE id = ANY($2)`,
-          [testId, idsArray],
-        );
-        logger.info(
-          `[Cascade] Flagged ${combinedIds.size} questions as orphaned from test ${testId}`,
-        );
-      }
-    } catch (err) {
-      logger.warn(
-        `[Cascade] Warning: Could not flag orphaned questions for test ${testId}:`,
-        err,
+        req.user.id,
+        client,
       );
-    }
-
-    const deleted = await dbHelpers.softDelete("tests", test.id, req.user.id);
+      if (deletedTest) {
+        await flagQuestionsOrphanedByTest(client, testId);
+        await syncLiveTestRow(client, { id: testId }, { deleted: true });
+      }
+      return deletedTest;
+    });
     if (!deleted) {
       return res
         .status(404)
@@ -1919,7 +2400,7 @@ router.put("/tests/:id/reassign", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Test not found" });
     }
-    if (!test._orphaned) {
+    if (!(test._orphaned ?? test.Orphaned)) {
       return res
         .status(400)
         .json({ success: false, message: "Test is not orphaned" });

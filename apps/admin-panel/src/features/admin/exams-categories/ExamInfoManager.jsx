@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -14,10 +14,35 @@ import {
   Calendar,
   Award,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import * as ReactRouterDom from "react-router-dom";
 import { apiClient } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
+import SeasonRolloverPanel from "./components/SeasonRolloverPanel";
+
+let useSafeParams = () => ({});
+try {
+  if (
+    Object.prototype.hasOwnProperty.call(ReactRouterDom, "useParams") &&
+    typeof ReactRouterDom.useParams === "function"
+  ) {
+    useSafeParams = ReactRouterDom.useParams;
+  }
+} catch {
+  // Some unit test mocks of react-router-dom omit useParams
+}
+
+let useSafeSearchParams = () => [new URLSearchParams(), () => {}];
+try {
+  if (
+    Object.prototype.hasOwnProperty.call(ReactRouterDom, "useSearchParams") &&
+    typeof ReactRouterDom.useSearchParams === "function"
+  ) {
+    useSafeSearchParams = ReactRouterDom.useSearchParams;
+  }
+} catch {
+  // Fallback if searchParams hook is omitted in mocks
+}
 
 // Step configuration
 const STEPS = [
@@ -29,16 +54,20 @@ const STEPS = [
 ];
 
 export default function ExamInfoManager() {
-  const _navigate = useNavigate();
+  const { examId: paramExamId } = useSafeParams();
+  const [searchParams] = useSafeSearchParams();
+  const routeExamId = paramExamId || searchParams.get("examId") || "";
   const [examInfoList, setExamInfoList] = useState([]);
   const [categories, setCategories] = useState([]);
   const [testSeries, setTestSeries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [showSeasons, setShowSeasons] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [activeTab, setActiveTab] = useState("");
+  const [highlightedExamId, setHighlightedExamId] = useState(null);
+  const [activeTab, setActiveTab] = useState("all");
   const [currentStep, setCurrentStep] = useState("basic");
-  const [_hoveredExam, _setHoveredExam] = useState(null);
+  const deepLinkAppliedRef = useRef(null);
 
   const [formData, setFormData] = useState({
     examId: "",
@@ -46,6 +75,7 @@ export default function ExamInfoManager() {
     fullName: "",
     description: "",
     categoryId: "",
+    icon: "",
     notification: "",
     importantDates: "",
     seriesId: "",
@@ -165,13 +195,14 @@ export default function ExamInfoManager() {
     }
   };
 
-  const handleEdit = (item) => {
+  const handleEdit = useCallback((item) => {
     setFormData({
       examId: item.examId || item.exam_id || item.slug || "",
       title: item.title || "",
       fullName: item.fullName || item.full_name || item.title || "",
       description: item.description || "",
       categoryId: item.categoryId || item.category_id || "",
+      icon: item.icon || "",
       notification: item.notification || "",
       importantDates: item.importantDates || item.important_dates || "",
       seriesId:
@@ -195,7 +226,7 @@ export default function ExamInfoManager() {
     setEditingId(item._id || item.id);
     setCurrentStep("basic");
     setShowForm(true);
-  };
+  }, []);
 
   const handleDelete = async (id) => {
     const confirmed = await confirmOnce({
@@ -219,38 +250,59 @@ export default function ExamInfoManager() {
     }
   };
 
+  const buildEmptyForm = (defaultCategoryId = "") => ({
+    examId: "",
+    title: "",
+    fullName: "",
+    description: "",
+    categoryId: defaultCategoryId,
+    icon: "",
+    notification: "",
+    importantDates: "",
+    seriesId: "",
+    eligibility: "",
+    ageLimit: "",
+    syllabus: "",
+    displayOrder: 0,
+    year: new Date().getFullYear(),
+    isActive: true,
+  });
+
   const resetForm = () => {
-    setFormData({
-      examId: "",
-      title: "",
-      fullName: "",
-      description: "",
-      categoryId: activeTab || "",
-      notification: "",
-      importantDates: "",
-      seriesId: "",
-      eligibility: "",
-      ageLimit: "",
-      syllabus: "",
-      displayOrder: 0,
-      year: new Date().getFullYear(),
-      isActive: true,
-    });
+    const defaultCat =
+      activeTab && activeTab !== "all" && activeTab !== "uncategorized"
+        ? activeTab
+        : "";
+    setFormData(buildEmptyForm(defaultCat));
     setEditingId(null);
     setShowForm(false);
     setCurrentStep("basic");
   };
 
-  const getCategoryKey = (cat) => cat?.categoryId || cat?.id || cat?.slug || "";
+  const openCreateModal = () => {
+    const defaultCat =
+      activeTab && activeTab !== "all" && activeTab !== "uncategorized"
+        ? activeTab
+        : "";
+    setFormData(buildEmptyForm(defaultCat));
+    setEditingId(null);
+    setCurrentStep("basic");
+    setShowForm(true);
+  };
 
-  const examMatchesCategory = (exam, cat) => {
+  const getCategoryKey = useCallback(
+    (cat) => cat?.categoryId || cat?.id || cat?.slug || "",
+    [],
+  );
+
+  const examMatchesCategory = useCallback((exam, cat) => {
     if (!cat) return false;
     const examCat = String(exam.categoryId ?? exam.category_id ?? "");
     if (!examCat) return false;
     return [cat.categoryId, cat.id, cat.slug]
       .filter((v) => v !== null && v !== undefined && v !== "")
       .some((v) => String(v) === examCat);
-  };
+  }, []);
 
   const getCategoryInfo = (categoryId) => {
     return categories.find(
@@ -261,44 +313,127 @@ export default function ExamInfoManager() {
     );
   };
 
-  const examsByCategory = categories.reduce((acc, cat) => {
-    const key = getCategoryKey(cat);
-    acc[key] = examInfoList
-      .filter((exam) => examMatchesCategory(exam, cat))
-      .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-    return acc;
-  }, {});
+  const examsByCategory = useMemo(() => {
+    return categories.reduce((acc, cat) => {
+      const key = getCategoryKey(cat);
+      acc[key] = examInfoList
+        .filter((exam) => examMatchesCategory(exam, cat))
+        .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+      return acc;
+    }, {});
+  }, [categories, examInfoList, examMatchesCategory, getCategoryKey]);
+
+  const uncategorizedExams = useMemo(
+    () =>
+      examInfoList
+        .filter(
+          (exam) => !categories.some((cat) => examMatchesCategory(exam, cat)),
+        )
+        .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0)),
+    [categories, examInfoList, examMatchesCategory],
+  );
 
   const activeCategoryObj = categories.find(
     (cat) => String(getCategoryKey(cat)) === String(activeTab),
   );
 
-  const filteredExams = activeTab
-    ? examInfoList
-        .filter((exam) =>
-          activeCategoryObj
-            ? examMatchesCategory(exam, activeCategoryObj)
-            : String(exam.categoryId ?? exam.category_id ?? "") ===
-              String(activeTab),
-        )
-        .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
-    : [];
+  const filteredExams = useMemo(() => {
+    if (activeTab === "all") {
+      return [...examInfoList].sort(
+        (a, b) => (a.displayOrder || 0) - (b.displayOrder || 0),
+      );
+    }
+    if (activeTab === "uncategorized") {
+      return uncategorizedExams;
+    }
+    if (!activeTab) return [];
+    return examInfoList
+      .filter((exam) =>
+        activeCategoryObj
+          ? examMatchesCategory(exam, activeCategoryObj)
+          : String(exam.categoryId ?? exam.category_id ?? "") ===
+            String(activeTab),
+      )
+      .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+  }, [
+    activeCategoryObj,
+    activeTab,
+    examInfoList,
+    examMatchesCategory,
+    uncategorizedExams,
+  ]);
 
-  const tabs = categories.map((cat) => {
-    const key = getCategoryKey(cat);
-    return {
-      id: key,
-      label: cat.label,
-      emoji: cat.icon,
-      count: examsByCategory[key]?.length || 0,
-    };
-  });
+  const tabs = useMemo(
+    () => [
+      {
+        id: "all",
+        label: "All",
+        emoji: "📚",
+        count: examInfoList.length,
+      },
+      ...categories.map((cat) => {
+        const key = getCategoryKey(cat);
+        return {
+          id: key,
+          label: cat.label,
+          emoji: cat.icon,
+          count: examsByCategory[key]?.length || 0,
+        };
+      }),
+      {
+        id: "uncategorized",
+        label: "Uncategorized",
+        emoji: "📂",
+        count: uncategorizedExams.length,
+      },
+    ],
+    [
+      categories,
+      examInfoList.length,
+      examsByCategory,
+      getCategoryKey,
+      uncategorizedExams.length,
+    ],
+  );
 
   useEffect(() => {
-    if (!activeTab && tabs.length > 0) {
-      setActiveTab(tabs[0].id);
+    if (!routeExamId) {
+      deepLinkAppliedRef.current = null;
+      return;
     }
-  }, [tabs, activeTab]);
+    if (loading || examInfoList.length === 0) return;
+    if (deepLinkAppliedRef.current === routeExamId) return;
+
+    const target = String(routeExamId).trim();
+    const matched = examInfoList.find(
+      (exam) =>
+        String(exam.id ?? "") === target ||
+        String(exam._id ?? "") === target ||
+        String(exam.examId ?? "") === target ||
+        String(exam.slug ?? "") === target,
+    );
+    if (!matched) {
+      deepLinkAppliedRef.current = routeExamId;
+      return;
+    }
+
+    const matchingCat = categories.find((cat) =>
+      examMatchesCategory(matched, cat),
+    );
+    const nextTab = matchingCat ? getCategoryKey(matchingCat) : "uncategorized";
+    setActiveTab(nextTab || "all");
+    setHighlightedExamId(String(matched._id ?? matched.id ?? ""));
+    handleEdit(matched);
+    deepLinkAppliedRef.current = routeExamId;
+  }, [
+    categories,
+    examInfoList,
+    examMatchesCategory,
+    getCategoryKey,
+    handleEdit,
+    loading,
+    routeExamId,
+  ]);
 
   const isStepComplete = (stepId) => {
     switch (stepId) {
@@ -332,8 +467,102 @@ export default function ExamInfoManager() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        className="p-3.5 sm:p-5 md:p-6 pb-24 sm:pb-8 max-w-7xl mx-auto space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading exam information"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-2">
+            <div
+              className="skeleton-enhanced h-6 sm:h-7 w-40 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-3.5 sm:h-4 w-64 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-9 sm:h-10 w-28 rounded-xl shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div
+          className="skeleton-enhanced h-9 w-44 rounded-lg"
+          aria-hidden="true"
+        />
+
+        <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 overflow-hidden">
+          <div className="flex overflow-x-auto border-b border-gray-100 dark:border-gray-700/60 p-2 gap-2">
+            {[96, 112, 104, 120, 88].map((w, idx) => (
+              <div
+                key={idx}
+                className="skeleton-enhanced h-9 rounded-xl shrink-0"
+                style={{ width: `${w}px` }}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+
+          <div className="p-3 sm:p-4 space-y-2.5 sm:space-y-3">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 p-3 sm:p-4 flex items-start sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                  <div
+                    className="skeleton-enhanced w-10 h-10 sm:w-12 sm:h-12 rounded-xl shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="skeleton-enhanced h-4 w-12 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-4 sm:h-5 w-48 max-w-full rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-4 w-14 rounded-full"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div
+                      className="skeleton-enhanced h-3.5 w-3/4 rounded"
+                      aria-hidden="true"
+                    />
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-20 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3.5 w-28 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-xl"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced w-8 h-8 rounded-xl"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -351,16 +580,29 @@ export default function ExamInfoManager() {
           </p>
         </div>
         <button
-          onClick={() => {
-            setFormData((prev) => ({ ...prev, categoryId: activeTab || "" }));
-            setCurrentStep("basic");
-            setShowForm(true);
-          }}
-          className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm shadow-indigo-500/20 hover:shadow-glow transition-all shrink-0 active:scale-95"
+          type="button"
+          onClick={openCreateModal}
+          className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-xs sm:text-sm rounded-xl shadow-sm shadow-indigo-500/20 hover:shadow-glow transition-all shrink-0 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900"
         >
           <Plus className="w-4 h-4" />
           <span>Add Exam</span>
         </button>
+      </div>
+
+      <div className="mb-4">
+        <button
+          type="button"
+          aria-expanded={showSeasons}
+          aria-controls="exam-season-rollover"
+          onClick={() => setShowSeasons((previous) => !previous)}
+          className="inline-flex items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 min-h-[40px] text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          <Calendar className="h-4 w-4" />
+          Exam seasons &amp; rollover
+        </button>
+      </div>
+      <div id="exam-season-rollover" hidden={!showSeasons}>
+        {showSeasons && <SeasonRolloverPanel exams={examInfoList} />}
       </div>
 
       {/* Category Tabs */}
@@ -405,12 +647,9 @@ export default function ExamInfoManager() {
                 Add your first exam to get started
               </p>
               <button
-                onClick={() => {
-                  setFormData((prev) => ({ ...prev, categoryId: activeTab }));
-                  setCurrentStep("basic");
-                  setShowForm(true);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors text-sm font-semibold"
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <Plus className="w-4 h-4" />
                 Add Exam
@@ -418,155 +657,178 @@ export default function ExamInfoManager() {
             </div>
           ) : (
             <div className="space-y-2.5 sm:space-y-3">
-              {filteredExams.map((exam) => (
-                <div
-                  key={exam._id}
-                  className="group relative bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-700 shadow-2xs hover:shadow-xs transition-all p-3 sm:p-4"
-                >
-                  <div className="flex items-start sm:items-center justify-between gap-3">
-                    {/* Left: Icon & Main Info */}
-                    <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
-                      <div className="flex-shrink-0 mt-0.5 sm:mt-0">
-                        <div
-                          className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center text-xl sm:text-2xl shadow-2xs border ${
-                            exam.isActive !== false
-                              ? "bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/40 dark:to-purple-950/40 border-indigo-100/80 dark:border-indigo-800/40"
-                              : "bg-gray-100 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600"
-                          }`}
-                        >
-                          <span>
-                            {getCategoryInfo(exam.categoryId)?.icon || "📋"}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Main Info */}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 sm:gap-2 mb-0.5 min-w-0">
-                          <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/60 px-1.5 py-0.2 rounded shrink-0">
-                            #{exam.id}
-                          </span>
-                          <h3
-                            className="font-bold text-sm sm:text-base text-gray-900 dark:text-white truncate flex-1 min-w-0"
-                            title={exam.title}
-                          >
-                            {exam.title}
-                          </h3>
-                          <span
-                            className={`px-2 py-0.5 text-[10px] font-bold rounded-full shrink-0 ${
+              {filteredExams.map((exam) => {
+                const isHighlighted =
+                  highlightedExamId &&
+                  String(exam._id ?? exam.id ?? "") === highlightedExamId;
+                return (
+                  <div
+                    key={exam._id || exam.id}
+                    className={`group relative bg-white dark:bg-gray-800 rounded-2xl border shadow-2xs hover:shadow-xs transition-all p-3 sm:p-4 ${
+                      isHighlighted
+                        ? "border-indigo-500 ring-2 ring-indigo-500/30 dark:border-indigo-400"
+                        : "border-gray-200/80 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-700"
+                    }`}
+                  >
+                    <div className="flex items-start sm:items-center justify-between gap-3">
+                      {/* Left: Icon & Main Info */}
+                      <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                        <div className="flex-shrink-0 mt-0.5 sm:mt-0">
+                          <div
+                            className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center text-xl sm:text-2xl shadow-2xs border overflow-hidden ${
                               exam.isActive !== false
-                                ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/60"
-                                : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-600"
+                                ? "bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/40 dark:to-purple-950/40 border-indigo-100/80 dark:border-indigo-800/40"
+                                : "bg-gray-100 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600"
                             }`}
                           >
-                            {exam.isActive !== false ? "Active" : "Inactive"}
-                          </span>
+                            {exam.icon && /^https?:\/\//i.test(exam.icon) ? (
+                              <img
+                                src={exam.icon}
+                                alt={`${exam.title} icon`}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <span>
+                                {exam.icon ||
+                                  getCategoryInfo(exam.categoryId)?.icon ||
+                                  "📋"}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <p
-                          className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 line-clamp-1 mb-1"
-                          title={
-                            exam.fullName ||
-                            exam.description ||
-                            "No description"
-                          }
+
+                        {/* Main Info */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 sm:gap-2 mb-0.5 min-w-0">
+                            <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/60 px-1.5 py-0.2 rounded shrink-0">
+                              #{exam.id}
+                            </span>
+                            <h3
+                              className="font-bold text-sm sm:text-base text-gray-900 dark:text-white truncate flex-1 min-w-0"
+                              title={exam.title}
+                            >
+                              {exam.title}
+                            </h3>
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold rounded-full shrink-0 ${
+                                exam.isActive !== false
+                                  ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/60"
+                                  : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-600"
+                              }`}
+                            >
+                              {exam.isActive !== false ? "Active" : "Inactive"}
+                            </span>
+                          </div>
+                          <p
+                            className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 line-clamp-1 mb-1"
+                            title={
+                              exam.fullName ||
+                              exam.description ||
+                              "No description"
+                            }
+                          >
+                            {exam.fullName ||
+                              exam.description ||
+                              "No description"}
+                          </p>
+                          <div className="flex items-center gap-2 flex-wrap text-xs text-gray-400 dark:text-gray-500">
+                            <span className="font-mono bg-gray-100 dark:bg-gray-700/70 text-gray-700 dark:text-gray-300 px-1.5 py-0.5 rounded text-[11px] whitespace-nowrap font-medium">
+                              {exam.examId}
+                            </span>
+                            {exam.seriesId && (
+                              <span className="text-purple-600 dark:text-purple-400 text-[11px] whitespace-nowrap font-medium">
+                                Series:{" "}
+                                {testSeries.find(
+                                  (s) =>
+                                    String(s.id ?? s._id ?? "") ===
+                                    String(exam.seriesId),
+                                )?.title || exam.seriesId}
+                              </span>
+                            )}
+                            {exam.displayOrder !== undefined && (
+                              <span className="text-[11px] text-gray-400 whitespace-nowrap">
+                                Order: {exam.displayOrder}
+                              </span>
+                            )}
+                            {exam.year && (
+                              <span className="text-amber-600 dark:text-amber-400 text-[11px] whitespace-nowrap font-medium">
+                                {exam.year}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Quick Stats (desktop only) */}
+                      <div className="hidden lg:flex items-center gap-3 shrink-0">
+                        <div className="text-center px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg">
+                          <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                            {exam.eligibility ? "✓" : "-"}
+                          </div>
+                          <div className="text-[9px] text-indigo-400 dark:text-indigo-500">
+                            Eligibility
+                          </div>
+                        </div>
+                        <div className="text-center px-2.5 py-1.5 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
+                          <div className="text-xs font-bold text-purple-600 dark:text-purple-400">
+                            {exam.ageLimit ? "✓" : "-"}
+                          </div>
+                          <div className="text-[9px] text-purple-400 dark:text-purple-500">
+                            Age Limit
+                          </div>
+                        </div>
+                        <div className="text-center px-2.5 py-1.5 bg-pink-50 dark:bg-pink-900/20 rounded-lg">
+                          <div className="text-xs font-bold text-pink-600 dark:text-pink-400">
+                            {exam.syllabus ? "✓" : "-"}
+                          </div>
+                          <div className="text-[9px] text-pink-400 dark:text-pink-500">
+                            Syllabus
+                          </div>
+                        </div>
+                        <div className="text-center px-2.5 py-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex items-center gap-1">
+                          <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                            {exam.importantDates ||
+                            exam.important_dates ||
+                            exam.notification
+                              ? "✓"
+                              : "-"}
+                          </div>
+                          {(exam.importantDates ||
+                            exam.important_dates ||
+                            exam.notification) && (
+                            <ExternalLink className="w-3 h-3 text-amber-400 dark:text-amber-500" />
+                          )}
+                          <div className="text-[9px] text-amber-400 dark:text-amber-500">
+                            Dates
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Actions (Always accessible on mobile, refined on desktop) */}
+                      <div className="flex items-center gap-1 shrink-0 self-start sm:self-center">
+                        <button
+                          type="button"
+                          onClick={() => handleEdit(exam)}
+                          aria-label={`Edit ${exam.title}`}
+                          className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-indigo-200 dark:hover:border-indigo-800 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          title="Edit Exam"
                         >
-                          {exam.fullName ||
-                            exam.description ||
-                            "No description"}
-                        </p>
-                        <div className="flex items-center gap-2 flex-wrap text-xs text-gray-400 dark:text-gray-500">
-                          <span className="font-mono bg-gray-100 dark:bg-gray-700/70 text-gray-700 dark:text-gray-300 px-1.5 py-0.5 rounded text-[11px] whitespace-nowrap font-medium">
-                            {exam.examId}
-                          </span>
-                          {exam.seriesId && (
-                            <span className="text-purple-600 dark:text-purple-400 text-[11px] whitespace-nowrap font-medium">
-                              Series:{" "}
-                              {testSeries.find(
-                                (s) =>
-                                  String(s.id ?? s._id ?? "") ===
-                                  String(exam.seriesId),
-                              )?.title || exam.seriesId}
-                            </span>
-                          )}
-                          {exam.displayOrder !== undefined && (
-                            <span className="text-[11px] text-gray-400 whitespace-nowrap">
-                              Order: {exam.displayOrder}
-                            </span>
-                          )}
-                          {exam.year && (
-                            <span className="text-amber-600 dark:text-amber-400 text-[11px] whitespace-nowrap font-medium">
-                              {exam.year}
-                            </span>
-                          )}
-                        </div>
+                          <Edit className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(exam.id ?? exam._id)}
+                          aria-label={`Delete ${exam.title}`}
+                          className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-red-500 hover:text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-red-200 dark:hover:border-red-800 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                          title="Delete Exam"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
-                    </div>
-
-                    {/* Quick Stats (desktop only) */}
-                    <div className="hidden lg:flex items-center gap-3 shrink-0">
-                      <div className="text-center px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg">
-                        <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                          {exam.eligibility ? "✓" : "-"}
-                        </div>
-                        <div className="text-[9px] text-indigo-400 dark:text-indigo-500">
-                          Eligibility
-                        </div>
-                      </div>
-                      <div className="text-center px-2.5 py-1.5 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-                        <div className="text-xs font-bold text-purple-600 dark:text-purple-400">
-                          {exam.ageLimit ? "✓" : "-"}
-                        </div>
-                        <div className="text-[9px] text-purple-400 dark:text-purple-500">
-                          Age Limit
-                        </div>
-                      </div>
-                      <div className="text-center px-2.5 py-1.5 bg-pink-50 dark:bg-pink-900/20 rounded-lg">
-                        <div className="text-xs font-bold text-pink-600 dark:text-pink-400">
-                          {exam.syllabus ? "✓" : "-"}
-                        </div>
-                        <div className="text-[9px] text-pink-400 dark:text-pink-500">
-                          Syllabus
-                        </div>
-                      </div>
-                      <div className="text-center px-2.5 py-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex items-center gap-1">
-                        <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                          {exam.importantDates ||
-                          exam.important_dates ||
-                          exam.notification
-                            ? "✓"
-                            : "-"}
-                        </div>
-                        {(exam.importantDates ||
-                          exam.important_dates ||
-                          exam.notification) && (
-                          <ExternalLink className="w-3 h-3 text-amber-400 dark:text-amber-500" />
-                        )}
-                        <div className="text-[9px] text-amber-400 dark:text-amber-500">
-                          Dates
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Actions (Always accessible on mobile, refined on desktop) */}
-                    <div className="flex items-center gap-1 shrink-0 self-start sm:self-center">
-                      <button
-                        onClick={() => handleEdit(exam)}
-                        className="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-indigo-200 dark:hover:border-indigo-800 transition-all active:scale-95"
-                        title="Edit Exam"
-                      >
-                        <Edit className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(exam._id)}
-                        className="p-2 text-red-500 hover:text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-red-200 dark:hover:border-red-800 transition-all active:scale-95"
-                        title="Delete Exam"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -579,7 +841,7 @@ export default function ExamInfoManager() {
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-4xl max-h-[85vh] overflow-hidden shadow-2xl flex flex-col md:flex-row border border-gray-200 dark:border-gray-700">
               {/* Side Navigation */}
-              <div className="w-48 bg-gradient-to-b from-indigo-600 to-purple-700 p-4 flex flex-col">
+              <div className="w-full md:w-48 bg-gradient-to-b from-indigo-600 to-purple-700 p-4 flex flex-col shrink-0">
                 <div className="mb-6">
                   <h2 className="text-lg font-bold text-white truncate">
                     {editingId ? "Edit Exam" : "Create Exam"}
@@ -654,7 +916,7 @@ export default function ExamInfoManager() {
                       <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
                         Basic Information
                       </h3>
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label
                             htmlFor="exam-id"
@@ -673,7 +935,7 @@ export default function ExamInfoManager() {
                               })
                             }
                             placeholder="e.g., ssc-cgl"
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
                         <div>
@@ -692,7 +954,7 @@ export default function ExamInfoManager() {
                                 categoryId: e.target.value,
                               })
                             }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           >
                             <option value="">Select</option>
                             {categories.map((cat) => (
@@ -723,7 +985,28 @@ export default function ExamInfoManager() {
                               })
                             }
                             placeholder="e.g., SSC CGL"
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="exam-icon"
+                            className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                          >
+                            Icon (Emoji or URL)
+                          </label>
+                          <input
+                            id="exam-icon"
+                            type="text"
+                            value={formData.icon}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                icon: e.target.value,
+                              })
+                            }
+                            placeholder="e.g., 🎯 or https://..."
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
                         <div>
@@ -742,7 +1025,7 @@ export default function ExamInfoManager() {
                                 seriesId: e.target.value,
                               })
                             }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-800"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           >
                             <option value="">None (Optional)</option>
                             {formData.seriesId &&
@@ -765,7 +1048,7 @@ export default function ExamInfoManager() {
                             })}
                           </select>
                         </div>
-                        <div className="col-span-2">
+                        <div>
                           <label
                             htmlFor="full-name"
                             className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
@@ -783,7 +1066,7 @@ export default function ExamInfoManager() {
                               })
                             }
                             placeholder="Full examination name"
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
                         <div>
@@ -803,7 +1086,7 @@ export default function ExamInfoManager() {
                                 displayOrder: parseInt(e.target.value) || 0,
                               })
                             }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
                         <div>
@@ -825,10 +1108,10 @@ export default function ExamInfoManager() {
                                   new Date().getFullYear(),
                               })
                             }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
+                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
-                        <div className="col-span-2 flex items-center gap-3 pt-2">
+                        <div className="sm:col-span-2 flex items-center gap-3 pt-2">
                           <label className="relative inline-flex items-center cursor-pointer">
                             <input
                               type="checkbox"

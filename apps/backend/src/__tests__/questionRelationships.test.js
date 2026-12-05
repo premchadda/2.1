@@ -1,0 +1,156 @@
+import { expect, it, jest } from "@jest/globals";
+
+jest.unstable_mockModule(
+  "../infrastructure/storage/storageProvider.js",
+  () => ({
+    resolveAssetAccessUrl: (asset) => asset?.url ?? null,
+  }),
+);
+
+const { readQuestionRelationships } =
+  await import("../modules/questions/questionRelationships.service.js");
+
+it("reports stored provenance, placement visibility, asset integrity, and anonymous delivery history", async () => {
+  const db = {
+    query: jest.fn(async (sql) => {
+      if (sql.includes("LEFT JOIN subject_subtopics")) {
+        return {
+          rows: [
+            { subject_id: 2, subject_title: "Reasoning", subtopic_id: 31 },
+          ],
+        };
+      }
+      if (sql.includes("WITH links AS")) {
+        return {
+          rows: [
+            {
+              testId: 12,
+              source: "junction",
+              status: "active",
+              isDeliverable: true,
+            },
+            {
+              testId: 18,
+              source: "junction",
+              status: "retired",
+              isDeliverable: false,
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM assets")) {
+        return {
+          rows: [
+            {
+              public_id_uuid: "asset-uuid",
+              metadata: { version: 4, sha256: "abc" },
+              url: "/assets/2",
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM question_assets")) {
+        return { rows: [{ id: 3, url: "javascript:alert(1)" }] };
+      }
+      if (sql.includes("FROM question_versions")) {
+        return { rows: [{ id: 44, versionNumber: 3, isCurrent: true }] };
+      }
+      if (sql.includes("FROM attempt_question_snapshots")) {
+        return {
+          rows: [
+            {
+              questionVersionId: 44,
+              questionRevisionId: "rev",
+              answerKeyRevisionId: "key",
+            },
+          ],
+        };
+      }
+      if (sql.includes("to_regclass")) return { rows: [{ enabled: true }] };
+      if (sql.includes("FROM public.question_variants own")) {
+        return {
+          rows: [
+            {
+              familyId: "family-1",
+              id: "variant-2",
+              questionId: 8,
+              officialRevision: 2,
+            },
+            {
+              familyId: "family-1",
+              id: "variant-1",
+              questionId: 7,
+              officialRevision: 1,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected query ${sql}`);
+    }),
+  };
+  const result = await readQuestionRelationships(db, {
+    id: 8,
+    public_id_uuid: "question-uuid",
+    image_asset_id: 2,
+    external_question_id: "source-q",
+    source_config: {
+      officialPaperId: "paper-2026",
+      officialQuestionId: "q-18",
+      officialRevision: 2,
+    },
+  });
+  expect(result).toMatchObject({
+    questionId: 8,
+    occurrence: {
+      officialPaperId: "paper-2026",
+      officialQuestionId: "q-18",
+      officialRevision: 2,
+    },
+    classification: {
+      subject: { id: 2, title: "Reasoning" },
+      subtopic: { id: 31, title: null },
+    },
+    placements: [
+      { testId: 12, isDeliverable: true },
+      { testId: 18, status: "retired" },
+    ],
+    assets: [
+      { publicId: "asset-uuid", version: 4, checksum: "abc" },
+      { id: 3, url: null },
+    ],
+    revisions: [{ id: 44, versionNumber: 3, isCurrent: true }],
+    deliveryRevisions: [{ questionVersionId: 44, questionRevisionId: "rev" }],
+    families: [{ id: "family-1" }],
+    variants: [
+      { id: "variant-2", officialRevision: 2 },
+      { id: "variant-1", officialRevision: 1 },
+    ],
+  });
+  expect(
+    db.query.mock.calls.find(([sql]) =>
+      sql.includes("FROM attempt_question_snapshots"),
+    )[0],
+  ).not.toMatch(/attempt_id|user_id/);
+});
+
+it("keeps unaffiliated question relationships empty and skips unlinked asset lookups", async () => {
+  const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+  await expect(readQuestionRelationships(db, { id: 8 })).resolves.toMatchObject(
+    {
+      questionId: 8,
+      occurrence: null,
+      classification: {
+        subject: null,
+        chapter: null,
+        topic: null,
+        subtopic: null,
+      },
+      placements: [],
+      assets: [],
+      revisions: [],
+    },
+  );
+  expect(db.query.mock.calls.some(([sql]) => sql.includes("FROM assets"))).toBe(
+    false,
+  );
+});

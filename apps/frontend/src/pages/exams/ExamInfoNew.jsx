@@ -1,3 +1,9 @@
+import {
+  fetchExamSeasons,
+  listExamYears,
+  mergeExamSeasonYears,
+  selectExamSeasons,
+} from "../../shared/utils/examSeasons.js";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -88,6 +94,55 @@ const STATUS_CLASSES = {
 // Previously hard-coded exam-specific content has been removed per audit recommendations.
 // Yearly data, syllabus changes, and cutoffs should come from backend API endpoints.
 
+const normalizeImportantDates = (raw) => {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => {
+        if (typeof item === "string") {
+          const text = item.trim();
+          return text ? { event: text, date: "", status: "upcoming" } : null;
+        }
+        if (item && typeof item === "object") {
+          if (typeof item.text === "string" && !item.event) {
+            const text = item.text.trim();
+            return text ? { event: text, date: "", status: "upcoming" } : null;
+          }
+          return {
+            event: item.event || item.title || item.label || item.name || "",
+            date: item.date || item.value || "",
+            status: item.status || "upcoming",
+          };
+        }
+        return null;
+      })
+      .filter((item) => item && (item.event || item.date));
+  }
+  if (typeof raw === "object") {
+    if (typeof raw.text === "string") {
+      return normalizeImportantDates(raw.text);
+    }
+    return [];
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        return normalizeImportantDates(JSON.parse(trimmed));
+      } catch {
+        // Fallback to plain text lines below
+      }
+    }
+    return trimmed
+      .split(/\r?\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => ({ event: line, date: "", status: "upcoming" }));
+  }
+  return [];
+};
+
 function ExamInfoNew() {
   const { examId } = useParams();
   const navigate = useNavigate();
@@ -102,7 +157,7 @@ function ExamInfoNew() {
 
   // UI state
   const [activeTab, setActiveTab] = useState("overview");
-  const [selectedYear, setSelectedYear] = useState("2026");
+  const [selectedYear, setSelectedYear] = useState("");
   const [yearlyData, setYearlyData] = useState({});
   const [updates, setUpdates] = useState([]);
   const [faqs, setFaqs] = useState([]);
@@ -135,14 +190,21 @@ function ExamInfoNew() {
       setLoading(true);
       setError(null);
 
-      const [categoriesData, examsData, seriesData, updatesData, yearlyRes] =
-        await Promise.all([
-          getExamCategories().catch(() => []),
-          getExams().catch(() => []),
-          getTestSeries().catch(() => []),
-          getExamUpdates(examId).catch(() => ({ data: { data: [] } })),
-          getExamYearlyData(examId).catch(() => ({ data: { data: {} } })),
-        ]);
+      const [
+        categoriesData,
+        examsData,
+        seriesData,
+        updatesData,
+        yearlyRes,
+        seasons,
+      ] = await Promise.all([
+        getExamCategories().catch(() => []),
+        getExams().catch(() => []),
+        getTestSeries().catch(() => []),
+        getExamUpdates(examId).catch(() => ({ data: { data: [] } })),
+        getExamYearlyData(examId).catch(() => ({ data: { data: {} } })),
+        fetchExamSeasons({ signal }).catch(() => []),
+      ]);
 
       if (signal?.aborted) return;
 
@@ -258,14 +320,18 @@ function ExamInfoNew() {
       setRelatedExams(related);
       setTestSeriesData(relatedSeries);
       if (updatesList.length > 0) setUpdates(updatesList);
-      if (Object.keys(yearlyMap).length > 0) {
-        setYearlyData(yearlyMap);
-        // Auto-select latest year
-        const years = Object.keys(yearlyMap).sort((a, b) => b - a);
-        if (years.length > 0 && !years.includes(selectedYear)) {
-          setSelectedYear(years[0]);
-        }
-      }
+      const examSeasons = selectExamSeasons(
+        seasons,
+        examId,
+        baseExam?.id,
+        baseExam?.examId,
+        baseExam?.slug,
+      );
+      const availableYears = mergeExamSeasonYears(examSeasons, yearlyMap);
+      setYearlyData(availableYears);
+      setSelectedYear(
+        String(examSeasons[0]?.year ?? listExamYears(availableYears)[0] ?? ""),
+      );
 
       // Check bookmarks
       try {
@@ -363,9 +429,19 @@ function ExamInfoNew() {
   // Get current year data (must be before examStatus which depends on it)
   const currentYearData = yearlyData[selectedYear];
 
+  const normalizedImportantDates = useMemo(() => {
+    const yearlyDates = normalizeImportantDates(
+      currentYearData?.importantDates ?? currentYearData?.important_dates,
+    );
+    if (yearlyDates.length > 0) return yearlyDates;
+    return normalizeImportantDates(
+      examData?.importantDates ?? examData?.important_dates,
+    );
+  }, [currentYearData, examData]);
+
   // Compute exam cycle status from importantDates
   const examStatus = useMemo(() => {
-    const dates = currentYearData?.importantDates || [];
+    const dates = normalizedImportantDates;
     const _now = new Date();
     const applicationOpen = dates.find(
       (d) =>
@@ -380,12 +456,13 @@ function ExamInfoNew() {
     if (applicationOpen) return { label: "Application Open", color: "emerald" };
     if (examUpcoming) return { label: "Exam Soon", color: "amber" };
     return null;
-  }, [currentYearData]);
+  }, [normalizedImportantDates]);
 
   // Format date helper
   const formatDate = (dateStr) => {
     if (!dateStr) return "TBA";
     const date = new Date(dateStr);
+    if (Number.isNaN(date.getTime())) return String(dateStr);
     return date.toLocaleDateString("en-IN", {
       day: "numeric",
       month: "short",
@@ -411,12 +488,142 @@ function ExamInfoNew() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300">
-            Loading exam details...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading exam details"
+      >
+        <span className="sr-only">Loading exam details...</span>
+
+        {/* Breadcrumb Skeleton */}
+        <div
+          aria-hidden="true"
+          className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700 py-3"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="h-4 w-56 rounded skeleton-enhanced" />
+          </div>
+        </div>
+
+        {/* Hero Banner Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-gradient-to-br from-[#0f0c29] via-[#302b63] to-[#24243e] py-4 md:py-10"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
+            <div className="flex items-center gap-2 flex-wrap">
+              {[1, 2, 3].map((yr) => (
+                <div
+                  key={yr}
+                  className="h-7 w-16 rounded-full skeleton-enhanced opacity-35"
+                />
+              ))}
+              <div className="ml-auto h-7 w-28 rounded-full skeleton-enhanced opacity-35" />
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+              <div className="w-12 h-12 md:w-16 md:h-16 rounded-xl md:rounded-2xl skeleton-enhanced opacity-40 shrink-0" />
+              <div className="flex-1 space-y-2.5">
+                <div className="h-4 w-24 rounded-md skeleton-enhanced opacity-30" />
+                <div className="h-8 md:h-10 w-72 max-w-full rounded-xl skeleton-enhanced opacity-40" />
+                <div className="h-4 w-96 max-w-full rounded-lg skeleton-enhanced opacity-25" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:flex md:flex-wrap gap-2 md:gap-3">
+              {[1, 2, 3, 4].map((chip) => (
+                <div
+                  key={chip}
+                  className="h-12 md:w-36 rounded-xl skeleton-enhanced opacity-30"
+                />
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 md:gap-3">
+              <div className="h-9 w-36 rounded-xl skeleton-enhanced opacity-40" />
+              <div className="h-9 w-24 rounded-xl skeleton-enhanced opacity-30" />
+              <div className="h-9 w-24 rounded-xl skeleton-enhanced opacity-30" />
+            </div>
+          </div>
+        </div>
+
+        {/* Tabs & Two-Column Content Skeleton */}
+        <div
+          aria-hidden="true"
+          className="max-w-7xl mx-auto px-3 py-4 sm:py-6 pb-10 md:pb-8"
+        >
+          <div className="bg-white/95 dark:bg-gray-900/95 border-b border-gray-100 dark:border-gray-700 mb-5 py-2 flex gap-2 overflow-hidden">
+            {[1, 2, 3, 4, 5, 6, 7].map((tab) => (
+              <div
+                key={tab}
+                className="h-7 w-24 shrink-0 rounded-md skeleton-enhanced"
+              />
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-8">
+            <div className="lg:col-span-2 space-y-4 sm:space-y-6">
+              {/* Overview Card */}
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-indigo-100 dark:border-indigo-800/60 p-4 sm:p-6 shadow-sm space-y-4">
+                <div className="h-6 w-40 rounded-lg skeleton-enhanced" />
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((cell) => (
+                    <div
+                      key={cell}
+                      className="h-14 rounded-lg skeleton-enhanced"
+                    />
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-3 border-t border-gray-100 dark:border-gray-700">
+                  <div className="h-9 w-28 rounded-lg skeleton-enhanced" />
+                  <div className="h-9 w-36 rounded-lg skeleton-enhanced" />
+                  <div className="h-9 w-32 rounded-lg skeleton-enhanced" />
+                </div>
+              </div>
+
+              {/* Latest Updates / Key Dates Strip */}
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-5 space-y-3">
+                <div className="h-5 w-36 rounded skeleton-enhanced" />
+                {[1, 2, 3].map((row) => (
+                  <div
+                    key={row}
+                    className="h-4 w-full rounded skeleton-enhanced"
+                  />
+                ))}
+              </div>
+
+              {/* About Card */}
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6 space-y-3">
+                <div className="h-6 w-44 rounded skeleton-enhanced" />
+                <div className="h-4 w-full rounded skeleton-enhanced" />
+                <div className="h-4 w-5/6 rounded skeleton-enhanced" />
+                <div className="h-4 w-2/3 rounded skeleton-enhanced" />
+              </div>
+            </div>
+
+            {/* Right Sidebar */}
+            <div className="space-y-4 sm:space-y-6">
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3">
+                <div className="h-5 w-32 rounded skeleton-enhanced" />
+                {[1, 2, 3].map((item) => (
+                  <div key={item} className="flex justify-between items-center">
+                    <div className="h-3.5 w-24 rounded skeleton-enhanced" />
+                    <div className="h-3.5 w-16 rounded skeleton-enhanced" />
+                  </div>
+                ))}
+              </div>
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3">
+                <div className="h-5 w-40 rounded skeleton-enhanced" />
+                {[1, 2, 3].map((btn) => (
+                  <div
+                    key={btn}
+                    className="h-11 w-full rounded-xl skeleton-enhanced"
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -471,10 +678,12 @@ function ExamInfoNew() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 py-4 md:py-10">
           {/* ── Year selector row ── */}
           <div className="flex items-center gap-1.5 md:gap-2 mb-4 md:mb-6 flex-wrap">
-            <span className="text-white/70 text-[11px] md:text-xs font-semibold uppercase tracking-widest mr-1">
-              Year
-            </span>
-            {Object.keys(yearlyData).map((year) => (
+            {selectedYear && (
+              <span className="text-white/70 text-[11px] md:text-xs font-semibold uppercase tracking-widest mr-1">
+                Year
+              </span>
+            )}
+            {listExamYears(yearlyData).map((year) => (
               <button
                 key={year}
                 onClick={() => setSelectedYear(year)}
@@ -485,11 +694,6 @@ function ExamInfoNew() {
                 }`}
               >
                 {year}
-                {year === "2026" && (
-                  <span className="absolute -top-1 -right-1 md:-top-1.5 md:-right-1.5 bg-emerald-400 text-[11px] md:text-xs font-black text-white px-0.5 md:px-1 rounded-full">
-                    NEW
-                  </span>
-                )}
               </button>
             ))}
             {examStatus && (
@@ -1283,30 +1487,39 @@ function ExamInfoNew() {
                   <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   Important Dates - {selectedYear}
                 </h2>
-                <div className="space-y-3">
-                  {currentYearData?.importantDates?.map((item, idx) => (
-                    <div
-                      key={`${item.event}-${idx}`}
-                      className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-900 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={`w-3 h-3 rounded-full ${
-                            item.status === "upcoming"
-                              ? "bg-yellow-500"
-                              : "bg-green-500"
-                          }`}
-                        ></div>
-                        <span className="font-medium text-gray-900 dark:text-white">
-                          {item.event}
-                        </span>
+                {normalizedImportantDates.length > 0 ? (
+                  <div className="space-y-3">
+                    {normalizedImportantDates.map((item, idx) => (
+                      <div
+                        key={`${item.event}-${idx}`}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 bg-gray-50 dark:bg-gray-900 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-3 h-3 rounded-full shrink-0 ${
+                              item.status === "upcoming"
+                                ? "bg-yellow-500"
+                                : "bg-green-500"
+                            }`}
+                          ></div>
+                          <span className="font-medium text-gray-900 dark:text-white break-words">
+                            {item.event}
+                          </span>
+                        </div>
+                        {item.date ? (
+                          <span className="text-indigo-600 dark:text-indigo-400 font-semibold shrink-0">
+                            {formatDate(item.date)}
+                          </span>
+                        ) : null}
                       </div>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
-                        {formatDate(item.date)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
+                    Important dates for {selectedYear || "this exam"} have not
+                    been announced yet.
+                  </p>
+                )}
               </div>
             )}
 

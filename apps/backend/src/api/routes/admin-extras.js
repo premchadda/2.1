@@ -75,6 +75,11 @@ const formatCurrentAffairsRow = (article) => {
     ...article,
     summary: article.summary ?? article.excerpt ?? "",
     excerpt: article.excerpt ?? article.summary ?? "",
+    slug: article.slug ?? "",
+    isActive: article.isActive ?? article.is_active ?? true,
+    examId: article.examId ?? article.exam_id ?? null,
+    categoryId: article.categoryId ?? article.category_id ?? null,
+    imageAssetId: article.imageAssetId ?? article.image_asset_id ?? null,
     isFeatured,
     isImportant: article.isImportant ?? isFeatured,
     publishedAt,
@@ -93,6 +98,43 @@ const formatCurrentAffairsRow = (article) => {
     language: article.language ?? meta.language ?? "en",
   };
 };
+
+const formatCaQuizRow = (quiz) => {
+  if (!quiz) return null;
+  let parsedQuestions = [];
+  if (Array.isArray(quiz.questions)) {
+    parsedQuestions = quiz.questions;
+  } else if (typeof quiz.questions === "string" && quiz.questions.trim()) {
+    try {
+      const p = JSON.parse(quiz.questions);
+      if (Array.isArray(p)) parsedQuestions = p;
+    } catch {
+      parsedQuestions = [];
+    }
+  }
+  return {
+    id: quiz.id,
+    caId: quiz.caId ?? quiz.ca_id,
+    title: quiz.title ?? "",
+    quizDate: quiz.quizDate ?? quiz.quiz_date ?? null,
+    totalQuestions:
+      quiz.totalQuestions ?? quiz.total_questions ?? parsedQuestions.length,
+    questions: parsedQuestions,
+    isActive: quiz.isActive ?? quiz.is_active ?? true,
+    metadata:
+      typeof quiz.metadata === "object" && quiz.metadata !== null
+        ? quiz.metadata
+        : {},
+    createdAt: quiz.createdAt ?? quiz.created_at ?? null,
+    updatedAt: quiz.updatedAt ?? quiz.updated_at ?? null,
+  };
+};
+
+const invalidateCurrentAffairsCaches = () =>
+  Promise.allSettled([
+    invalidateResponseCache("current-affairs"),
+    invalidateResponseCache("ca-quizzes"),
+  ]);
 
 const buildCurrentAffairsPayload = (
   body = {},
@@ -142,8 +184,18 @@ const buildCurrentAffairsPayload = (
   const rawDate = body.publishedAt ?? body.published_at ?? body.date;
   if (rawDate !== undefined) {
     payload.published_at = rawDate === "" ? null : rawDate;
+    if (rawDate !== "" && rawDate !== null) {
+      const parsed = new Date(rawDate);
+      if (!Number.isNaN(parsed.getTime())) {
+        payload.date = parsed.toISOString().split("T")[0];
+      }
+    } else if (rawDate === null || rawDate === "") {
+      payload.date = null;
+    }
   } else if (!existing) {
-    payload.published_at = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    payload.published_at = nowIso;
+    payload.date = nowIso.split("T")[0];
   }
 
   const rawFeatured =
@@ -224,8 +276,27 @@ router.post("/current-affairs", async (req, res) => {
       null,
       req.user?.id,
     );
+    if (req.body?.slug !== undefined && !payload.slug) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Article slug cannot be empty" });
+    }
+    if (payload.slug && pool?.query) {
+      const { rows: dup } = await pool.query(
+        `SELECT id FROM current_affairs
+         WHERE slug = $1 AND is_deleted IS DISTINCT FROM true
+         LIMIT 1`,
+        [payload.slug],
+      );
+      if (dup.length > 0) {
+        return res
+          .status(409)
+          .json({ success: false, message: "Article slug already exists" });
+      }
+    }
     payload.created_at = new Date().toISOString();
     const article = await dbHelpers.insertOne("currentAffairs", payload);
+    await invalidateCurrentAffairsCaches();
     res
       .status(201)
       .json({ success: true, data: formatCurrentAffairsRow(article) });
@@ -247,12 +318,35 @@ router.put("/current-affairs/:id", async (req, res) => {
       typeof dbHelpers.findById === "function"
         ? await dbHelpers.findById("currentAffairs", req.params.id)
         : null;
-    if (typeof dbHelpers.findById === "function" && !existing) {
+    if (
+      typeof dbHelpers.findById === "function" &&
+      (!existing || existing.isDeleted || existing.is_deleted)
+    ) {
       return res
         .status(404)
         .json({ success: false, message: "Article not found" });
     }
     const payload = buildCurrentAffairsPayload(req.body, existing);
+    if (req.body?.slug !== undefined) {
+      if (!payload.slug) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Article slug cannot be empty" });
+      }
+      if (payload.slug !== existing?.slug && pool?.query) {
+        const { rows: dup } = await pool.query(
+          `SELECT id FROM current_affairs
+           WHERE slug = $1 AND id != $2 AND is_deleted IS DISTINCT FROM true
+           LIMIT 1`,
+          [payload.slug, existing?.id ?? req.params.id],
+        );
+        if (dup.length > 0) {
+          return res
+            .status(409)
+            .json({ success: false, message: "Article slug already exists" });
+        }
+      }
+    }
     payload.updated_at = new Date().toISOString();
     const updated = await dbHelpers.updateById(
       "currentAffairs",
@@ -263,6 +357,7 @@ router.put("/current-affairs/:id", async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Article not found" });
+    await invalidateCurrentAffairsCaches();
     res.json({ success: true, data: formatCurrentAffairsRow(updated) });
   } catch (error) {
     res
@@ -282,7 +377,190 @@ router.delete("/current-affairs/:id", async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Article not found" });
+    await invalidateCurrentAffairsCaches();
     res.json({ success: true, message: "Article moved to trash" });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// ===== ADMIN CURRENT AFFAIRS QUIZ CRUD (P2 Current Affairs) =====
+router.get("/current-affairs/:id/quiz", async (req, res) => {
+  try {
+    const caId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(caId) || caId <= 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid article ID" });
+    }
+    const article = await dbHelpers.findById("currentAffairs", caId);
+    if (!article || article.isDeleted || article.is_deleted) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Article not found" });
+    }
+    const { rows } = await pool.query(
+      `SELECT * FROM ca_quizzes
+       WHERE ca_id = $1 AND is_deleted IS DISTINCT FROM true
+       ORDER BY id DESC
+       LIMIT 1`,
+      [caId],
+    );
+    res.json({
+      success: true,
+      data: rows[0] ? formatCaQuizRow(rows[0]) : null,
+    });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+router.put("/current-affairs/:id/quiz", async (req, res) => {
+  try {
+    const caId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(caId) || caId <= 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid article ID" });
+    }
+    const article = await dbHelpers.findById("currentAffairs", caId);
+    if (!article || article.isDeleted || article.is_deleted) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Article not found" });
+    }
+
+    const b = req.body || {};
+    if (!Array.isArray(b.questions)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "questions array is required" });
+    }
+    const normalizedQuestions = b.questions.map((q, idx) => ({
+      id: q?.id ?? idx + 1,
+      question: String(q?.question ?? q?.questionText ?? "").trim(),
+      options: Array.isArray(q?.options) ? q.options : [],
+      correctAnswer:
+        q?.correctAnswer ?? q?.correct_answer ?? q?.correctOption ?? 0,
+      explanation: q?.explanation ?? "",
+    }));
+    const isActive = b.isActive ?? b.is_active ?? true;
+    if (isActive && normalizedQuestions.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Active quiz must include at least one question",
+      });
+    }
+
+    const title = String(
+      b.title ?? `${article.title || "Current Affairs"} Quiz`,
+    ).trim();
+    const rawDate =
+      b.quizDate ??
+      b.quiz_date ??
+      article.date ??
+      article.publishedAt ??
+      article.published_at;
+    const quizDate = rawDate
+      ? new Date(rawDate).toISOString().split("T")[0]
+      : new Date().toISOString().split("T")[0];
+    const metadata =
+      b.metadata && typeof b.metadata === "object" && !Array.isArray(b.metadata)
+        ? b.metadata
+        : {};
+
+    const { rows: existingRows } = await pool.query(
+      `SELECT id FROM ca_quizzes
+       WHERE ca_id = $1 AND is_deleted IS DISTINCT FROM true
+       ORDER BY id DESC
+       LIMIT 1`,
+      [caId],
+    );
+
+    let savedRow;
+    if (existingRows.length > 0) {
+      const { rows } = await pool.query(
+        `UPDATE ca_quizzes
+         SET title = $1,
+             quiz_date = $2,
+             total_questions = $3,
+             questions = $4::jsonb,
+             is_active = $5,
+             metadata = $6::jsonb,
+             updated_at = NOW()
+         WHERE id = $7
+         RETURNING *`,
+        [
+          title,
+          quizDate,
+          normalizedQuestions.length,
+          JSON.stringify(normalizedQuestions),
+          Boolean(isActive),
+          JSON.stringify(metadata),
+          existingRows[0].id,
+        ],
+      );
+      savedRow = rows[0];
+    } else {
+      const { rows } = await pool.query(
+        `INSERT INTO ca_quizzes (
+           ca_id, title, quiz_date, total_questions, questions, is_active,
+           metadata, is_deleted, created_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, false, NOW(), NOW())
+         RETURNING *`,
+        [
+          caId,
+          title,
+          quizDate,
+          normalizedQuestions.length,
+          JSON.stringify(normalizedQuestions),
+          Boolean(isActive),
+          JSON.stringify(metadata),
+        ],
+      );
+      savedRow = rows[0];
+    }
+
+    await invalidateCurrentAffairsCaches();
+    res.json({ success: true, data: formatCaQuizRow(savedRow) });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+router.delete("/current-affairs/:id/quiz", async (req, res) => {
+  try {
+    const caId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(caId) || caId <= 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid article ID" });
+    }
+    const { rows } = await pool.query(
+      `UPDATE ca_quizzes
+       SET is_deleted = true,
+           is_active = false,
+           deleted_at = NOW(),
+           deleted_by = $2,
+           updated_at = NOW()
+       WHERE ca_id = $1 AND is_deleted IS DISTINCT FROM true
+       RETURNING id`,
+      [caId, req.user?.id ?? null],
+    );
+    if (rows.length === 0) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Quiz not found" });
+    }
+    await invalidateCurrentAffairsCaches();
+    res.json({ success: true, message: "Quiz moved to trash" });
   } catch (error) {
     res
       .status(500)

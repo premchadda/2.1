@@ -15,26 +15,43 @@ export const SEGMENT_TO_RESOURCE = {
   users: "users",
   enrollments: "users",
   sessions: "users",
+  roles: "roles",
+  permissions: "roles",
   "roles-permissions": "users",
   "user-activity-log": "users",
   "activity-log": "users",
   tests: "tests",
   "test-series": "tests",
+  "test-categories": "tests",
   questions: "tests",
+  "question-builder": "tests",
+  "test-builder": "tests",
+  "test-templates": "tests",
   quizzes: "tests",
   sections: "tests",
+  section: "tests",
   // COARSE-INTENT: exam taxonomy segments (stages, exam-categories,
   // exam-info, categories, tag-configs) deliberately stay under the "tests"
   // resource. They are assessment taxonomy, not standalone products, so
   // tests:view/read grants them. Split only if taxonomy gets its own team.
   stages: "tests",
   "exam-categories": "tests",
+  "exam-categories-list": "tests",
   "exam-info": "tests",
+  exams: "tests",
+  "exam-seasons": "tests",
   categories: "tests",
   "tag-configs": "tests",
+  ai: "tests",
+  import: "tests",
+  "full-test": "tests",
+  "full-tests": "tests",
   settings: "settings",
-  analytics: "settings",
+  "system-settings": "settings",
+  system: "settings",
+  analytics: "analytics",
   backups: "settings",
+  trash: "settings",
   "recycle-bin": "settings",
   "system-health": "settings",
   "coming-soon": "settings",
@@ -42,11 +59,13 @@ export const SEGMENT_TO_RESOURCE = {
   navigation: "settings",
   logs: "settings",
   terminal: "settings",
+  monetization: "monetization",
   payments: "monetization",
   "subscription-plans": "monetization",
   plans: "monetization",
   coupons: "monetization",
   promotions: "monetization",
+  communications: "communications",
   banners: "communications",
   faqs: "communications",
   "email-templates": "communications",
@@ -54,6 +73,7 @@ export const SEGMENT_TO_RESOURCE = {
   moderation: "moderation",
   audit: "audit",
   "audit-trail": "audit",
+  "audit-logs": "audit",
   results: "audit",
   "deep-analytics": "analytics",
   leaderboards: "analytics",
@@ -63,7 +83,12 @@ export const SEGMENT_TO_RESOURCE = {
   subjects: "content",
   "subject-relations": "content",
   "subject-hierarchy": "content",
+  parts: "content",
+  units: "content",
+  chapters: "content",
   topics: "content",
+  subtopics: "content",
+  passages: "content",
   curriculum: "content",
   "content-management": "content",
   "current-affairs": "content",
@@ -75,6 +100,7 @@ export const SEGMENT_TO_RESOURCE = {
   // to "tests" here so UI gating matches backend enforcement (least-privilege
   // splits for live rooms, if needed, must be done with tests:* scoping or
   // backend vocab extension, not phantom resources).
+  practice: "tests",
   "practice-questions": "tests",
   "live-monitor": "tests",
   live: "tests",
@@ -123,11 +149,15 @@ export function hasPermission(userPerms = [], requiredPerm, isSuper = false) {
       ? ["read"]
       : action === "read"
         ? ["view"]
-        : action === "create" || action === "edit"
+        : action === "create"
           ? ["write"]
-          : action === "write"
-            ? ["create", "edit"]
-            : [];
+          : action === "edit"
+            ? ["write", "update"]
+            : action === "update"
+              ? ["edit", "write"]
+              : action === "write"
+                ? ["create", "edit", "update"]
+                : [];
   if (aliasActions.some((act) => userPerms.includes(`${resource}:${act}`)))
     return true;
   if (resource === "system" || resource === "settings") {
@@ -144,8 +174,28 @@ export function hasPermission(userPerms = [], requiredPerm, isSuper = false) {
   if (
     aliasRes &&
     (userPerms.includes(`${aliasRes}:${action}`) ||
+      aliasActions.some((act) => userPerms.includes(`${aliasRes}:${act}`)) ||
       userPerms.includes(`${aliasRes}:*`))
   )
     return true;
   return false;
+}
+
+/**
+ * Shared section/navigation access check matching ProtectedRoute parity:
+ * view/read/create/edit/write/manage/* all grant entry to the resource's section.
+ */
+export function canAccessResource(userPerms = [], resource, isSuper = false) {
+  if (isSuper) return true;
+  if (!resource) return false;
+  if (resource === "dashboard") return true;
+  return (
+    hasPermission(userPerms, `${resource}:view`, false) ||
+    hasPermission(userPerms, `${resource}:read`, false) ||
+    hasPermission(userPerms, `${resource}:create`, false) ||
+    hasPermission(userPerms, `${resource}:edit`, false) ||
+    hasPermission(userPerms, `${resource}:write`, false) ||
+    hasPermission(userPerms, `${resource}:manage`, false) ||
+    hasPermission(userPerms, `${resource}:*`, false)
+  );
 }

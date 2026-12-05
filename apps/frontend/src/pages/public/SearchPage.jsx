@@ -143,9 +143,71 @@ export default function SearchPage() {
 
         {/* Loading */}
         {loading && (
-          <div className="text-center py-8">
-            <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-            <p className="text-gray-600 mt-4">Searching...</p>
+          <div
+            className="space-y-6"
+            role="status"
+            aria-busy="true"
+            aria-label="Searching"
+          >
+            <span className="sr-only">Searching...</span>
+            {/* Search Summary */}
+            <div
+              className="h-5 w-48 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+
+            {/* Category Tabs */}
+            <div className="flex flex-wrap gap-2">
+              {["w-28", "w-24", "w-32", "w-24"].map((widthClass, idx) => (
+                <div
+                  key={`search-tab-skel-${idx}`}
+                  className={`h-9 ${widthClass} rounded-lg skeleton-enhanced`}
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+
+            {/* Category Result Sections */}
+            {[
+              { sectionWidth: "w-36", rows: [1, 2, 3] },
+              { sectionWidth: "w-28", rows: [1, 2] },
+            ].map((section, sIdx) => (
+              <div key={`search-sec-skel-${sIdx}`} className="mb-8">
+                <div className="flex items-center gap-2 mb-4">
+                  <div
+                    className="w-9 h-9 rounded-lg skeleton-enhanced shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className={`h-6 ${section.sectionWidth} rounded skeleton-enhanced`}
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-3">
+                  {section.rows.map((row) => (
+                    <div
+                      key={`search-card-skel-${sIdx}-${row}`}
+                      className="bg-white dark:bg-gray-800 p-4 rounded-lg shadow-sm border border-gray-100 dark:border-gray-700 flex items-center justify-between gap-4"
+                    >
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div
+                          className="h-5 w-3/5 rounded skeleton-enhanced"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="h-3.5 w-5/6 rounded skeleton-enhanced"
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <div
+                        className="w-5 h-5 rounded skeleton-enhanced shrink-0"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
 

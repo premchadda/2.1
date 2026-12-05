@@ -1,5 +1,6 @@
 import fs from 'fs/promises'
 import path from 'path'
+import { randomUUID } from 'node:crypto'
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { fileURLToPath } from 'url'
@@ -39,7 +40,7 @@ const getStorageTypeFromMimeType = (mimeType = '') => {
 // that all assets belonging to one test live under a single prefix:
 //   assets/tests/123/1234567890-q1.png
 // Falls back to the previous flat "assets/<category>" layout.
-export const buildObjectKey = (category, filename, { testId, testSeriesId } = {}) => {
+export const buildObjectKey = (category, filename, { testId, testSeriesId, immutable } = {}) => {
   const prefix = sanitizePathPart(process.env.STORAGE_BASE_PATH || 'assets')
   const safeFilename = sanitizePathPart(filename || `asset-${Date.now()}`)
   let segment
@@ -55,7 +56,7 @@ export const buildObjectKey = (category, filename, { testId, testSeriesId } = {}
   } else {
     segment = sanitizePathPart(category || 'general')
   }
-  return `${prefix}/${segment}/${Date.now()}-${safeFilename}`
+  return `${prefix}/${segment}/${immutable ? randomUUID() : Date.now()}-${safeFilename}`
 }
 
 const readUploadedFile = async (file) => {
@@ -91,7 +92,7 @@ const ensureDir = async (dir) => {
 const uploadLocal = async (file, scope = {}) => {
   const storageType = getStorageTypeFromMimeType(file.mimetype)
   const rawName = file.filename || path.basename(file.path || '') || `asset-${Date.now()}`
-  const fileName = sanitizePathPart(rawName) || `asset-${Date.now()}`
+  const fileName = sanitizePathPart(`${scope.immutable ? `${randomUUID()}-` : ''}${rawName}`) || `asset-${Date.now()}`
   const { testId, testSeriesId } = scope
 
   // For scoped uploads, mirror the S3-style path on local disk:
@@ -246,7 +247,7 @@ const uploadSupabase = async (file, category, scope = {}) => {
 
   const uploadResponse = await fetch(`${url}/storage/v1/object/${bucket}/${objectPath}`, {
     method: 'POST',
-    headers: createSupabaseHeaders(serviceKey, file.mimetype),
+    headers: { ...createSupabaseHeaders(serviceKey, file.mimetype), 'x-upsert': scope.immutable ? 'false' : 'true' },
     body
   })
 
@@ -298,9 +299,9 @@ const logLocalFallbackWarningIfNeeded = () => {
   }
 }
 
-export const storeUploadedAssetFile = async (file, { category = 'general', testId, testSeriesId } = {}) => {
+export const storeUploadedAssetFile = async (file, { category = 'general', testId, testSeriesId, immutable = false } = {}) => {
   const provider = normalizeProviderName()
-  const scope = { testId, testSeriesId }
+  const scope = { testId, testSeriesId, immutable }
 
   // STORAGE_FAIL_CLOSED=true: throw on remote-provider failure instead of
   // silently falling back to ephemeral local disk (prevents data-loss surprises).
@@ -394,4 +395,33 @@ export const deleteStoredAssetFile = async (asset) => {
 export const resolveAssetAccessUrl = (asset) => {
   if (!asset) return null
   return asset?.metadata?.signedUrl || asset?.url || null
+}
+
+export const resolveFreshAssetAccessUrl = async (asset) => {
+  const { provider, storageKey, versionId } = asset?.metadata || {}
+  if (!versionId || !storageKey || provider === 'local') return resolveAssetAccessUrl(asset)
+  const expiresIn = Number(process.env.SIGNED_URL_TTL_SECONDS || 3600)
+  if (provider === 's3') {
+    return getSignedUrl(getS3Client(), new GetObjectCommand({
+      Bucket: process.env.S3_BUCKET,
+      Key: storageKey
+    }), { expiresIn })
+  }
+  if (provider === 'supabase') {
+    const { url, serviceKey, bucket } = getSupabaseConfig()
+    const response = await fetch(`${url}/storage/v1/object/sign/${bucket}/${toSupabaseObjectPath(storageKey)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ expiresIn }),
+      signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw new Error(`Supabase asset signing failed (${response.status})`)
+    const { signedURL } = await response.json()
+    return signedURL ? `${url}/storage/v1${signedURL}` : null
+  }
+  return null
 }

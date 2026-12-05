@@ -350,7 +350,164 @@ export function AnimatedCounter({
 // Skeleton Preset for different page types
 export function PageSkeleton({ type = "default" }) {
   const skeletons = {
-    default: <FullPageLoading />,
+    default: (
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading page"
+      >
+        <span className="sr-only">Loading page...</span>
+        {/* Header strip */}
+        <div className="bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl skeleton-enhanced shrink-0"
+                aria-hidden="true"
+              />
+              <div
+                className="h-5 w-28 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="hidden md:flex items-center gap-4">
+              <div
+                className="h-4 w-16 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-20 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-16 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-20 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <div
+                className="h-9 w-24 rounded-xl skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="w-9 h-9 rounded-full skeleton-enhanced shrink-0"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Breadcrumb / filter bar */}
+        <div className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center gap-2">
+            <div
+              className="h-3.5 w-12 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-3 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-28 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* Hero / banner strip */}
+        <div className="bg-white dark:bg-gray-800/80 border-b border-gray-100 dark:border-gray-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-3">
+            <div
+              className="h-8 w-64 max-w-full rounded-lg skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-4 w-96 max-w-full rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div className="flex flex-wrap gap-2 pt-2">
+              {[1, 2, 3, 4].map((pill) => (
+                <div
+                  key={pill}
+                  className="h-8 w-24 rounded-full skeleton-enhanced"
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Main content grid */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 p-3 flex flex-wrap items-center justify-between gap-3">
+            <div
+              className="h-9 w-full sm:w-72 rounded-lg skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div className="flex items-center gap-2">
+              <div
+                className="h-9 w-24 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-9 w-24 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {[1, 2, 3, 4, 5, 6].map((item) => (
+              <div
+                key={`page-skel-card-${item}`}
+                className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div
+                    className="w-10 h-10 rounded-xl skeleton-enhanced shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-5 w-16 rounded-full skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div
+                    className="h-5 w-4/5 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-3.5 w-full rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-3.5 w-2/3 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="pt-2 flex items-center justify-between gap-3">
+                  <div
+                    className="h-4 w-20 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-9 w-28 rounded-lg skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    ),
     dashboard: <DashboardSkeleton />,
     home: <HomepageSkeleton />,
     profile: (

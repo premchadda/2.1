@@ -103,8 +103,8 @@ describe("DPDP Act 2023 Account Purge Worker", () => {
       deletion_date: new Date(Date.now() - 1000).toISOString(),
     };
 
-    const purged = await purgeSingleUser(mockClient, mockUser);
-    expect(purged).toBe(true);
+    const sessionIds = await purgeSingleUser(mockClient, mockUser);
+    expect(sessionIds).toEqual([]);
 
     // Verify session deletion
     const sessionDelete = executedQueries.find((q) =>
@@ -135,5 +135,31 @@ describe("DPDP Act 2023 Account Purge Worker", () => {
         q.params?.includes("DPDP_ACCOUNT_PURGED"),
     );
     expect(complianceRecord).toBeDefined();
+  });
+
+  test("recovers a missing legacy relation and rejects a zero-row account delete", async () => {
+    const client = {
+      query: jest.fn(async (sql) => {
+        if (sql.includes("UPDATE study_groups")) {
+          throw Object.assign(new Error("Legacy table missing"), {
+            code: "42P01",
+          });
+        }
+        if (sql.includes("DELETE FROM users")) return { rowCount: 0, rows: [] };
+        return { rowCount: 1, rows: [] };
+      }),
+    };
+
+    await expect(purgeSingleUser(client, { id: 42 })).rejects.toThrow(
+      "Account erasure did not delete the scheduled row",
+    );
+    expect(client.query).toHaveBeenCalledWith(
+      "ROLLBACK TO SAVEPOINT purge_legacy_relation",
+    );
+    expect(
+      client.query.mock.calls.some(([sql]) =>
+        sql.includes("INSERT INTO audit_logs"),
+      ),
+    ).toBe(false);
   });
 });

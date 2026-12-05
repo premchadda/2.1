@@ -16,6 +16,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
+  Archive,
+  Shuffle,
   Edit as _Edit,
   Edit3,
   FileText,
@@ -77,15 +80,17 @@ const normalizeSectionForForm = (s) => ({
   ...s,
 });
 const getTestQuestionsCount = (test) =>
-  // `question_count`/`linked_question_count` come from the section-enriched
-  // queries; the plain admin tests list returns camelCased `totalQuestions`
-  // (snake `total_questions` via toCamel) — cover all three so counts never
-  // silently zero out.
-  test?.question_count ??
-  test?.linked_question_count ??
-  test?.totalQuestions ??
-  test?.total_questions ??
+  Number(test?.question_count) ||
+  Number(test?.linked_question_count) ||
+  Number(test?.totalQuestions) ||
+  Number(test?.total_questions) ||
   0;
+
+const toIsoOrNull = (val) => {
+  if (!val || !String(val).trim()) return null;
+  const d = new Date(val);
+  return Number.isNaN(d.getTime()) ? String(val).trim() : d.toISOString();
+};
 import TestFormModal from "./components/TestFormModal";
 import {
   validateForm,
@@ -142,6 +147,7 @@ const DEFAULT_TEST_FORM = {
   type: "mock-tests",
   status: "draft",
   duration: 60,
+  passingMarks: 0,
   negativeMarking: 0.5,
   difficulty: "medium",
   hasSectionalTiming: true,
@@ -153,6 +159,7 @@ const DEFAULT_TEST_FORM = {
   sectionIds: "",
   scheduledAt: "",
   scheduledEnd: "",
+  expectedVersion: null,
 };
 
 // helpers now imported from shared/utils/questionHelpers.js
@@ -809,6 +816,15 @@ function TestsManager() {
   const [showSelectDropdown, setShowSelectDropdown] = useState(false);
   const [workspacePage, setWorkspacePage] = useState(1);
   const [workspacePageSize, setWorkspacePageSize] = useState(20);
+  const [highlightedTestId, setHighlightedTestId] = useState(null);
+  const [shufflePreview, setShufflePreview] = useState({
+    open: false,
+    test: null,
+    seed: "42",
+    loading: false,
+    data: null,
+  });
+  const [actionBusyId, setActionBusyId] = useState(null);
 
   const fetchData = async (signal = null) => {
     try {
@@ -899,26 +915,28 @@ function TestsManager() {
     return () => controller.abort();
   }, []);
 
+  const loadScopedSections = useCallback(
+    async (testIdOverride = editingId, seriesOverride = selectedSeries) => {
+      const seriesId = seriesOverride ? getSeriesId(seriesOverride) : null;
+      const params = {};
+      if (testIdOverride) params.testId = testIdOverride;
+      else if (seriesId) params.testSeriesId = seriesId;
+      if (activeStageId) params.stageId = activeStageId;
+      if (activeExamId) params.examId = activeExamId;
+      const res = await adminAPI.getSectionsForTest(params);
+      const rows = res?.data?.data || [];
+      setScopedSections(rows.map(normalizeSectionForForm));
+    },
+    [editingId, selectedSeries, activeStageId, activeExamId],
+  );
+
   // Auto-fetch sections scoped to the currently selected series+stage when
   // the test form is open. Falls back through test_id → series+stage → defaults.
   useEffect(() => {
     if (!showForm) return;
     let cancelled = false;
-    const seriesId = selectedSeries ? getSeriesId(selectedSeries) : null;
-    const params = {};
-    if (editingId) params.testId = editingId;
-    else if (seriesId) params.testSeriesId = seriesId;
-    if (activeStageId) params.stageId = activeStageId;
-    if (activeExamId) params.examId = activeExamId;
-
     setScopedSectionsLoading(true);
-    adminAPI
-      .getSectionsForTest(params)
-      .then((res) => {
-        if (cancelled) return;
-        const rows = res?.data?.data || [];
-        setScopedSections(rows.map(normalizeSectionForForm));
-      })
+    loadScopedSections()
       .catch((err) => {
         logger.error("Failed to load scoped sections:", err);
         if (!cancelled) setScopedSections([]);
@@ -930,7 +948,7 @@ function TestsManager() {
     return () => {
       cancelled = true;
     };
-  }, [showForm, editingId, selectedSeries, activeStageId, activeExamId]);
+  }, [showForm, loadScopedSections]);
 
   // Keep URL in sync with the active tab (?tab=...)
   useEffect(() => {
@@ -1110,7 +1128,7 @@ function TestsManager() {
       );
   }, [subCategoryLevel2, flatTestCategories]);
 
-  const _subCategoryOptionsLevel4 = useMemo(() => {
+  const subCategoryOptionsLevel4 = useMemo(() => {
     if (!subCategoryLevel3) return [];
     return flatTestCategories
       .filter(
@@ -1202,7 +1220,9 @@ function TestsManager() {
   useEffect(() => {
     const hasPendingDeepLink =
       !deepLinkAppliedRef.current &&
-      (searchParams.get("seriesId") || searchParams.get("stageId"));
+      (searchParams.get("seriesId") ||
+        searchParams.get("stageId") ||
+        searchParams.get("testId"));
     if (
       !activeExamCategoryId &&
       examCategories.length > 0 &&
@@ -1216,7 +1236,9 @@ function TestsManager() {
   useEffect(() => {
     const hasPendingDeepLink =
       !deepLinkAppliedRef.current &&
-      (searchParams.get("seriesId") || searchParams.get("stageId"));
+      (searchParams.get("seriesId") ||
+        searchParams.get("stageId") ||
+        searchParams.get("testId"));
     if (hasPendingDeepLink) return;
     if (!activeExamCategoryId) {
       setActiveExamId("");
@@ -1237,7 +1259,9 @@ function TestsManager() {
   useEffect(() => {
     const hasPendingDeepLink =
       !deepLinkAppliedRef.current &&
-      (searchParams.get("seriesId") || searchParams.get("stageId"));
+      (searchParams.get("seriesId") ||
+        searchParams.get("stageId") ||
+        searchParams.get("testId"));
     if (hasPendingDeepLink) return;
     if (stagesForActiveExam.length === 0) {
       if (activeStageId) setActiveStageId("");
@@ -1252,7 +1276,7 @@ function TestsManager() {
   }, [stagesForActiveExam, activeStageId, searchParams]);
 
   useEffect(() => {
-    if (searchParams.get("seriesId")) return;
+    if (searchParams.get("seriesId") || searchParams.get("testId")) return;
     setSelectedSeries(null);
     setSelectedTestSubCategoryId("all");
   }, [
@@ -1263,11 +1287,87 @@ function TestsManager() {
     searchParams,
   ]);
 
+  const [pendingAssignTest, setPendingAssignTest] = useState(null);
+
   useEffect(() => {
-    if (deepLinkAppliedRef.current || seriesList.length === 0) return;
+    if (deepLinkAppliedRef.current || loading || seriesList.length === 0)
+      return;
+    const testIdParam = searchParams.get("testId");
+    const assignMode = searchParams.get("assignMode") === "true";
     const seriesId = searchParams.get("seriesId");
     const stageId = searchParams.get("stageId");
-    if (!seriesId && !stageId) return;
+    if (!testIdParam && !seriesId && !stageId) return;
+
+    if (testIdParam) {
+      let cancelled = false;
+      const hydrateFromTest = (targetTest) => {
+        if (!targetTest || cancelled) return;
+        const normalizedTarget = normalizeTest(targetTest);
+        const resolvedTestId = getTestId(normalizedTarget);
+        const targetSeriesId = getTestSeriesId(normalizedTarget);
+        const linkedSeries = seriesList.find((item) =>
+          idsEqual(getSeriesId(item), targetSeriesId),
+        );
+        const tabId =
+          resolveTestCategoryTabId(
+            {
+              type: normalizedTarget.type,
+              isLive: normalizedTarget.isLive ?? normalizedTarget.is_live,
+              categoryId:
+                normalizedTarget.testCategoryId ||
+                normalizedTarget.test_category_id,
+            },
+            flatTestCategories,
+          ) || activeTestCategory;
+        const categoryId =
+          (linkedSeries && getSeriesExamCategoryId(linkedSeries)) ||
+          normalizedTarget.examCategoryId ||
+          normalizedTarget.category;
+        const examId =
+          (linkedSeries && getSeriesExamId(linkedSeries)) ||
+          normalizedTarget.examId ||
+          normalizedTarget.exam_id;
+        const resolvedStageId =
+          getStageIdFromTest(normalizedTarget) || stageId || "";
+
+        if (tabId) setActiveTestCategory(tabId);
+        if (categoryId) setActiveExamCategoryId(String(categoryId));
+        if (examId) setActiveExamId(String(examId));
+        if (resolvedStageId) setActiveStageId(String(resolvedStageId));
+        if (linkedSeries) setSelectedSeries(linkedSeries);
+        setHighlightedTestId(resolvedTestId);
+        if (assignMode) {
+          setPendingAssignTest(normalizedTarget);
+        }
+        deepLinkAppliedRef.current = true;
+      };
+
+      const foundLocal = tests.find((t) => idsEqual(getTestId(t), testIdParam));
+      if (foundLocal) {
+        hydrateFromTest(foundLocal);
+        return;
+      }
+
+      adminAPI.apiClient
+        .get(`/admin/tests/${encodeURIComponent(testIdParam)}`)
+        .then((res) => {
+          const testData = res.data?.data || res.data;
+          if (testData && !cancelled) {
+            hydrateFromTest(testData);
+          } else {
+            deepLinkAppliedRef.current = true;
+          }
+        })
+        .catch((err) => {
+          logger.error("Failed to hydrate testId deep link:", err);
+          if (!cancelled) deepLinkAppliedRef.current = true;
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (seriesId) {
       const series = seriesList.find((item) =>
         idsEqual(getSeriesId(item), seriesId),
@@ -1286,7 +1386,14 @@ function TestsManager() {
       setActiveStageId(String(stageId));
       deepLinkAppliedRef.current = true;
     }
-  }, [seriesList, searchParams]);
+  }, [
+    loading,
+    tests,
+    seriesList,
+    searchParams,
+    flatTestCategories,
+    activeTestCategory,
+  ]);
 
   const testsBySeriesId = useMemo(() => {
     const map = new Map();
@@ -1852,7 +1959,10 @@ function TestsManager() {
         if (linked.length) parts.push(`${linked.length} linked`);
         if (skipped.length) parts.push(`${skipped.length} already linked`);
         toast.success(`Scheme applied: ${parts.join(", ")}`);
-        const sectionsRes = await adminAPI.getSections();
+        const [sectionsRes] = await Promise.all([
+          adminAPI.getSections(),
+          loadScopedSections(testId),
+        ]);
         if (sectionsRes.data?.data) setSections(sectionsRes.data.data);
         const allSectionIds = [...created, ...linked].map((s) => s.id);
         if (allSectionIds.length > 0) {
@@ -1951,9 +2061,11 @@ function TestsManager() {
             : "mock-tests"),
       status: test.status || "draft",
       duration: test.duration || test.time_limit || 60,
-      totalQuestions: test.totalQuestions || test.total_questions || 0,
-      totalMarks: test.totalMarks || test.total_marks || 0,
+      totalQuestions: test.totalQuestions ?? test.total_questions ?? 0,
+      totalMarks: test.totalMarks ?? test.total_marks ?? 0,
+      passingMarks: test.passingMarks ?? test.passing_marks ?? 0,
       negativeMarking: test.negativeMarking ?? test.negative_marking ?? 0.5,
+      expectedVersion: test.version ?? 1,
       difficulty: test.difficulty || "medium",
       hasSectionalTiming: Boolean(
         test.hasSectionalTiming ??
@@ -2018,19 +2130,24 @@ function TestsManager() {
     setShowForm(true);
   };
 
+  useEffect(() => {
+    if (!pendingAssignTest) return;
+    openEditForm(pendingAssignTest);
+    setPendingAssignTest(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAssignTest]);
+
   const handleSubmit = async (data) => {
     if (!data.title?.trim()) {
       toast.error("Test title is required");
       return;
     }
     // Schema validation (blocks submit on failure; surfaces field errors).
-    // NOTE: client pagination added over the workspaceTests display slice;
-    // server pagination is still future work (needs backend support).
-    const schemaCheck = validateForm(testSchema, {
+    const testFormSchema = testSchema.omit({ totalQuestions: true });
+    const schemaCheck = validateForm(testFormSchema, {
       title: data.title?.trim(),
       description: data.description,
       duration: Number(data.duration),
-      totalQuestions: Number(data.totalQuestions) || 1,
       totalMarks: Number(data.totalMarks) || 0,
       passingMarks: Number(data.passingMarks) || 0,
       negativeMarking: Number(data.negativeMarking) || 0,
@@ -2124,6 +2241,10 @@ function TestsManager() {
       }
 
       const parsedDuration = schemaCheck.data.duration;
+      const isoScheduledAt = data.isLive ? toIsoOrNull(data.scheduledAt) : null;
+      const isoScheduledEnd = data.isLive
+        ? toIsoOrNull(data.scheduledEnd)
+        : null;
       const payload = {
         title: data.title.trim(),
         description: data.description ?? "",
@@ -2139,6 +2260,7 @@ function TestsManager() {
         type: data.isLive ? "live-tests" : data.type || "mock-tests",
         status: data.status || editingTest?.status || "draft",
         duration: parsedDuration,
+        passingMarks: Number(data.passingMarks) || 0,
         negativeMarking: Number(data.negativeMarking) || 0,
         difficulty: data.difficulty,
         hasSectionalTiming: Boolean(data.hasSectionalTiming),
@@ -2153,11 +2275,14 @@ function TestsManager() {
           ),
         ],
 
-        ...(data.isLive && data.scheduledAt
-          ? { scheduledAt: data.scheduledAt }
-          : {}),
-        ...(data.isLive && data.scheduledEnd
-          ? { scheduledEnd: data.scheduledEnd }
+        ...(isoScheduledAt ? { scheduledAt: isoScheduledAt } : {}),
+        ...(data.isLive || editingId ? { scheduledEnd: isoScheduledEnd } : {}),
+        ...(editingId && (data.expectedVersion ?? editingTest?.version) != null
+          ? {
+              expectedVersion: Number(
+                data.expectedVersion ?? editingTest?.version,
+              ),
+            }
           : {}),
         ...(data.tags
           ? {
@@ -2176,14 +2301,15 @@ function TestsManager() {
       }
 
       // Remove undefined and null values for optional ID and string fields to avoid validation errors
-      // Preserve explicit null on edit for clearable relational fields (testCategoryId, subCategory, stageId)
+      // Preserve explicit null on edit for clearable relational fields (testCategoryId, subCategory, stageId, scheduledEnd)
       Object.keys(payload).forEach((key) => {
         if (
-          editingId &&
           payload[key] === null &&
-          (key === "testCategoryId" ||
-            key === "subCategory" ||
-            key === "stageId")
+          (key === "scheduledEnd" ||
+            (editingId &&
+              (key === "testCategoryId" ||
+                key === "subCategory" ||
+                key === "stageId")))
         ) {
           return;
         }
@@ -2213,7 +2339,18 @@ function TestsManager() {
       await fetchData();
     } catch (error) {
       logger.error("Failed to save test:", error);
-      toast.error(error.response?.data?.message || "Failed to save test");
+      if (
+        error.response?.status === 409 ||
+        error.response?.data?.code === "VERSION_CONFLICT"
+      ) {
+        toast.error(
+          error.response?.data?.message ||
+            "Version conflict: this test was updated elsewhere. Refreshing latest data...",
+        );
+        await fetchData();
+      } else {
+        toast.error(error.response?.data?.message || "Failed to save test");
+      }
     } finally {
       setSaving(false);
     }
@@ -2345,6 +2482,22 @@ function TestsManager() {
     }
   };
 
+  const handleVersionConflict = async (error, fallbackMsg) => {
+    if (
+      error.response?.status === 409 ||
+      error.response?.data?.code === "VERSION_CONFLICT"
+    ) {
+      toast.error(
+        error.response?.data?.message ||
+          "Version conflict: test was modified elsewhere. Refreshing...",
+      );
+      await fetchData();
+      return true;
+    }
+    toast.error(error.response?.data?.message || fallbackMsg);
+    return false;
+  };
+
   const handlePublish = async (test) => {
     const testId = getTestId(test);
     const qCount = getTestQuestionsCount(test);
@@ -2356,16 +2509,23 @@ function TestsManager() {
     }
 
     try {
-      const response = await adminAPI.publishTest(testId);
+      setActionBusyId(testId);
+      const response = await adminAPI.publishTest(testId, {
+        ...(test.version != null ? { expectedVersion: test.version } : {}),
+      });
+      const updatedRow = response.data?.data;
       setTests((prev) =>
         prev.map((t) =>
           idsEqual(getTestId(t), testId)
             ? {
                 ...t,
+                ...(updatedRow ? normalizeTest(updatedRow) : {}),
                 status: "published",
                 isActive: true,
-                total_questions: response.data.data?.total_questions,
-                total_marks: response.data.data?.total_marks,
+                total_questions:
+                  updatedRow?.total_questions ?? t.total_questions,
+                total_marks: updatedRow?.total_marks ?? t.total_marks,
+                version: updatedRow?.version ?? Number(t.version ?? 1) + 1,
               }
             : t,
         ),
@@ -2379,26 +2539,180 @@ function TestsManager() {
           toast.error(`${err.field}: ${err.message}`),
         );
       } else {
-        toast.error(error.response?.data?.message || "Failed to publish test");
+        await handleVersionConflict(error, "Failed to publish test");
       }
+    } finally {
+      setActionBusyId(null);
     }
   };
 
   const handleUnpublish = async (test) => {
     const testId = getTestId(test);
     try {
-      await adminAPI.unpublishTest(testId);
+      setActionBusyId(testId);
+      const response = await adminAPI.unpublishTest(testId, {
+        ...(test.version != null ? { expectedVersion: test.version } : {}),
+      });
+      const updatedRow = response.data?.data;
       setTests((prev) =>
         prev.map((t) =>
           idsEqual(getTestId(t), testId)
-            ? { ...t, status: "draft", isActive: false }
+            ? {
+                ...t,
+                ...(updatedRow ? normalizeTest(updatedRow) : {}),
+                status: "draft",
+                isActive: false,
+                version: updatedRow?.version ?? Number(t.version ?? 1) + 1,
+              }
             : t,
         ),
       );
       toast.success("Test unpublished (reverted to draft)");
     } catch (error) {
       logger.error("Failed to unpublish test:", error);
-      toast.error(error.response?.data?.message || "Failed to unpublish test");
+      await handleVersionConflict(error, "Failed to unpublish test");
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleLifecycleTransition = async (test, targetStatus) => {
+    const testId = getTestId(test);
+    if (!targetStatus || targetStatus === test.status) return;
+    const payload = {
+      status: targetStatus,
+      ...(test.version != null ? { expectedVersion: test.version } : {}),
+    };
+    if (targetStatus === "scheduled") {
+      const sched =
+        test.scheduledAt ||
+        test.scheduled_at ||
+        new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      payload.scheduledAt = sched;
+    }
+    try {
+      setActionBusyId(testId);
+      const response = await adminAPI.updateTestLifecycle(testId, payload);
+      const updatedRow = response.data?.data;
+      setTests((prev) =>
+        prev.map((t) =>
+          idsEqual(getTestId(t), testId)
+            ? {
+                ...t,
+                ...(updatedRow ? normalizeTest(updatedRow) : {}),
+                status: response.data?.status || targetStatus,
+                isActive: targetStatus !== "archived",
+                version:
+                  response.data?.version ?? updatedRow?.version ?? t.version,
+              }
+            : t,
+        ),
+      );
+      toast.success(`Test moved to ${targetStatus.replace("_", " ")}`);
+    } catch (error) {
+      logger.error("Lifecycle transition failed:", error);
+      const errs = error.response?.data?.errors;
+      if (Array.isArray(errs) && errs.length > 0) {
+        toast.error(errs[0]);
+      } else {
+        await handleVersionConflict(
+          error,
+          `Failed to move test to ${targetStatus}`,
+        );
+      }
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleArchive = async (test) => {
+    const testId = getTestId(test);
+    try {
+      setActionBusyId(testId);
+      const response = await adminAPI.archiveTest(testId, {
+        ...(test.version != null ? { expectedVersion: test.version } : {}),
+      });
+      const updatedRow = response.data?.data;
+      setTests((prev) =>
+        prev.map((t) =>
+          idsEqual(getTestId(t), testId)
+            ? {
+                ...t,
+                ...(updatedRow ? normalizeTest(updatedRow) : {}),
+                status: "archived",
+                isActive: false,
+                version: updatedRow?.version ?? t.version,
+              }
+            : t,
+        ),
+      );
+      toast.success("Test archived");
+    } catch (error) {
+      logger.error("Archive test failed:", error);
+      await handleVersionConflict(error, "Failed to archive test");
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleDuplicate = async (test) => {
+    const testId = getTestId(test);
+    try {
+      setActionBusyId(testId);
+      await adminAPI.duplicateTest(testId, {});
+      toast.success("Test duplicated");
+      await fetchData();
+    } catch (error) {
+      logger.error("Duplicate test failed:", error);
+      toast.error(error.response?.data?.message || "Failed to duplicate test");
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleOpenShufflePreview = async (test) => {
+    const seed = String(test.shuffleSeed ?? test.shuffle_seed ?? 42);
+    setShufflePreview({
+      open: true,
+      test,
+      seed,
+      loading: true,
+      data: null,
+    });
+    try {
+      const res = await adminAPI.shufflePreviewTest(getTestId(test), { seed });
+      setShufflePreview((prev) => ({
+        ...prev,
+        loading: false,
+        data: res.data || null,
+      }));
+    } catch (error) {
+      logger.error("Shuffle preview failed:", error);
+      toast.error(
+        error.response?.data?.message || "Failed to generate shuffle preview",
+      );
+      setShufflePreview((prev) => ({ ...prev, loading: false }));
+    }
+  };
+
+  const handleRunShufflePreview = async () => {
+    if (!shufflePreview.test) return;
+    setShufflePreview((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await adminAPI.shufflePreviewTest(
+        getTestId(shufflePreview.test),
+        { seed: shufflePreview.seed },
+      );
+      setShufflePreview((prev) => ({
+        ...prev,
+        loading: false,
+        data: res.data || null,
+      }));
+    } catch (error) {
+      toast.error(
+        error.response?.data?.message || "Failed to generate shuffle preview",
+      );
+      setShufflePreview((prev) => ({ ...prev, loading: false }));
     }
   };
 
@@ -2431,16 +2745,22 @@ function TestsManager() {
         difficulty: inlineForm.difficulty,
         duration: Number(inlineForm.duration) || 60,
         ...(existingTest?.status ? { status: existingTest.status } : {}),
+        ...(existingTest?.version != null
+          ? { expectedVersion: existingTest.version }
+          : {}),
       };
-      await adminAPI.updateTest(testId, payload);
+      const res = await adminAPI.updateTest(testId, payload);
+      const updatedRow = res.data?.data;
       setTests((prev) =>
         prev.map((t) =>
           idsEqual(getTestId(t), testId)
             ? {
                 ...t,
                 ...payload,
+                ...(updatedRow ? normalizeTest(updatedRow) : {}),
                 is_pro: payload.isPro,
                 name: payload.title,
+                version: updatedRow?.version ?? Number(t.version ?? 1) + 1,
               }
             : t,
         ),
@@ -2449,10 +2769,9 @@ function TestsManager() {
       setInlineEditId(null);
     } catch (error) {
       logger.error("Failed to quick edit test:", error);
-      toast.error(
-        error.response?.data?.message ||
-          error.message ||
-          "Failed to update test",
+      await handleVersionConflict(
+        error,
+        error.message || "Failed to update test",
       );
     }
   };
@@ -2616,11 +2935,101 @@ function TestsManager() {
 
   if (isLoading && tests.length === 0) {
     return (
-      <div className="p-6 sm:p-8 flex flex-col items-center justify-center min-h-[400px]">
-        <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-        <p className="mt-4 text-sm text-gray-600 dark:text-gray-400 font-medium">
-          Loading tests and resources...
-        </p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading tests and resources"
+        className="p-3 space-y-3.5 sm:space-y-4 pb-24 sm:pb-8"
+      >
+        <span className="sr-only">Loading tests and resources...</span>
+
+        {/* Category Tabs Bar Skeleton */}
+        <div
+          aria-hidden="true"
+          className="p-1.5 rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-xs flex items-center gap-1.5 overflow-hidden"
+        >
+          {[0, 1, 2, 3, 4].map((tabIdx) => (
+            <div
+              key={tabIdx}
+              className="skeleton-enhanced h-9 flex-1 min-w-[100px] rounded-xl"
+            />
+          ))}
+        </div>
+
+        {/* 4 Stats Cards Skeleton */}
+        <div
+          aria-hidden="true"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5"
+        >
+          {[0, 1, 2, 3].map((statIdx) => (
+            <div
+              key={statIdx}
+              className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200/80 dark:border-gray-800 p-3 flex items-center gap-3"
+            >
+              <div className="skeleton-enhanced w-9 h-9 rounded-xl shrink-0" />
+              <div className="flex-1 space-y-1.5">
+                <div className="skeleton-enhanced h-5 w-14 rounded" />
+                <div className="skeleton-enhanced h-3 w-24 rounded" />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Exam Hierarchy Filters Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200/80 dark:border-gray-800 p-3.5 space-y-3"
+        >
+          <div className="skeleton-enhanced h-4 w-44 rounded" />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="skeleton-enhanced h-10 rounded-xl" />
+            <div className="skeleton-enhanced h-10 rounded-xl" />
+            <div className="skeleton-enhanced h-10 rounded-xl" />
+          </div>
+        </div>
+
+        {/* Series Section Header */}
+        <div
+          aria-hidden="true"
+          className="flex items-center justify-between gap-2.5"
+        >
+          <div className="space-y-1.5">
+            <div className="skeleton-enhanced h-5 w-28 rounded" />
+            <div className="skeleton-enhanced h-3.5 w-48 rounded" />
+          </div>
+          <div className="skeleton-enhanced h-8 w-24 rounded-xl" />
+        </div>
+
+        {/* Series Cards Skeleton */}
+        <div aria-hidden="true" className="flex flex-col gap-2.5">
+          {[0, 1, 2, 3].map((cardIdx) => (
+            <div
+              key={cardIdx}
+              className="p-4 rounded-2xl border border-gray-200/90 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-3"
+            >
+              <div className="flex items-start gap-3">
+                <div className="skeleton-enhanced w-11 h-11 rounded-2xl shrink-0" />
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <div className="skeleton-enhanced h-4 w-20 rounded-full" />
+                    <div className="skeleton-enhanced h-4 w-24 rounded-full" />
+                    <div className="skeleton-enhanced h-4 w-14 rounded-full" />
+                  </div>
+                  <div className="skeleton-enhanced h-5 w-3/5 rounded" />
+                  <div className="skeleton-enhanced h-3.5 w-4/5 rounded" />
+                </div>
+              </div>
+              <div className="pt-3 border-t border-gray-100 dark:border-gray-800/90 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="skeleton-enhanced h-3.5 w-16 rounded" />
+                  <div className="skeleton-enhanced h-3.5 w-16 rounded" />
+                  <div className="skeleton-enhanced h-3.5 w-20 rounded" />
+                </div>
+                <div className="skeleton-enhanced h-4 w-16 rounded" />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -3140,6 +3549,42 @@ function TestsManager() {
                           })}
                         </div>
                       )}
+
+                    {/* Level 4 Subcategories */}
+                    {subCategoryLevel3 &&
+                      subCategoryOptionsLevel4.length > 0 && (
+                        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pb-1 flex-nowrap pt-1.5 border-t border-gray-100 dark:border-gray-800">
+                          {subCategoryOptionsLevel4.map((cat) => {
+                            const catId = getEntityId(cat) || "";
+                            const isSelected = subCategoryLevel4 === catId;
+                            const count = getCategoryTestCount(catId);
+                            return (
+                              <button
+                                key={catId}
+                                type="button"
+                                onClick={() => {
+                                  const newVal = isSelected ? "" : catId;
+                                  setSubCategoryLevel4(newVal);
+                                  setSelectedTestSubCategoryId(
+                                    newVal ||
+                                      subCategoryLevel3 ||
+                                      subCategoryLevel2 ||
+                                      subCategoryLevel1 ||
+                                      "all",
+                                  );
+                                }}
+                                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-all ${
+                                  isSelected
+                                    ? "bg-indigo-600 text-white font-bold"
+                                    : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700"
+                                }`}
+                              >
+                                {getCategoryLabel(cat)} ({count})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                   </div>
                 ) : (
                   <span className="text-xs sm:text-sm font-medium text-amber-600 dark:text-amber-400 px-2">
@@ -3377,20 +3822,44 @@ function TestsManager() {
                   )}
 
                 {isLoading ? (
-                  <div className="flex flex-col items-center justify-center p-8 my-6 animate-fade-in text-center space-y-4 max-w-lg mx-auto">
-                    <div className="relative flex items-center justify-center">
-                      <div className="w-14 h-14 rounded-full border-4 border-indigo-500/20 border-t-indigo-600 animate-spin"></div>
-                      <div className="absolute w-8 h-8 rounded-full bg-indigo-500/20 animate-ping"></div>
-                      <div className="absolute w-3.5 h-3.5 rounded-full bg-indigo-600"></div>
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold text-gray-900 dark:text-gray-100 tracking-wide">
-                        Loading Tests & Categories...
-                      </h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                        Synchronizing test structures, categories & exam schemes
-                      </p>
-                    </div>
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading tests and categories"
+                    className="flex flex-col gap-3 my-2"
+                  >
+                    <span className="sr-only">
+                      Loading tests and categories...
+                    </span>
+                    {[0, 1, 2, 3].map((cardIdx) => (
+                      <div
+                        key={cardIdx}
+                        aria-hidden="true"
+                        className="p-3.5 sm:p-4 rounded-2xl border border-gray-200/90 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex-1 space-y-2">
+                            <div className="flex items-center gap-1.5">
+                              <div className="skeleton-enhanced h-4 w-16 rounded-full" />
+                              <div className="skeleton-enhanced h-4 w-24 rounded-full" />
+                              <div className="skeleton-enhanced h-4 w-20 rounded-full" />
+                            </div>
+                            <div className="skeleton-enhanced h-5 w-2/3 rounded" />
+                            <div className="skeleton-enhanced h-3.5 w-1/2 rounded" />
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="skeleton-enhanced w-7 h-7 rounded-lg" />
+                            <div className="skeleton-enhanced w-7 h-7 rounded-lg" />
+                            <div className="skeleton-enhanced w-7 h-7 rounded-lg" />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 pt-2 border-t border-gray-100 dark:border-gray-800">
+                          <div className="skeleton-enhanced h-3.5 w-16 rounded" />
+                          <div className="skeleton-enhanced h-3.5 w-20 rounded" />
+                          <div className="skeleton-enhanced h-3.5 w-24 rounded" />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ) : workspaceTests.length === 0 ? (
                   <EmptyState
@@ -3416,6 +3885,25 @@ function TestsManager() {
                         const isPublished =
                           test.status === "published" ||
                           test.status === "active";
+                        const isArchived = test.status === "archived";
+                        const isHighlighted = idsEqual(
+                          highlightedTestId,
+                          testId,
+                        );
+                        const statusText = String(test.status || "draft");
+                        const lifecycleOptions =
+                          {
+                            draft: ["in_review", "archived"],
+                            in_review: [
+                              "draft",
+                              "scheduled",
+                              "published",
+                              "archived",
+                            ],
+                            scheduled: ["in_review", "published", "archived"],
+                            published: ["archived", "draft"],
+                            archived: ["draft"],
+                          }[statusText.toLowerCase()] || [];
                         const isInlineEditing = idsEqual(inlineEditId, testId);
 
                         return (
@@ -3434,7 +3922,7 @@ function TestsManager() {
                               }
                             }}
                             className={`relative overflow-hidden group p-3.5 sm:p-4 rounded-2xl border transition-all duration-300 ${
-                              isSelected
+                              isSelected || isHighlighted
                                 ? "bg-gradient-to-br from-indigo-50/80 via-white to-indigo-100/40 dark:from-indigo-950/40 dark:via-gray-900 dark:to-indigo-900/30 border-indigo-400 dark:border-indigo-500 shadow-md shadow-indigo-100/50 dark:shadow-indigo-950/30 ring-2 ring-indigo-400/40"
                                 : "bg-gradient-to-br from-white via-slate-50/90 to-indigo-50/30 dark:from-gray-900/90 dark:via-gray-900/70 dark:to-indigo-950/20 border-gray-200/90 dark:border-gray-800 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-md"
                             } ${isSelectMode ? "cursor-pointer" : ""}`}
@@ -3465,22 +3953,30 @@ function TestsManager() {
                                     />
                                   )}
 
-                                  {/* Published / Draft Badge */}
+                                  {/* Lifecycle Status Badge */}
                                   <span
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
                                       isPublished
                                         ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30"
-                                        : "bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30"
+                                        : isArchived
+                                          ? "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-300 dark:border-gray-700"
+                                          : "bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30"
                                     }`}
                                   >
                                     <span
                                       className={`w-1.5 h-1.5 rounded-full ${
                                         isPublished
                                           ? "bg-emerald-500"
-                                          : "bg-amber-500"
+                                          : isArchived
+                                            ? "bg-gray-400"
+                                            : "bg-amber-500"
                                       }`}
                                     />
-                                    {isPublished ? "Published" : "Draft"}
+                                    {statusText.replace("_", " ")}
+                                  </span>
+
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700">
+                                    v{test.version ?? 1}
                                   </span>
 
                                   {/* Pro / Free Badge */}
@@ -3679,37 +4175,115 @@ function TestsManager() {
 
                                   {(test.isLive ||
                                     activeTestCategory === "live-tests") && (
-                                    <Link
-                                      to={`/admin/live-monitor?testId=${testId}`}
-                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer shrink-0 bg-cyan-50 dark:bg-cyan-900/40 text-cyan-700 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800 hover:bg-cyan-100"
-                                      title="Monitor live candidates for this test"
-                                    >
-                                      <Radio className="w-3.5 h-3.5 text-cyan-600" />
-                                      <span>Monitor</span>
-                                    </Link>
+                                    <>
+                                      <Link
+                                        to={`/admin/live-monitor?testId=${testId}`}
+                                        className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer shrink-0 bg-cyan-50 dark:bg-cyan-900/40 text-cyan-700 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800 hover:bg-cyan-100"
+                                        title="Monitor live candidates for this test"
+                                      >
+                                        <Radio className="w-3.5 h-3.5 text-cyan-600" />
+                                        <span>Monitor</span>
+                                      </Link>
+                                      <Link
+                                        to={`/admin/live-proctoring/${testId}`}
+                                        className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer shrink-0 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100"
+                                        title="Open Live Proctoring Console"
+                                      >
+                                        <Shield className="w-3.5 h-3.5 text-rose-600" />
+                                        <span>Proctoring</span>
+                                      </Link>
+                                    </>
                                   )}
 
                                   {isPublished ? (
                                     <button
                                       type="button"
+                                      disabled={actionBusyId === testId}
                                       onClick={() => handleUnpublish(test)}
-                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200/90 dark:border-amber-500/30 hover:bg-amber-100/80 dark:hover:bg-amber-500/25"
+                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200/90 dark:border-amber-500/30 hover:bg-amber-100/80 dark:hover:bg-amber-500/25 disabled:opacity-50"
                                     >
                                       Unpublish
+                                    </button>
+                                  ) : !isArchived ? (
+                                    <button
+                                      type="button"
+                                      disabled={actionBusyId === testId}
+                                      onClick={() => handlePublish(test)}
+                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 disabled:opacity-50"
+                                    >
+                                      Publish
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
-                                      onClick={() => handlePublish(test)}
-                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100"
+                                      disabled={actionBusyId === testId}
+                                      onClick={() =>
+                                        handleLifecycleTransition(test, "draft")
+                                      }
+                                      className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-100 disabled:opacity-50"
                                     >
-                                      Publish
+                                      Restore Draft
                                     </button>
+                                  )}
+
+                                  {lifecycleOptions.length > 0 && (
+                                    <select
+                                      aria-label={`Change lifecycle state for ${test.title || testId}`}
+                                      value=""
+                                      disabled={actionBusyId === testId}
+                                      onChange={(e) => {
+                                        if (e.target.value) {
+                                          handleLifecycleTransition(
+                                            test,
+                                            e.target.value,
+                                          );
+                                        }
+                                      }}
+                                      className="px-2 py-1.5 rounded-xl text-xs font-semibold border bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <option value="">Lifecycle…</option>
+                                      {lifecycleOptions.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          → {opt.replace("_", " ")}
+                                        </option>
+                                      ))}
+                                    </select>
                                   )}
                                 </div>
 
-                                {/* Right Icon Actions: Edit3 & Trash2 */}
+                                {/* Right Icon Actions: Shuffle, Duplicate, Archive, Edit3 & Trash2 */}
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyId === testId}
+                                    onClick={() =>
+                                      handleOpenShufflePreview(test)
+                                    }
+                                    title="Shuffle Seed Preview"
+                                    className="p-2 rounded-xl border transition cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-purple-50 dark:hover:bg-purple-950/40 hover:text-purple-600 dark:hover:text-purple-400 disabled:opacity-50"
+                                  >
+                                    <Shuffle className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyId === testId}
+                                    onClick={() => handleDuplicate(test)}
+                                    title="Duplicate Test"
+                                    className="p-2 rounded-xl border transition cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-50"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  {!isArchived && (
+                                    <button
+                                      type="button"
+                                      disabled={actionBusyId === testId}
+                                      onClick={() => handleArchive(test)}
+                                      title="Archive Test"
+                                      className="p-2 rounded-xl border transition cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:text-amber-600 dark:hover:text-amber-400 disabled:opacity-50"
+                                    >
+                                      <Archive className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => openEditForm(test)}
@@ -3904,6 +4478,148 @@ function TestsManager() {
                     ? "Deleting..."
                     : `Delete ${selectedTestIds.length} Tests`}
                 </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {shufflePreview.open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShufflePreview({
+                  open: false,
+                  test: null,
+                  seed: "42",
+                  loading: false,
+                  data: null,
+                });
+              }
+            }}
+            className="fixed inset-0 z-[10050] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="shuffle-preview-title"
+              className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
+            >
+              <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-900/60">
+                <div>
+                  <h3
+                    id="shuffle-preview-title"
+                    className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2"
+                  >
+                    <Shuffle className="w-4 h-4 text-purple-600" />
+                    Deterministic Shuffle Preview
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate max-w-md">
+                    {shufflePreview.test?.title || shufflePreview.test?.name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShufflePreview({
+                      open: false,
+                      test: null,
+                      seed: "42",
+                      loading: false,
+                      data: null,
+                    })
+                  }
+                  aria-label="Close shuffle preview"
+                  className="p-1.5 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex items-center gap-2">
+                <label
+                  htmlFor="shuffle-seed-input"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300 shrink-0"
+                >
+                  Seed:
+                </label>
+                <input
+                  id="shuffle-seed-input"
+                  type="text"
+                  value={shufflePreview.seed}
+                  onChange={(e) =>
+                    setShufflePreview((prev) => ({
+                      ...prev,
+                      seed: e.target.value,
+                    }))
+                  }
+                  className="w-32 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-xs font-mono text-gray-900 dark:text-white"
+                />
+                <button
+                  type="button"
+                  disabled={shufflePreview.loading}
+                  onClick={handleRunShufflePreview}
+                  className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {shufflePreview.loading ? "Running..." : "Preview Order"}
+                </button>
+                {shufflePreview.data && (
+                  <span className="ml-auto text-xs text-gray-500 dark:text-gray-400 font-medium">
+                    {shufflePreview.data.totalQuestions || 0} questions
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {shufflePreview.loading ? (
+                  <div role="status" aria-busy="true" className="space-y-2">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="skeleton-enhanced h-10 rounded-xl"
+                      />
+                    ))}
+                  </div>
+                ) : !shufflePreview.data?.shuffledOrder?.length ? (
+                  <p className="text-xs text-gray-500 dark:text-gray-400 text-center py-8">
+                    No linked questions to preview.
+                  </p>
+                ) : (
+                  shufflePreview.data.shuffledOrder.map((row) => (
+                    <div
+                      key={`${row.position}-${row.questionId}`}
+                      className="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/50 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-6 h-6 rounded-md bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-mono font-bold flex items-center justify-center shrink-0">
+                          #{row.position}
+                        </span>
+                        <span className="font-mono text-gray-700 dark:text-gray-300">
+                          Q#{row.questionId}
+                        </span>
+                        {row.topic && (
+                          <span className="text-gray-500 dark:text-gray-400 truncate">
+                            • {row.topic}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {row.difficulty && (
+                          <span className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300 capitalize text-[11px] font-semibold">
+                            {row.difficulty}
+                          </span>
+                        )}
+                        {row.marks != null && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                            +{row.marks}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>,

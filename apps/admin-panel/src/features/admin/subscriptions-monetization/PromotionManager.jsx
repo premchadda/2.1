@@ -308,8 +308,84 @@ export default function PromotionManager() {
       {/* Promotions List */}
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 overflow-hidden">
         {loading ? (
-          <div className="flex items-center justify-center h-64">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading promotions"
+            className="divide-y divide-gray-200 dark:divide-gray-800"
+          >
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div key={idx} className="p-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-4 flex-1 min-w-0">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced w-10 h-10 rounded-lg shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-40 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-5 w-16 rounded-full"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-5 w-20 rounded-full"
+                        />
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3 w-3/4 max-w-md rounded"
+                      />
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-5 w-24 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3.5 w-36 rounded"
+                        />
+                      </div>
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex justify-between">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-3 w-10 rounded"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-3 w-16 rounded"
+                          />
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-1.5 w-full rounded-full"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-8 w-8 rounded-lg"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-8 w-8 rounded-lg"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-8 w-8 rounded-lg"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         ) : promotions.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-gray-500">

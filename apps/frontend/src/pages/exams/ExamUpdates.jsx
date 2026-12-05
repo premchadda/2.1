@@ -1,3 +1,7 @@
+import {
+  fetchExamSeasons,
+  selectExamSeasons,
+} from "../../shared/utils/examSeasons.js";
 import { useState, useEffect, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
@@ -24,6 +28,7 @@ function ExamUpdates() {
   const { examId } = useParams();
   const [exam, setExam] = useState(null);
   const [updates, setUpdates] = useState([]);
+  const [latestSeasonYear, setLatestSeasonYear] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   const [subscribed, setSubscribed] = useState(false);
@@ -35,7 +40,7 @@ function ExamUpdates() {
         setLoading(true);
 
         // Fetch categories, exam metadata, and real-time updates concurrently
-        const [categoriesRes, updatesRes, singleExamRes] =
+        const [categoriesRes, updatesRes, singleExamRes, seasonsRes] =
           await Promise.allSettled([
             getExamCategories(),
             api.get(`/api/exam-info/${examId}/updates`, {
@@ -44,6 +49,7 @@ function ExamUpdates() {
             api.get(`/api/exams/${examId}`, {
               signal: controller.signal,
             }),
+            fetchExamSeasons({ signal: controller.signal }),
           ]);
 
         if (controller.signal.aborted) return;
@@ -88,6 +94,14 @@ function ExamUpdates() {
           };
         }
         setExam(currentExam);
+        const seasons = selectExamSeasons(
+          seasonsRes.status === "fulfilled" ? seasonsRes.value : [],
+          examId,
+          currentExam.id,
+          currentExam.examId,
+          currentExam.slug,
+        );
+        setLatestSeasonYear(seasons[0]?.year ?? null);
 
         if (
           updatesRes.status === "fulfilled" &&
@@ -255,12 +269,108 @@ function ExamUpdates() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-brand-start border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300 font-medium">
-            Loading updates...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading exam updates"
+      >
+        <span className="sr-only">Loading updates...</span>
+
+        {/* Header Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-gradient-to-br from-indigo-700 via-purple-700 to-indigo-900 py-8 md:py-10"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+            <div className="hidden sm:block h-4 w-56 rounded skeleton-enhanced opacity-35" />
+            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6">
+              <div className="space-y-3 flex-1">
+                <div className="h-7 w-28 rounded-full skeleton-enhanced opacity-35" />
+                <div className="h-10 sm:h-12 w-72 max-w-full rounded-xl skeleton-enhanced opacity-40" />
+                <div className="h-5 w-full max-w-2xl rounded-lg skeleton-enhanced opacity-25" />
+              </div>
+              <div className="h-12 w-28 rounded-xl skeleton-enhanced opacity-35" />
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Bar + Timeline & Sidebar Skeleton */}
+        <div
+          aria-hidden="true"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 sm:gap-8">
+            <div className="lg:col-span-3">
+              {/* Filter Bar */}
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-6 flex items-center gap-3 overflow-hidden">
+                {[1, 2, 3, 4, 5].map((tab) => (
+                  <div
+                    key={tab}
+                    className="h-9 w-28 shrink-0 rounded-lg skeleton-enhanced"
+                  />
+                ))}
+              </div>
+
+              {/* Update Cards */}
+              <div className="space-y-5">
+                {[1, 2, 3].map((card) => (
+                  <div
+                    key={card}
+                    className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 md:p-8 space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="flex items-start gap-4 flex-1">
+                        <div className="w-12 h-12 rounded-2xl skeleton-enhanced shrink-0" />
+                        <div className="flex-1 space-y-2">
+                          <div className="h-6 w-3/4 max-w-md rounded skeleton-enhanced" />
+                          <div className="flex gap-3">
+                            <div className="h-5 w-24 rounded-lg skeleton-enhanced" />
+                            <div className="h-5 w-28 rounded-lg skeleton-enhanced" />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="h-6 w-24 rounded-full skeleton-enhanced shrink-0" />
+                    </div>
+                    <div className="space-y-2 sm:pl-8">
+                      <div className="h-4 w-full rounded skeleton-enhanced" />
+                      <div className="h-4 w-5/6 rounded skeleton-enhanced" />
+                    </div>
+                    <div className="sm:pl-8">
+                      <div className="h-10 w-44 rounded-xl skeleton-enhanced" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Sidebar Skeleton */}
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 space-y-3">
+                <div className="h-5 w-28 rounded skeleton-enhanced" />
+                {[1, 2, 3].map((item) => (
+                  <div
+                    key={item}
+                    className="h-10 w-full rounded-lg skeleton-enhanced"
+                  />
+                ))}
+              </div>
+              <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-3">
+                <div className="h-5 w-32 rounded skeleton-enhanced" />
+                <div className="h-4 w-full rounded skeleton-enhanced" />
+                <div className="h-10 w-full rounded-xl skeleton-enhanced" />
+              </div>
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 space-y-4">
+                <div className="h-5 w-36 rounded skeleton-enhanced" />
+                {[1, 2, 3].map((dateItem) => (
+                  <div key={dateItem} className="space-y-1.5">
+                    <div className="h-4 w-3/4 rounded skeleton-enhanced" />
+                    <div className="h-3 w-1/2 rounded skeleton-enhanced" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -450,15 +560,17 @@ function ExamUpdates() {
                   </span>
                   <ChevronRight className="w-4 h-4 text-gray-400 dark:text-gray-500" />
                 </Link>
-                <Link
-                  to={`/exam/${examId}/year/2026`}
-                  className="flex items-center justify-between p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition"
-                >
-                  <span className="text-gray-700 dark:text-gray-300">
-                    2026 Information
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-gray-400 dark:text-gray-500" />
-                </Link>
+                {latestSeasonYear && (
+                  <Link
+                    to={`/exam/${examId}/year/${latestSeasonYear}`}
+                    className="flex items-center justify-between p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition"
+                  >
+                    <span className="text-gray-700 dark:text-gray-300">
+                      {latestSeasonYear} Information
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-gray-400 dark:text-gray-500" />
+                  </Link>
+                )}
                 <Link
                   to={`/exam/${examId}/compare`}
                   className="flex items-center justify-between p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition"

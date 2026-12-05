@@ -7,6 +7,7 @@ html {
     max-width: 100%;
     width: 100%;
     overflow-x: hidden;
+    overflow-x: clip;
     -webkit-text-size-adjust: 100%;
 }
 
@@ -16,6 +17,7 @@ body {
     max-width: 100%;
     width: 100%;
     overflow-x: hidden;
+    overflow-x: clip;
     min-height: 100vh;
     min-height: 100dvh;
     position: relative;
@@ -34,6 +36,7 @@ html.dark body,
     max-width: 100%;
     width: 100%;
     overflow-x: hidden;
+    overflow-x: clip;
     min-height: 100vh;
     min-height: 100dvh;
     position: relative;
@@ -144,11 +147,15 @@ pre, code {
     overflow-wrap: anywhere;
     max-width: 100%;
 }
-table {
+table:not(.w-full) {
     display: block;
     max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+}
+table.w-full {
+    display: table;
+    width: 100%;
 }
 
 /* ===== TCS Style Color System ===== */

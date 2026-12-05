@@ -657,14 +657,224 @@ export default function UserActivityLog() {
 
       {/* 4. Main Content Area */}
       {loading ? (
-        <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
-          <div className="w-10 h-10 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-          <p className="text-sm font-bold text-gray-700 dark:text-gray-300">
-            Synchronizing Activity Feed...
-          </p>
-          <p className="text-xs text-gray-400 mt-1">
-            Collecting live user telemetry and event logs
-          </p>
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading user activity log"
+          className="space-y-4"
+        >
+          {viewMode === "charts" ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-2 bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="space-y-1.5">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-40 rounded"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3 w-56 rounded"
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-6 w-24 rounded-lg"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-64 sm:h-72 w-full rounded-xl"
+                  />
+                </div>
+                <div className="bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-4">
+                  <div className="space-y-1.5">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-4 w-36 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3 w-48 rounded"
+                    />
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced w-36 h-36 rounded-full mx-auto"
+                  />
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+                    {Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 rounded"
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-2 bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-3">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-44 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-56 w-full rounded-xl"
+                  />
+                </div>
+                <div className="bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-3">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-36 rounded"
+                  />
+                  <div className="space-y-2">
+                    {Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-11 w-full rounded-xl"
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : viewMode === "table" ? (
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50/80 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800">
+                    <tr>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        User
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Category
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Event Details
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Time
+                      </th>
+                      <th className="px-4 py-3 text-right text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800/80">
+                    {Array.from({ length: 7 }).map((_, idx) => (
+                      <tr key={idx}>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              aria-hidden="true"
+                              className="skeleton-enhanced w-8 h-8 rounded-lg shrink-0"
+                            />
+                            <div className="space-y-1.5">
+                              <div
+                                aria-hidden="true"
+                                className="skeleton-enhanced h-3.5 w-28 rounded"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="skeleton-enhanced h-2.5 w-16 rounded"
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-6 w-24 rounded-lg"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="space-y-1.5">
+                            <div
+                              aria-hidden="true"
+                              className="skeleton-enhanced h-3.5 w-44 rounded"
+                            />
+                            <div
+                              aria-hidden="true"
+                              className="skeleton-enhanced h-3 w-64 max-w-full rounded"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-3.5 w-20 rounded"
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-7 w-16 rounded-lg ml-auto"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="relative pl-6 sm:pl-8 space-y-4 before:absolute before:left-3 sm:before:left-4 before:top-3 before:bottom-3 before:w-0.5 before:bg-gray-200 dark:before:bg-gray-800">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="relative bg-white dark:bg-gray-900 p-4 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced absolute -left-6 sm:-left-8 top-4 w-6 h-6 rounded-full"
+                  />
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 flex-1 min-w-0">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced w-10 h-10 rounded-xl shrink-0"
+                      />
+                      <div className="space-y-2 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-28 rounded"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-24 rounded-lg"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-14 rounded-md"
+                          />
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3.5 w-3/4 rounded"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1 shrink-0">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3.5 w-20 rounded"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-3 w-12 rounded hidden sm:block"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : viewMode === "charts" ? (
         /* CHARTS & ANALYTICS VIEW */

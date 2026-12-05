@@ -9,7 +9,7 @@ import {
   ChevronLeft,
   FileText,
   Award,
-  Sparkles,
+  ArrowRight,
 } from "lucide-react";
 
 const ITEMS_PER_PAGE = 5;
@@ -25,19 +25,19 @@ function RecentActivity({ recentActivity = [] }) {
   );
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-      {/* Full-width header matching TopPerformers style */}
-      <div className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 p-3.5 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center text-white">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+      {/* Soft Mixed Faded Header */}
+      <div className="bg-gradient-to-r from-indigo-50/75 via-sky-50/55 to-emerald-50/45 dark:from-indigo-950/30 dark:via-sky-950/25 dark:to-emerald-950/20 px-4 py-3 border-b border-indigo-100/70 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
             <Activity className="w-4 h-4" />
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-white tracking-tight leading-none">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-none truncate">
               Recent Activity
             </h2>
-            <p className="text-[11px] text-indigo-100 mt-0.5 font-medium">
-              Your latest test performances
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-none truncate">
+              Latest test performances
             </p>
           </div>
         </div>
@@ -45,15 +45,15 @@ function RecentActivity({ recentActivity = [] }) {
         {recentActivity.length > 0 && (
           <RouterLink
             to="/attempted-tests"
-            className="text-[11px] font-semibold text-white bg-white/20 hover:bg-white/30 px-2 py-1 rounded-lg backdrop-blur-sm flex items-center gap-1 transition-[background-color,transform] duration-150 group"
+            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 px-2 py-1 rounded-lg hover:bg-indigo-50/80 dark:hover:bg-indigo-950/40 flex items-center gap-0.5 transition-colors shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <span>History</span>
-            <ChevronRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+            <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
           </RouterLink>
         )}
       </div>
 
-      {/* Content List with padding */}
+      {/* Content List */}
       <div className="p-3.5">
         {currentItems.length > 0 ? (
           <div className="space-y-2">
@@ -71,18 +71,18 @@ function RecentActivity({ recentActivity = [] }) {
                   ? Number(item.percentage)
                   : accuracy;
 
-              // Color badge logic based on score/percentage
+              // Semantic score badge logic based on percentage
               let badgeBg =
-                "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800/50";
+                "bg-emerald-50/90 text-emerald-700 border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800/50";
               let scoreColor = "text-emerald-600 dark:text-emerald-400";
 
               if (percentage !== null && percentage < 50) {
                 badgeBg =
-                  "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800/50";
+                  "bg-rose-50/90 text-rose-700 border-rose-200/70 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800/50";
                 scoreColor = "text-rose-600 dark:text-rose-400";
               } else if (percentage !== null && percentage < 75) {
                 badgeBg =
-                  "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800/50";
+                  "bg-amber-50/90 text-amber-700 border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800/50";
                 scoreColor = "text-amber-600 dark:text-amber-400";
               }
 
@@ -99,33 +99,33 @@ function RecentActivity({ recentActivity = [] }) {
                 <RouterLink
                   key={item.id || index}
                   to={testUrl}
-                  className="block group relative bg-gray-50/80 dark:bg-gray-900/50 hover:bg-white dark:hover:bg-gray-700/80 rounded-xl p-2.5 border border-gray-100 dark:border-gray-700/60 hover:border-indigo-300 dark:hover:border-indigo-500/50 shadow-none hover:shadow-sm transition-[border-color,background-color,box-shadow] duration-150 cursor-pointer"
+                  className="block group relative bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl p-2.5 border border-slate-200/70 dark:border-slate-700/60 hover:border-indigo-300/80 dark:hover:border-indigo-500/40 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <div className="flex items-center justify-between gap-2.5">
                     {/* Icon & Details */}
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 flex items-center justify-center shrink-0 border border-emerald-100 dark:border-emerald-800/40 text-emerald-600 dark:text-emerald-400 shadow-xs group-hover:scale-105 transition-transform">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 flex items-center justify-center shrink-0 border border-emerald-200/60 dark:border-emerald-800/40 text-emerald-600 dark:text-emerald-400">
                         <CheckCircle2 className="w-4 h-4" />
                       </div>
 
                       <div className="min-w-0">
-                        <h3 className="text-xs font-semibold text-gray-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors flex items-center gap-1">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors flex items-center gap-1">
                           <span className="truncate" title={item.action}>
                             {item.action}
                           </span>
-                          <ChevronRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-500 transition-all shrink-0 -ml-0.5 group-hover:translate-x-0.5" />
+                          <ChevronRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-500 dark:text-indigo-400 transition-all shrink-0 -ml-0.5 group-hover:translate-x-0.5" />
                         </h3>
 
                         {item.detail && (
-                          <p className="text-[10px] font-medium text-gray-500 dark:text-gray-400 truncate flex items-center gap-1">
-                            <FileText className="w-2.5 h-2.5 text-gray-400 shrink-0" />
+                          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                            <FileText className="w-2.5 h-2.5 text-slate-400 shrink-0" />
                             <span className="truncate" title={item.detail}>
                               {item.detail}
                             </span>
                           </p>
                         )}
 
-                        <div className="flex items-center gap-2 mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">
+                        <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
                           <span className="flex items-center gap-0.5">
                             <Clock className="w-2.5 h-2.5" />
                             {item.time}
@@ -141,10 +141,10 @@ function RecentActivity({ recentActivity = [] }) {
                     </div>
 
                     {/* Badge & Score Display */}
-                    <div className="flex flex-col items-end shrink-0">
+                    <div className="flex flex-col items-end shrink-0 tabular-nums">
                       {score !== null && (
                         <div
-                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badgeBg} flex items-center gap-1 shadow-xs`}
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badgeBg} flex items-center gap-1`}
                         >
                           <Award className="w-2.5 h-2.5" />
                           <span>{score} pts</span>
@@ -153,7 +153,7 @@ function RecentActivity({ recentActivity = [] }) {
 
                       {accuracy !== null && (
                         <span
-                          className={`text-[9px] font-medium mt-0.5 ${scoreColor}`}
+                          className={`text-[10px] font-semibold mt-0.5 ${scoreColor}`}
                         >
                           {accuracy}% Acc
                         </span>
@@ -166,7 +166,7 @@ function RecentActivity({ recentActivity = [] }) {
 
             {/* Pagination Controls */}
             {totalPages > 1 && (
-              <div className="flex items-center justify-between pt-2 mt-2 border-t border-gray-100 dark:border-gray-700/60 text-xs">
+              <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -174,13 +174,13 @@ function RecentActivity({ recentActivity = [] }) {
                     setPage((p) => Math.max(1, p - 1));
                   }}
                   disabled={page === 1}
-                  className="px-2 py-1 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:hover:bg-transparent flex items-center gap-1 transition-all cursor-pointer"
+                  className="px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">Prev</span>
                 </button>
 
-                <span className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 tracking-wide">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
                   {safePage} / {totalPages}
                 </span>
 
@@ -191,7 +191,7 @@ function RecentActivity({ recentActivity = [] }) {
                     setPage((p) => Math.min(totalPages, p + 1));
                   }}
                   disabled={page === totalPages}
-                  className="px-2 py-1 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30 disabled:hover:bg-transparent flex items-center gap-1 transition-all cursor-pointer"
+                  className="px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <span className="text-[11px] font-medium">Next</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -201,22 +201,22 @@ function RecentActivity({ recentActivity = [] }) {
           </div>
         ) : (
           /* Empty State */
-          <div className="text-center py-6 px-3 bg-gradient-to-b from-gray-50/50 to-gray-50 dark:from-gray-900/20 dark:to-gray-900/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700/60">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-2 shadow-xs">
-              <Trophy className="w-5 h-5" />
+          <div className="text-center py-6 px-3 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-2.5">
+              <Trophy className="w-4 h-4" />
             </div>
-            <h3 className="text-xs font-semibold text-gray-900 dark:text-white mb-1">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
               No Recent Tests
             </h3>
-            <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-3 max-w-[200px] mx-auto">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3 max-w-[210px] mx-auto">
               Take a mock test to track your performance and unlock analytics.
             </p>
             <RouterLink
               to="/test-series"
-              className="inline-flex items-center gap-1 px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-[11px] font-semibold rounded-lg shadow-xs hover:shadow transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
-              <Sparkles className="w-3 h-3" />
               <span>Explore Test Series</span>
+              <ArrowRight className="w-3 h-3" />
             </RouterLink>
           </div>
         )}

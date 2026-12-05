@@ -67,10 +67,10 @@ function LeftSidebar() {
 
   const navItemClass = (path) => {
     const active = isActive(path);
-    return `flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-200 group ${
+    return `flex items-center gap-3 px-3 py-2.5 rounded-xl border transition-all duration-200 group ${
       active
-        ? "bg-gradient-to-r from-brand-start/10 to-brand-end/10 dark:from-brand-start/20 dark:to-brand-end/20 text-brand-start font-semibold"
-        : "text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/60 hover:text-gray-900 dark:hover:text-white"
+        ? "bg-white/95 dark:bg-slate-900/95 border-indigo-200/80 dark:border-indigo-800/60 text-brand-start dark:text-indigo-300 font-semibold shadow-sm"
+        : "border-transparent text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-900/75 hover:border-slate-200/70 dark:hover:border-slate-800 hover:text-slate-900 dark:hover:text-white"
     }`;
   };
 
@@ -85,15 +85,60 @@ function LeftSidebar() {
     <>
       <aside
         aria-label="Desktop sidebar"
-        className="hidden lg:flex flex-col fixed left-0 top-0 h-full w-full max-w-[260px] sm:w-[260px] bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 z-30 animate-fade-in"
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.style.setProperty(
+            "--sb-x",
+            `${e.clientX - rect.left}px`,
+          );
+          e.currentTarget.style.setProperty(
+            "--sb-y",
+            `${e.clientY - rect.top}px`,
+          );
+          e.currentTarget.style.setProperty("--sb-o", "1");
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.setProperty("--sb-o", "0");
+        }}
+        className="hidden lg:flex flex-col fixed left-0 top-0 h-full w-full max-w-[260px] sm:w-[260px] bg-[#F8FAFC] dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 z-30 overflow-hidden animate-fade-in"
       >
-        <div className="px-4 h-14 border-b border-gray-100 dark:border-gray-800 flex items-center flex-shrink-0">
+        {/* Subtle dot-matrix background matching main study canvas */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 -z-10 dark:hidden"
+          style={{
+            backgroundImage:
+              "radial-gradient(rgba(15, 23, 42, 0.14) 1px, transparent 1px)",
+            backgroundSize: "18px 18px",
+          }}
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 -z-10 hidden dark:block"
+          style={{
+            backgroundImage:
+              "radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px)",
+            backgroundSize: "18px 18px",
+          }}
+        />
+        {/* Soft pointer spotlight illuminating sidebar dots on hover */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 -z-10 transition-opacity duration-300"
+          style={{
+            opacity: "var(--sb-o, 0)",
+            background:
+              "radial-gradient(210px circle at var(--sb-x, 50%) var(--sb-y, 50%), rgba(99, 102, 241, 0.1), rgba(20, 184, 166, 0.04) 48%, transparent 74%)",
+          }}
+        />
+
+        <div className="relative z-10 px-4 h-14 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/75 dark:bg-slate-950/75 backdrop-blur-[2px] flex items-center flex-shrink-0">
           <Logo containerSize="w-8 h-8" iconSize="w-5 h-5" textSize="text-xl" />
         </div>
 
         <nav
           aria-label="Primary"
-          className="flex-1 overflow-y-auto py-4 pl-3 pr-2 space-y-1 scrollbar-thin"
+          className="relative z-10 flex-1 overflow-y-auto py-4 pl-3 pr-2 space-y-1 scrollbar-thin"
         >
           <div className="mb-2">
             <Link

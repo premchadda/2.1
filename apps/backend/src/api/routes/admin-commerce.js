@@ -2,6 +2,7 @@ import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 
 const router = express.Router();
 
@@ -158,20 +159,40 @@ router.get(
       500,
     );
     const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
-    const notifications = await dbHelpers.find(
-      "notifications",
-      {},
-      limit,
-      offset,
-    );
-    const data = notifications.map((row) => ({
-      ...row,
-      isSent: Array.isArray(row.sentVia)
-        ? row.sentVia.length > 0
-        : Boolean((row.sentVia || []).length),
-      actionText: row.metadata?.actionText || null,
-    }));
-    res.json({ success: true, data });
+    const search =
+      typeof req.query.search === "string"
+        ? req.query.search.trim().slice(0, 200)
+        : "";
+    const filter = `is_active = true AND NOT COALESCE(is_deleted, false)
+      AND ($1 = '' OR strpos(lower(COALESCE(title, '')), lower($1)) > 0
+          OR strpos(lower(COALESCE(message, '')), lower($1)) > 0)`;
+    const [page, counts] = await Promise.all([
+      dbHelpers.pool.query(
+        `SELECT * FROM notifications WHERE ${filter} ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3`,
+        [search, limit, offset],
+      ),
+      dbHelpers.pool.query(
+        `SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE is_sent IS TRUE OR sent_at IS NOT NULL)::int AS sent,
+        count(*) FILTER (WHERE created_at >= now() - interval '7 days')::int AS recent,
+        count(*) FILTER (WHERE scheduled_at > now() AND is_sent IS NOT TRUE AND sent_at IS NULL)::int AS scheduled,
+        count(*) FILTER (WHERE is_read IS TRUE)::int AS read
+        FROM notifications WHERE ${filter}`,
+        [search],
+      ),
+    ]);
+    const data = page.rows
+      .map((row) => dbHelpers.toCamel(row))
+      .map((row) => ({
+        ...row,
+        isSent: row.isSent === true || row.sentAt != null,
+        actionText: row.metadata?.actionText || null,
+      }));
+    res.json({
+      success: true,
+      data,
+      pagination: { limit, offset, ...counts.rows[0] },
+    });
   }),
 );
 
@@ -202,12 +223,42 @@ router.post(
   "/notifications/bulk",
   asyncHandler(async (req, res) => {
     const userIds = req.body?.user_ids ?? req.body?.userIds;
+    const recipientGroup =
+      req.body?.recipient_group ?? req.body?.recipientGroup;
     const notification = req.body?.notification;
     const { title, message, type } = notification || {};
+    if (
+      typeof title !== "string" ||
+      !title.trim() ||
+      typeof message !== "string" ||
+      !message.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Notification title and message are required",
+      });
+    }
+    if (
+      recipientGroup != null &&
+      (!["all", "active", "inactive", "premium"].includes(recipientGroup) ||
+        userIds != null)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Select one valid recipient group" });
+    }
+    if (
+      recipientGroup == null &&
+      (!Array.isArray(userIds) || !userIds.length)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Select notification recipients" });
+    }
     const bulkActionText =
       notification?.actionText ?? notification?.action_text;
     const bulkData = notification?.data;
-    const notifications = (userIds || []).map((userId) => ({
+    const makeNotification = (userId) => ({
       title,
       message,
       type,
@@ -223,7 +274,48 @@ router.post(
         ...(bulkData !== undefined ? { data: bulkData } : {}),
       },
       createdAt: new Date().toISOString(),
-    }));
+    });
+    if (recipientGroup) {
+      const count = await dbHelpers.withTransaction(async (client) => {
+        const { rows } = await client.query(
+          `SELECT id, role, is_active, is_pro_user, pass_type, pro_expiry,
+                  to_jsonb(users)->>'status' AS status,
+                  to_jsonb(users)->>'plan' AS plan,
+                  (to_jsonb(users)->>'is_suspended')::boolean AS is_suspended
+           FROM users WHERE NOT COALESCE(is_deleted, false)
+           ORDER BY id`,
+        );
+        const recipients = rows.filter((account) => {
+          if (recipientGroup === "all") return true;
+          if (recipientGroup === "active") return account.is_active !== false;
+          if (recipientGroup === "inactive") return account.is_active === false;
+          return (
+            account.is_active !== false &&
+            account.role !== "admin" &&
+            EntitlementService.isPro(account)
+          );
+        });
+        let insertedCount = 0;
+        for (let offset = 0; offset < recipients.length; offset += 250) {
+          const notifications = recipients
+            .slice(offset, offset + 250)
+            .map(({ id }) => makeNotification(id));
+          const inserted = await dbHelpers.insertMany(
+            "notifications",
+            notifications,
+            client,
+          );
+          if (inserted.length !== notifications.length)
+            throw new Error("Could not create every notification in the batch");
+          insertedCount += inserted.length;
+        }
+        return insertedCount;
+      });
+      return res.status(201).json({ success: true, count });
+    }
+    const notifications = [...new Set(userIds.map(String))].map(
+      makeNotification,
+    );
     const inserted = await dbHelpers.insertMany("notifications", notifications);
     res
       .status(201)

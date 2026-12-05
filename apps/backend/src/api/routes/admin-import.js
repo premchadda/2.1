@@ -22,7 +22,18 @@ import { lintQuestionImportAsync } from "../../services/import/questionImportLin
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { sendError } from "../../shared/utils/sendResponse.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { invalidatePracticeCaches } from "../../utils/cache.js";
 import logger from "../../infrastructure/logger/logger.js";
+
+const invalidateImportCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-questions-stats"),
+    invalidateResponseCache("admin-tests-list"),
+    invalidateResponseCache("tests-list-v2"),
+    invalidatePracticeCaches(),
+  ]);
+};
 
 const router = express.Router();
 
@@ -123,7 +134,10 @@ router.post("/import/classx", handleImportUpload, async (req, res) => {
     const config = {
       testId: req.body.testId || req.body.test_id || null,
       sectionId: req.body.sectionId || req.body.section_id || null,
+      subjectId: req.body.subjectId || req.body.subject_id || null,
+      chapterId: req.body.chapterId || req.body.chapter_id || null,
       topicId: req.body.topicId || req.body.topic_id || null,
+      subtopicId: req.body.subtopicId || req.body.subtopic_id || null,
       marks: parseOptionalFloat(req.body.marks, 1),
       negativeMarks: parseOptionalFloat(
         req.body.negativeMarks ?? req.body.negative_marks,
@@ -136,6 +150,7 @@ router.post("/import/classx", handleImportUpload, async (req, res) => {
     };
 
     const results = await importClassXQuestions(questions, config);
+    if (results?.imported > 0) await invalidateImportCaches();
 
     res.json({
       success: true,
@@ -272,7 +287,10 @@ router.post("/import/classx/tests", handleImportUpload, async (req, res) => {
 
     const config = {
       seriesId: req.body.seriesId || req.body.series_id || null,
+      subjectId: req.body.subjectId || req.body.subject_id || null,
+      chapterId: req.body.chapterId || req.body.chapter_id || null,
       topicId: req.body.topicId || req.body.topic_id || null,
+      subtopicId: req.body.subtopicId || req.body.subtopic_id || null,
       duration: parseInt(req.body.duration) || 60,
       marks: parseOptionalFloat(req.body.marks, 1),
       negativeMarks: parseOptionalFloat(
@@ -284,6 +302,9 @@ router.post("/import/classx/tests", handleImportUpload, async (req, res) => {
     };
 
     const results = await importClassXTestsWithQuestions(importData, config);
+    if (results?.questions?.imported > 0 || results?.tests?.imported > 0) {
+      await invalidateImportCaches();
+    }
 
     res.json({
       success: true,
@@ -402,7 +423,10 @@ router.post("/import/universal", handleImportUpload, async (req, res) => {
     const config = {
       testId: req.body.testId || req.body.test_id || null,
       sectionId: req.body.sectionId || req.body.section_id || null,
+      subjectId: req.body.subjectId || req.body.subject_id || null,
+      chapterId: req.body.chapterId || req.body.chapter_id || null,
       topicId: req.body.topicId || req.body.topic_id || null,
+      subtopicId: req.body.subtopicId || req.body.subtopic_id || null,
       marks: parseOptionalFloat(req.body.marks, 1),
       negativeMarks: parseOptionalFloat(
         req.body.negativeMarks ?? req.body.negative_marks,
@@ -419,6 +443,7 @@ router.post("/import/universal", handleImportUpload, async (req, res) => {
       req.file.originalname,
       config,
     );
+    if (results?.imported > 0) await invalidateImportCaches();
 
     res.json({
       success: true,

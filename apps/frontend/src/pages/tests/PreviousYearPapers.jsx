@@ -4,7 +4,6 @@ import {
   FileText,
   Download,
   Search,
-  Loader2,
   Calendar,
   ChevronRight,
   Lock,
@@ -206,11 +205,89 @@ export default function PreviousYearPapers() {
 
         {/* content */}
         {isLoading ? (
-          <div className="flex flex-col items-center justify-center py-10 gap-4">
-            <Loader2 className="w-12 h-12 text-indigo-600 animate-spin" />
-            <p className="text-gray-400 font-bold uppercase tracking-widest text-xs">
-              Curating Papers...
-            </p>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading previous year papers"
+            className="space-y-4"
+          >
+            <span className="sr-only">Curating Papers...</span>
+
+            {/* Filter Results Summary Strip Skeleton */}
+            <div className="flex items-center justify-between gap-3 px-1">
+              <div
+                aria-hidden="true"
+                className="h-4 w-36 rounded skeleton-enhanced"
+              />
+              <div className="flex items-center gap-2">
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-20 rounded-full skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-20 rounded-full skeleton-enhanced"
+                />
+              </div>
+            </div>
+
+            {/* PYP Papers Card Grid Skeleton */}
+            <div className="grid gap-6">
+              {[1, 2, 3, 4].map((card) => (
+                <div
+                  key={card}
+                  className="bg-white dark:bg-slate-800 rounded-[2rem] border border-gray-100 dark:border-slate-700 p-4 sm:p-6 space-y-5"
+                >
+                  <div className="flex items-start justify-between">
+                    <div className="flex flex-col gap-2">
+                      <div
+                        aria-hidden="true"
+                        className="h-6 w-24 rounded-full skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-6 w-20 rounded-full skeleton-enhanced"
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="w-12 h-12 rounded-2xl skeleton-enhanced shrink-0"
+                    />
+                  </div>
+
+                  <div
+                    aria-hidden="true"
+                    className="h-6 w-3/4 max-w-md rounded skeleton-enhanced"
+                  />
+
+                  <div className="flex flex-wrap gap-2">
+                    {[1, 2, 3].map((tag) => (
+                      <div
+                        key={tag}
+                        aria-hidden="true"
+                        className="h-6 w-20 rounded-md skeleton-enhanced"
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between py-4 border-t border-gray-100 dark:border-slate-700">
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-28 rounded skeleton-enhanced"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-20 rounded skeleton-enhanced"
+                    />
+                  </div>
+
+                  <div
+                    aria-hidden="true"
+                    className="h-12 w-full rounded-2xl skeleton-enhanced"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
         ) : filteredPapers.length > 0 ? (
           <div className="grid gap-6">

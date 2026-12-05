@@ -37,8 +37,14 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
+import { optionalAuth } from "../../middleware/auth.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import {
+  registerStudyCacheReset,
+  invalidateStudyCaches,
+} from "../../utils/cache.js";
 
 const router = express.Router();
 
@@ -48,6 +54,83 @@ const router = express.Router();
 let _studyMaterialsCache = null;
 let _studyMaterialsCacheTime = 0;
 const STUDY_MATERIALS_CACHE_TTL = 60 * 1000;
+let _studyListCache = null;
+let _studyListCacheExpires = 0;
+
+registerStudyCacheReset(() => {
+  _studyMaterialsCache = null;
+  _studyMaterialsCacheTime = 0;
+  _studyListCache = null;
+  _studyListCacheExpires = 0;
+});
+
+function redactStudyMaterialForUser(item, canAccessPro) {
+  if (!item) return item;
+  const isPro = Boolean(item.isPro ?? item.is_pro ?? false);
+  const locked = isPro && !canAccessPro;
+  if (!locked) {
+    return {
+      ...item,
+      isPro,
+      isLocked: false,
+      requiresPro: isPro,
+    };
+  }
+  return {
+    ...item,
+    isPro: true,
+    isLocked: true,
+    requiresPro: true,
+    content: null,
+    htmlContent: null,
+    html_content: null,
+    url: null,
+    filePath: null,
+    file_path: null,
+  };
+}
+
+function studyMaterialMatchesSubject(sm, subject, subjectId) {
+  const smSubjectId = sm.subjectId ?? sm.subject_id;
+  if (
+    smSubjectId != null &&
+    smSubjectId !== "" &&
+    subjectId != null &&
+    String(smSubjectId) === String(subjectId)
+  ) {
+    return true;
+  }
+  const subjectSlug = subject?.slug;
+  const smSlug = sm.slug;
+  if (subjectSlug && smSlug && subjectSlug === smSlug) return true;
+  const subjectName = (subject?.name || subject?.title || "")
+    .toLowerCase()
+    .trim();
+  const smName = (sm.name || sm.title || "").toLowerCase().trim();
+  return Boolean(subjectName && smName && subjectName === smName);
+}
+
+function extractStudyMaterialNoteFields(sm) {
+  const meta =
+    sm?.metadata &&
+    typeof sm.metadata === "object" &&
+    !Array.isArray(sm.metadata)
+      ? sm.metadata
+      : {};
+  const content = sm?.content ?? meta.content ?? null;
+  const htmlContent =
+    sm?.htmlContent ??
+    sm?.html_content ??
+    meta.htmlContent ??
+    meta.html_content ??
+    null;
+  return {
+    ...(content !== null && content !== undefined ? { content } : {}),
+    ...(htmlContent !== null && htmlContent !== undefined
+      ? { htmlContent }
+      : {}),
+  };
+}
 
 async function getActiveStudyMaterials(dbHelpers) {
   const now = Date.now();
@@ -69,7 +152,7 @@ async function getActiveStudyMaterials(dbHelpers) {
 
 // Build the set of IDs a subject's media may be linked through (study_material_id
 // OR chapter_id OR topic_id), using data that has already been bulk-loaded instead
-// of issuing per-subject queries. Mirrors resolveSubjectMediaScope exactly.
+// of issuing per-subject queries.
 function buildStudyMediaScope(
   subject,
   subjectId,
@@ -94,17 +177,8 @@ function buildStudyMediaScope(
     if (t) for (const id of t) topicIds.add(id);
   }
 
-  const subjectSlug = subject?.slug;
-  const subjectName = (subject?.name || subject?.title || "")
-    .toLowerCase()
-    .trim();
   for (const sm of studyMaterials) {
-    const smSlug = sm.slug;
-    const smName = (sm.name || sm.title || "").toLowerCase().trim();
-    if (
-      (subjectSlug && smSlug && subjectSlug === smSlug) ||
-      (subjectName && smName && subjectName === smName)
-    ) {
+    if (studyMaterialMatchesSubject(sm, subject, subjectId)) {
       const matchId = sm.id ?? sm._id;
       if (matchId != null && matchId !== "") {
         idsToSearch.add(matchId);
@@ -120,204 +194,24 @@ function buildStudyMediaScope(
   };
 }
 
-// Helper function to calculate subject counts
-// Resolve the full set of IDs that a subject's media may be linked through:
-//  - the subject's own id (subjects table)
-//  - matching study_materials ids (admin panel uses study_materials table)
-//  - every chapter_id / topic_id belonging to the subject
-// Media in subject_videos / subject_pdfs / topic_tests can be linked via any of
-// these FK columns, so all must be searched to avoid missing/undercounting.
-async function resolveSubjectMediaScope(dbHelpers, subject) {
-  const subjectId = subject?.id ?? subject?._id;
-  const idsToSearch = new Set();
-  const chapterIds = [];
-  const topicIds = [];
-
-  if (subjectId != null) {
-    idsToSearch.add(subjectId);
-    if (
-      typeof subjectId === "number" ||
-      (typeof subjectId === "string" && /^\d+$/.test(String(subjectId)))
-    ) {
-      idsToSearch.add(parseInt(String(subjectId), 10));
-    }
-
-    const chapters = await dbHelpers.find("chapters", {
-      subjectId,
-      isActive: true,
-    });
-    for (const c of chapters) {
-      const id = c.id ?? c._id;
-      if (id != null && id !== "") chapterIds.push(id);
-    }
-    if (chapterIds.length) {
-      const topics = await dbHelpers.find("topics", {
-        chapterId: { $in: chapterIds },
-        isActive: true,
-      });
-      for (const t of topics) {
-        const id = t.id ?? t._id;
-        if (id != null && id !== "") topicIds.push(id);
-      }
-    }
-  } else {
-    const allTopics = await dbHelpers.find("topics", {
-      subject: subject.name || subject,
-      isActive: true,
-    });
-    for (const t of allTopics) {
-      const id = t.id ?? t._id;
-      if (id != null && id !== "") topicIds.push(id);
-    }
-  }
-
-  // Bridge to the admin study_materials table (matched by slug/name)
-  try {
-    const allStudyMaterials = await getActiveStudyMaterials(dbHelpers);
-    const subjectSlug = subject?.slug;
-    const subjectName = (subject?.name || subject?.title || "")
-      .toLowerCase()
-      .trim();
-    for (const sm of allStudyMaterials) {
-      const smSlug = sm.slug;
-      const smName = (sm.name || sm.title || "").toLowerCase().trim();
-      if (
-        (subjectSlug && smSlug && subjectSlug === smSlug) ||
-        (subjectName && smName && subjectName === smName)
-      ) {
-        const matchId = sm.id ?? sm._id;
-        if (matchId != null && matchId !== "") {
-          idsToSearch.add(matchId);
-          idsToSearch.add(String(matchId));
-        }
-      }
-    }
-  } catch {
-    // Non-fatal — proceed with the subject's own ID only
-  }
-
-  return { idsToSearch, chapterIds, topicIds };
-}
-
-// Count media linked to a subject via study_material_id OR chapter_id OR topic_id.
-async function countMediaByScope(scope) {
-  const { idsToSearch, chapterIds, topicIds } = scope;
-  const conds = [];
-  const vals = [];
-  let i = 1;
-  if (idsToSearch.size > 0) {
-    const arr = [...idsToSearch];
-    conds.push(`study_material_id IN (${arr.map(() => `$${i++}`).join(", ")})`);
-    vals.push(...arr);
-  }
-  if (chapterIds.length > 0) {
-    conds.push(`chapter_id IN (${chapterIds.map(() => `$${i++}`).join(", ")})`);
-    vals.push(...chapterIds);
-  }
-  if (topicIds.length > 0) {
-    conds.push(`topic_id IN (${topicIds.map(() => `$${i++}`).join(", ")})`);
-    vals.push(...topicIds);
-  }
-
-  const where =
-    conds.length > 0 ? `(${conds.join(" OR ")}) AND is_active = true` : "1=0";
-
-  const ALLOWED_COUNT_TABLES = new Set([
-    "subject_videos",
-    "subject_pdfs",
-    "topic_tests",
-  ]);
-  const countTable = async (table) => {
-    if (!ALLOWED_COUNT_TABLES.has(table)) {
-      return 0;
-    }
-    try {
-      const { rows } = await pool.query(
-        `SELECT COUNT(*)::int AS c FROM "${table}" WHERE ${where}`,
-        vals,
-      );
-      return rows[0]?.c || 0;
-    } catch (error) {
-      console.error(`Error counting ${table}:`, error.message);
-      return 0;
-    }
-  };
-
-  const [videos, pdfs, topicTests] = await Promise.all([
-    countTable("subject_videos"),
-    countTable("subject_pdfs"),
-    countTable("topic_tests"),
-  ]);
-  return { videos, pdfs, topicTests };
-}
-
-async function calculateStudyMaterialCounts(dbHelpers, subject) {
-  try {
-    const subjectId = subject?.id ?? subject?._id;
-
-    let chaptersCount = 0;
-    let topicsCount = 0;
-
-    if (subjectId != null) {
-      // Modern robust counts from chapters and topics tables
-      const chapters = await dbHelpers.find("chapters", {
-        subjectId,
-        isActive: true,
-      });
-      chaptersCount = chapters.length;
-
-      if (chapters.length > 0) {
-        const chapterIds = chapters
-          .map((c) => c.id ?? c._id)
-          .filter((id) => id != null);
-        const topics = await dbHelpers.find("topics", {
-          chapterId: { $in: chapterIds },
-          isActive: true,
-        });
-        topicsCount = topics.length;
-      }
-    } else {
-      // Legacy subjects fallback (very old data without IDs)
-      const allTopics = await dbHelpers.find("topics", {
-        subject: subject.name || subject,
-        isActive: true,
-      });
-      chaptersCount = allTopics.filter((t) => !t.parentTopicId).length;
-      topicsCount = allTopics.filter((t) => t.parentTopicId).length;
-    }
-
-    // Count media by studyMaterialId, chapter_id, or topic_id (any link path)
-    const scope = await resolveSubjectMediaScope(dbHelpers, subject);
-    const { videos, pdfs, topicTests } = await countMediaByScope(scope);
-
-    return {
-      topics: topicsCount,
-      chapters: chaptersCount,
-      videos,
-      pdf: pdfs,
-      tests: topicTests,
-    };
-  } catch (error) {
-    console.error("Error calculating counts:", error);
-    return { topics: 0, chapters: 0, videos: 0, pdf: 0, tests: 0 };
-  }
-}
-
-let _studyListCache = null;
-let _studyListCacheExpires = 0;
-
 // @route   GET /api/study
-// @desc    Get all study materials (subjects)
+// @desc    Get all study materials (subjects + standalone study_materials)
 router.get(
   "/",
-  responseCache("study-materials", 300, { userScoped: false }),
+  optionalAuth,
+  responseCache("study-materials", 300, { userScoped: true }),
   async (req, res) => {
     try {
+      const canAccessPro = EntitlementService.isPro(req.user);
+
       if (_studyListCache && Date.now() < _studyListCacheExpires) {
+        const gated = _studyListCache.map((item) =>
+          redactStudyMaterialForUser(item, canAccessPro),
+        );
         return res.json({
           success: true,
-          count: _studyListCache.length,
-          data: _studyListCache,
+          count: gated.length,
+          data: gated,
         });
       }
 
@@ -343,15 +237,26 @@ router.get(
       const subjectIds = subjects
         .map((s) => s.id ?? s._id)
         .filter((id) => id != null);
+      const studyMaterialIds = studyMaterials
+        .map((sm) => sm.id ?? sm._id)
+        .filter((id) => id != null);
 
-      const allChapters = subjectIds.length
-        ? (
-            await dbHelpers.pool.query(
-              `SELECT id, COALESCE(subject_id, study_material_id) AS subject_id FROM subject_chapters WHERE (subject_id = ANY($1::int[]) OR study_material_id = ANY($1::int[])) AND is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
-              [subjectIds],
-            )
-          ).rows
-        : [];
+      const allChapters =
+        subjectIds.length || studyMaterialIds.length
+          ? (
+              await dbHelpers.pool.query(
+                `SELECT id, subject_id, study_material_id
+                 FROM subject_chapters
+                 WHERE (
+                   (cardinality($1::int[]) > 0 AND subject_id = ANY($1::int[]))
+                   OR (cardinality($2::int[]) > 0 AND study_material_id = ANY($2::int[]))
+                 )
+                 AND is_active = true
+                 AND (is_deleted = false OR is_deleted IS NULL)`,
+                [subjectIds, studyMaterialIds],
+              )
+            ).rows
+          : [];
 
       const chapterIds = allChapters
         .map((c) => c.id ?? c._id)
@@ -366,13 +271,20 @@ router.get(
           ).rows
         : [];
 
-      // Index chapters by subject and topics by chapter for O(1) lookup.
+      // Index chapters by subject_id and study_material_id for O(1) lookup.
       const chaptersBySubject = new Map();
+      const chaptersByMaterial = new Map();
       for (const c of allChapters) {
         const sid = c.subjectId ?? c.subject_id;
-        if (sid == null) continue;
-        if (!chaptersBySubject.has(sid)) chaptersBySubject.set(sid, []);
-        chaptersBySubject.get(sid).push(c);
+        if (sid != null) {
+          if (!chaptersBySubject.has(sid)) chaptersBySubject.set(sid, []);
+          chaptersBySubject.get(sid).push(c);
+        }
+        const mid = c.studyMaterialId ?? c.study_material_id;
+        if (mid != null) {
+          if (!chaptersByMaterial.has(mid)) chaptersByMaterial.set(mid, []);
+          chaptersByMaterial.get(mid).push(c);
+        }
       }
 
       const topicIdsByChapter = new Map();
@@ -383,9 +295,29 @@ router.get(
         topicIdsByChapter.get(cid).push(t.id ?? t._id);
       }
 
+      const matchedStudyMaterialIds = new Set();
+
       const materialsWithCounts = subjects.map((subject) => {
         const subjectId = subject.id ?? subject._id;
-        const subjectChapters = chaptersBySubject.get(subjectId) || [];
+        const matchingSms = studyMaterials.filter((sm) =>
+          studyMaterialMatchesSubject(sm, subject, subjectId),
+        );
+        const matchingSm = matchingSms[0] || null;
+        for (const sm of matchingSms) {
+          const mid = sm.id ?? sm._id;
+          if (mid != null) matchedStudyMaterialIds.add(String(mid));
+        }
+
+        const mergedChapterMap = new Map();
+        for (const c of chaptersBySubject.get(subjectId) || []) {
+          mergedChapterMap.set(c.id ?? c._id, c);
+        }
+        for (const sm of matchingSms) {
+          for (const c of chaptersByMaterial.get(sm.id ?? sm._id) || []) {
+            mergedChapterMap.set(c.id ?? c._id, c);
+          }
+        }
+        const subjectChapters = [...mergedChapterMap.values()];
         const subjectChapterIds = subjectChapters
           .map((c) => c.id ?? c._id)
           .filter((id) => id != null);
@@ -430,19 +362,6 @@ router.get(
         const pdfs = allPdfs.filter(matchesScope).length;
         const topicTests = allTests.filter(matchesScope).length;
 
-        const matchingSm = studyMaterials.find(
-          (sm) =>
-            (sm.slug && subject.slug && sm.slug === subject.slug) ||
-            (sm.title &&
-              (subject.name || subject.title) &&
-              sm.title.toLowerCase() ===
-                (subject.name || subject.title).toLowerCase()) ||
-            (sm.name &&
-              (subject.name || subject.title) &&
-              sm.name.toLowerCase() ===
-                (subject.name || subject.title).toLowerCase()),
-        );
-
         const finalTitle =
           subject.title ||
           subject.name ||
@@ -483,10 +402,14 @@ router.get(
               ? Number(matchingSm.tests)
               : Number(subject.tests) || 0;
         const finalColor = subject.color || matchingSm?.color || "#6366f1";
+        const noteFields = extractStudyMaterialNoteFields(matchingSm);
 
         return {
           _id: subject._id || subject.id,
           id: subject.id || subject._id,
+          studyMaterialId: matchingSm
+            ? (matchingSm.id ?? matchingSm._id)
+            : null,
           slug: subject.slug,
           title: finalTitle,
           icon: finalIcon,
@@ -498,6 +421,14 @@ router.get(
           color: finalColor,
           bg: finalColor + "20",
           description: subject.description || matchingSm?.description || "",
+          isPro: Boolean(
+            subject.isPro ??
+            subject.is_pro ??
+            matchingSm?.isPro ??
+            matchingSm?.is_pro ??
+            false,
+          ),
+          ...noteFields,
           subjectGroup:
             subject.subjectGroup ||
             subject.subject_group ||
@@ -509,6 +440,62 @@ router.get(
           updatedAt: subject.updatedAt || subject.updated_at,
         };
       });
+
+      // Surface standalone study_materials not already paired with a subject
+      for (const sm of studyMaterials) {
+        if (sm.isDeleted || sm.is_deleted) continue;
+        const smId = sm.id ?? sm._id;
+        if (smId == null || matchedStudyMaterialIds.has(String(smId))) continue;
+        const smChapters = chaptersByMaterial.get(smId) || [];
+        const smChapterIds = smChapters
+          .map((c) => c.id ?? c._id)
+          .filter((id) => id != null);
+        const smTopicIds = smChapterIds.flatMap(
+          (cid) => topicIdsByChapter.get(cid) || [],
+        );
+        const cSet = new Set(smChapterIds.map(String));
+        const tSet = new Set(smTopicIds.map(String));
+        const matchesSm = (item) => {
+          const itemSmId = item.study_material_id ?? item.studyMaterialId;
+          if (itemSmId != null && String(itemSmId) === String(smId))
+            return true;
+          const cId = item.chapter_id ?? item.chapterId;
+          if (cId != null && cSet.has(String(cId))) return true;
+          const tId = item.topic_id ?? item.topicId;
+          if (tId != null && tSet.has(String(tId))) return true;
+          return false;
+        };
+        const smColor = sm.color || "#6366f1";
+        const noteFields = extractStudyMaterialNoteFields(sm);
+        materialsWithCounts.push({
+          _id: smId,
+          id: smId,
+          studyMaterialId: smId,
+          subjectId: sm.subjectId ?? sm.subject_id ?? null,
+          isStandalone: true,
+          slug: sm.slug,
+          title: sm.title || sm.name || "Study Material",
+          icon: sm.icon || null,
+          topics: smTopicIds.length || Number(sm.topics) || 0,
+          chapters: smChapters.length || Number(sm.chapters) || 0,
+          videos: allVideos.filter(matchesSm).length || Number(sm.videos) || 0,
+          pdf:
+            allPdfs.filter(matchesSm).length || Number(sm.pdf || sm.pdfs) || 0,
+          tests: allTests.filter(matchesSm).length || Number(sm.tests) || 0,
+          color: smColor,
+          bg: sm.bg || `${smColor}20`,
+          description: sm.description || "",
+          type: sm.type || null,
+          url: sm.url || null,
+          isPro: Boolean(sm.isPro ?? sm.is_pro ?? false),
+          ...noteFields,
+          subjectGroup: sm.subjectGroup || sm.subject_group || null,
+          order: sm.order ?? sm.displayOrder ?? sm.display_order ?? 0,
+          isActive: sm.isActive ?? sm.is_active ?? true,
+          createdAt: sm.createdAt || sm.created_at,
+          updatedAt: sm.updatedAt || sm.updated_at,
+        });
+      }
 
       // Sort by order: featured positive order first, then standalone, then grouped
       materialsWithCounts.sort((a, b) => {
@@ -523,10 +510,13 @@ router.get(
       _studyListCache = materialsWithCounts;
       _studyListCacheExpires = Date.now() + 5 * 60 * 1000;
 
+      const gated = materialsWithCounts.map((item) =>
+        redactStudyMaterialForUser(item, canAccessPro),
+      );
       res.json({
         success: true,
-        count: materialsWithCounts.length,
-        data: materialsWithCounts,
+        count: gated.length,
+        data: gated,
       });
     } catch (error) {
       logger.error("[study] list failed:", error?.message || error);
@@ -550,7 +540,29 @@ async function findSubjectBySlugOrId(dbHelpers, slugOrId) {
   const found = await findEntityByIdentifier(dbHelpers, "subjects", slugOrId, {
     slugFields: ["slug"],
   });
-  if (found) return found;
+  if (found) {
+    const allStudyMaterials = await getActiveStudyMaterials(dbHelpers);
+    const matchingSm = allStudyMaterials.find((sm) =>
+      studyMaterialMatchesSubject(sm, found, found.id ?? found._id),
+    );
+    return {
+      ...found,
+      ...(matchingSm
+        ? {
+            studyMaterialId: matchingSm.id ?? matchingSm._id,
+            studyMaterialNumericId: matchingSm._id ?? matchingSm.id,
+            isPro: Boolean(
+              found.isPro ??
+              found.is_pro ??
+              matchingSm.isPro ??
+              matchingSm.is_pro ??
+              false,
+            ),
+            ...extractStudyMaterialNoteFields(matchingSm),
+          }
+        : {}),
+    };
+  }
 
   // Fall back to the `study_materials` table (admin-created entries)
   const sm = await findEntityByIdentifier(
@@ -563,19 +575,21 @@ async function findSubjectBySlugOrId(dbHelpers, slugOrId) {
   );
   if (!sm) return null;
 
-  // Use the linked subject_id for content resolution (units, chapters, etc.)
-  // study_materials.subject_id points to subjects.id which owns the curriculum
-  const resolvedSubjectId = sm.subjectId || sm.subject_id || sm._id || sm.id;
+  // Use the linked subject_id for content resolution when present;
+  // standalone study_materials (subject_id IS NULL) resolve by studyMaterialId
+  // so numeric IDs 1..4 never collide with unrelated subjects.
+  const linkedSubjectId = sm.subjectId ?? sm.subject_id ?? null;
+  const isStandaloneStudyMaterial = linkedSubjectId == null;
+  const resolvedSubjectId = linkedSubjectId ?? sm._id ?? sm.id;
 
-  // Normalize study_materials fields to match the subjects shape
   return {
     ...sm,
+    ...extractStudyMaterialNoteFields(sm),
     name: sm.name || sm.title,
     title: sm.title || sm.name,
-    // Use the linked subjects.id for content queries
     id: resolvedSubjectId,
     _id: resolvedSubjectId,
-    // Keep original study_material ids for reference
+    isStandaloneStudyMaterial,
     studyMaterialId: sm.id ?? sm._id,
     studyMaterialNumericId: sm._id ?? sm.id,
   };
@@ -619,17 +633,54 @@ function assetBelongsToChapter(asset, chapterKeySet, topicKeySet) {
   return false;
 }
 
-function mapVideoForClient(v) {
+function mapVideoForClient(v, canAccessPro = false) {
+  const isPro = Boolean(v?.isPro ?? v?.is_pro);
+  const { fortspyKey: _fk, fortspy_key: _fks, ...safe } = v || {};
+  if (isPro && !canAccessPro) {
+    return {
+      ...safe,
+      isPro: true,
+      isFree: false,
+      isLocked: true,
+      requiresPro: true,
+      videoUrl: null,
+      video_url: null,
+      url: null,
+      fortspyId: null,
+      fortspy_id: null,
+    };
+  }
   return {
-    ...v,
-    url: v.videoUrl || v.url || "",
+    ...safe,
+    isPro,
+    isFree: !isPro,
+    isLocked: false,
+    requiresPro: isPro,
+    url: safe.videoUrl || safe.video_url || safe.url || "",
   };
 }
 
-function mapPdfForClient(p) {
+function mapPdfForClient(p, canAccessPro = false) {
+  const isPro = Boolean(p?.isPro ?? p?.is_pro);
+  if (isPro && !canAccessPro) {
+    return {
+      ...p,
+      isPro: true,
+      isFree: false,
+      isLocked: true,
+      requiresPro: true,
+      pdfUrl: null,
+      pdf_url: null,
+      url: null,
+    };
+  }
   return {
     ...p,
-    url: p.pdfUrl || p.url || "",
+    isPro,
+    isFree: !isPro,
+    isLocked: false,
+    requiresPro: isPro,
+    url: p.pdfUrl || p.pdf_url || p.url || "",
   };
 }
 
@@ -649,7 +700,12 @@ function dedupeMediaRows(rows) {
   return out;
 }
 
-async function loadSubjectMediaBundle(dbHelpers, subject) {
+async function loadSubjectMediaBundle(
+  dbHelpers,
+  subject,
+  chapterIds,
+  topicIds,
+) {
   const smId = subject?.id ?? subject?._id;
   let allVideos = [];
   let allPdfs = [];
@@ -678,18 +734,8 @@ async function loadSubjectMediaBundle(dbHelpers, subject) {
   // This bridges the gap between the legacy subjects table and the admin study_materials table
   try {
     const allStudyMaterials = await getActiveStudyMaterials(dbHelpers);
-    const subjectSlug = subject?.slug;
-    const subjectName = (subject?.name || subject?.title || "")
-      .toLowerCase()
-      .trim();
-
     for (const sm of allStudyMaterials) {
-      const smSlug = sm.slug;
-      const smName = (sm.name || sm.title || "").toLowerCase().trim();
-      if (
-        (subjectSlug && smSlug && subjectSlug === smSlug) ||
-        (subjectName && smName && subjectName === smName)
-      ) {
+      if (studyMaterialMatchesSubject(sm, subject, smId)) {
         const matchId = sm.id ?? sm._id;
         if (matchId != null) {
           idsToSearch.add(matchId);
@@ -748,15 +794,10 @@ async function loadSubjectMediaBundle(dbHelpers, subject) {
     }
   }
 
-  // Resolve the subject's chapter/topic IDs so chapter- and topic-linked media is included
-  const { chapterIds, topicIds } = await resolveSubjectMediaScope(
-    dbHelpers,
-    subject,
-  );
-  const linkResults = [
-    await fetchByLink("chapterId", chapterIds),
-    await fetchByLink("topicId", topicIds),
-  ];
+  const linkResults = await Promise.all([
+    fetchByLink("chapterId", chapterIds),
+    fetchByLink("topicId", topicIds),
+  ]);
   for (const { vids, pdfs, tests } of linkResults) {
     allVideos.push(...vids);
     allPdfs.push(...pdfs);
@@ -775,22 +816,55 @@ async function loadSubjectMediaBundle(dbHelpers, subject) {
   return { allVideos, allPdfs, allTests };
 }
 
-async function resolveSubjectContent(dbHelpers, subject) {
+async function resolveSubjectContent(
+  dbHelpers,
+  subject,
+  { canAccessPro = false } = {},
+) {
   const subjectId = subject?.id ?? subject?._id;
   if (subjectId == null) {
-    return { units: [], chapters: [] };
+    return {
+      units: [],
+      chapters: [],
+      topicCount: 0,
+      allVideos: [],
+      allPdfs: [],
+      allTests: [],
+    };
   }
 
-  // Filter out soft-deleted units and chapters
-  const allUnits = await dbHelpers.find("units", { subjectId, isActive: true });
+  // Standalone study_materials (subject_id IS NULL) resolve chapters by studyMaterialId
+  // so numeric IDs 1..4 never collide with subjects.id.
+  const [allUnits, subjectChapters, materialChapters] =
+    subject.isStandaloneStudyMaterial
+      ? [
+          [],
+          [],
+          await dbHelpers.find("chapters", {
+            studyMaterialId: subject.studyMaterialId,
+            isActive: true,
+          }),
+        ]
+      : await Promise.all([
+          dbHelpers.find("units", { subjectId, isActive: true }),
+          dbHelpers.find("chapters", { subjectId, isActive: true }),
+          subject.studyMaterialId != null
+            ? dbHelpers.find("chapters", {
+                studyMaterialId: subject.studyMaterialId,
+                isActive: true,
+              })
+            : Promise.resolve([]),
+        ]);
+
+  const allChapters = dedupeMediaRows([
+    ...(subjectChapters || []),
+    ...(materialChapters || []),
+  ]);
+
   const units = allUnits.filter(
     (u) => u.isDeleted !== true && u.is_deleted !== true,
   );
 
-  const allChapters = await dbHelpers.find("chapters", {
-    subjectId,
-    isActive: true,
-  });
   const chapters = allChapters.filter(
     (c) => c.isDeleted !== true && c.is_deleted !== true,
   );
@@ -813,10 +887,16 @@ async function resolveSubjectContent(dbHelpers, subject) {
     (t) => t.isDeleted !== true && t.is_deleted !== true,
   );
 
-  const { allVideos, allPdfs, allTests } = await loadSubjectMediaBundle(
+  const topicIds = topics
+    .map((topic) => topic.id ?? topic._id)
+    .filter((id) => id != null && id !== "");
+  const media = await loadSubjectMediaBundle(
     dbHelpers,
     subject,
+    chapterIdCandidates,
+    topicIds,
   );
+  const { allVideos, allPdfs, allTests } = media;
 
   // 1. Build Chapters
   const enrichedChapters = chapters
@@ -838,11 +918,11 @@ async function resolveSubjectContent(dbHelpers, subject) {
       const videos = allVideos
         .filter((v) => assetBelongsToChapter(v, chapterKeySet, topicKeySet))
         .sort(sortByOrderAndId)
-        .map(mapVideoForClient);
+        .map((v) => mapVideoForClient(v, canAccessPro));
       const pdfs = allPdfs
         .filter((p) => assetBelongsToChapter(p, chapterKeySet, topicKeySet))
         .sort(sortByOrderAndId)
-        .map(mapPdfForClient);
+        .map((p) => mapPdfForClient(p, canAccessPro));
       const tests = allTests
         .filter((t) => assetBelongsToChapter(t, chapterKeySet, topicKeySet))
         .sort(sortByOrderAndId);
@@ -897,6 +977,8 @@ async function resolveSubjectContent(dbHelpers, subject) {
   return {
     units: enrichedUnits,
     chapters: enrichedChapters,
+    topicCount: topics.length,
+    ...media,
   };
 }
 
@@ -919,10 +1001,11 @@ function mapChapterSummary(chapter) {
 
 // @route   GET /api/study/:slugOrId
 // @desc    Get study material by slug or ID with full hierarchy
-// @access  Public
+// @access  Public (Pro assets gated via EntitlementService)
 router.get(
   "/:slugOrId",
-  responseCache("study-material-detail", 300, { userScoped: false }),
+  optionalAuth,
+  responseCache("study-material-detail", 300, { userScoped: true }),
   async (req, res) => {
     try {
       const { slugOrId } = req.params;
@@ -935,13 +1018,11 @@ router.get(
         });
       }
 
-      // Parallelize counts, curriculum hierarchy, and media bundle queries
-      const [counts, resolvedContent, { allVideos, allPdfs, allTests }] =
-        await Promise.all([
-          calculateStudyMaterialCounts(dbHelpers, material),
-          resolveSubjectContent(dbHelpers, material),
-          loadSubjectMediaBundle(dbHelpers, material),
-        ]);
+      const canAccessPro = EntitlementService.isPro(req.user);
+      const resolvedContent = await resolveSubjectContent(dbHelpers, material, {
+        canAccessPro,
+      });
+      const { allVideos, allPdfs, allTests, topicCount } = resolvedContent;
       const allChapters = resolvedContent.chapters;
 
       // Find media not matched to any chapter in the resolved hierarchy
@@ -996,11 +1077,11 @@ router.get(
       const unmatchedVideos = allVideos
         .filter((v) => !matchedVideoIds.has(String(v.id ?? v._id)))
         .filter(isTrulyUnmatched)
-        .map(mapVideoForClient);
+        .map((v) => mapVideoForClient(v, canAccessPro));
       const unmatchedPdfs = allPdfs
         .filter((p) => !matchedPdfIds.has(String(p.id ?? p._id)))
         .filter(isTrulyUnmatched)
-        .map(mapPdfForClient);
+        .map((p) => mapPdfForClient(p, canAccessPro));
       const unmatchedTests = allTests
         .filter((t) => !matchedTestIds.has(String(t.id ?? t._id)))
         .filter(isTrulyUnmatched);
@@ -1065,23 +1146,25 @@ router.get(
         allChapters.reduce((sum, c) => sum + (c.testsList?.length || 0), 0) +
         (generalChapter?.testsList?.length || 0);
 
+      const gatedMaterial = redactStudyMaterialForUser(material, canAccessPro);
+
       res.json({
         success: true,
         data: {
-          ...material,
-          title: material.name || material.title,
-          topics: counts.topics,
-          chaptersCount: finalChapters.length || counts.chapters,
+          ...gatedMaterial,
+          title: gatedMaterial.name || gatedMaterial.title,
+          topics: topicCount,
+          chaptersCount: finalChapters.length,
           videos: totalVideos,
           pdf: totalPdfs,
           tests: totalTests,
-          bg: (material.color || "#667eea") + "20",
+          bg: (gatedMaterial.color || "#667eea") + "20",
           chapters: finalChapters, // flat list (used by fallback view)
           units: finalUnits, // unit hierarchy with nested chapters
           parts: finalParts, // legacy parts wrapper (hierarchy view)
           // Subject-level lists for direct rendering
-          videosList: allVideos.map(mapVideoForClient),
-          pdfsList: allPdfs.map(mapPdfForClient),
+          videosList: allVideos.map((v) => mapVideoForClient(v, canAccessPro)),
+          pdfsList: allPdfs.map((p) => mapPdfForClient(p, canAccessPro)),
           testsList: allTests,
         },
       });
@@ -1096,12 +1179,14 @@ router.get(
 
 // @route   GET /api/videos/hierarchical
 // @desc    Get all videos organized by subject-chapter-topic hierarchy
-// @access  Public
+// @access  Public (Pro videos gated via EntitlementService)
 router.get(
   "/videos/hierarchical",
-  responseCache("study-videos-hierarchical", 120, { userScoped: false }),
+  optionalAuth,
+  responseCache("study-videos-hierarchical", 120, { userScoped: true }),
   async (req, res) => {
     try {
+      const canAccessPro = EntitlementService.isPro(req.user);
       // Use a single SQL query with CTEs to fetch everything in one round-trip
       const { rows: hierarchicalData } = await pool.query(`
       WITH active_subjects AS (
@@ -1109,8 +1194,12 @@ router.get(
         FROM subjects WHERE is_active = true AND (is_deleted IS NOT TRUE)
       ),
       active_chapters AS (
-        SELECT id, title, slug, description, subject_id, order_index
-        FROM subject_chapters WHERE is_active = true AND (is_deleted IS NOT TRUE)
+        SELECT c.id, c.title, c.slug, c.description,
+               COALESCE(c.subject_id, sm.subject_id) AS subject_id,
+               c.order_index
+        FROM subject_chapters c
+        LEFT JOIN study_materials sm ON sm.id = c.study_material_id
+        WHERE c.is_active = true AND (c.is_deleted IS NOT TRUE)
       ),
       active_topics AS (
         SELECT id, name, slug, description, subject_id, chapter_id, order_index
@@ -1231,7 +1320,27 @@ router.get(
       LEFT JOIN unassigned_data ud ON ud.subject_id = ss.subject_id
     `);
 
-      const result = hierarchicalData[0]?.data || [];
+      const rawResult = hierarchicalData[0]?.data || [];
+      const gateVideos = (list) =>
+        Array.isArray(list)
+          ? list.map((v) => mapVideoForClient(v, canAccessPro))
+          : [];
+      const result = rawResult.map((subj) => ({
+        ...subj,
+        chapters: Array.isArray(subj.chapters)
+          ? subj.chapters.map((ch) => ({
+              ...ch,
+              videos: gateVideos(ch.videos),
+              topics: Array.isArray(ch.topics)
+                ? ch.topics.map((tp) => ({
+                    ...tp,
+                    videos: gateVideos(tp.videos),
+                  }))
+                : [],
+            }))
+          : [],
+        unassignedVideos: gateVideos(subj.unassignedVideos),
+      }));
 
       res.json({
         success: true,
@@ -1282,4 +1391,5 @@ router.get(
   },
 );
 
+export { invalidateStudyCaches };
 export default router;

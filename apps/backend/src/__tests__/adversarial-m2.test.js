@@ -80,10 +80,23 @@ jest.unstable_mockModule(
   }),
 );
 
+jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => {
+  const bypassCache = () => (_req, _res, next) => next();
+  return {
+    default: bypassCache,
+    responseCache: bypassCache,
+    swrCache: bypassCache,
+    invalidateResponseCache: jest.fn(),
+  };
+});
+
 // Import routes after mocking
 const { default: notesRoutes } = await import("../api/routes/notes.js");
 const { default: practiceRoutes } = await import("../api/routes/practice.js");
 const { default: examRoutes } = await import("../modules/exams/exam.routes.js");
+const { default: examSeasonsRoutes } =
+  await import("../modules/exams/exam-seasons.routes.js");
+const { default: studyRoutes } = await import("../api/routes/study.js");
 
 // Helper to create test server
 function createTestApp() {
@@ -106,6 +119,8 @@ function createTestApp() {
   app.use("/api/notes", notesRoutes);
   app.use("/api/practice", practiceRoutes);
   app.use("/api/exams", examRoutes);
+  app.use("/api/exam-seasons", examSeasonsRoutes);
+  app.use("/api/study", studyRoutes);
 
   return app;
 }
@@ -610,6 +625,9 @@ describe("3. Exam Shifts — Dynamic Query Verification", () => {
     expect(body.data.previousYearPapers).toBeDefined();
     expect(Array.isArray(body.data.previousYearPapers)).toBe(true);
     expect(body.data.previousYearPapers.length).toBe(0);
+    expect(body.data.notification).toBeNull();
+    expect(body.data.tier1ExamDate).toBeNull();
+    expect(body.data.eligibility).toBeNull();
 
     // Adversarial assertion: Ensure NO synthetic Shift 1, Shift 2, etc. exist
     const jsonStr = JSON.stringify(body.data.previousYearPapers);
@@ -653,6 +671,82 @@ describe("3. Exam Shifts — Dynamic Query Verification", () => {
       "SSC CGL 2024 Tier 1 Official Shift 1",
     );
     expect(body.data.previousYearPapers[0].questions).toBe(100);
+  });
+
+  it("compares saved season years and leaves unavailable facts blank", async () => {
+    dbHelpersStub.find.mockImplementation(async (table) => {
+      if (table === "exams") return [{ id: 21, slug: "seasonal" }];
+      if (table === "examSeasons") {
+        return [{ year: 2029, examDate: "2029-05-03", vacancyTotal: 0 }];
+      }
+      if (table === "examInfo") return [{ year: 2027, eligibility: "Degree" }];
+      return [];
+    });
+    const response = await fetch(`${baseUrl}/api/exams/seasonal/compare`);
+    expect(response.status).toBe(200);
+    const { data } = await response.json();
+    expect(data.years.map((row) => row.year)).toEqual(["2029", "2027"]);
+    expect(data.years[0]).toMatchObject({
+      examDate: "2029-05-03",
+      totalMarks: null,
+      vacancy: 0,
+    });
+    expect(data.years[1]).toMatchObject({
+      examDate: null,
+      eligibility: "Degree",
+    });
+
+    const yearResponse = await fetch(
+      `${baseUrl}/api/exams/seasonal/year?year=2029`,
+    );
+    expect((await yearResponse.json()).data.tier1ExamDate).toBe("2029-05-03");
+
+    const invalid = await fetch(
+      `${baseUrl}/api/exams/seasonal/year?year=2029extra`,
+    );
+    expect(invalid.status).toBe(400);
+  });
+
+  it("looks up public seasons by slug without binding it as a numeric ID", async () => {
+    queryResultsQueue.push({ rows: [{ year: 2029 }] });
+    const response = await fetch(`${baseUrl}/api/exam-seasons/exam/seasonal`);
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual([{ year: 2029 }]);
+    expect(executedQueries[0].params).toEqual([null, "seasonal"]);
+  });
+});
+
+describe("Study Materials detail", () => {
+  it("reads curriculum once and deduplicates direct and chapter-linked media", async () => {
+    dbHelpersStub.findOne.mockImplementationOnce(async () => ({
+      id: 30,
+      slug: "scope-study",
+      name: "Study subject",
+    }));
+    dbHelpersStub.find.mockImplementation(async (table, filter) => {
+      if (table === "chapters") return [{ id: 31, name: "Chapter" }];
+      if (table === "topics") return [{ id: 32, chapterId: 31 }];
+      if (
+        table === "subjectVideos" &&
+        (filter.studyMaterialId || filter.chapterId)
+      ) {
+        return [{ id: 33, chapterId: 31, title: "Lesson" }];
+      }
+      return [];
+    });
+    const response = await fetch(`${baseUrl}/api/study/scope-study`);
+    expect(response.status).toBe(200);
+    const { data } = await response.json();
+    expect(data).toMatchObject({ chaptersCount: 1, topics: 1, videos: 1 });
+    expect(data.chapters[0].videosList).toHaveLength(1);
+    expect(data.videosList).toHaveLength(1);
+    expect(
+      dbHelpersStub.find.mock.calls.filter(([table]) => table === "chapters"),
+    ).toHaveLength(1);
+    expect(
+      dbHelpersStub.find.mock.calls.filter(([table]) => table === "topics"),
+    ).toHaveLength(1);
+    expect(executedQueries).toHaveLength(0);
   });
 });
 

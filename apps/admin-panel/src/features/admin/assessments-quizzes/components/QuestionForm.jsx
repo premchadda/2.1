@@ -7,8 +7,6 @@ import {
   FileText,
   CheckCircle,
   Settings,
-  Eye,
-  Sparkles,
   Copy,
   AlertTriangle,
 } from "lucide-react";
@@ -19,7 +17,8 @@ import {
 } from "../../../../shared/config/questionConstants.js";
 import { QUESTION_CATEGORIES } from "../../../../shared/config/questionCategories.js";
 import { OptionEditor } from "./OptionEditor";
-import MathRenderer from "../../../../shared/components/MathRenderer";
+import { editOptionOrder } from "./questionOptionEdits";
+import RichQuestionField from "./RichQuestionField";
 import { isSafeImageUrl } from "../../../../shared/lib/sanitizeHtml.js";
 import {
   getSectionId,
@@ -40,6 +39,7 @@ export default function QuestionForm({
   passages,
   sections,
   saving,
+  onOpenPassages,
 }) {
   const [activeTab, setActiveTab] = useState("content");
   const modalRef = useRef(null);
@@ -85,6 +85,18 @@ export default function QuestionForm({
     onSubmit(formData);
   };
 
+  const rawSubjectVal = String(
+    formData.subjectId ?? formData.subject ?? "",
+  ).trim();
+  const matchedSubject = subjects.find((s) =>
+    [s.id, s._id, s.slug, s.name, s.label]
+      .filter((v) => v !== null && v !== undefined && v !== "")
+      .some((v) => String(v).toLowerCase() === rawSubjectVal.toLowerCase()),
+  );
+  const selectedSubjectValue = matchedSubject
+    ? String(matchedSubject._id || matchedSubject.id)
+    : rawSubjectVal;
+
   const sectionOptions = sections.filter((section) => {
     if (!formData.testId) return true;
     return (
@@ -92,8 +104,11 @@ export default function QuestionForm({
       sectionValueMatches(section, formData.section)
     );
   });
-  const selectedSection = sectionOptions.find((section) =>
-    sectionValueMatches(section, formData.section),
+  const selectedSection = sectionOptions.find(
+    (section) =>
+      (formData.sectionId != null &&
+        String(getSectionId(section)) === String(formData.sectionId)) ||
+      sectionValueMatches(section, formData.section),
   );
   const selectedSectionValue = selectedSection
     ? getSectionName(selectedSection)
@@ -116,12 +131,19 @@ export default function QuestionForm({
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-gray-200 flex items-center justify-between">
           <div>
-            <h2
-              id="question-form-title"
-              className="text-lg sm:text-xl font-bold text-gray-900"
-            >
-              {editingId ? "Edit Question" : "Create New Question"}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2
+                id="question-form-title"
+                className="text-lg sm:text-xl font-bold text-gray-900"
+              >
+                {editingId ? "Edit Question" : "Create New Question"}
+              </h2>
+              {editingId && formData.expectedVersion != null && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  v{formData.expectedVersion}
+                </span>
+              )}
+            </div>
             <p className="text-xs sm:text-sm text-gray-500 mt-1">
               {editingId
                 ? "Update question details"
@@ -172,95 +194,40 @@ export default function QuestionForm({
             {/* Content Tab */}
             {activeTab === "content" && (
               <div className="space-y-6">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label
-                      htmlFor="question-text"
-                      className="block text-sm font-medium text-gray-700"
-                    >
-                      Question Text <span className="text-red-500">*</span>
-                    </label>
-                    <span className="text-xs text-gray-400 flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 text-indigo-500" />
-                      Supports LaTeX Math (e.g. $x^2 + y^2 = r^2$)
-                    </span>
-                  </div>
-                  <textarea
-                    id="question-text"
-                    required
-                    value={formData.questionText}
-                    onChange={(e) =>
-                      setFormData({ ...formData, questionText: e.target.value })
-                    }
-                    rows={4}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono text-sm"
-                    placeholder="Enter your question here (LaTeX $x^2$ supported)..."
-                  />
-                  {formData.questionText && (
-                    <div className="mt-2 p-3 bg-gray-50 border border-gray-200 rounded-lg">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1">
-                          <Eye className="w-3 h-3 text-indigo-500" /> Live Math
-                          Preview
-                        </span>
-                      </div>
-                      <MathRenderer
-                        content={formData.questionText}
-                        className="text-sm text-gray-800"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label
-                      htmlFor="question-text-hindi"
-                      className="block text-sm font-medium text-gray-700"
-                    >
-                      Question Text (Hindi)
-                    </label>
-                    {formData.questionText && !formData.questionTextHi && (
+                <RichQuestionField
+                  id="question-text"
+                  label="Question Text"
+                  required
+                  value={formData.questionText}
+                  onChange={(questionText) =>
+                    setFormData((previous) => ({ ...previous, questionText }))
+                  }
+                />
+                <RichQuestionField
+                  id="question-text-hindi"
+                  label="Question Text (Hindi)"
+                  value={formData.questionTextHi ?? ""}
+                  onChange={(questionTextHi) =>
+                    setFormData((previous) => ({ ...previous, questionTextHi }))
+                  }
+                  action={
+                    formData.questionText &&
+                    !formData.questionTextHi && (
                       <button
                         type="button"
                         onClick={() =>
-                          setFormData({
-                            ...formData,
-                            questionTextHi: formData.questionText,
-                          })
+                          setFormData((previous) => ({
+                            ...previous,
+                            questionTextHi: previous.questionText,
+                          }))
                         }
-                        className="text-xs text-indigo-600 hover:text-indigo-800 font-medium flex items-center gap-1"
+                        className="flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-300"
                       >
-                        <Copy className="w-3 h-3" /> Copy English structure
+                        <Copy className="h-3 w-3" /> Copy English structure
                       </button>
-                    )}
-                  </div>
-                  <textarea
-                    id="question-text-hindi"
-                    value={formData.questionTextHi || ""}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        questionTextHi: e.target.value,
-                      })
-                    }
-                    rows={3}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono text-sm"
-                    placeholder="प्रश्न हिंदी में दर्ज करें..."
-                  />
-                  {formData.questionTextHi && (
-                    <div className="mt-2 p-3 bg-gray-50 border border-gray-200 rounded-lg">
-                      <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1 mb-1">
-                        <Eye className="w-3 h-3 text-indigo-500" /> Live Math
-                        Preview (Hindi)
-                      </span>
-                      <MathRenderer
-                        content={formData.questionTextHi}
-                        className="text-sm text-gray-800"
-                      />
-                    </div>
-                  )}
-                </div>
+                    )
+                  }
+                />
 
                 <div className="mb-4">
                   <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -299,24 +266,39 @@ export default function QuestionForm({
                     <select
                       id="subject"
                       required
-                      value={formData.subject}
-                      onChange={(e) =>
+                      value={selectedSubjectValue}
+                      onChange={(e) => {
+                        const chosenId = e.target.value;
+                        const chosenObj = subjects.find(
+                          (s) => String(s._id || s.id) === String(chosenId),
+                        );
                         setFormData({
                           ...formData,
-                          subject: e.target.value,
+                          subject:
+                            chosenObj?.name || chosenObj?.label || chosenId,
+                          subjectId: chosenId
+                            ? /^\d+$/.test(chosenId)
+                              ? Number(chosenId)
+                              : chosenId
+                            : null,
                           chapter: "",
                           chapterId: null,
                           topic: "",
                           topicId: null,
                           subtopicId: null,
-                        })
-                      }
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     >
                       <option value="">Select Subject</option>
+                      {selectedSubjectValue && !matchedSubject && (
+                        <option value={selectedSubjectValue}>
+                          {formData.subject || selectedSubjectValue}
+                        </option>
+                      )}
                       {subjects.map((s) => (
                         <option key={s._id || s.id} value={s._id || s.id}>
-                          {s.name}
+                          {s.name || s.label}
                         </option>
                       ))}
                     </select>
@@ -337,14 +319,13 @@ export default function QuestionForm({
                         // Revived dead logic: preserve correct handling for all types
                         if (nt === "numeric" || nt === "descriptive") {
                           setFormData({
-                            ...formData,
+                            ...editOptionOrder(formData, []),
                             type: nt,
-                            options: [],
                             correctOption: nt === "numeric" ? "" : null,
                           });
                         } else if (nt === "true_false" || nt === "true-false") {
                           setFormData({
-                            ...formData,
+                            ...editOptionOrder(formData, [-1, -1]),
                             type: nt,
                             options: ["True", "False"],
                             // BUGFIX: force explicit choice instead of
@@ -396,9 +377,23 @@ export default function QuestionForm({
                     <select
                       id="section"
                       value={selectedSectionValue}
-                      onChange={(e) =>
-                        setFormData({ ...formData, section: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const nameVal = e.target.value;
+                        const matched = sectionOptions.find(
+                          (s) => getSectionName(s) === nameVal,
+                        );
+                        const secId = matched ? getSectionId(matched) : null;
+                        setFormData({
+                          ...formData,
+                          section: nameVal,
+                          sectionId:
+                            secId != null && secId !== ""
+                              ? /^\d+$/.test(String(secId))
+                                ? Number(secId)
+                                : secId
+                              : null,
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     >
                       <option value="">Select Section</option>
@@ -473,7 +468,7 @@ export default function QuestionForm({
                         });
                       }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                      disabled={!formData.subject}
+                      disabled={!selectedSubjectValue}
                     >
                       <option value="">Select Chapter</option>
                       {chapters
@@ -482,7 +477,7 @@ export default function QuestionForm({
                           (c) =>
                             String(
                               c.subjectId || c.subject_id || c.studyMaterialId,
-                            ) === String(formData.subject),
+                            ) === String(selectedSubjectValue),
                         )
                         .map((c) => (
                           <option key={c._id || c.id} value={c._id || c.id}>
@@ -553,73 +548,53 @@ export default function QuestionForm({
                   onCorrectChange={(correctOption) =>
                     setFormData({ ...formData, correctOption })
                   }
+                  onOptionOrderChange={(order) =>
+                    setFormData((previous) => editOptionOrder(previous, order))
+                  }
                   type={formData.type}
                 />
 
-                {(formData.type === "mcq" || formData.type === "msq") && (
+                {!["numeric", "descriptive"].includes(formData.type) && (
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">
                       Options (Hindi)
                     </label>
                     <div className="space-y-2">
-                      {(formData.optionsHi?.length
-                        ? formData.optionsHi
-                        : formData.options?.map(() => "") || ["", "", "", ""]
-                      ).map((opt, i) => (
+                      {formData.options.map((_, i) => (
                         <input
                           key={i}
                           type="text"
-                          aria-label={`Option ${["A", "B", "C", "D", "E", "F"][i]} (Hindi)`}
-                          value={opt}
+                          aria-label={`Option ${i < 26 ? String.fromCharCode(65 + i) : i + 1} (Hindi)`}
+                          value={formData.optionsHi?.[i] ?? ""}
                           onChange={(e) => {
                             const newOptsHi = [...(formData.optionsHi || [])];
                             newOptsHi[i] = e.target.value;
                             setFormData({ ...formData, optionsHi: newOptsHi });
                           }}
                           className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                          placeholder={`विकल्प ${["A", "B", "C", "D", "E", "F"][i]} (हिंदी)`}
+                          placeholder="Hindi option"
                         />
                       ))}
                     </div>
                   </div>
                 )}
 
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label
-                      htmlFor="explanation"
-                      className="block text-sm font-medium text-gray-700"
-                    >
-                      Explanation
-                    </label>
-                    <span className="text-xs text-gray-400 flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 text-indigo-500" />
-                      Supports LaTeX Math
-                    </span>
-                  </div>
-                  <textarea
-                    id="explanation"
-                    value={formData.explanation}
-                    onChange={(e) =>
-                      setFormData({ ...formData, explanation: e.target.value })
-                    }
-                    rows={4}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono text-sm"
-                    placeholder="Explain the solution (LaTeX $x = \frac{-b \pm \sqrt{D}}{2a}$ supported)..."
-                  />
-                  {formData.explanation && (
-                    <div className="mt-2 p-3 bg-gray-50 border border-gray-200 rounded-lg">
-                      <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1 mb-1">
-                        <Eye className="w-3 h-3 text-indigo-500" /> Live
-                        Explanation Preview
-                      </span>
-                      <MathRenderer
-                        content={formData.explanation}
-                        className="text-sm text-gray-800"
-                      />
-                    </div>
-                  )}
-                </div>
+                <RichQuestionField
+                  id="explanation"
+                  label="Explanation"
+                  value={formData.explanation}
+                  onChange={(explanation) =>
+                    setFormData((previous) => ({ ...previous, explanation }))
+                  }
+                />
+                <RichQuestionField
+                  id="question-hindi-explanation"
+                  label="Explanation (Hindi)"
+                  value={formData.explanationHi ?? ""}
+                  onChange={(explanationHi) =>
+                    setFormData((previous) => ({ ...previous, explanationHi }))
+                  }
+                />
               </div>
             )}
 
@@ -802,12 +777,23 @@ export default function QuestionForm({
                     )}
                   </div>
                   <div>
-                    <label
-                      htmlFor="passage"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Passage
-                    </label>
+                    <div className="flex items-center justify-between mb-2">
+                      <label
+                        htmlFor="passage"
+                        className="block text-sm font-medium text-gray-700"
+                      >
+                        Passage
+                      </label>
+                      {onOpenPassages && (
+                        <button
+                          type="button"
+                          onClick={onOpenPassages}
+                          className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                        >
+                          Manage Passages
+                        </button>
+                      )}
+                    </div>
                     <select
                       id="passage"
                       value={formData.passageId || ""}
@@ -837,6 +823,25 @@ export default function QuestionForm({
                       Link this question to a reading passage
                     </p>
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="question-hint"
+                    className="block text-sm font-medium text-gray-700 mb-2"
+                  >
+                    Hint (Optional)
+                  </label>
+                  <input
+                    id="question-hint"
+                    type="text"
+                    value={formData.hint || ""}
+                    onChange={(e) =>
+                      setFormData({ ...formData, hint: e.target.value })
+                    }
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    placeholder="Optional hint or formula clue for learners"
+                  />
                 </div>
               </div>
             )}

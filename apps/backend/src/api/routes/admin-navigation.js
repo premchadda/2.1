@@ -1,6 +1,9 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   responseCache,
@@ -373,7 +376,7 @@ router.post("/reset", adminActionLimiter, async (req, res) => {
         id: "videos",
         label: "Videos",
         icon: "Video",
-        route: "/admin/videos",
+        route: "/admin/content-management",
         order: 4,
         category: "study_materials",
         enabled: true,
@@ -400,7 +403,7 @@ router.post("/reset", adminActionLimiter, async (req, res) => {
         id: "content-manager",
         label: "Content Manager",
         icon: "FileEdit",
-        route: "/admin/content",
+        route: "/admin/content-management",
         order: 7,
         category: "study_materials",
         enabled: true,
@@ -733,7 +736,7 @@ async function updateNavigationItem(req, res) {
 
     for (const [bodyField, dbField] of Object.entries(fieldAliases)) {
       if (updates[bodyField] !== undefined) {
-        updateFields.push(`${dbField} = $${paramIndex}`);
+        updateFields.push(`"${dbField}" = $${paramIndex}`);
         params.push(updates[bodyField]);
         paramIndex++;
       }
@@ -784,6 +787,60 @@ async function updateNavigationItem(req, res) {
  * Update single navigation item (same semantics as PATCH — prevents PUT from
  * falling through to the tag-configs router's overlapping /navigation/:id).
  */
+router.post("/swap-order", async (req, res) => {
+  const { firstId, secondId, firstOrder, secondOrder } = req.body ?? {};
+  if (
+    typeof firstId !== "string" ||
+    typeof secondId !== "string" ||
+    !firstId ||
+    !secondId ||
+    firstId === secondId ||
+    !Number.isInteger(firstOrder) ||
+    !Number.isInteger(secondOrder)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Two navigation items and their current order are required",
+    });
+  }
+
+  try {
+    const updated = await dbHelpers.withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, category, "order" FROM navigation_config WHERE id::text = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+        [[firstId, secondId]],
+      );
+      const first = rows.find((item) => String(item.id) === firstId);
+      const second = rows.find((item) => String(item.id) === secondId);
+      if (
+        !first ||
+        !second ||
+        first.category !== second.category ||
+        first.order !== firstOrder ||
+        second.order !== secondOrder
+      )
+        return false;
+      await client.query(
+        `UPDATE navigation_config SET "order" = CASE WHEN id::text = $1 THEN $4::int ELSE $3::int END,
+           updated_at = NOW() WHERE id::text IN ($1, $2)`,
+        [firstId, secondId, firstOrder, secondOrder],
+      );
+      return true;
+    });
+    if (!updated)
+      return res.status(409).json({
+        success: false,
+        message: "Navigation changed. Refresh and retry.",
+      });
+    await invalidateResponseCache("admin-navigation");
+    return res.json({ success: true });
+  } catch (error) {
+    return res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
 router.put("/:id", updateNavigationItem);
 
 /**

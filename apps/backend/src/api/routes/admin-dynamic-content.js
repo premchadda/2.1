@@ -9,11 +9,25 @@ import { protect, admin } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { clearCache } from "../../infrastructure/cache/cacheService.js";
+import {
+  invalidateStudyCaches,
+  invalidatePracticeCaches,
+  invalidateCurriculumCaches,
+} from "../../utils/cache.js";
 
 const router = express.Router();
 
 router.use(protect);
 router.use(admin);
+
+async function invalidateAllCurriculumRelatedCaches() {
+  await Promise.allSettled([
+    clearCache("curriculum"),
+    invalidateStudyCaches(),
+    invalidatePracticeCaches(),
+    invalidateCurriculumCaches(),
+  ]);
+}
 
 // FIELD-WHITELIST: Prevent mass-assignment / prototype pollution
 // NOTE: `orderIndex` is accepted as an alias for `order` because the GET
@@ -27,13 +41,18 @@ const ALLOWED_FIELDS = {
     "icon",
     "slug",
     "isActive",
+    "is_active",
     "order",
     "orderIndex",
+    "displayOrder",
+    "display_order",
     "name",
     "nameHi",
     "descriptionHi",
     "color",
     "examCategory",
+    "subjectId",
+    "subject_id",
   ],
   subjects: [
     "name",
@@ -42,35 +61,71 @@ const ALLOWED_FIELDS = {
     "color",
     "description",
     "parentId",
+    "parent_id",
     "subjectGroup",
+    "subject_group",
     "isActive",
+    "is_active",
     "order",
     "orderIndex",
     "sortOrder",
+    "sort_order",
+  ],
+  subjectParts: [
+    "name",
+    "slug",
+    "description",
+    "icon",
+    "subjectId",
+    "subject_id",
+    "studyMaterialId",
+    "study_material_id",
+    "order",
+    "orderIndex",
+    "displayOrder",
+    "display_order",
+    "sortOrder",
+    "sort_order",
+    "isActive",
+    "is_active",
   ],
   units: [
     "name",
     "slug",
     "subject",
     "subjectId",
+    "subject_id",
+    "partId",
+    "part_id",
     "description",
     "icon",
     "order",
     "orderIndex",
+    "order_index",
+    "sortOrder",
+    "sort_order",
     "isActive",
+    "is_active",
   ],
   chapters: [
     "title",
     "slug",
     "subject",
     "subjectId",
+    "subject_id",
     "description",
     "icon",
     "studyMaterialId",
+    "study_material_id",
     "unitId",
+    "unit_id",
     "order",
     "orderIndex",
+    "order_index",
+    "sortOrder",
+    "sort_order",
     "isActive",
+    "is_active",
     "name",
     "nameHi",
     "descriptionHi",
@@ -80,12 +135,18 @@ const ALLOWED_FIELDS = {
     "slug",
     "subject",
     "subjectId",
+    "subject_id",
     "description",
     "icon",
     "chapterId",
+    "chapter_id",
     "order",
     "orderIndex",
+    "order_index",
+    "sortOrder",
+    "sort_order",
     "isActive",
+    "is_active",
     "nameHi",
     "descriptionHi",
   ],
@@ -96,10 +157,15 @@ const ALLOWED_FIELDS = {
     "description",
     "icon",
     "topicId",
+    "topic_id",
     "parentTopic",
     "order",
     "orderIndex",
+    "order_index",
+    "sortOrder",
+    "sort_order",
     "isActive",
+    "is_active",
   ],
 };
 
@@ -108,14 +174,49 @@ const FIELD_ALIASES = {
   orderIndex: "order",
   sortOrder: "sort_order",
   parentTopic: "topic_id",
+  partId: "part_id",
+  subjectId: "subject_id",
+  studyMaterialId: "study_material_id",
+  unitId: "unit_id",
+  chapterId: "chapter_id",
+  topicId: "topic_id",
+  parentId: "parent_id",
+  subjectGroup: "subject_group",
+  isActive: "is_active",
+  displayOrder: "display_order",
+  nameHi: "name_hi",
+  descriptionHi: "description_hi",
+  examCategory: "exam_category",
 };
+
+const FK_FIELDS = new Set([
+  "subjectId",
+  "subject_id",
+  "studyMaterialId",
+  "study_material_id",
+  "partId",
+  "part_id",
+  "unitId",
+  "unit_id",
+  "chapterId",
+  "chapter_id",
+  "topicId",
+  "topic_id",
+  "parentTopic",
+  "parentId",
+  "parent_id",
+]);
 
 // Query-param filters honored by the generic GET handler
 // (camelCase request param → DB column name)
 const COLLECTION_FILTERS = {
-  studyMaterials: { examCategory: "exam_category" },
+  studyMaterials: { examCategory: "exam_category", subjectId: "subject_id" },
   subjects: { examCategory: "exam_category" },
-  units: { subjectId: "subject_id" },
+  subjectParts: {
+    subjectId: "subject_id",
+    studyMaterialId: "study_material_id",
+  },
+  units: { subjectId: "subject_id", partId: "part_id" },
   chapters: {
     studyMaterialId: "study_material_id",
     unitId: "unit_id",
@@ -129,6 +230,7 @@ const COLLECTION_FILTERS = {
 const COLLECTION_ORDER = {
   studyMaterials: '"order" ASC, id ASC',
   subjects: '"order" ASC, id ASC',
+  subjectParts: "display_order ASC, id ASC",
   units: "order_index ASC, id ASC",
   chapters: "order_index ASC, id ASC",
   topics: "order_index ASC, id ASC",
@@ -145,6 +247,7 @@ const COLLECTION_ORDER = {
 const KNOWN_COLLECTIONS = new Set([
   "studyMaterials",
   "subjects",
+  "subjectParts",
   "units",
   "chapters",
   "topics",
@@ -155,18 +258,12 @@ function sanitizeBody(body, allowedFields, collection) {
   const usesOrderIndex = ["units", "chapters", "topics", "subtopics"].includes(
     collection,
   );
+  const usesDisplayOrder = collection === "subjectParts";
   const sanitized = {};
   for (const field of allowedFields) {
     if (body[field] !== undefined) {
       let val = body[field];
-      const isFkField =
-        field === "subjectId" ||
-        field === "unitId" ||
-        field === "chapterId" ||
-        field === "topicId" ||
-        field === "parentTopic" ||
-        field === "parentId";
-      if (isFkField && val !== null) {
+      if (FK_FIELDS.has(field) && val !== null) {
         if (
           val === "" ||
           (typeof val === "string" &&
@@ -177,14 +274,190 @@ function sanitizeBody(body, allowedFields, collection) {
           val = parseInt(val, 10);
         }
       }
+      if (field === "isActive" || field === "is_active") {
+        val = Boolean(val);
+      }
       // Map aliased fields to their DB column name
       let dbField = field;
-      if (field === "order" || field === "orderIndex") {
-        dbField = usesOrderIndex ? "order_index" : "order";
+      if (
+        field === "order" ||
+        field === "orderIndex" ||
+        field === "order_index" ||
+        field === "displayOrder" ||
+        field === "display_order" ||
+        ((usesOrderIndex || usesDisplayOrder) &&
+          (field === "sortOrder" || field === "sort_order"))
+      ) {
+        if (usesOrderIndex) dbField = "order_index";
+        else if (usesDisplayOrder) dbField = "display_order";
+        else if (field === "displayOrder" || field === "display_order")
+          dbField = "display_order";
+        else dbField = "order";
+        val = Number.isFinite(Number(val)) ? parseInt(val, 10) : 0;
       } else if (FIELD_ALIASES[field]) {
         dbField = FIELD_ALIASES[field];
       }
       sanitized[dbField] = val;
+    }
+  }
+  return sanitized;
+}
+
+async function queryScalarSafe(sql, params) {
+  if (!pool?.query) return null;
+  try {
+    const res = await pool.query(sql, params);
+    return res?.rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSubjectIdFromMaterial(studyMaterialId) {
+  const mid = Number(studyMaterialId);
+  if (!Number.isInteger(mid) || mid <= 0) return null;
+  const sm = await queryScalarSafe(
+    "SELECT id, subject_id, title FROM study_materials WHERE id = $1 LIMIT 1",
+    [mid],
+  );
+  return sm;
+}
+
+async function resolveSubjectIdFromPart(partId) {
+  const pid = Number(partId);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const part = await queryScalarSafe(
+    "SELECT id, subject_id, study_material_id FROM subject_parts WHERE id = $1 LIMIT 1",
+    [pid],
+  );
+  if (!part) return null;
+  if (part.subject_id) return Number(part.subject_id);
+  if (part.study_material_id) {
+    const sm = await resolveSubjectIdFromMaterial(part.study_material_id);
+    if (sm?.subject_id) return Number(sm.subject_id);
+  }
+  return null;
+}
+
+async function resolveSubjectIdFromUnit(unitId) {
+  const uid = Number(unitId);
+  if (!Number.isInteger(uid) || uid <= 0) return null;
+  const hasPartId = await hasColumnSafe("subject_units", "part_id");
+  const unit = await queryScalarSafe(
+    hasPartId
+      ? "SELECT id, subject_id, part_id FROM subject_units WHERE id = $1 LIMIT 1"
+      : "SELECT id, subject_id FROM subject_units WHERE id = $1 LIMIT 1",
+    [uid],
+  );
+  if (!unit) return null;
+  if (unit.subject_id) return Number(unit.subject_id);
+  if (unit.part_id) return resolveSubjectIdFromPart(unit.part_id);
+  return null;
+}
+
+async function resolveTopicSubjectContext(chapterId, explicitSubjectId) {
+  let subjectId =
+    explicitSubjectId && Number.isInteger(Number(explicitSubjectId))
+      ? Number(explicitSubjectId)
+      : null;
+  let fallbackTitle = null;
+
+  if (!subjectId && chapterId && Number.isInteger(Number(chapterId))) {
+    const ch = await queryScalarSafe(
+      "SELECT id, subject_id, unit_id, study_material_id FROM subject_chapters WHERE id = $1 LIMIT 1",
+      [Number(chapterId)],
+    );
+    if (ch) {
+      if (ch.subject_id) {
+        subjectId = Number(ch.subject_id);
+      } else if (ch.unit_id) {
+        subjectId = await resolveSubjectIdFromUnit(ch.unit_id);
+      }
+      if (!subjectId && ch.study_material_id) {
+        const sm = await resolveSubjectIdFromMaterial(ch.study_material_id);
+        if (sm?.subject_id) subjectId = Number(sm.subject_id);
+        else if (sm?.title) fallbackTitle = sm.title;
+      }
+    }
+  }
+
+  let subjectName = null;
+  if (subjectId) {
+    const subj = await queryScalarSafe(
+      "SELECT id, name FROM subjects WHERE id = $1 LIMIT 1",
+      [subjectId],
+    );
+    if (subj?.name) subjectName = subj.name;
+  }
+
+  return {
+    subjectId,
+    subjectName: subjectName || fallbackTitle,
+  };
+}
+
+async function enrichHierarchyWritePayload(
+  collection,
+  sanitized,
+  rawBody,
+  { isCreate = false } = {},
+) {
+  if (collection === "subjectParts") {
+    if (sanitized.study_material_id && !sanitized.subject_id) {
+      const sm = await resolveSubjectIdFromMaterial(
+        sanitized.study_material_id,
+      );
+      if (sm?.subject_id) sanitized.subject_id = Number(sm.subject_id);
+    } else if (
+      sanitized.subject_id &&
+      sanitized.study_material_id === undefined
+    ) {
+      const subj = await queryScalarSafe(
+        "SELECT id FROM subjects WHERE id = $1 LIMIT 1",
+        [Number(sanitized.subject_id)],
+      );
+      if (!subj) {
+        const sm = await resolveSubjectIdFromMaterial(sanitized.subject_id);
+        if (sm) {
+          sanitized.study_material_id = Number(sm.id);
+          sanitized.subject_id = sm.subject_id ? Number(sm.subject_id) : null;
+        }
+      }
+    }
+  } else if (collection === "units") {
+    if (sanitized.part_id && !sanitized.subject_id) {
+      const derived = await resolveSubjectIdFromPart(sanitized.part_id);
+      if (derived) sanitized.subject_id = derived;
+    }
+  } else if (collection === "chapters") {
+    if (!sanitized.subject_id && sanitized.unit_id) {
+      const derived = await resolveSubjectIdFromUnit(sanitized.unit_id);
+      if (derived) sanitized.subject_id = derived;
+    }
+    if (!sanitized.subject_id && sanitized.study_material_id) {
+      const sm = await resolveSubjectIdFromMaterial(
+        sanitized.study_material_id,
+      );
+      if (sm?.subject_id) sanitized.subject_id = Number(sm.subject_id);
+    }
+  } else if (collection === "topics") {
+    const hasChapterOrSubject =
+      sanitized.chapter_id !== undefined || sanitized.subject_id !== undefined;
+    if (isCreate || hasChapterOrSubject) {
+      const ctx = await resolveTopicSubjectContext(
+        sanitized.chapter_id,
+        sanitized.subject_id,
+      );
+      if (ctx.subjectId && !sanitized.subject_id) {
+        sanitized.subject_id = ctx.subjectId;
+      }
+      if (!sanitized.subject) {
+        if (ctx.subjectName) {
+          sanitized.subject = ctx.subjectName;
+        } else if (isCreate) {
+          sanitized.subject = rawBody?.subject || "General";
+        }
+      }
     }
   }
   return sanitized;
@@ -196,6 +469,7 @@ function sanitizeBody(body, allowedFields, collection) {
 // ==========================================
 const curriculumCrudRoutes = [
   { path: "subjects", collection: "subjects" },
+  { path: "subject-parts", collection: "subjectParts" },
   { path: "units", collection: "units" },
   { path: "chapters", collection: "chapters" },
   { path: "topics", collection: "topics" },
@@ -238,25 +512,33 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
         case "subjects":
           cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, name as "title", icon, color, description, parent_id as "parentId", subject_group as "subjectGroup", sort_order as "sortOrder", "order" as "order", "order" as "orderIndex"`;
           break;
-        case "subjectParts":
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId", order_index as "orderIndex"`;
-          break;
-        case "units": {
+        case "subjectParts": {
+          const hasStudyMaterialId = await hasColumnSafe(
+            table,
+            "study_material_id",
+          );
           const hasDesc = await hasColumnSafe(table, "description");
           const hasIcon = await hasColumnSafe(table, "icon");
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId", order_index as "orderIndex"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId"${hasStudyMaterialId ? ', study_material_id as "studyMaterialId"' : ""}, display_order as "orderIndex", display_order as "displayOrder"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
+          break;
+        }
+        case "units": {
+          const hasPartId = await hasColumnSafe(table, "part_id");
+          const hasDesc = await hasColumnSafe(table, "description");
+          const hasIcon = await hasColumnSafe(table, "icon");
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId"${hasPartId ? ', part_id as "partId"' : ""}, order_index as "orderIndex", order_index as "sortOrder"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
           break;
         }
         case "chapters":
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", subject_id as "subjectId", order_index as "orderIndex"`;
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", subject_id as "subjectId", order_index as "orderIndex", order_index as "sortOrder"`;
           break;
         case "topics":
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, description, icon, chapter_id as "chapterId", subject_id as "subjectId", order_index as "orderIndex"`;
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject, description, icon, chapter_id as "chapterId", subject_id as "subjectId", order_index as "orderIndex", order_index as "sortOrder"`;
           break;
         case "subtopics": {
           const hasDesc = await hasColumnSafe(table, "description");
           const hasIcon = await hasColumnSafe(table, "icon");
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, topic_id as "topicId", order_index as "orderIndex"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, topic_id as "topicId", order_index as "orderIndex", order_index as "sortOrder"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
           break;
         }
       }
@@ -383,18 +665,21 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       const allowed = ALLOWED_FIELDS[collection];
       const sanitized = allowed
         ? sanitizeBody(req.body, allowed, collection)
-        : req.body;
+        : { ...req.body };
       if (!sanitized.slug && (sanitized.name || sanitized.title)) {
         sanitized.slug = (sanitized.name || sanitized.title)
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/(^-|-$)/g, "");
       }
-      if (collection === "topics" && !sanitized.subject) {
-        sanitized.subject = req.body.subject || "General";
+      if (sanitized.is_active === undefined) {
+        sanitized.is_active = true;
       }
+      await enrichHierarchyWritePayload(collection, sanitized, req.body, {
+        isCreate: true,
+      });
       const item = await dbHelpers.insertOne(collection, sanitized);
-      await clearCache("curriculum").catch(() => {});
+      await invalidateAllCurriculumRelatedCaches();
       res.status(201).json({ success: true, data: item });
     }),
   );
@@ -405,7 +690,10 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       const allowed = ALLOWED_FIELDS[collection];
       const sanitized = allowed
         ? sanitizeBody(req.body, allowed, collection)
-        : req.body;
+        : { ...req.body };
+      await enrichHierarchyWritePayload(collection, sanitized, req.body, {
+        isCreate: false,
+      });
       const item = await dbHelpers.updateById(
         collection,
         req.params.id,
@@ -413,7 +701,7 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       );
       if (!item)
         return res.status(404).json({ success: false, message: "Not found" });
-      await clearCache("curriculum").catch(() => {});
+      await invalidateAllCurriculumRelatedCaches();
       res.json({ success: true, data: item });
     }),
   );
@@ -451,7 +739,7 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       );
       if (!deleted)
         return res.status(404).json({ success: false, message: "Not found" });
-      await clearCache("curriculum").catch(() => {});
+      await invalidateAllCurriculumRelatedCaches();
       res.json({ success: true, message: "Deleted" });
     }),
   );

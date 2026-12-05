@@ -27,6 +27,7 @@ export default function ExamCategoriesManager() {
     label: "",
     icon: "",
     slug: "",
+    description: "",
     displayOrder: 0,
     isActive: true,
   });
@@ -128,6 +129,7 @@ export default function ExamCategoriesManager() {
       label: item.label || item.name || "",
       icon: item.icon || "",
       slug: item.slug || businessKey,
+      description: item.description || "",
       displayOrder: item.displayOrder ?? item.display_order ?? 0,
       isActive:
         item.isActive !== undefined
@@ -150,23 +152,33 @@ export default function ExamCategoriesManager() {
         const seriesResponse = await apiClient.get("/admin/test-series", {
           params: { examCategoryId: categoryId, countOnly: "true" },
         });
-        if (seriesResponse.data && seriesResponse.data.success) {
-          if (typeof seriesResponse.data.count === "number") {
-            linkedSeriesCount = seriesResponse.data.count;
-          } else {
-            const catSlug = category.slug || category.categoryId || categoryId;
-            linkedSeriesCount = (seriesResponse.data.data || []).filter(
-              (s) =>
-                s.examCategoryId === categoryId ||
-                s.exam_category_id === categoryId ||
-                s.category === categoryId ||
-                String(s.category) === String(catSlug) ||
-                String(s.category) === String(categoryId),
-            ).length;
-          }
+        if (!seriesResponse.data?.success) {
+          throw new Error(
+            seriesResponse.data?.message ||
+              "Failed to verify linked test series",
+          );
+        }
+        if (typeof seriesResponse.data.count === "number") {
+          linkedSeriesCount = seriesResponse.data.count;
+        } else {
+          const catSlug = category.slug || category.categoryId || categoryId;
+          linkedSeriesCount = (seriesResponse.data.data || []).filter(
+            (s) =>
+              s.examCategoryId === categoryId ||
+              s.exam_category_id === categoryId ||
+              s.category === categoryId ||
+              String(s.category) === String(catSlug) ||
+              String(s.category) === String(categoryId),
+          ).length;
         }
       } catch (fetchErr) {
-        logger.warn("Could not count linked series before delete:", fetchErr);
+        logger.error("Could not count linked series before delete:", fetchErr);
+        toast.error(
+          fetchErr.response?.data?.message ||
+            fetchErr.message ||
+            "Could not verify linked test series before deleting.",
+        );
+        return;
       }
 
       if (linkedSeriesCount > 0) {
@@ -207,6 +219,7 @@ export default function ExamCategoriesManager() {
       label: "",
       icon: "",
       slug: "",
+      description: "",
       displayOrder: 0,
       isActive: true,
     });
@@ -216,8 +229,76 @@ export default function ExamCategoriesManager() {
 
   if (loading) {
     return (
-      <div className="p-4 md:p-6 text-gray-500 dark:text-gray-400">
-        Loading...
+      <div
+        className="p-3.5 sm:p-5 md:p-6 pb-24 sm:pb-8 max-w-7xl mx-auto space-y-4 sm:space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading exam categories"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 space-y-2">
+            <div
+              className="skeleton-enhanced h-6 sm:h-7 w-44 rounded-lg"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-3.5 sm:h-4 w-64 max-w-full rounded"
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="skeleton-enhanced h-9 sm:h-10 w-32 rounded-xl shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="space-y-2.5 sm:space-y-3">
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 p-3.5 sm:p-4 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div
+                  className="skeleton-enhanced w-10 h-10 sm:w-11 sm:h-11 rounded-xl shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="skeleton-enhanced h-4 sm:h-5 w-32 sm:w-44 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-14 rounded-full"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="skeleton-enhanced h-3.5 w-16 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-3.5 w-20 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div
+                  className="skeleton-enhanced w-8 h-8 rounded-xl"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced w-8 h-8 rounded-xl"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -235,8 +316,12 @@ export default function ExamCategoriesManager() {
           </p>
         </div>
         <button
-          onClick={() => setShowCategoryForm(true)}
-          className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-brand-start to-brand-end text-white rounded-xl text-xs sm:text-sm font-bold shadow-sm shadow-indigo-500/20 hover:shadow-glow transition-all shrink-0 active:scale-95"
+          type="button"
+          onClick={() => {
+            resetCategoryForm();
+            setShowCategoryForm(true);
+          }}
+          className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] bg-gradient-to-r from-brand-start to-brand-end text-white rounded-xl text-xs sm:text-sm font-bold shadow-sm shadow-indigo-500/20 hover:shadow-glow transition-all shrink-0 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900"
         >
           <Plus className="w-4 h-4" />
           <span>Add Category</span>
@@ -254,8 +339,10 @@ export default function ExamCategoriesManager() {
                   {editingCategoryId ? "Edit Category" : "Add New Category"}
                 </h2>
                 <button
+                  type="button"
                   onClick={resetCategoryForm}
-                  className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
+                  aria-label="Close modal"
+                  className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -359,6 +446,28 @@ export default function ExamCategoriesManager() {
 
                 <div>
                   <label
+                    htmlFor="category-description"
+                    className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                  >
+                    Description
+                  </label>
+                  <textarea
+                    id="category-description"
+                    rows={2}
+                    value={categoryFormData.description}
+                    onChange={(e) =>
+                      setCategoryFormData({
+                        ...categoryFormData,
+                        description: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-brand-start bg-white dark:bg-gray-900 dark:text-white text-sm"
+                    placeholder="Short category summary shown to admins and students"
+                  />
+                </div>
+
+                <div>
+                  <label
                     htmlFor="display-order"
                     className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                   >
@@ -453,8 +562,13 @@ export default function ExamCategoriesManager() {
                       {category.isActive ? "Active" : "Inactive"}
                     </span>
                   </div>
+                  {category.description && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 line-clamp-1">
+                      {category.description}
+                    </p>
+                  )}
                   <div className="flex items-center gap-2 mt-0.5 text-xs text-gray-400 dark:text-gray-500">
-                    <span className="font-mono bg-gray-100 dark:bg-gray-700/70 px-1.5 py-0.5 rounded text-[11px] font-semibold text-gray-600 dark:text-gray-300">
+                    <span className="font-mono tabular-nums bg-gray-100 dark:bg-gray-700/70 px-1.5 py-0.5 rounded text-[11px] font-semibold text-gray-600 dark:text-gray-300">
                       #{category.id}
                     </span>
                     {category.slug && (
@@ -463,7 +577,7 @@ export default function ExamCategoriesManager() {
                       </span>
                     )}
                     {category.displayOrder !== undefined && (
-                      <span className="text-[11px] text-gray-400 dark:text-gray-500">
+                      <span className="text-[11px] font-mono tabular-nums text-gray-400 dark:text-gray-500">
                         Order: {category.displayOrder}
                       </span>
                     )}
@@ -472,15 +586,19 @@ export default function ExamCategoriesManager() {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => handleEditCategory(category)}
-                  className="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-indigo-200 dark:hover:border-indigo-800 transition-all active:scale-95"
+                  aria-label={`Edit ${category.label}`}
+                  className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-indigo-200 dark:hover:border-indigo-800 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   title="Edit Category"
                 >
                   <Edit className="w-4 h-4" />
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDeleteCategory(category)}
-                  className="p-2 text-red-500 hover:text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-red-200 dark:hover:border-red-800 transition-all active:scale-95"
+                  aria-label={`Delete ${category.label}`}
+                  className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-red-500 hover:text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl border border-gray-100 dark:border-gray-700/60 hover:border-red-200 dark:hover:border-red-800 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                   title="Delete Category"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -506,8 +624,12 @@ export default function ExamCategoriesManager() {
             Create your first exam category to get started
           </p>
           <button
-            onClick={() => setShowCategoryForm(true)}
-            className="px-4 py-2 bg-gradient-to-r from-brand-start to-brand-end text-white rounded-lg hover:shadow-glow transition-all"
+            type="button"
+            onClick={() => {
+              resetCategoryForm();
+              setShowCategoryForm(true);
+            }}
+            className="px-4 py-2 min-h-[40px] bg-gradient-to-r from-brand-start to-brand-end text-white rounded-lg hover:shadow-glow transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             Add First Category
           </button>

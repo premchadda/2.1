@@ -1,19 +1,47 @@
-import express from 'express';
-import { pool, dbHelpers } from '../../infrastructure/database/postgres-helpers.js';
-import { sanitizeErrorMessage } from '../../utils/sanitizeError.js';
+import express from "express";
+import {
+  pool,
+  dbHelpers,
+} from "../../infrastructure/database/postgres-helpers.js";
+import { optionalAuth } from "../../middleware/auth.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
+import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
 
 // PERF-02: SQL-level filtering instead of loading all questions into memory.
 // @route   GET /api/practice-questions
-router.get('/', async (req, res) => {
+router.get("/", optionalAuth, async (req, res) => {
   try {
-    const { category, subject, topic, limit = 50, page = 1 } = req.query;
-    const parsedLimit = parseInt(limit, 10) || 50;
-    const offset = ((parseInt(page, 10) || 1) - 1) * parsedLimit;
+    const {
+      category,
+      subject,
+      subjectId,
+      subject_id,
+      topic,
+      topicId,
+      topic_id,
+      limit = 50,
+      page = 1,
+    } = req.query;
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+    const offset = (Math.max(1, parseInt(page, 10) || 1) - 1) * parsedLimit;
+    const isProUser = EntitlementService.isPro(req.user);
 
     // Build WHERE clause dynamically
-    const conditions = ["is_active = true", "(tags @> ARRAY['practice']::text[] OR is_practice = true OR category = 'Practice')"];
+    const conditions = [
+      "is_active = true",
+      "COALESCE(is_deleted, false) = false",
+      "(tags @> ARRAY['practice']::text[] OR is_practice = true OR LOWER(COALESCE(category, '')) = 'practice')",
+    ];
+    if (!isProUser) {
+      conditions.push(`(
+        NOT (COALESCE(tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
+        AND COALESCE(source_config->>'isPro', 'false') <> 'true'
+        AND NOT EXISTS (SELECT 1 FROM tests t_pro WHERE t_pro.id = questions.test_id AND t_pro.is_pro = true)
+        AND NOT EXISTS (SELECT 1 FROM study_materials sm_pro WHERE sm_pro.id = questions.study_material_id AND sm_pro.is_pro = true)
+      )`);
+    }
     const params = [];
     let paramIndex = 1;
 
@@ -22,18 +50,46 @@ router.get('/', async (req, res) => {
       params.push(category);
       paramIndex++;
     }
-    if (subject) {
-      conditions.push(`LOWER(subject) = LOWER($${paramIndex})`);
-      params.push(subject);
+    const subjectFilter = subjectId ?? subject_id ?? subject;
+    if (
+      subjectFilter !== undefined &&
+      subjectFilter !== null &&
+      String(subjectFilter).trim() !== ""
+    ) {
+      const trimmedSubj = String(subjectFilter).trim();
+      if (/^\d+$/.test(trimmedSubj)) {
+        conditions.push(
+          `(subject_id = $${paramIndex} OR subject = $${paramIndex})`,
+        );
+        params.push(parseInt(trimmedSubj, 10));
+      } else {
+        conditions.push(`(
+          subject_id IN (SELECT id FROM subjects WHERE LOWER(slug) = LOWER($${paramIndex}) OR LOWER(name) = LOWER($${paramIndex}))
+          OR subject IN (SELECT id FROM subjects WHERE LOWER(slug) = LOWER($${paramIndex}) OR LOWER(name) = LOWER($${paramIndex}))
+          OR LOWER(COALESCE(subject::text, '')) = LOWER($${paramIndex})
+        )`);
+        params.push(trimmedSubj);
+      }
       paramIndex++;
     }
-    if (topic) {
-      conditions.push(`LOWER(topic) = LOWER($${paramIndex})`);
-      params.push(topic);
+    const topicFilter = topicId ?? topic_id ?? topic;
+    if (
+      topicFilter !== undefined &&
+      topicFilter !== null &&
+      String(topicFilter).trim() !== ""
+    ) {
+      const trimmedTopic = String(topicFilter).trim();
+      if (/^\d+$/.test(trimmedTopic)) {
+        conditions.push(`topic_id = $${paramIndex}`);
+        params.push(parseInt(trimmedTopic, 10));
+      } else {
+        conditions.push(`LOWER(COALESCE(topic, '')) = LOWER($${paramIndex})`);
+        params.push(trimmedTopic);
+      }
       paramIndex++;
     }
 
-    const whereClause = conditions.join(' AND ');
+    const whereClause = conditions.join(" AND ");
 
     // Get total count
     const countRes = await pool.query(
@@ -52,8 +108,15 @@ router.get('/', async (req, res) => {
     const sanitized = questionsRes.rows.map((row) => {
       const q = dbHelpers.toCamel(row);
       const {
-        correctAnswer, correct_option, correctOption, correct,
-        answer, isCorrect, is_correct, explanation, ...safe
+        correctAnswer,
+        correct_option,
+        correctOption,
+        correct,
+        answer,
+        isCorrect,
+        is_correct,
+        explanation,
+        ...safe
       } = q;
       return safe;
     });
@@ -71,8 +134,10 @@ router.get('/', async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get practice questions error:', error);
-    res.status(500).json({ success: false, message: sanitizeErrorMessage(error) });
+    console.error("Get practice questions error:", error);
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 

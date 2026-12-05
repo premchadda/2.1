@@ -1349,9 +1349,34 @@ export default function Settings() {
 
                   <div className="space-y-3">
                     {sessionsLoading && sessions.length === 0 ? (
-                      <div className="py-8 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-                        <RefreshCw className="w-5 h-5 text-indigo-500 animate-spin" />
-                        <span>Fetching active sessions...</span>
+                      <div
+                        className="space-y-3"
+                        role="status"
+                        aria-busy="true"
+                        aria-label="Loading active sessions"
+                      >
+                        <span className="sr-only">
+                          Fetching active sessions...
+                        </span>
+                        {[1, 2, 3].map((row) => (
+                          <div
+                            key={row}
+                            aria-hidden="true"
+                            className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-850/60 border border-slate-200/70 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                              <div className="w-10 h-10 rounded-xl skeleton-enhanced shrink-0" />
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-center gap-2">
+                                  <div className="h-4 w-36 rounded skeleton-enhanced" />
+                                  <div className="h-4 w-16 rounded-md skeleton-enhanced" />
+                                </div>
+                                <div className="h-3 w-52 max-w-full rounded skeleton-enhanced" />
+                              </div>
+                            </div>
+                            <div className="self-end sm:self-center h-8 w-20 rounded-xl skeleton-enhanced shrink-0" />
+                          </div>
+                        ))}
                       </div>
                     ) : sessions.length === 0 ? (
                       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-850/60 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-4">
@@ -1483,9 +1508,27 @@ export default function Settings() {
                   />
 
                   {twoFALoading ? (
-                    <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 text-sm py-4">
-                      <Loader2 className="w-4 h-4 animate-spin" /> Checking 2FA
-                      status...
+                    <div
+                      className="space-y-3"
+                      role="status"
+                      aria-busy="true"
+                      aria-label="Checking two-factor authentication status"
+                    >
+                      <span className="sr-only">Checking 2FA status...</span>
+                      <div
+                        aria-hidden="true"
+                        className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70"
+                      >
+                        <div className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0" />
+                        <div className="flex-1 space-y-1.5">
+                          <div className="h-4 w-48 max-w-full rounded skeleton-enhanced" />
+                          <div className="h-3 w-64 max-w-full rounded skeleton-enhanced" />
+                        </div>
+                      </div>
+                      <div aria-hidden="true" className="flex flex-wrap gap-2">
+                        <div className="h-9 w-44 rounded-xl skeleton-enhanced" />
+                        <div className="h-9 w-28 rounded-xl skeleton-enhanced" />
+                      </div>
                     </div>
                   ) : twoFAStatus?.globalEnabled === false ? (
                     <div className="p-4 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
@@ -1585,11 +1628,31 @@ export default function Settings() {
                               className="w-44 h-44 rounded-xl bg-white p-2 shadow-sm"
                             />
                           ) : (
-                            <div className="w-44 h-44 flex flex-col items-center justify-center bg-slate-100 dark:bg-slate-800 rounded-xl">
-                              <Loader2 className="w-6 h-6 animate-spin text-slate-400 mb-2" />
-                              <span className="text-xs text-slate-500">
-                                Generating QR...
-                              </span>
+                            <div
+                              className="w-44 h-44 rounded-xl p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col justify-between shadow-sm"
+                              role="status"
+                              aria-busy="true"
+                              aria-label="Generating 2FA QR code"
+                            >
+                              <span className="sr-only">Generating QR...</span>
+                              <div
+                                aria-hidden="true"
+                                className="flex justify-between"
+                              >
+                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
+                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
+                              </div>
+                              <div
+                                aria-hidden="true"
+                                className="h-12 w-full rounded-md skeleton-enhanced"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="flex justify-between items-end"
+                              >
+                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
+                                <div className="w-14 h-5 rounded skeleton-enhanced" />
+                              </div>
                             </div>
                           )}
                           <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 text-center">

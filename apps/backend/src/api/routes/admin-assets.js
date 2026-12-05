@@ -8,6 +8,7 @@ import {
 import {
   deleteStoredAssetFile,
   resolveAssetAccessUrl,
+  resolveFreshAssetAccessUrl,
   storeUploadedAssetFile,
 } from "../../infrastructure/storage/storageProvider.js";
 import {
@@ -16,6 +17,11 @@ import {
 } from "../../infrastructure/storage/upload.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  findReusableAssetVersion,
+  prepareAssetVersion,
+  readAssetVersion,
+} from "../../modules/questions/assetVersions.service.js";
 
 const router = express.Router();
 
@@ -40,7 +46,11 @@ const normalizeAssetRecord = (asset) => {
     new Date().toISOString();
   const name =
     asset.name || metadata.originalName || metadata.filename || "asset";
-  const mimeType = asset.type || asset.mimeType || "application/octet-stream";
+  const mimeType =
+    asset.type ||
+    asset.mimeType ||
+    asset.mime_type ||
+    "application/octet-stream";
   const category = asset.category || inferAssetCategory(mimeType);
   const accessUrl = resolveAssetAccessUrl(asset) || asset.url;
 
@@ -55,6 +65,9 @@ const normalizeAssetRecord = (asset) => {
     mimeType,
     category,
     fileType: category,
+    assetId: metadata.assetId ?? null,
+    versionId: metadata.versionId ?? null,
+    sha256: metadata.sha256 ?? null,
     url: accessUrl,
     uploadDate: createdAt,
     createdAt,
@@ -217,6 +230,38 @@ router.get("/assets/by-test/:testId", async (req, res) => {
   }
 });
 
+router.get(
+  "/assets/versions/:assetId/:versionId",
+  protect,
+  admin,
+  async (req, res) => {
+    try {
+      const asset = await readAssetVersion(
+        pool,
+        req.params.assetId,
+        req.params.versionId,
+      );
+      if (!asset)
+        return res
+          .status(404)
+          .json({ success: false, message: "Asset version not found" });
+      res.json({
+        success: true,
+        data: {
+          ...normalizeAssetRecord(asset),
+          url: await resolveFreshAssetAccessUrl(asset),
+        },
+      });
+    } catch (error) {
+      if (!error.status) logger.error("Get asset version error:", error);
+      res.status(error.status || 500).json({
+        success: false,
+        message: error.status ? error.message : "Internal server error",
+      });
+    }
+  },
+);
+
 // Get single asset
 router.get("/assets/:id", protect, admin, async (req, res) => {
   try {
@@ -295,7 +340,8 @@ router.delete("/assets/:id", protect, admin, async (req, res) => {
     }
 
     try {
-      await deleteStoredAssetFile(existingAsset);
+      if (!existingAsset.metadata?.versionId)
+        await deleteStoredAssetFile(existingAsset);
     } catch (error) {
       logger.warn("[Assets] File deletion warning:", error.message);
     }
@@ -328,7 +374,8 @@ router.delete("/media/:id", protect, admin, async (req, res) => {
     }
 
     try {
-      await deleteStoredAssetFile(existingAsset);
+      if (!existingAsset.metadata?.versionId)
+        await deleteStoredAssetFile(existingAsset);
     } catch (error) {
       logger.warn("[Assets] File deletion warning:", error.message);
     }
@@ -399,31 +446,81 @@ const handleAssetUpload = async (req, res) => {
       typeof req.body.name === "string" && req.body.name.trim()
         ? req.body.name.trim().slice(0, 255)
         : req.file.originalname;
-    const storedFile = await storeUploadedAssetFile(req.file, {
-      category,
-      testId,
-      testSeriesId,
-    });
-
-    const assetRecord = await dbHelpers.insertOne("assets", {
-      name: assetName,
-      type: mimeType,
-      category,
-      url: storedFile.publicUrl,
-      size: req.file.size,
-      metadata: {
-        filename: req.file.filename,
-        originalName: req.file.originalname,
-        provider: storedFile.provider,
-        storageType: storedFile.storageType,
-        storageKey: storedFile.storageKey,
-        signedUrl: storedFile.signedUrl || null,
+    const replacement = req.body.replacesAssetId ?? req.body.replaces_asset_id;
+    const replacementId = parseAssetId(replacement);
+    if (
+      replacement != null &&
+      (!Number.isInteger(replacementId) || replacementId <= 0)
+    ) {
+      throw Object.assign(new Error("Invalid replacement asset ID"), {
+        status: 400,
+      });
+    }
+    const previous = replacementId
+      ? await dbHelpers.findById("assets", replacementId)
+      : null;
+    if (replacementId && !previous) {
+      throw Object.assign(new Error("Replacement asset not found"), {
+        status: 404,
+      });
+    }
+    const versioned =
+      category === "test-image" ||
+      category === "question-image" ||
+      replacementId != null ||
+      ["assetId", "versionId", "sha256"].some((key) =>
+        Object.hasOwn(req.body, key),
+      );
+    const version = versioned
+      ? await prepareAssetVersion(req.file, req.body, previous)
+      : null;
+    const storeVersion = async (client = null) => {
+      if (version?.explicit) {
+        const existing = await findReusableAssetVersion(
+          client,
+          version.metadata,
+          mimeType,
+        );
+        if (existing) {
+          if (req.file.path)
+            await fs.promises.unlink(req.file.path).catch(() => {});
+          return existing;
+        }
+      }
+      const storedFile = await storeUploadedAssetFile(req.file, {
+        category,
         testId,
         testSeriesId,
-      },
-      uploadedBy: req.user.id,
-      isActive: true,
-    });
+        immutable: Boolean(version),
+      });
+      return dbHelpers.insertOne(
+        "assets",
+        {
+          name: assetName,
+          type: mimeType,
+          category,
+          url: storedFile.publicUrl,
+          size: req.file.size,
+          metadata: {
+            filename: req.file.filename,
+            originalName: req.file.originalname,
+            provider: storedFile.provider,
+            storageType: storedFile.storageType,
+            storageKey: storedFile.storageKey,
+            signedUrl: storedFile.signedUrl || null,
+            testId,
+            testSeriesId,
+            ...version?.metadata,
+          },
+          uploadedBy: req.user.id,
+          isActive: true,
+        },
+        client,
+      );
+    };
+    const assetRecord = version?.explicit
+      ? await dbHelpers.withTransaction(storeVersion)
+      : await storeVersion();
 
     res.json({
       success: true,
@@ -436,6 +533,11 @@ const handleAssetUpload = async (req, res) => {
       } catch {
         /* best-effort cleanup */
       }
+    }
+    if ([400, 404, 409].includes(error.status)) {
+      return res
+        .status(error.status)
+        .json({ success: false, message: error.message });
     }
     logger.error("Asset upload error:", error);
     res.status(500).json({ success: false, message: "Internal server error" });

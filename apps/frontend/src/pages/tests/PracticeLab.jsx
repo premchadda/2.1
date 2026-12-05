@@ -1110,7 +1110,18 @@ function ExamPracticeHub({
               <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-gray-400 flex items-center gap-1.5">
                 <span>Subject</span>
                 {subjectsLoading && (
-                  <span className="inline-block w-2.5 h-2.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+                  <span
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading subjects"
+                    className="inline-flex items-center"
+                  >
+                    <span className="sr-only">Loading subjects...</span>
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2.5 w-12 rounded-full skeleton-enhanced"
+                    />
+                  </span>
                 )}
               </span>
               <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
@@ -1212,38 +1223,65 @@ function ExamPracticeHub({
               Subjects
             </span>
             {subjectsLoading && (
-              <div className="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+              <span
+                role="status"
+                aria-busy="true"
+                aria-label="Loading subjects"
+                className="inline-flex items-center"
+              >
+                <span className="sr-only">Loading subjects...</span>
+                <span
+                  aria-hidden="true"
+                  className="h-3 w-12 rounded-full skeleton-enhanced"
+                />
+              </span>
             )}
           </div>
 
           <div className="overflow-y-auto flex-1 p-3 space-y-1">
-            {subjectsList.map((s) => {
-              const isActive = String(activeSubject) === String(s.id);
-              return (
-                <button
-                  key={s.id}
-                  onClick={() => {
-                    setActiveSubject(s.id);
-                    if (onSelectSubject) {
-                      onSelectSubject(s.id === "all" ? null : s.slug || s.id);
-                    }
-                  }}
-                  className={`w-full p-3 rounded-2xl text-left text-xs font-bold transition flex items-center justify-between group ${
-                    isActive
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-base">{s.icon}</span>
-                    <span>{s.label}</span>
+            {subjectsLoading && dbSubjects.length === 0
+              ? Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={`subject-skeleton-${idx}`}
+                    aria-hidden="true"
+                    className="w-full p-3 rounded-2xl flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <div className="w-5 h-5 rounded-md skeleton-enhanced shrink-0" />
+                      <div className="h-3.5 w-3/4 rounded skeleton-enhanced" />
+                    </div>
+                    <div className="w-3.5 h-3.5 rounded skeleton-enhanced shrink-0" />
                   </div>
-                  <ArrowRight
-                    className={`w-3.5 h-3.5 transition ${isActive ? "text-white opacity-100" : "text-slate-300 dark:text-gray-500 opacity-0 group-hover:opacity-100"}`}
-                  />
-                </button>
-              );
-            })}
+                ))
+              : subjectsList.map((s) => {
+                  const isActive = String(activeSubject) === String(s.id);
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => {
+                        setActiveSubject(s.id);
+                        if (onSelectSubject) {
+                          onSelectSubject(
+                            s.id === "all" ? null : s.slug || s.id,
+                          );
+                        }
+                      }}
+                      className={`w-full p-3 rounded-2xl text-left text-xs font-bold transition flex items-center justify-between group ${
+                        isActive
+                          ? "bg-indigo-600 text-white shadow-sm"
+                          : "text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-base">{s.icon}</span>
+                        <span>{s.label}</span>
+                      </div>
+                      <ArrowRight
+                        className={`w-3.5 h-3.5 transition ${isActive ? "text-white opacity-100" : "text-slate-300 dark:text-gray-500 opacity-0 group-hover:opacity-100"}`}
+                      />
+                    </button>
+                  );
+                })}
           </div>
         </div>
 
@@ -1264,9 +1302,46 @@ function ExamPracticeHub({
           {/* Chapter Cards — one full-width card per row */}
           <div className="overflow-y-auto flex-1 pr-1">
             {subjectsLoading ? (
-              <div className="flex items-center justify-center py-8 text-sm text-slate-400 dark:text-gray-500">
-                <div className="w-5 h-5 mr-2 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-                Loading live subjects and chapters…
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Loading chapters"
+                className="space-y-3 sm:space-y-4"
+              >
+                <span className="sr-only">
+                  Loading live subjects and chapters…
+                </span>
+                {[1, 2, 3, 4].map((ch) => (
+                  <div
+                    key={ch}
+                    className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-gray-700 p-4 sm:p-5 md:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-5"
+                  >
+                    <div className="flex-1 min-w-0 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="h-5 w-24 rounded-full skeleton-enhanced"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="h-5 w-20 rounded skeleton-enhanced"
+                        />
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="h-5 w-3/4 max-w-sm rounded skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3.5 w-36 rounded skeleton-enhanced"
+                      />
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="h-10 w-full sm:w-44 rounded-xl skeleton-enhanced shrink-0"
+                    />
+                  </div>
+                ))}
               </div>
             ) : chaptersList.length > 0 ? (
               <div className="space-y-3 sm:space-y-4">
@@ -1723,7 +1798,18 @@ function ChapterDetailView({ chapter, selectedExam, onBack, onStartSession }) {
               <span className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-gray-400 flex items-center gap-1.5">
                 <span>Select Topic</span>
                 {isLoading && (
-                  <span className="inline-block w-2.5 h-2.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+                  <span
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading topics"
+                    className="inline-flex items-center"
+                  >
+                    <span className="sr-only">Loading topics...</span>
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2.5 w-12 rounded-full skeleton-enhanced"
+                    />
+                  </span>
                 )}
               </span>
               <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
@@ -1861,12 +1947,37 @@ function ChapterDetailView({ chapter, selectedExam, onBack, onStartSession }) {
               Topics in this Chapter
             </span>
             {isLoading && (
-              <div className="w-3 h-3 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+              <span
+                role="status"
+                aria-busy="true"
+                aria-label="Loading topics"
+                className="inline-flex items-center"
+              >
+                <span className="sr-only">Loading topics...</span>
+                <span
+                  aria-hidden="true"
+                  className="h-3 w-12 rounded-full skeleton-enhanced"
+                />
+              </span>
             )}
           </div>
 
           <div className="p-3 space-y-1 max-h-[65vh] overflow-y-auto">
-            {topics.length > 0 ? (
+            {isLoading && topics.length === 0 ? (
+              Array.from({ length: 5 }).map((_, idx) => (
+                <div
+                  key={`topic-skeleton-${idx}`}
+                  aria-hidden="true"
+                  className="p-3.5 rounded-2xl flex items-start justify-between gap-2"
+                >
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="h-4 w-4/5 rounded skeleton-enhanced" />
+                    <div className="h-3 w-24 rounded skeleton-enhanced" />
+                  </div>
+                  <div className="h-5 w-10 rounded-full skeleton-enhanced shrink-0" />
+                </div>
+              ))
+            ) : topics.length > 0 ? (
               topics.map((topic, idx) => {
                 const isActive =
                   String(currentTopic?.id) === String(topic.id) ||
@@ -2267,8 +2378,113 @@ function PracticeHubDashboard({
 
   if (isLoading || !dash) {
     return (
-      <div className="max-w-6xl mx-auto px-4 py-8 flex justify-center">
-        <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading practice workspace"
+        className="max-w-6xl mx-auto px-3 sm:px-4 py-5 sm:py-8 space-y-4 sm:space-y-8"
+      >
+        <span className="sr-only">Loading practice workspace...</span>
+
+        {/* Title & Daily Streak Header Skeleton */}
+        <div className="flex items-center justify-between gap-2 sm:gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div
+              aria-hidden="true"
+              className="h-7 sm:h-8 w-52 sm:w-72 rounded-lg skeleton-enhanced"
+            />
+            <div
+              aria-hidden="true"
+              className="h-3.5 sm:h-4 w-64 sm:w-96 max-w-full rounded skeleton-enhanced"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
+            <div
+              aria-hidden="true"
+              className="h-11 sm:h-14 w-20 sm:w-28 rounded-xl sm:rounded-2xl skeleton-enhanced"
+            />
+            <div
+              aria-hidden="true"
+              className="h-11 sm:h-14 w-20 sm:w-28 rounded-xl sm:rounded-2xl skeleton-enhanced"
+            />
+          </div>
+        </div>
+
+        {/* 4-Hub Practice Grid Skeleton */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 md:gap-5">
+          {[1, 2, 3, 4].map((hub) => (
+            <div
+              key={hub}
+              className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-gray-700 p-3.5 sm:p-6 flex flex-col justify-between space-y-4 min-h-[190px] sm:min-h-[230px]"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    aria-hidden="true"
+                    className="w-8 h-8 rounded-xl skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-5 w-24 rounded-full skeleton-enhanced"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="h-5 w-32 rounded skeleton-enhanced"
+                />
+                <div className="space-y-1.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-full rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-3 w-5/6 rounded skeleton-enhanced"
+                  />
+                </div>
+              </div>
+              <div
+                aria-hidden="true"
+                className="h-9 w-full rounded-xl skeleton-enhanced"
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Recommended Entry Points Skeleton */}
+        <div className="space-y-4">
+          <div
+            aria-hidden="true"
+            className="h-5 w-52 rounded skeleton-enhanced"
+          />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+            {[1, 2, 3, 4].map((topic) => (
+              <div
+                key={topic}
+                className="p-3 sm:p-4 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-slate-200 dark:border-gray-700 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    aria-hidden="true"
+                    className="h-3.5 w-20 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-4 w-12 rounded skeleton-enhanced"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="h-4 w-4/5 rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-3 w-2/3 rounded skeleton-enhanced"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -2686,8 +2902,28 @@ function MistakesView({ onBack, onPracticeMistakes }) {
         </button>
       </div>
       {isLoading ? (
-        <div className="flex justify-center py-10">
-          <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading mistakes list"
+          className="space-y-2"
+        >
+          <span className="sr-only">Loading mistakes...</span>
+          {[1, 2, 3, 4, 5].map((row) => (
+            <div
+              key={row}
+              className="p-3 bg-white dark:bg-gray-800 rounded-xl border border-slate-200 dark:border-gray-700 space-y-2"
+            >
+              <div
+                aria-hidden="true"
+                className="h-4 w-4/5 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-3 w-40 rounded skeleton-enhanced"
+              />
+            </div>
+          ))}
         </div>
       ) : items.length > 0 ? (
         <div className="space-y-2">

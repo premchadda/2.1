@@ -20,7 +20,6 @@ import {
   Trash2,
   X,
   Download,
-  RefreshCw,
   AlertCircle,
 } from "lucide-react";
 import { ToggleSwitch, SectionLabel, Cell } from "./ProfilePrimitives";
@@ -658,8 +657,37 @@ function SettingsContent({
 
               <div className="p-5 overflow-y-auto flex-1 space-y-3">
                 {sessionsLoading && sessions.length === 0 ? (
-                  <div className="flex justify-center py-8">
-                    <RefreshCw className="w-6 h-6 text-indigo-500 animate-spin" />
+                  <div
+                    className="space-y-3"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading active sessions"
+                  >
+                    <span className="sr-only">Loading active sessions...</span>
+                    {[1, 2, 3].map((row) => (
+                      <div
+                        key={row}
+                        aria-hidden="true"
+                        className="p-4 rounded-xl border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 flex flex-col gap-3"
+                      >
+                        <div className="flex items-start justify-between">
+                          <div className="flex items-center gap-3 flex-1 min-w-0">
+                            <div className="w-10 h-10 rounded-full skeleton-enhanced shrink-0" />
+                            <div className="space-y-1.5 flex-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <div className="h-3.5 w-36 rounded skeleton-enhanced" />
+                                <div className="h-4 w-12 rounded-full skeleton-enhanced" />
+                              </div>
+                              <div className="h-3 w-40 max-w-full rounded skeleton-enhanced" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between pt-3 border-t border-gray-200 dark:border-gray-700">
+                          <div className="h-3 w-36 rounded skeleton-enhanced" />
+                          <div className="h-7 w-16 rounded-lg skeleton-enhanced shrink-0" />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ) : sessions.length === 0 ? (
                   <div className="text-center py-8 text-gray-500 text-sm">

@@ -1,13 +1,6 @@
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import {
-  X,
-  History,
-  Clock,
-  AlertTriangle,
-  FileText,
-  Loader2,
-} from "lucide-react";
+import { X, History, Clock, AlertTriangle, FileText } from "lucide-react";
 import { adminAPI } from "../../../../shared/lib/dataService";
 
 const ImportHistoryModal = ({ isOpen, onClose }) => {
@@ -84,11 +77,33 @@ const ImportHistoryModal = ({ isOpen, onClose }) => {
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 min-h-0">
           {loading && (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="w-6 h-6 text-indigo-600 animate-spin" />
-              <span className="ml-2 text-sm text-gray-500">
-                Loading import history...
-              </span>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading import history"
+              className="space-y-3"
+            >
+              <span className="sr-only">Loading import history...</span>
+              {[0, 1, 2, 3].map((rowIdx) => (
+                <div
+                  key={rowIdx}
+                  aria-hidden="true"
+                  className="border border-gray-200 dark:border-gray-700 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 bg-white dark:bg-gray-800/60"
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="skeleton-enhanced h-4 w-48 max-w-[70%] rounded" />
+                      <div className="skeleton-enhanced h-4 w-16 rounded-full" />
+                    </div>
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <div className="skeleton-enhanced h-3 w-32 rounded" />
+                      <div className="skeleton-enhanced h-3 w-20 rounded" />
+                      <div className="skeleton-enhanced h-3 w-24 rounded" />
+                    </div>
+                  </div>
+                  <div className="skeleton-enhanced h-4 w-12 rounded shrink-0" />
+                </div>
+              ))}
             </div>
           )}
 

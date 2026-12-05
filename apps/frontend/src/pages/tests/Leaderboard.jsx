@@ -27,7 +27,6 @@ import {
   FileSpreadsheet,
   Download,
   Timer,
-  Loader2,
   ChevronDown,
   Video,
   BarChart3,
@@ -853,8 +852,47 @@ export default function Leaderboard() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               <Suspense
                 fallback={
-                  <div className="md:col-span-3 rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-8 text-center text-sm text-gray-400">
-                    Loading performance charts...
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading performance charts"
+                    className="md:col-span-3 grid grid-cols-1 md:grid-cols-3 gap-5"
+                  >
+                    <span className="sr-only">
+                      Loading performance charts...
+                    </span>
+                    <div className="rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-sm p-5 md:col-span-2 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div
+                          aria-hidden="true"
+                          className="h-4 w-32 rounded skeleton-enhanced"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="h-7 w-24 rounded-lg skeleton-enhanced"
+                        />
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="h-[220px] w-full rounded-xl skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-56 rounded skeleton-enhanced"
+                      />
+                    </div>
+                    <div className="rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-sm p-5 space-y-4">
+                      <div
+                        aria-hidden="true"
+                        className="h-4 w-36 rounded skeleton-enhanced"
+                      />
+                      <div className="h-[220px] flex items-center justify-center">
+                        <div
+                          aria-hidden="true"
+                          className="w-44 h-44 rounded-full skeleton-enhanced"
+                        />
+                      </div>
+                    </div>
                   </div>
                 }
               >
@@ -1621,17 +1659,60 @@ export default function Leaderboard() {
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-xs">
                     {isLoading ? (
-                      <tr>
-                        <td
-                          colSpan="5"
-                          className="py-8 text-center text-gray-500 dark:text-gray-400"
+                      Array.from({ length: 8 }).map((_, idx) => (
+                        <tr
+                          key={`lb-skeleton-${idx}`}
+                          {...(idx === 0
+                            ? {
+                                role: "status",
+                                "aria-busy": "true",
+                                "aria-label": "Loading leaderboard",
+                              }
+                            : { "aria-hidden": "true" })}
                         >
-                          <Loader2 className="w-6 h-6 text-indigo-600 dark:text-indigo-400 animate-spin mx-auto" />
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mt-2">
-                            Loading leaderboard...
-                          </p>
-                        </td>
-                      </tr>
+                          <td className="px-4 py-2.5">
+                            {idx === 0 && (
+                              <span className="sr-only">
+                                Loading leaderboard...
+                              </span>
+                            )}
+                            <div
+                              aria-hidden="true"
+                              className="w-7 h-7 rounded-lg skeleton-enhanced"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-2.5">
+                              <div
+                                aria-hidden="true"
+                                className="w-7 h-7 rounded-lg skeleton-enhanced shrink-0"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="h-3.5 w-28 sm:w-40 rounded skeleton-enhanced"
+                              />
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <div
+                              aria-hidden="true"
+                              className="h-3.5 w-12 ml-auto rounded skeleton-enhanced"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 text-right hidden sm:table-cell">
+                            <div
+                              aria-hidden="true"
+                              className="h-3.5 w-14 ml-auto rounded skeleton-enhanced"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <div
+                              aria-hidden="true"
+                              className="h-5 w-12 ml-auto rounded-md skeleton-enhanced"
+                            />
+                          </td>
+                        </tr>
+                      ))
                     ) : filteredRankings.length > 0 ? (
                       filteredRankings.map((r, i) => {
                         const isCurrentUser =

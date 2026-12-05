@@ -1,4 +1,9 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
+export {
+  invalidateStudyCaches,
+  invalidatePracticeCaches,
+  invalidateCurriculumCaches,
+} from "../../utils/cache.js";
 
 const MAX_ADMIN_PAGE_SIZE = 200;
 export const parsePagination = (query) => {
@@ -33,7 +38,7 @@ export const rejectOnServerless = (req, res, next) => {
     return res.status(501).json({
       success: false,
       message: "Backups are not supported on serverless platforms",
-      code: "BACKUPS_UNSUPPORTED"
+      code: "BACKUPS_UNSUPPORTED",
     });
   }
   next();
@@ -46,7 +51,7 @@ export async function getProPassPrice() {
     const result = await pool.query(
       `SELECT price FROM subscription_plans
        WHERE plan_id LIKE 'pro_pass%' OR plan_id LIKE 'pro-%'
-       ORDER BY price ASC LIMIT 1`
+       ORDER BY price ASC LIMIT 1`,
     );
     if (result.rows.length > 0) {
       return parseFloat(result.rows[0].price) || 999;

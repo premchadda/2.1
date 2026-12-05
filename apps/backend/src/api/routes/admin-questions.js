@@ -3,12 +3,16 @@ import {
   testQuestionPlacementFilter,
   testQuestionPlacementJoin,
   testQuestionDisplayOrder,
+  getTestQuestionPlacementSql,
+  appendTestQuestionPlacements,
+  retireTestQuestionPlacements,
+  syncTestPlacementStats,
 } from "../../modules/tests/questionPlacements.js";
 import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
-import { Question } from "../../data/models/index.js";
+import { Question, Test } from "../../data/models/index.js";
 import { memoryUpload as bulkQuestionUpload } from "../../infrastructure/storage/upload.js";
 import { resolveAssetAccessUrl } from "../../infrastructure/storage/storageProvider.js";
 import { parseAssetId } from "../../shared/utils/parseAssetId.js";
@@ -28,11 +32,23 @@ import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
+import { invalidatePracticeCaches } from "../../utils/cache.js";
 import { reviewSubmissionLimiter } from "../../middleware/reviewLimiter.js";
 import { moderationService } from "../../services/core/moderationService.js";
 import { predictQuestionDifficulty } from "../../modules/questions/questionDifficulty.service.js";
 import questionBuilderService from "../../modules/questions/questionBuilder.service.js";
 import questionControllerRouter from "../../modules/questions/question.controller.js";
+import { readQuestionRelationships } from "../../modules/questions/questionRelationships.service.js";
+import {
+  getQuestionOptionIds,
+  reconcileQuestionOptionIds,
+} from "../../modules/questions/questionOptionIdentity.js";
+import {
+  getQuestionResponseType,
+  getStoredResponseKey,
+  isMultipleChoiceKey,
+  normalizeScorerOption,
+} from "../../shared/utils/scoreAttempt.js";
 
 const router = express.Router();
 router.use(protect);
@@ -43,7 +59,128 @@ const invalidateQuestionCaches = async () => {
     invalidateResponseCache("admin-questions-stats"),
     invalidateResponseCache("admin-tests-list"),
     invalidateResponseCache("tests-list-v2"),
+    invalidatePracticeCaches(),
   ]);
+};
+
+const checkQuestionVersionConflict = (question, rawExpectedVersion) => {
+  if (
+    rawExpectedVersion === undefined ||
+    rawExpectedVersion === null ||
+    rawExpectedVersion === ""
+  ) {
+    return null;
+  }
+  const expected = Number(rawExpectedVersion);
+  const current = Number(question?.version ?? 1);
+  if (!Number.isInteger(expected) || expected !== current) {
+    return {
+      status: 409,
+      body: {
+        success: false,
+        code: "VERSION_CONFLICT",
+        message: `Question has been modified by another user (expected version ${rawExpectedVersion}, current version ${current})`,
+        expectedVersion: rawExpectedVersion,
+        currentVersion: current,
+      },
+    };
+  }
+  return null;
+};
+
+const deriveSubjectIdFromTaxonomy = async (payload, existing = {}) => {
+  const explicitSubjectId = payload.subjectId ?? payload.subject_id;
+  if (explicitSubjectId !== undefined) {
+    if (explicitSubjectId !== null && payload.subject === undefined) {
+      payload.subject = explicitSubjectId;
+    }
+    return;
+  }
+
+  if (
+    payload.subject !== undefined &&
+    payload.subject !== null &&
+    payload.subject !== ""
+  ) {
+    const numSubj = safeParseInt(payload.subject);
+    if (numSubj !== null) {
+      payload.subject = numSubj;
+      payload.subject_id = numSubj;
+      payload.subjectId = numSubj;
+      return;
+    }
+    try {
+      const { rows } = await pool.query(
+        `SELECT id FROM subjects WHERE LOWER(name) = LOWER($1) OR LOWER(slug) = LOWER($1) LIMIT 1`,
+        [String(payload.subject).trim()],
+      );
+      if (rows?.[0]?.id) {
+        payload.subject = rows[0].id;
+        payload.subject_id = rows[0].id;
+        payload.subjectId = rows[0].id;
+        return;
+      }
+    } catch {
+      // Non-fatal in mocked or pre-schema setups
+    }
+  }
+
+  const chapterId =
+    payload.chapterId ??
+    payload.chapter_id ??
+    existing.chapterId ??
+    existing.chapter_id ??
+    null;
+  const topicId =
+    payload.topicId ??
+    payload.topic_id ??
+    existing.topicId ??
+    existing.topic_id ??
+    null;
+  const subtopicId =
+    payload.subtopicId ??
+    payload.subtopic_id ??
+    existing.subtopicId ??
+    existing.subtopic_id ??
+    null;
+
+  const taxonomyProvided =
+    payload.chapterId !== undefined ||
+    payload.chapter_id !== undefined ||
+    payload.topicId !== undefined ||
+    payload.topic_id !== undefined ||
+    payload.subtopicId !== undefined ||
+    payload.subtopic_id !== undefined;
+
+  if (!taxonomyProvided && (existing.subjectId || existing.subject_id)) return;
+  if (!chapterId && !topicId && !subtopicId) return;
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT COALESCE(c.subject_id, u.subject_id, t.subject_id) AS derived_subject_id
+       FROM (SELECT $1::int AS chap_id, $2::int AS top_id, $3::int AS sub_id) inp
+       LEFT JOIN subject_subtopics st ON st.id = inp.sub_id
+       LEFT JOIN subject_topics t ON t.id = COALESCE(inp.top_id, st.topic_id)
+       LEFT JOIN subject_chapters c ON c.id = COALESCE(inp.chap_id, t.chapter_id)
+       LEFT JOIN subject_units u ON u.id = c.unit_id
+       LIMIT 1`,
+      [
+        safeParseInt(chapterId),
+        safeParseInt(topicId),
+        safeParseInt(subtopicId),
+      ],
+    );
+    const derived = safeParseInt(rows?.[0]?.derived_subject_id);
+    if (derived !== null) {
+      payload.subject_id = derived;
+      payload.subjectId = derived;
+      if (payload.subject === undefined || payload.subject === null) {
+        payload.subject = derived;
+      }
+    }
+  } catch {
+    // Non-fatal when mocked or table columns differ
+  }
 };
 
 const runInTransaction = async (fn) => {
@@ -230,6 +367,8 @@ const VALID_QUESTION_FIELDS = new Set([
   "quizId",
   "quiz_id",
   "subject",
+  "subjectId",
+  "subject_id",
   "imageAssetId",
   "image_asset_id",
   "passageId",
@@ -271,6 +410,8 @@ const INTEGER_FIELDS = new Set([
   "topic_id",
   "quizId",
   "quiz_id",
+  "subjectId",
+  "subject_id",
   "imageAssetId",
   "image_asset_id",
   "passageId",
@@ -321,6 +462,33 @@ const normalizeQuestionPayloadForDb = (data = {}, index = 0) => {
     payload.series_id = testSeriesId;
   }
 
+  // Sync subject & subject_id cleanly (P0-05)
+  const rawSubjectId = Object.hasOwn(payload, "subject_id")
+    ? payload.subject_id
+    : Object.hasOwn(payload, "subjectId")
+      ? payload.subjectId
+      : undefined;
+  if (rawSubjectId !== undefined) {
+    payload.subject_id = rawSubjectId;
+    if (!Object.hasOwn(payload, "subject") || payload.subject === undefined) {
+      payload.subject = rawSubjectId;
+    }
+  } else if (
+    Object.hasOwn(payload, "subject") &&
+    payload.subject !== undefined
+  ) {
+    const parsedSubj = safeParseInt(payload.subject);
+    if (parsedSubj !== null) {
+      payload.subject = parsedSubj;
+      payload.subject_id = parsedSubj;
+    } else if (payload.subject === null) {
+      payload.subject_id = null;
+    } else {
+      delete payload.subject;
+    }
+  }
+  delete payload.subjectId;
+
   // Ensure question_number is an integer (satisfying NOT NULL constraint on questions.question_number)
   const rawQNum =
     payload.question_number ??
@@ -333,7 +501,9 @@ const normalizeQuestionPayloadForDb = (data = {}, index = 0) => {
   delete payload.questionNumber;
 
   // Normalize correct_option for MCQ (integer), MSQ (array), or numerical (string/number)
-  const rawCorrOpt = payload.correct_option ?? payload.correctOption;
+  const rawCorrOpt = Object.hasOwn(payload, "correct_option")
+    ? payload.correct_option
+    : payload.correctOption;
   if (Array.isArray(rawCorrOpt)) {
     payload.correct_option = rawCorrOpt;
   } else if (
@@ -370,6 +540,109 @@ const normalizeQuestionPayloadForDb = (data = {}, index = 0) => {
   return payload;
 };
 
+const withOptionIds = (question) => {
+  const storedKey = getStoredResponseKey(question);
+  return {
+    ...question,
+    ...(storedKey != null
+      ? { correctOption: storedKey, correct_option: storedKey }
+      : {}),
+    optionIds: getQuestionOptionIds(question),
+  };
+};
+
+const setOptionIdentity = (previous, payload, submittedIds) => {
+  const oldSource = previous.sourceConfig ?? previous.source_config;
+  const source = {
+    ...(oldSource && typeof oldSource === "object" && !Array.isArray(oldSource)
+      ? oldSource
+      : {}),
+  };
+  let changed = false;
+
+  if (
+    submittedIds !== undefined ||
+    ["options", "optionsHi", "options_hi"].some((key) =>
+      Object.hasOwn(payload, key),
+    )
+  ) {
+    const updated = {
+      options: payload.options ?? previous.options,
+      optionsHi:
+        payload.optionsHi ??
+        payload.options_hi ??
+        previous.optionsHi ??
+        previous.options_hi,
+    };
+    const { ids, error } = reconcileQuestionOptionIds(
+      previous,
+      updated,
+      submittedIds,
+    );
+    if (error) return error;
+    source.questionOptionIdentity = { version: 1, ids };
+    changed = true;
+  }
+
+  const answerField = [
+    "correct_option",
+    "correctOption",
+    "correct_answer",
+    "correctAnswer",
+  ].find((key) => Object.hasOwn(payload, key));
+  const responseQuestion = {
+    questionType:
+      payload.questionType ??
+      payload.question_type ??
+      payload.type ??
+      previous.questionType ??
+      previous.question_type,
+    type:
+      payload.type ??
+      payload.questionType ??
+      payload.question_type ??
+      previous.type,
+    options: payload.options ?? previous.options,
+    optionsHi:
+      payload.optionsHi ??
+      payload.options_hi ??
+      previous.optionsHi ??
+      previous.options_hi,
+  };
+  const responseType = getQuestionResponseType(responseQuestion);
+  const multiAnswer = isMultipleChoiceKey(responseQuestion);
+  if (answerField && (responseType !== "choice" || multiAnswer)) {
+    const answer = multiAnswer
+      ? normalizeScorerOption(payload[answerField])
+      : payload[answerField];
+    if (
+      answer != null &&
+      !["number", "string"].includes(typeof answer) &&
+      !(responseType === "boolean" && typeof answer === "boolean") &&
+      !(multiAnswer && Array.isArray(answer))
+    ) {
+      return "The answer must be a single value of the expected response type";
+    }
+    source.correctAnswerValue = answer;
+    payload.correct_option =
+      Number.isInteger(answer) && answer >= -2147483648 && answer <= 2147483647
+        ? answer
+        : null;
+    delete payload.correctAnswer;
+    delete payload.correct_answer;
+    changed = true;
+  } else if (
+    responseType === "choice" &&
+    !multiAnswer &&
+    Object.hasOwn(source, "correctAnswerValue")
+  ) {
+    delete source.correctAnswerValue;
+    changed = true;
+  }
+  if (changed) payload.source_config = source;
+  return null;
+};
+
 // Map bulk row to question payload is imported from shared utils
 
 // Fetch questions with relations (JOINs for asset URLs and subject names)
@@ -379,9 +652,26 @@ const fetchQuestionsWithRelations = async (
   offset = 0,
 ) => {
   try {
-    const whereClauses = ["q.is_active = true"];
+    const whereClauses = ["COALESCE(q.is_deleted, false) = false"];
+    if (filters.status && filters.status !== "all") {
+      if (filters.status === "inactive") {
+        whereClauses.push("q.is_active = false");
+      } else if (filters.status === "active") {
+        whereClauses.push("q.is_active = true");
+      } else {
+        whereClauses.push(`LOWER(COALESCE(q.status, '')) = $${1}`);
+      }
+    } else if (!filters.includeInactive) {
+      whereClauses.push("q.is_active = true");
+    }
     const params = [];
-    let paramIndex = 1;
+    if (
+      filters.status &&
+      !["all", "inactive", "active"].includes(filters.status)
+    ) {
+      params.push(String(filters.status).toLowerCase());
+    }
+    let paramIndex = params.length + 1;
 
     if (filters._orphaned) {
       whereClauses.push("q._orphaned = true");
@@ -493,9 +783,31 @@ router.get("/questions", async (req, res) => {
     const offset = (page - 1) * limit;
     const search = req.query.search || "";
 
-    const whereClauses = ["q.is_active = true"];
+    const includeInactive =
+      String(
+        req.query.includeInactive ?? req.query.include_inactive ?? "",
+      ).toLowerCase() === "true";
+    const statusFilter = req.query.status
+      ? String(req.query.status).trim().toLowerCase()
+      : "";
+
+    const whereClauses = ["COALESCE(q.is_deleted, false) = false"];
     const params = [];
     let paramIdx = 1;
+
+    if (statusFilter && statusFilter !== "all") {
+      if (statusFilter === "inactive") {
+        whereClauses.push("q.is_active = false");
+      } else if (statusFilter === "active") {
+        whereClauses.push("q.is_active = true");
+      } else {
+        whereClauses.push(`LOWER(COALESCE(q.status, '')) = $${paramIdx}`);
+        params.push(statusFilter);
+        paramIdx++;
+      }
+    } else if (!includeInactive) {
+      whereClauses.push("q.is_active = true");
+    }
 
     const isPracticeFilter =
       req.query.isPractice ??
@@ -512,7 +824,52 @@ router.get("/questions", async (req, res) => {
       paramIdx++;
     }
 
+    const reqSubjectId = safeParseInt(
+      req.query.subjectId ?? req.query.subject_id,
+    );
+    if (reqSubjectId !== null) {
+      whereClauses.push(
+        `(q.subject_id = $${paramIdx} OR q.subject = $${paramIdx})`,
+      );
+      params.push(reqSubjectId);
+      paramIdx++;
+    }
+    const reqChapterId = safeParseInt(
+      req.query.chapterId ?? req.query.chapter_id,
+    );
+    if (reqChapterId !== null) {
+      whereClauses.push(`q.chapter_id = $${paramIdx}`);
+      params.push(reqChapterId);
+      paramIdx++;
+    }
+    const reqTopicId = safeParseInt(req.query.topicId ?? req.query.topic_id);
+    if (reqTopicId !== null) {
+      whereClauses.push(`q.topic_id = $${paramIdx}`);
+      params.push(reqTopicId);
+      paramIdx++;
+    }
+    const reqSubtopicId = safeParseInt(
+      req.query.subtopicId ?? req.query.subtopic_id,
+    );
+    if (reqSubtopicId !== null) {
+      whereClauses.push(`q.subtopic_id = $${paramIdx}`);
+      params.push(reqSubtopicId);
+      paramIdx++;
+    }
+    if (req.query.difficulty && req.query.difficulty !== "all") {
+      whereClauses.push(`LOWER(COALESCE(q.difficulty, '')) = $${paramIdx}`);
+      params.push(String(req.query.difficulty).trim().toLowerCase());
+      paramIdx++;
+    }
+    if (req.query.type && req.query.type !== "all") {
+      whereClauses.push(`LOWER(COALESCE(q.type, '')) = $${paramIdx}`);
+      params.push(String(req.query.type).trim().toLowerCase());
+      paramIdx++;
+    }
+
     const reqTestId = req.query.testId || req.query.test_id;
+    let placement = null;
+    let placementTestRef = null;
     if (reqTestId) {
       let numericTestId = reqTestId;
       if (!/^\d+$/.test(String(reqTestId))) {
@@ -520,12 +877,37 @@ router.get("/questions", async (req, res) => {
           "SELECT id FROM tests WHERE public_id = $1 LIMIT 1",
           [reqTestId],
         );
-        if (rows[0]) numericTestId = rows[0].id;
+        if (!rows[0]) {
+          return res.json({
+            success: true,
+            data: [],
+            pagination: { page, limit, totalCount: 0, totalPages: 0 },
+          });
+        }
+        numericTestId = rows[0].id;
       }
-      whereClauses.push(
-        `(q.test_id = $${paramIdx} OR EXISTS (SELECT 1 FROM test_questions tq WHERE tq.test_id = $${paramIdx} AND tq.question_id = q.id))`,
-      );
+      placementTestRef = `$${paramIdx}`;
+      placement = getTestQuestionPlacementSql(placementTestRef, {
+        includeInactive:
+          includeInactive || Boolean(statusFilter && statusFilter !== "active"),
+      });
+      whereClauses.push(placement.filter);
       params.push(numericTestId);
+      paramIdx++;
+    }
+
+    const excludeTestId = safeParseInt(
+      req.query.excludeTestId ?? req.query.exclude_test_id,
+    );
+    if (excludeTestId !== null) {
+      whereClauses.push(
+        `NOT EXISTS (
+          SELECT 1 FROM test_questions tqe
+          WHERE tqe.question_id = q.id AND tqe.test_id = $${paramIdx}
+            AND COALESCE(tqe.is_active, true) AND NOT COALESCE(tqe.is_deleted, false)
+        ) AND COALESCE(q.test_id, 0) <> $${paramIdx}`,
+      );
+      params.push(excludeTestId);
       paramIdx++;
     }
 
@@ -561,7 +943,7 @@ router.get("/questions", async (req, res) => {
         if (rows[0]) numericQuizId = rows[0].id;
       }
       whereClauses.push(
-        `(q.quiz_id = $${paramIdx} OR EXISTS (SELECT 1 FROM quizzes qz WHERE qz.id = $${paramIdx} AND qz.question_ids @> to_jsonb(q.id)))`,
+        `(q.quiz_id = $${paramIdx} OR EXISTS (SELECT 1 FROM quizzes qz WHERE qz.id = $${paramIdx} AND q.id = ANY(COALESCE(qz.question_ids, ARRAY[]::integer[]))))`,
       );
       params.push(numericQuizId);
       paramIdx++;
@@ -590,27 +972,40 @@ router.get("/questions", async (req, res) => {
     const whereSql = whereClauses.join(" AND ");
 
     const countResult = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM questions q WHERE ${whereSql}`,
+      `SELECT COUNT(*)::int AS c FROM questions q ${placement?.join ?? ""} WHERE ${whereSql}`,
       params,
     );
     const totalCount = countResult.rows[0]?.c ?? 0;
 
-    const orderByClause = reqTestId
-      ? "COALESCE(q.question_number, q.id) ASC"
+    const orderByClause = placement
+      ? `${placement.order} NULLS LAST, q.id`
       : "q.id DESC";
 
     const query = `
       SELECT q.*,
+             ${
+               placement
+                 ? `
+               ${placementTestRef}::int AS test_id,
+               ${placement.number} AS question_number,
+               ${placement.order} AS order_index,
+               ${placement.sectionId} AS section_id,
+               COALESCE(tq.marks, q.marks) AS marks,
+               COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+             `
+                 : ""
+             }
              s.name as subjectName,
              t.title as testTitle,
              a.url as imageUrl
       FROM questions q
+      ${placement?.join ?? ""}
       LEFT JOIN subjects s ON (
         s.id = q.subject_id
         OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
         OR (q.subject IS NOT NULL AND NOT (q.subject::text ~ '^[0-9]+$') AND LOWER(s.name) = LOWER(q.subject::text))
       )
-      LEFT JOIN tests t ON q.test_id = t.id
+      LEFT JOIN tests t ON ${placementTestRef ?? "q.test_id"} = t.id
       LEFT JOIN assets a ON q.image_asset_id = a.id AND a.is_active = true
       WHERE ${whereSql}
       ORDER BY ${orderByClause}
@@ -620,7 +1015,7 @@ router.get("/questions", async (req, res) => {
     const result = await pool.query(query, params);
 
     const normalized = result.rows.map((q) => ({
-      ...q,
+      ...withOptionIds(q),
       testSeriesId: getTestSeriesId(q),
       isPractice: q.isPractice ?? q.is_practice ?? false,
     }));
@@ -664,13 +1059,40 @@ router.get("/questions/orphaned", async (req, res) => {
       offset,
     );
 
-    res.json({ success: true, data: questions, total, limit, offset });
+    res.json({
+      success: true,
+      data: questions.map(withOptionIds),
+      total,
+      limit,
+      offset,
+    });
   } catch (error) {
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
+
+// Keep placement history for any attempt or future restore, while updating every test's totals.
+const moveQuestionToTrash = (questionId, userId) =>
+  runInTransaction(async (client) => {
+    const deleted = await dbHelpers.softDelete(
+      "questions",
+      questionId,
+      userId,
+      client,
+    );
+    if (!deleted) return null;
+    const { rows } = await client.query(
+      `SELECT test_id FROM test_questions WHERE question_id = $1
+     UNION SELECT test_id FROM questions WHERE id = $1 AND test_id IS NOT NULL
+     ORDER BY test_id`,
+      [deleted.id ?? deleted._id],
+    );
+    for (const { test_id: testId } of rows)
+      await syncTestPlacementStats(client, testId);
+    return deleted;
+  });
 
 // DELETE /api/admin/questions/bulk - Bulk delete multiple questions (canonical)
 const handleBulkDeleteQuestions = async (req, res) => {
@@ -691,8 +1113,7 @@ const handleBulkDeleteQuestions = async (req, res) => {
     const deletedIds = [];
     for (const id of ids) {
       try {
-        await dbHelpers.deleteById("questions", id);
-        deletedIds.push(id);
+        if (await moveQuestionToTrash(id, req.user.id)) deletedIds.push(id);
       } catch (e) {
         logger.error(`Failed to delete question ${id}:`, e.message);
       }
@@ -721,19 +1142,43 @@ router.get("/questions/practice", async (req, res) => {
       2000,
     );
     const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
+    const includeInactive =
+      String(
+        req.query.includeInactive ?? req.query.include_inactive ?? "",
+      ).toLowerCase() === "true";
+    const statusFilter = req.query.status
+      ? String(req.query.status).trim().toLowerCase()
+      : "";
+
+    const countConds = [
+      "is_practice = true",
+      "COALESCE(is_deleted, false) = false",
+    ];
+    const countParams = [];
+    if (statusFilter && statusFilter !== "all") {
+      if (statusFilter === "inactive") countConds.push("is_active = false");
+      else if (statusFilter === "active") countConds.push("is_active = true");
+      else {
+        countParams.push(statusFilter);
+        countConds.push(`LOWER(COALESCE(status, '')) = $${countParams.length}`);
+      }
+    } else if (!includeInactive) {
+      countConds.push("is_active = true");
+    }
 
     const countRows = await pool.query(
-      "SELECT COUNT(*)::int AS c FROM questions WHERE is_active = true AND is_practice = true",
+      `SELECT COUNT(*)::int AS c FROM questions WHERE ${countConds.join(" AND ")}`,
+      countParams,
     );
     const total = countRows.rows[0]?.c ?? 0;
 
     const questions = await fetchQuestionsWithRelations(
-      { isPractice: true },
+      { isPractice: true, includeInactive, status: statusFilter || undefined },
       limit,
       offset,
     );
     const normalized = questions.map((q) => ({
-      ...q,
+      ...withOptionIds(q),
       testSeriesId: getTestSeriesId(q),
       isPractice: q.isPractice ?? q.is_practice ?? false,
     }));
@@ -1093,6 +1538,23 @@ const handleGetImportHistory = async (req, res) => {
 router.get("/questions/import-history", handleGetImportHistory);
 router.get("/import-history", handleGetImportHistory);
 
+router.get("/questions/:id/relationships", async (req, res) => {
+  try {
+    const question = await Question.findByIdentifier(req.params.id);
+    if (!question) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Question not found" });
+    }
+    const relationships = await readQuestionRelationships(pool, question);
+    res.json({ success: true, data: relationships });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
 // GET /api/admin/questions/:id - Get single question
 router.get("/questions/:id", async (req, res) => {
   try {
@@ -1123,7 +1585,7 @@ router.get("/questions/:id", async (req, res) => {
     res.json({
       success: true,
       data: {
-        ...question,
+        ...withOptionIds(question),
         imageAssetId,
         imageUrl: imageUrl || question.imageUrl || question.image_url || null,
         subjectName,
@@ -1177,7 +1639,8 @@ router.post("/questions", async (req, res) => {
       const qTestId = payload.testId || payload.test_id || null;
       if (qTestId) {
         const maxResult = await pool.query(
-          "SELECT COALESCE(MAX(question_number), 0) as max_num FROM questions WHERE test_id = $1 AND is_active = true",
+          `SELECT COALESCE(MAX(${testQuestionDisplayOrder}), 0) AS max_num
+           FROM questions q ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter}`,
           [qTestId],
         );
         payload.questionNumber = parseInt(maxResult.rows[0].max_num, 10) + 1;
@@ -1220,6 +1683,11 @@ router.post("/questions", async (req, res) => {
     if (taxonomyError) {
       return res.status(400).json({ success: false, message: taxonomyError });
     }
+    await deriveSubjectIdFromTaxonomy(payload);
+    const optionError = setOptionIdentity({}, payload, req.body.optionIds);
+    if (optionError) {
+      return res.status(400).json({ success: false, message: optionError });
+    }
     const newQuestion = await runInTransaction(async (client) => {
       const created = await dbHelpers.insertOne(
         "questions",
@@ -1247,7 +1715,7 @@ router.post("/questions", async (req, res) => {
     } catch {
       /* broadcast non-critical */
     }
-    res.status(201).json({ success: true, data: newQuestion });
+    res.status(201).json({ success: true, data: withOptionIds(newQuestion) });
   } catch (error) {
     logger.error("[Questions] Error creating question:", error.message);
     res
@@ -1290,6 +1758,11 @@ router.post("/questions/practice", async (req, res) => {
     if (taxonomyError) {
       return res.status(400).json({ success: false, message: taxonomyError });
     }
+    await deriveSubjectIdFromTaxonomy(payload);
+    const optionError = setOptionIdentity({}, payload, req.body.optionIds);
+    if (optionError) {
+      return res.status(400).json({ success: false, message: optionError });
+    }
     const newQuestion = await runInTransaction(async (client) => {
       const created = await dbHelpers.insertOne(
         "questions",
@@ -1309,7 +1782,7 @@ router.post("/questions/practice", async (req, res) => {
       return created;
     });
     await invalidateQuestionCaches();
-    res.status(201).json({ success: true, data: newQuestion });
+    res.status(201).json({ success: true, data: withOptionIds(newQuestion) });
   } catch (error) {
     logger.error(
       "[Practice Questions] Error creating question:",
@@ -1357,12 +1830,10 @@ router.put("/questions/reorder", async (req, res) => {
       question.testId ??
       question.test_id;
     if (!testId) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Test ID is required for reordering",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Test ID is required for reordering",
+      });
     }
 
     const reordered = await runInTransaction(async (client) => {
@@ -1386,9 +1857,14 @@ router.put("/questions/reorder", async (req, res) => {
       const [moved] = order.splice(from, 1);
       order.splice(to, 0, moved);
       await client.query(
-        `UPDATE test_questions tq SET order_index = ordering.position, question_number = ordering.position
+        `INSERT INTO test_questions
+           (test_id, question_id, order_index, question_number, section_id, marks, negative_marks)
+         SELECT $1, q.id, ordering.position, ordering.position,
+                CASE WHEN q.test_id = $1 THEN q.section_id END, q.marks, q.negative_marks
          FROM unnest($2::int[]) WITH ORDINALITY AS ordering(question_id, position)
-         WHERE tq.test_id = $1 AND tq.question_id = ordering.question_id`,
+         JOIN questions q ON q.id = ordering.question_id
+         ON CONFLICT (test_id, question_id) DO UPDATE
+           SET order_index = EXCLUDED.order_index, question_number = EXCLUDED.question_number`,
         [testId, order],
       );
       await client.query(
@@ -1448,6 +1924,7 @@ router.put("/questions/:id", async (req, res) => {
       "chapter_id",
       "topicId",
       "topic_id",
+      "subject",
       "subjectId",
       "subject_id",
     ];
@@ -1466,6 +1943,16 @@ router.put("/questions/:id", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Question not found" });
     }
+    const expectedVersion =
+      req.body.expectedVersion ?? req.body.expected_version;
+    const versionConflict = checkQuestionVersionConflict(
+      existingQuestion,
+      expectedVersion,
+    );
+    if (versionConflict) {
+      return res.status(versionConflict.status).json(versionConflict.body);
+    }
+
     const taxonomyError = await getQuestionTaxonomyError(
       payload,
       existingQuestion,
@@ -1473,10 +1960,47 @@ router.put("/questions/:id", async (req, res) => {
     if (taxonomyError) {
       return res.status(400).json({ success: false, message: taxonomyError });
     }
+    await deriveSubjectIdFromTaxonomy(payload, existingQuestion);
+    const optionError = setOptionIdentity(
+      existingQuestion,
+      payload,
+      req.body.optionIds,
+    );
+    if (optionError) {
+      return res.status(400).json({ success: false, message: optionError });
+    }
+    if (
+      payload.questionNumber === undefined &&
+      payload.question_number === undefined
+    ) {
+      payload.question_number =
+        existingQuestion.questionNumber ?? existingQuestion.question_number;
+    }
+    payload.version = Number(existingQuestion.version ?? 1) + 1;
     const oldTestId =
       existingQuestion.testId ?? existingQuestion.test_id ?? null;
 
     const updated = await runInTransaction(async (client) => {
+      if (
+        expectedVersion !== undefined &&
+        expectedVersion !== null &&
+        expectedVersion !== ""
+      ) {
+        const lockRes = await client.query(
+          "SELECT version FROM questions WHERE id = $1 FOR UPDATE",
+          [existingQuestion.id ?? req.params.id],
+        );
+        const dbVer = lockRes?.rows?.[0]?.version;
+        if (dbVer !== undefined && Number(dbVer) !== Number(expectedVersion)) {
+          const err = new Error(
+            `Question has been modified by another user (expected version ${expectedVersion}, current version ${dbVer})`,
+          );
+          err.statusCode = 409;
+          err.code = "VERSION_CONFLICT";
+          err.currentVersion = Number(dbVer);
+          throw err;
+        }
+      }
       const updatedRow = await dbHelpers.updateById(
         "questions",
         req.params.id,
@@ -1529,8 +2053,16 @@ router.put("/questions/:id", async (req, res) => {
     } catch {
       /* broadcast non-critical */
     }
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: withOptionIds(updated) });
   } catch (error) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        code: error.code || "VERSION_CONFLICT",
+        message: error.message,
+        currentVersion: error.currentVersion,
+      });
+    }
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1540,29 +2072,11 @@ router.put("/questions/:id", async (req, res) => {
 // DELETE /api/admin/questions/:id - Delete question
 router.delete("/questions/:id", async (req, res) => {
   try {
-    const deleted = await dbHelpers.softDelete(
-      "questions",
-      req.params.id,
-      req.user.id,
-    );
+    const deleted = await moveQuestionToTrash(req.params.id, req.user.id);
     if (!deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Question not found" });
-    }
-    const testId = deleted.testId || deleted.test_id;
-    if (testId) {
-      try {
-        await pool.query(
-          "DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2",
-          [testId, deleted.id],
-        );
-      } catch (jErr) {
-        logger.warn(
-          `[Questions] Error removing junction row for question ${deleted.id}: ${jErr.message}`,
-        );
-      }
-      await syncTestStats(testId);
     }
     await invalidateQuestionCaches();
     try {
@@ -1609,9 +2123,30 @@ router.post("/questions/:id/duplicate", async (req, res) => {
     delete clone.created_at;
     delete clone.updated_at;
 
+    delete clone.public_id;
+    delete clone.publicId;
+    delete clone.public_id_uuid;
+    delete clone.publicIdUuid;
+    delete clone.sourceConfig;
+    const source = question.sourceConfig ?? question.source_config;
+    const cloneSource =
+      source && typeof source === "object" && !Array.isArray(source)
+        ? { ...source }
+        : {};
+    delete cloneSource.officialPaperId;
+    delete cloneSource.officialQuestionId;
+    delete cloneSource.officialRevision;
+    delete cloneSource.questionOptionIdentity;
+    clone.version = 1;
+    clone.source_config = {
+      ...cloneSource,
+      copiedFromQuestionId: question.id ?? question._id,
+    };
+    setOptionIdentity({}, clone);
+
     const newQuestion = await dbHelpers.insertOne("questions", clone);
     await invalidateQuestionCaches();
-    res.status(201).json({ success: true, data: newQuestion });
+    res.status(201).json({ success: true, data: withOptionIds(newQuestion) });
   } catch (error) {
     logger.error("[Questions] Error duplicating question:", error.message);
     res
@@ -1733,6 +2268,7 @@ router.post(
 
       const config = {
         testId: req.body.testId || null,
+        sectionId: req.body.sectionId ?? req.body.section_id ?? null,
         category: req.body.category || null,
         categoryId: req.body.categoryId || req.body.category_id || null,
         isPractice:
@@ -1742,12 +2278,14 @@ router.post(
         section: req.body.section || req.body.section_name || "",
         subject:
           req.body.subject ?? req.body.subjectId ?? req.body.subject_id ?? null,
+        subjectId: req.body.subjectId ?? req.body.subject_id ?? null,
         testSeriesId: getTestSeriesId(req.body) || null,
         seriesId: req.body.seriesId || req.body.series_id || null,
         studyMaterialId:
           req.body.studyMaterialId ?? req.body.study_material_id ?? null,
         chapterId: req.body.chapterId ?? req.body.chapter_id ?? null,
         topicId: req.body.topicId ?? req.body.topic_id ?? null,
+        subtopicId: req.body.subtopicId ?? req.body.subtopic_id ?? null,
         marks: Number(req.body.marks) || 1,
         negativeMarks:
           Number(req.body.negativeMarks ?? req.body.negative_marks) || 0,
@@ -1834,27 +2372,47 @@ router.post(
 
       const CHUNK_SIZE = 500;
       let allInserted = [];
+      const defaultSectionId = safeParseInt(config.sectionId);
       await runInTransaction(async (client) => {
         for (let i = 0; i < mapped.length; i += CHUNK_SIZE) {
           const chunk = mapped.slice(i, i + CHUNK_SIZE);
+          const preparedChunk = chunk.map((q, idx) => {
+            const normalized = normalizeQuestionPayloadForDb(q, i + idx);
+            if (
+              Array.isArray(normalized.options) &&
+              normalized.options.length > 0
+            ) {
+              setOptionIdentity({}, normalized);
+            }
+            return normalized;
+          });
           const inserted = await dbHelpers.insertMany(
             "questions",
-            chunk.map((q, idx) => normalizeQuestionPayloadForDb(q, i + idx)),
+            preparedChunk,
             client,
           );
           allInserted = allInserted.concat(inserted);
         }
-      });
 
-      // Sync stats for affected tests
-      const affectedTestIds = [
-        ...new Set(
-          allInserted.map((q) => q.testId || q.test_id).filter(Boolean),
-        ),
-      ];
-      for (const tid of affectedTestIds) {
-        await syncTestStats(tid);
-      }
+        const questionsByTest = new Map();
+        for (const question of allInserted) {
+          const testId = Number(question.testId ?? question.test_id);
+          if (!Number.isInteger(testId) || testId <= 0) continue;
+          if (!questionsByTest.has(testId)) questionsByTest.set(testId, []);
+          questionsByTest.get(testId).push(question.id ?? question._id);
+        }
+        for (const testId of [...questionsByTest.keys()].sort(
+          (a, b) => a - b,
+        )) {
+          await appendTestQuestionPlacements(
+            client,
+            testId,
+            questionsByTest.get(testId),
+            defaultSectionId,
+          );
+          await syncTestPlacementStats(client, testId);
+        }
+      });
       await invalidateQuestionCaches();
 
       try {
@@ -1899,6 +2457,199 @@ router.post(
     }
   },
 );
+
+// POST /api/admin/tests/:id/questions - Attach existing bank question(s) to a test (P2 Questions)
+router.post("/tests/:id/questions", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const testId = Number(test.id);
+    const rawIds = Array.isArray(req.body?.questionIds)
+      ? req.body.questionIds
+      : Array.isArray(req.body?.question_ids)
+        ? req.body.question_ids
+        : req.body?.questionId || req.body?.question_id
+          ? [req.body.questionId ?? req.body.question_id]
+          : [];
+    const questionIds = [
+      ...new Set(
+        rawIds.map((v) => safeParseInt(v)).filter((n) => n !== null && n > 0),
+      ),
+    ];
+    if (questionIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "At least one valid questionId or questionIds array is required",
+      });
+    }
+
+    const sectionId = safeParseInt(req.body?.sectionId ?? req.body?.section_id);
+    const marks = safeParseFloat(req.body?.marks);
+    const negativeMarks = safeParseFloat(
+      req.body?.negativeMarks ?? req.body?.negative_marks,
+    );
+
+    const attached = await runInTransaction(async (client) => {
+      await appendTestQuestionPlacements(
+        client,
+        testId,
+        questionIds,
+        sectionId,
+      );
+      if (marks !== null || negativeMarks !== null || sectionId !== null) {
+        await client.query(
+          `UPDATE test_questions
+           SET marks = COALESCE($3, marks),
+               negative_marks = COALESCE($4, negative_marks),
+               section_id = COALESCE($5, section_id)
+           WHERE test_id = $1 AND question_id = ANY($2::int[])
+             AND COALESCE(is_deleted, false) = false`,
+          [testId, questionIds, marks, negativeMarks, sectionId],
+        );
+      }
+      await syncTestPlacementStats(client, testId);
+      const { rows } = await client.query(
+        `SELECT question_id, section_id, question_number, order_index, marks, negative_marks
+         FROM test_questions
+         WHERE test_id = $1 AND question_id = ANY($2::int[]) AND COALESCE(is_deleted, false) = false
+         ORDER BY order_index ASC, id ASC`,
+        [testId, questionIds],
+      );
+      return rows;
+    });
+
+    await invalidateQuestionCaches();
+    res.status(201).json({
+      success: true,
+      message: `Attached ${attached.length} question(s) to test`,
+      data: attached,
+    });
+  } catch (error) {
+    logger.error("[Questions] Error attaching questions to test:", error);
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// PUT /api/admin/tests/:id/questions/:questionId - Update per-test placement (sectionId, marks, negativeMarks)
+router.put("/tests/:id/questions/:questionId", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const testId = Number(test.id);
+    const questionId = safeParseInt(req.params.questionId);
+    if (!questionId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid question ID" });
+    }
+
+    const sectionSpecified =
+      Object.hasOwn(req.body || {}, "sectionId") ||
+      Object.hasOwn(req.body || {}, "section_id");
+    const sectionId = sectionSpecified
+      ? safeParseInt(req.body?.sectionId ?? req.body?.section_id)
+      : null;
+    const marks = safeParseFloat(req.body?.marks);
+    const negativeMarks = safeParseFloat(
+      req.body?.negativeMarks ?? req.body?.negative_marks,
+    );
+    const orderIndex = safeParseInt(
+      req.body?.orderIndex ?? req.body?.order_index,
+    );
+
+    const updated = await runInTransaction(async (client) => {
+      await appendTestQuestionPlacements(
+        client,
+        testId,
+        [questionId],
+        sectionId,
+      );
+      const { rows } = await client.query(
+        `UPDATE test_questions
+         SET section_id = CASE WHEN $3 THEN $4 ELSE section_id END,
+             marks = COALESCE($5, marks),
+             negative_marks = COALESCE($6, negative_marks),
+             order_index = COALESCE($7, order_index),
+             question_number = COALESCE($7, question_number)
+         WHERE test_id = $1 AND question_id = $2 AND COALESCE(is_deleted, false) = false
+         RETURNING *`,
+        [
+          testId,
+          questionId,
+          sectionSpecified,
+          sectionId,
+          marks,
+          negativeMarks,
+          orderIndex,
+        ],
+      );
+      await syncTestPlacementStats(client, testId);
+      return rows[0] || null;
+    });
+
+    if (!updated) {
+      return res
+        .status(404)
+        .json({
+          success: false,
+          message: "Question placement not found in test",
+        });
+    }
+    await invalidateQuestionCaches();
+    res.json({ success: true, data: dbHelpers.toCamel(updated) });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// DELETE /api/admin/tests/:id/questions/:questionId - Detach question from test without global soft-delete
+router.delete("/tests/:id/questions/:questionId", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const testId = Number(test.id);
+    const questionId = safeParseInt(req.params.questionId);
+    if (!questionId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid question ID" });
+    }
+
+    await runInTransaction(async (client) => {
+      await retireTestQuestionPlacements(client, testId, [questionId]);
+      await syncTestPlacementStats(client, testId);
+    });
+
+    await invalidateQuestionCaches();
+    res.json({
+      success: true,
+      message: "Question detached from test",
+      data: { testId, questionId },
+    });
+  } catch (error) {
+    logger.error("[Questions] Error detaching question from test:", error);
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
 
 // Wire previously-unmounted modules/questions/question.controller.js as a sub-router.
 // The controller carries its own restrictAdminOrigin -> validateAdminApiKey ->

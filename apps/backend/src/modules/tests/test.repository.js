@@ -1,5 +1,19 @@
 import { BaseRepository } from "../../infrastructure/repository/base.repository.js";
 
+import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  appendTestQuestionPlacements,
+  flagQuestionsOrphanedByTest,
+  getTestQuestionPlacementSql,
+  retireTestQuestionPlacements,
+  syncTestPlacementStats,
+  testQuestionDisplayOrder,
+  testQuestionNumber,
+  testQuestionPlacementFilter,
+  testQuestionPlacementJoin,
+  testQuestionSectionId,
+} from "./questionPlacements.js";
+
 export class TestRepository extends BaseRepository {
   constructor() {
     super("tests");
@@ -36,11 +50,12 @@ export class TestRepository extends BaseRepository {
       params.push(query.status);
     }
 
+    const { join, filter } = getTestQuestionPlacementSql("t.id");
     const sql = `
       SELECT t.*,
         ts.title as series_name,
         ts.slug as series_slug,
-        (SELECT COUNT(*) FROM test_questions tq WHERE tq.test_id = t.id) as linked_question_count,
+        (SELECT COUNT(*) FROM questions q ${join} WHERE ${filter}) as linked_question_count,
         (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.is_completed = true) as attempt_count
       FROM tests t
       LEFT JOIN test_series ts ON t.series_id = ts.id
@@ -52,32 +67,38 @@ export class TestRepository extends BaseRepository {
 
   async getQuestions(testId) {
     return this.queryRaw(
-      `SELECT q.*, tq.marks as junction_marks, tq.negative_marks as junction_neg_marks,
-              tq.order_index, tq.section_id
+      `SELECT q.*, tq.marks AS junction_marks, tq.negative_marks AS junction_neg_marks,
+              COALESCE(tq.marks, q.marks) AS marks,
+              COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+              ${testQuestionNumber} AS question_number,
+              ${testQuestionDisplayOrder} AS order_index,
+              ${testQuestionSectionId} AS section_id
        FROM questions q
-       JOIN test_questions tq ON q.id = tq.question_id
-       WHERE tq.test_id = $1 AND q.is_active = true
-       ORDER BY tq.order_index, tq.id`,
+       ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter}
+       ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
       [testId],
     );
   }
 
   async linkQuestions(testId, questionIds, sectionId = null) {
     if (questionIds.length === 0) return;
-    const orderIndices = questionIds.map((_, i) => i);
-    await this.executeRaw(
-      `INSERT INTO test_questions (test_id, question_id, section_id, order_index, created_at)
-       SELECT $1, qid, $2, idx, NOW()
-       FROM unnest($3::int[], $4::int[]) AS t(qid, idx)
-       ON CONFLICT DO NOTHING`,
-      [testId, sectionId, questionIds, orderIndices],
-    );
+    await dbHelpers.withTransaction(async (client) => {
+      await appendTestQuestionPlacements(
+        client,
+        testId,
+        questionIds,
+        sectionId,
+      );
+      await syncTestPlacementStats(client, testId);
+    });
   }
 
   async unlinkQuestions(testId) {
-    await this.executeRaw("DELETE FROM test_questions WHERE test_id = $1", [
-      testId,
-    ]);
+    await dbHelpers.withTransaction(async (client) => {
+      await retireTestQuestionPlacements(client, testId);
+      await syncTestPlacementStats(client, testId);
+    });
   }
 
   async linkSections(testId, sectionIds) {
@@ -103,33 +124,12 @@ export class TestRepository extends BaseRepository {
     );
   }
 
-  async flagOrphanedQuestions(testId, _deletedBy) {
-    const questions = await this.queryRaw(
-      "SELECT q.id FROM questions q JOIN test_questions tq ON q.id = tq.question_id WHERE tq.test_id = $1 AND q.is_active = true",
-      [testId],
-    );
-    for (const q of questions) {
-      await this.update("questions", q.id, {
-        _orphaned: true,
-        _deletedTestId: testId,
-        orphanedAt: new Date().toISOString(),
-      });
-    }
-    return questions.length;
+  async flagOrphanedQuestions(testId) {
+    return flagQuestionsOrphanedByTest(dbHelpers.pool, testId);
   }
 
   async syncStats(testId) {
-    const stats = await this.queryOneRaw(
-      `SELECT COUNT(*) as q_count, COALESCE(SUM(COALESCE(tq.marks, q.marks, 0)), 0) as total_marks
-       FROM questions q
-       JOIN test_questions tq ON q.id = tq.question_id
-       WHERE tq.test_id = $1 AND q.is_active = true`,
-      [testId],
-    );
-    await this.executeRaw(
-      "UPDATE tests SET total_questions = $1, total_marks = $2 WHERE id = $3",
-      [parseInt(stats.q_count), parseFloat(stats.total_marks || 0), testId],
-    );
+    await syncTestPlacementStats(dbHelpers.pool, testId);
   }
 
   async getLeaderboard(testId) {

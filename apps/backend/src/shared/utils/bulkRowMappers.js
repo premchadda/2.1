@@ -101,6 +101,16 @@ const resolveNamedEntityId = async (table, value, parentFilters = {}) => {
       if (!chapterMatches) return false;
     }
 
+    if (parentFilters.topicId !== undefined && parentFilters.topicId !== null) {
+      const topicMatches = [row.topicId, row.topic_id].some(
+        (candidate) =>
+          candidate !== undefined &&
+          candidate !== null &&
+          String(candidate) === String(parentFilters.topicId),
+      );
+      if (!topicMatches) return false;
+    }
+
     const candidates = [
       row.name,
       row.title,
@@ -195,31 +205,62 @@ export const mapBulkRowToQuestionPayload = async (row, config = {}) => {
       : rawSubject && String(rawSubject).trim() !== ""
         ? String(rawSubject).trim()
         : null;
-  const chapterId = await resolveNamedEntityId(
-    "chapters",
+  const rawChapter =
     getBulkField(row, [
       "chapterId",
       "chapter_id",
       "chapterName",
       "chapter_name",
       "chapter",
-    ]),
+    ]) ||
+    config.chapterId ||
+    config.chapter_id ||
+    config.chapter ||
+    "";
+  const chapterId = await resolveNamedEntityId(
+    "chapters",
+    rawChapter,
     subjectId !== null ? { subjectId } : {},
   );
-  const topicId = await resolveNamedEntityId(
-    "topics",
+
+  const rawTopic =
     getBulkField(row, [
       "topicId",
       "topic_id",
       "topicName",
       "topic_name",
       "topic",
-    ]),
+    ]) ||
+    config.topicId ||
+    config.topic_id ||
+    config.topic ||
+    "";
+  const topicId = await resolveNamedEntityId(
+    "topics",
+    rawTopic,
     chapterId !== null
       ? { chapterId }
       : subjectId !== null
         ? { subjectId }
         : {},
+  );
+
+  const rawSubtopic =
+    getBulkField(row, [
+      "subtopicId",
+      "subtopic_id",
+      "subtopicName",
+      "subtopic_name",
+      "subtopic",
+    ]) ||
+    config.subtopicId ||
+    config.subtopic_id ||
+    config.subtopic ||
+    "";
+  const subtopicId = await resolveNamedEntityId(
+    "subtopics",
+    rawSubtopic,
+    topicId !== null ? { topicId } : chapterId !== null ? { chapterId } : {},
   );
 
   let options = [];
@@ -335,9 +376,25 @@ export const mapBulkRowToQuestionPayload = async (row, config = {}) => {
       config.seriesId ||
       null,
     subject: resolvedSubject,
+    subjectId:
+      subjectId ??
+      (typeof resolvedSubject === "number" ? resolvedSubject : null),
+    subject_id:
+      subjectId ??
+      (typeof resolvedSubject === "number" ? resolvedSubject : null),
     chapterId,
+    chapter_id: chapterId,
     topicId,
-    section: String(sectionName || "").trim(),
+    topic_id: topicId,
+    subtopicId,
+    subtopic_id: subtopicId,
+    sectionId: safeParseInt(
+      getBulkField(row, ["sectionId", "section_id"]) || config.sectionId,
+    ),
+    section_id: safeParseInt(
+      getBulkField(row, ["sectionId", "section_id"]) || config.sectionId,
+    ),
+    section: String(sectionName || config.section || "").trim(),
     questionNumber:
       Number(row.q_order || row.questionNumber || row.question_number) ||
       undefined,

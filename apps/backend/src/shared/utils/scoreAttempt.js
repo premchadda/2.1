@@ -204,3 +204,132 @@ export function scoreMcqAnswer({
     isWrong: true,
   };
 }
+
+export const getQuestionType = (question = {}) => {
+  const primary = String(question.questionType ?? question.question_type ?? "")
+    .trim()
+    .toLowerCase();
+  const legacy = String(question.type ?? "")
+    .trim()
+    .toLowerCase();
+  if (
+    ["", "mcq", "single_correct", "single-correct"].includes(primary) &&
+    [
+      "numeric",
+      "numerical",
+      "integer",
+      "descriptive",
+      "subjective",
+      "msq",
+      "multi_correct",
+      "multiple_correct",
+      "true_false",
+      "true-false",
+      "boolean",
+    ].includes(legacy)
+  ) {
+    return legacy;
+  }
+  return primary || legacy || "single_correct";
+};
+
+export const getQuestionResponseType = (question = {}) => {
+  const type = getQuestionType(question);
+  if (["numeric", "numerical", "integer"].includes(type)) return "numeric";
+  if (["descriptive", "subjective"].includes(type)) return "descriptive";
+  if (
+    ["true_false", "true-false", "boolean"].includes(type) &&
+    ![
+      question.options,
+      question.options?.en,
+      question.optionsHi,
+      question.options_hi,
+      ...Object.values(question.options_bilingual ?? {}),
+    ].some((options) => Array.isArray(options) && options.length)
+  )
+    return "boolean";
+  return "choice";
+};
+
+export const isMultipleChoiceKey = (question) =>
+  ["msq", "multi_correct", "multiple_correct"].includes(
+    getQuestionType(question),
+  );
+
+export const normalizeBooleanResponse = (value) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  return null;
+};
+
+export const getStoredResponseKey = (question) => {
+  const source = question?.sourceConfig ?? question?.source_config;
+  return getQuestionResponseType(question ?? {}) === "choice" &&
+    !isMultipleChoiceKey(question ?? {})
+    ? undefined
+    : source?.correctAnswerValue;
+};
+
+export function scoreQuestionAnswer({
+  question,
+  selectedOption,
+  correctOption,
+  positive = 2,
+  negative = 0.5,
+  allowPartial,
+}) {
+  const type = getQuestionResponseType(question);
+  if (type === "choice") {
+    return scoreMcqAnswer({
+      selectedOption,
+      correctOption,
+      positive,
+      negative,
+      allowPartial,
+    });
+  }
+
+  const text = (value) =>
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+      ? String(value).trim().normalize("NFC")
+      : "";
+  const selected =
+    type === "boolean"
+      ? normalizeBooleanResponse(selectedOption)
+      : text(selectedOption);
+  const key =
+    type === "boolean"
+      ? normalizeBooleanResponse(correctOption)
+      : text(correctOption);
+  if (selected === null || selected === "") {
+    return {
+      delta: 0,
+      correct: 0,
+      wrong: 0,
+      unattempted: 1,
+      isCorrect: false,
+      isWrong: false,
+    };
+  }
+
+  const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  const isCorrect =
+    type === "numeric"
+      ? decimal.test(selected) &&
+        decimal.test(key) &&
+        Number.isFinite(Number(selected)) &&
+        Number(selected) === Number(key)
+      : key !== "" && key !== null && selected === key;
+  return {
+    delta: isCorrect ? positive : negative === 0 ? 0 : -negative,
+    correct: Number(isCorrect),
+    wrong: Number(!isCorrect),
+    unattempted: 0,
+    isCorrect,
+    isWrong: !isCorrect,
+  };
+}

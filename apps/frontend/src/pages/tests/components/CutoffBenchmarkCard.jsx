@@ -1,191 +1,232 @@
-import React from "react";
 import { Link } from "react-router-dom";
 import { Award, CheckCircle, XCircle } from "lucide-react";
 
-export default function CutoffBenchmarkCard({ sectionRef, result }) {
+export default function CutoffBenchmarkCard({
+  sectionRef,
+  result,
+  compact = false,
+}) {
   const cutoffData = result?.cutoffData;
-  const score = result?.score;
+  const score = result?.score ?? 0;
+
+  const hasCategoryGrid =
+    cutoffData?.hasCategoryCutoffs &&
+    cutoffData?.cutoffs &&
+    Object.keys(cutoffData.cutoffs).length > 1;
+  const hasSingleCutoff =
+    cutoffData?.categoryCutoff !== null &&
+    cutoffData?.categoryCutoff !== undefined;
+
+  const userCat = cutoffData?.userCategory || "UR";
+  const maxScore =
+    result?.maxScore ||
+    result?.totalMarks ||
+    (result?.totalQuestions || 0) *
+      (result?.marksPerQuestion || result?.positiveMarks || 2) ||
+    100;
+  const categoryCutoffVal = Number(cutoffData?.categoryCutoff ?? 0);
+  const scoreProgressPct = Math.max(
+    0,
+    Math.min(100, (Number(score) / Math.max(1, maxScore)) * 100),
+  );
+  const cutoffMarkerPct = Math.max(
+    0,
+    Math.min(100, (categoryCutoffVal / Math.max(1, maxScore)) * 100),
+  );
 
   return (
-    <React.Fragment>
-      <section
-        ref={sectionRef}
-        data-section-id="cutoff"
-        className="scroll-mt-4 space-y-4"
-      >
-        <div className="flex items-center gap-3 pt-2">
-          <div className="flex-1 border-t-2 border-dashed border-blue-200 dark:border-blue-800" />
-          <span className="px-3.5 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-900 dark:text-blue-200 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-xs">
-            <Award className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />{" "}
-            Category Cutoff & Clearance Matrix
-          </span>
-          <div className="flex-1 border-t-2 border-dashed border-blue-200 dark:border-blue-800" />
+    <section
+      ref={sectionRef}
+      data-section-id="cutoff"
+      className="w-full min-w-0"
+    >
+      <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+        {/* Compact Header */}
+        <div className="bg-gradient-to-r from-sky-50/80 via-indigo-50/55 to-teal-50/50 dark:from-sky-950/35 dark:via-indigo-950/20 dark:to-teal-950/20 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-sky-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <Award className="w-4 h-4" />
+            </div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
+              Cutoff Status
+            </h3>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50">
+              Category: {userCat}
+            </span>
+            <Link
+              to="/dashboard?tab=personal"
+              className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded px-1"
+              title="Change reservation category in profile"
+            >
+              Change
+            </Link>
+          </div>
         </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200 dark:border-gray-700 p-3 sm:p-5 md:p-6">
-          {/* Top Banner: Status + User Category */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 sm:pb-5 border-b border-gray-100 dark:border-gray-700">
-            <div className="flex items-center gap-3.5">
+
+        <div
+          className={compact ? "p-3.5 space-y-3" : "p-3.5 sm:p-5 space-y-3.5"}
+        >
+          {/* Concise Status Row */}
+          <div
+            className={`flex ${
+              compact
+                ? "flex-col gap-2.5"
+                : "flex-col sm:flex-row sm:items-center justify-between gap-3"
+            }`}
+          >
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <div
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-xl shadow-sm shrink-0 ${
-                  cutoffData?.isCleared
-                    ? "bg-emerald-500 text-white"
-                    : "bg-rose-500 text-white"
+                className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                  hasSingleCutoff
+                    ? cutoffData?.isCleared
+                      ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/50"
+                      : "bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200/80 dark:border-rose-800/50"
+                    : "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 border-indigo-200/80 dark:border-indigo-800/50"
                 }`}
               >
-                {cutoffData?.isCleared ? (
-                  <CheckCircle className="w-7 h-7" />
+                {hasSingleCutoff && !cutoffData?.isCleared ? (
+                  <XCircle className="w-5 h-5" />
                 ) : (
-                  <XCircle className="w-7 h-7" />
+                  <CheckCircle className="w-5 h-5" />
                 )}
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                    Category: {cutoffData?.userCategory || "UR"}
-                  </span>
-                  <Link
-                    to="/dashboard?tab=personal"
-                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-                    title="Change reservation category in profile"
-                  >
-                    (Change Category)
-                  </Link>
-                </div>
-                <h3 className="text-lg font-black text-gray-900 dark:text-white mt-1">
-                  {cutoffData?.categoryCutoff !== null &&
-                  cutoffData?.categoryCutoff !== undefined
+
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white leading-tight break-words">
+                  {hasSingleCutoff
                     ? cutoffData?.isCleared
                       ? cutoffData?.hasCategoryCutoffs
-                        ? `Cleared ${cutoffData?.userCategory || "UR"} Cutoff!`
+                        ? `Cleared ${userCat} Cutoff!`
                         : "Cleared Official Cutoff!"
                       : cutoffData?.hasCategoryCutoffs
-                        ? `Missed ${cutoffData?.userCategory || "UR"} Cutoff`
+                        ? `Missed ${userCat} Cutoff`
                         : "Missed Official Cutoff"
                     : "Cutoff Not Specified"}
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  {cutoffData?.categoryCutoff !== null &&
-                  cutoffData?.categoryCutoff !== undefined
-                    ? cutoffData?.isCleared
-                      ? `You scored ${score} marks, qualifying with a margin of +${cutoffData?.margin} marks.`
-                      : `You scored ${score} marks, falling short by ${Math.abs(cutoffData?.margin ?? 0)} marks.`
-                    : `You scored ${score} marks.`}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 font-medium tabular-nums break-words">
+                  {hasSingleCutoff ? (
+                    <>
+                      Scored{" "}
+                      <strong className="text-slate-900 dark:text-white">
+                        {score}
+                      </strong>{" "}
+                      / Cutoff{" "}
+                      <strong className="text-slate-900 dark:text-white">
+                        {cutoffData.categoryCutoff}
+                      </strong>{" "}
+                      <span
+                        className={`ml-0.5 font-bold ${
+                          cutoffData?.isCleared
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        (
+                        {Number(cutoffData?.margin ?? 0) >= 0
+                          ? `+${cutoffData.margin}`
+                          : cutoffData.margin}
+                        )
+                      </span>
+                    </>
+                  ) : (
+                    <>Scored {score} marks · Cutoff awaits update.</>
+                  )}
                 </p>
               </div>
             </div>
 
-            {/* Category Rank Badge */}
             {result?.categoryRank ? (
-              <div className="flex flex-col sm:items-end bg-slate-50 dark:bg-gray-700/40 p-3.5 rounded-xl border border-gray-100 dark:border-gray-700 shrink-0">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                  Category Cohort Standing
+              <div className="inline-flex items-center gap-1.5 self-start bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-[11px] font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
+                <Award className="w-3.5 h-3.5 text-sky-500" />
+                <span>
+                  Cat. Rank #{result.categoryRank}
+                  {result?.categoryParticipants
+                    ? ` / ${result.categoryParticipants.toLocaleString()}`
+                    : ""}
                 </span>
-                <div className="text-base font-black text-gray-900 dark:text-white mt-0.5 flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-blue-500" />
-                  <span>Cat. Rank #{result.categoryRank}</span>
-                  {result?.categoryParticipants ? (
-                    <span className="text-xs text-gray-400 font-normal">
-                      / {result.categoryParticipants.toLocaleString()}{" "}
-                      candidates
-                    </span>
-                  ) : null}
-                </div>
               </div>
             ) : null}
           </div>
 
-          {/* Category Matrix Grid / Single Official Cutoff Benchmark */}
-          <div className="pt-5">
-            {cutoffData?.hasCategoryCutoffs &&
-            cutoffData?.cutoffs &&
-            Object.keys(cutoffData.cutoffs).length > 1 ? (
-              <>
-                <h4 className="text-xs font-black uppercase tracking-wider text-gray-400 mb-3">
-                  All Categories Official Cutoff Benchmarks
-                </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                  {Object.entries(cutoffData.cutoffs).map(
-                    ([cat, cutoffVal]) => {
-                      const isUserCat =
-                        (cutoffData?.userCategory || "UR") === cat;
-                      const clearedThis = (score ?? 0) >= cutoffVal;
-                      return (
-                        <div
-                          key={cat}
-                          className={`p-3 rounded-xl border text-center transition-all ${
-                            isUserCat
-                              ? "ring-2 ring-blue-500 bg-blue-50/70 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700"
-                              : "bg-gray-50 dark:bg-gray-700/30 border-gray-200 dark:border-gray-700"
+          {/* Slim Single-Cutoff Progress Gauge OR Multi-Category Grid */}
+          {hasCategoryGrid ? (
+            <div
+              className={`pt-2.5 border-t border-slate-100 dark:border-slate-800 grid gap-2 ${
+                compact
+                  ? "grid-cols-2"
+                  : "grid-cols-2 sm:grid-cols-3 md:grid-cols-5"
+              }`}
+            >
+              {Object.entries(cutoffData.cutoffs).map(
+                ([cat, cutoffVal], idx) => {
+                  const isUserCat = userCat === cat;
+                  const clearedThis = Number(score) >= Number(cutoffVal);
+                  return (
+                    <div
+                      key={cat}
+                      style={{ "--card-index": Math.min(idx, 5) }}
+                      className={`card-enter card-hover-lift cursor-card px-2.5 py-2 rounded-xl border text-center transition-all ${
+                        isUserCat
+                          ? "ring-2 ring-indigo-500/80 bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-200 dark:border-indigo-700"
+                          : "bg-slate-50/80 dark:bg-slate-800/45 border-slate-200/75 dark:border-slate-700/65"
+                      }`}
+                    >
+                      <div className="flex items-center justify-center gap-1">
+                        <span className="text-[11px] font-black text-slate-700 dark:text-slate-200">
+                          {cat}
+                        </span>
+                        {isUserCat && (
+                          <span className="text-[9px] font-black uppercase px-1 py-0.2 bg-indigo-600 text-white rounded">
+                            YOU
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-black font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                        {cutoffVal}
+                      </div>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                            clearedThis
+                              ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50"
+                              : "bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          <div className="flex items-center justify-center gap-1">
-                            <span className="text-xs font-black text-gray-700 dark:text-gray-300">
-                              {cat}
-                            </span>
-                            {isUserCat && (
-                              <span className="text-[10px] font-black uppercase px-1 py-0.2 bg-blue-600 text-white rounded">
-                                YOU
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-base font-black text-gray-900 dark:text-white mt-1">
-                            {cutoffVal}
-                          </div>
-                          <div className="mt-1">
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                clearedThis
-                                  ? "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-gray-200 dark:bg-gray-600 text-gray-600 dark:text-gray-300"
-                              }`}
-                            >
-                              {clearedThis ? "Cleared" : "Below"}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    },
-                  )}
-                </div>
-              </>
-            ) : cutoffData?.categoryCutoff !== null &&
-              cutoffData?.categoryCutoff !== undefined ? (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-gray-700/30 border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                    Official Qualifying Cutoff Benchmark
-                  </span>
-                  <div className="text-sm font-extrabold text-gray-900 dark:text-white mt-0.5">
-                    Qualifying Cutoff:{" "}
-                    <span className="text-indigo-600 dark:text-indigo-400 font-black text-base">
-                      {cutoffData.categoryCutoff} marks
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-gray-500 dark:text-gray-400">
-                    Your Score:{" "}
-                    <strong className="text-gray-900 dark:text-white">
-                      {score} marks
-                    </strong>
-                  </span>
-                  <span
-                    className={`text-xs font-bold px-3 py-1 rounded-full ${
-                      cutoffData?.isCleared
-                        ? "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
-                        : "bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700"
-                    }`}
-                  >
-                    {cutoffData?.isCleared
-                      ? `Cleared (+${cutoffData?.margin})`
-                      : `Below Cutoff (${cutoffData?.margin})`}
-                  </span>
-                </div>
+                          {clearedThis ? "Cleared" : "Below"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                },
+              )}
+            </div>
+          ) : hasSingleCutoff ? (
+            <div className="pt-0.5">
+              <div className="relative h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-visible">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    cutoffData?.isCleared ? "bg-emerald-500" : "bg-rose-500"
+                  }`}
+                  style={{ width: `${scoreProgressPct}%` }}
+                />
+                <div
+                  title={`Cutoff: ${cutoffData.categoryCutoff}`}
+                  className="absolute top-1/2 -translate-y-1/2 w-0.5 h-4 bg-slate-700 dark:bg-slate-200 rounded-full"
+                  style={{ left: `${cutoffMarkerPct}%` }}
+                />
               </div>
-            ) : null}
-          </div>
+              <div className="flex justify-between text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-1 tabular-nums">
+                <span>0</span>
+                <span>Cutoff: {cutoffData.categoryCutoff}</span>
+                <span>Max: {maxScore}</span>
+              </div>
+            </div>
+          ) : null}
         </div>
-      </section>
-    </React.Fragment>
+      </div>
+    </section>
   );
 }

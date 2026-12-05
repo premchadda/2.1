@@ -19,6 +19,17 @@ import {
   validateJsonSchema,
 } from "../../services/import/fullTestImporter.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { invalidatePracticeCaches } from "../../utils/cache.js";
+
+const invalidateBulkImportCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-questions-stats"),
+    invalidateResponseCache("admin-tests-list"),
+    invalidateResponseCache("tests-list-v2"),
+    invalidatePracticeCaches(),
+  ]);
+};
 
 const router = express.Router();
 
@@ -159,7 +170,10 @@ router.post(
       const config = {
         testId: req.body.testId || req.body.test_id || null,
         sectionId: req.body.sectionId || req.body.section_id || null,
+        subjectId: req.body.subjectId || req.body.subject_id || null,
+        chapterId: req.body.chapterId || req.body.chapter_id || null,
         topicId: req.body.topicId || req.body.topic_id || null,
+        subtopicId: req.body.subtopicId || req.body.subtopic_id || null,
         seriesId: req.body.seriesId || req.body.series_id || null,
         marks: parseFloat(req.body.marks) || 1,
         negativeMarks:
@@ -183,6 +197,7 @@ router.post(
         req.file.originalname,
         config,
       );
+      if (results?.imported > 0) await invalidateBulkImportCaches();
 
       res.json({
         success: true,
@@ -292,11 +307,18 @@ router.post(
         success: true,
         data: {
           testTitle: result.testTitle,
-          sectionsFound: (json.sections || []).length,
-          questionsFound: (json.sections || []).reduce(
-            (sum, s) => sum + (s.questions || []).length,
-            0,
-          ),
+          sectionsFound: Array.isArray(json.sections)
+            ? json.sections.length
+            : Number(hasQuestionArray),
+          questionsFound: Array.isArray(json.sections)
+            ? json.sections.reduce(
+                (sum, s) =>
+                  sum + (Array.isArray(s?.questions) ? s.questions.length : 0),
+                0,
+              )
+            : hasQuestionArray
+              ? json.questions.length
+              : 0,
           warnings: result.warnings,
           errors: result.errors,
         },
@@ -343,6 +365,7 @@ router.post(
       };
 
       const result = await importFullTest(json, config);
+      await invalidateBulkImportCaches();
 
       // Move file to imported/ folder (after successful DB commit)
       const path = await import("path");
@@ -749,6 +772,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
       succeeded: results.imported.length,
       failed: results.failed.length,
     });
+    if (results.imported.length > 0) await invalidateBulkImportCaches();
 
     res.json({
       success: true,

@@ -7,6 +7,8 @@ export function createFallbackAuthContext() {
     user: null,
     loading: false,
     authResolved: true,
+    sessionCheckFailed: false,
+    retrySessionCheck: () => {},
     // No session evidence when the provider is unavailable, so the router
     // renders the public landing page rather than bouncing to /dashboard.
     hasSessionHint: false,

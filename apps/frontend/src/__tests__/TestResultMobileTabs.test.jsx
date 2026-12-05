@@ -1,6 +1,12 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import TestLeaderboardTab from "../pages/tests/components/TestLeaderboardTab";
@@ -77,13 +83,42 @@ vi.mock("../shared/lib/dataService", () => ({
               questions: [
                 {
                   id: "q1",
-                  text: "Sample Question 1",
+                  text: "Sample Correct MCQ",
                   section: "Quantitative",
+                  type: "mcq",
                   marks: 2,
                   negativeMarks: 0.5,
                   userAnswer: 1,
                   correctAnswer: 1,
-                  solution: "Explanation 1",
+                  timeTaken: 18,
+                  options: ["10", "20", "30", "40"],
+                  explanation: "Correct explanation 1",
+                },
+                {
+                  id: "q2",
+                  text: "Sample Wrong Numerical",
+                  section: "Quantitative",
+                  type: "mcq",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: 0,
+                  correctAnswer: 2,
+                  timeTaken: 52,
+                  options: ["Wrong Opt", "Opt B", "Right Opt", "Opt D"],
+                  explanation: "Wrong explanation 2",
+                },
+                {
+                  id: "q3",
+                  text: "Sample Skipped MCQ",
+                  section: "Reasoning",
+                  type: "mcq",
+                  marks: 2,
+                  negativeMarks: 0.5,
+                  userAnswer: null,
+                  correctAnswer: 0,
+                  timeTaken: 0,
+                  options: ["A", "B", "C", "D"],
+                  explanation: "Skipped explanation 3",
                 },
               ],
             },
@@ -160,7 +195,7 @@ describe("TestLeaderboardTab", () => {
 });
 
 describe("TestResult Mobile Tabs", () => {
-  it("renders 3 mobile tabs: 1. Analysis, 2. Solution, 3. Leaderboard", async () => {
+  it("renders 3 mobile tabs (Analysis, Solution, Leaderboard) and navigates to review on Solution click", async () => {
     render(
       <HelmetProvider>
         <MemoryRouter
@@ -172,12 +207,15 @@ describe("TestResult Mobile Tabs", () => {
               path="/:seriesSlug/tests/:testId/result"
               element={<TestResult />}
             />
+            <Route
+              path="/:seriesSlug/tests/:testId/review"
+              element={<div data-testid="review-route-page">Review Mode</div>}
+            />
           </Routes>
         </MemoryRouter>
       </HelmetProvider>,
     );
 
-    // Wait for result to load
     await waitFor(() => {
       expect(screen.getByTestId("tab-analysis")).toBeInTheDocument();
     });
@@ -195,21 +233,18 @@ describe("TestResult Mobile Tabs", () => {
     expect(tabLeaderboard).toHaveTextContent("3");
     expect(tabLeaderboard).toHaveTextContent("Leaderboard");
 
+    // Inline Solutions & Explanations section removed from Result page
+    expect(
+      screen.queryByText("Solutions & Explanations"),
+    ).not.toBeInTheDocument();
+
     // Initial state: Analysis active
     expect(tabAnalysis.className).toContain("text-indigo-600");
-    expect(
-      screen.getByText("View Detailed Solutions (Tab 2)"),
-    ).toBeInTheDocument();
-
-    // Switching to Solution tab
-    fireEvent.click(tabSolution);
-    expect(tabSolution.className).toContain("text-indigo-600");
-    expect(tabAnalysis.className).not.toContain("text-indigo-600");
 
     // Switching to Leaderboard tab
     fireEvent.click(tabLeaderboard);
     expect(tabLeaderboard.className).toContain("text-indigo-600");
-    expect(tabSolution.className).not.toContain("text-indigo-600");
+    expect(tabAnalysis.className).not.toContain("text-indigo-600");
     await waitFor(() => {
       expect(screen.getByText("Your Standing")).toBeInTheDocument();
     });
@@ -219,70 +254,174 @@ describe("TestResult Mobile Tabs", () => {
     expect(tabAnalysis.className).toContain("text-indigo-600");
     expect(tabLeaderboard.className).not.toContain("text-indigo-600");
 
-    // Switching via quick jump button at bottom of Analysis
-    const jumpToSolutionsBtn = screen.getByText(
-      "View Detailed Solutions (Tab 2)",
-    );
-    fireEvent.click(jumpToSolutionsBtn);
+    // Clicking Solution tab renders the inline Mobile Solution Card with zero top gap, color coding, and filters
+    fireEvent.click(tabSolution);
     expect(tabSolution.className).toContain("text-indigo-600");
-  });
 
-  it("only displays language button when solution tab is active and toggles language", async () => {
-    render(
-      <HelmetProvider>
-        <MemoryRouter
-          initialEntries={["/ssc-cgl/tests/test-123/result"]}
-          future={ROUTER_FUTURE_FLAGS}
-        >
-          <Routes>
-            <Route
-              path="/:seriesSlug/tests/:testId/result"
-              element={<TestResult />}
-            />
-          </Routes>
-        </MemoryRouter>
-      </HelmetProvider>,
+    const bodyGrid = screen.getByTestId("result-body-grid");
+    expect(bodyGrid.className).toContain("pt-0");
+    expect(bodyGrid.querySelector("main")?.className).not.toContain(
+      "space-y-5",
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("tab-solution")).toBeInTheDocument();
-    });
+    const solWrapper = screen.getByTestId("mobile-solution-wrapper");
+    expect(solWrapper.className).toBe("lg:hidden");
+    const solCard = within(solWrapper).getByTestId("mobile-solution-card");
 
-    // On initial analysis tab, language button should NOT be present
-    expect(screen.queryByTestId("topbar-language-btn")).not.toBeInTheDocument();
-
-    // Switch to solution tab
-    fireEvent.click(screen.getByTestId("tab-solution"));
-
-    // Language button should now be visible
-    const langBtn = screen.getByTestId("topbar-language-btn");
-    expect(langBtn).toBeInTheDocument();
-
-    const backBtn = screen.getByTestId("back-to-series-btn");
-
-    // Language button appears before back button in DOM order
+    const items = within(solCard).getAllByTestId("mobile-solution-item");
+    expect(items).toHaveLength(3);
+    // Right = green, Wrong = red, Skipped = medium neutral gray (neither dark slate-700 nor bg-white)
+    const correctItem = items.find(
+      (el) => el.getAttribute("data-question-status") === "correct",
+    );
+    const wrongItem = items.find(
+      (el) => el.getAttribute("data-question-status") === "wrong",
+    );
+    const skippedItem = items.find(
+      (el) => el.getAttribute("data-question-status") === "skipped",
+    );
+    expect(correctItem).toBeDefined();
+    expect(wrongItem).toBeDefined();
+    expect(skippedItem).toBeDefined();
     expect(
-      langBtn.compareDocumentPosition(backBtn) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      within(correctItem).getByTestId("mobile-solution-qnum").className,
+    ).toContain("bg-emerald-600");
+    expect(
+      within(wrongItem).getByTestId("mobile-solution-qnum").className,
+    ).toContain("bg-rose-600");
+    const skippedBadgeCls = within(skippedItem).getByTestId(
+      "mobile-solution-qnum",
+    ).className;
+    expect(skippedBadgeCls).toContain("bg-slate-300");
+    expect(skippedBadgeCls).not.toContain("bg-slate-700");
+    expect(skippedBadgeCls).not.toContain("bg-white");
 
-    // Toggling language
-    expect(langBtn).toHaveTextContent(/EN/i);
-    fireEvent.click(langBtn);
-    expect(langBtn).toHaveTextContent(/HI/i);
-    fireEvent.click(langBtn);
-    expect(langBtn).toHaveTextContent(/EN/i);
+    // Header & 3 mobile tabs scroll away on mobile (< lg), letting Section+Filter row stick right at top-0
+    expect(screen.getByTestId("mobile-tabs-bar").className).not.toContain(
+      "sticky",
+    );
+    const controlsBar = within(solCard).getByTestId("sol-controls-bar");
+    expect(controlsBar.className).toContain("sticky");
+    expect(controlsBar.className).toContain("top-0");
 
-    // Switch to leaderboard tab - language button should be hidden again
-    fireEvent.click(screen.getByTestId("tab-leaderboard"));
-    expect(screen.queryByTestId("topbar-language-btn")).not.toBeInTheDocument();
+    const sectionTabs = within(solCard).getByTestId("sol-section-tabs");
+    expect(sectionTabs.className).toContain("overflow-x-auto");
+    expect(sectionTabs.className).toContain("whitespace-nowrap");
+    expect(
+      within(sectionTabs).getByTestId("sol-section-tab-all"),
+    ).toHaveTextContent("All Sections (3)");
+    expect(within(sectionTabs).getAllByTestId("sol-section-tab")).toHaveLength(
+      2,
+    );
 
-    // Switch to analysis tab - language button should stay hidden
-    fireEvent.click(screen.getByTestId("tab-analysis"));
-    expect(screen.queryByTestId("topbar-language-btn")).not.toBeInTheDocument();
+    // Filter by clicking a section tab directly
+    fireEvent.click(within(sectionTabs).getByText("Reasoning (1)"));
+    expect(within(solCard).getAllByTestId("mobile-solution-item")).toHaveLength(
+      1,
+    );
+    fireEvent.click(within(sectionTabs).getByTestId("sol-section-tab-all"));
+    expect(within(solCard).getAllByTestId("mobile-solution-item")).toHaveLength(
+      3,
+    );
+
+    expect(
+      within(solCard).queryByText("Question Solutions"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(solCard).queryByText("Tap a question to view answer & solution"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(solCard).queryByTestId("sol-open-full-review"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(solCard).queryByTestId("sol-type-select"),
+    ).not.toBeInTheDocument();
+    expect(within(solCard).queryByText("MCQ")).not.toBeInTheDocument();
+
+    // Shows 00:00s time format with pace emoji & hides section name inside question rows
+    expect(
+      within(correctItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("⚡");
+    expect(
+      within(correctItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("Fast");
+    expect(
+      within(correctItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("00:18s");
+    expect(
+      within(wrongItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("⏳");
+    expect(
+      within(wrongItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("Late");
+    expect(
+      within(wrongItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("00:52s");
+    expect(
+      within(skippedItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("⏱️");
+    expect(
+      within(skippedItem).getByTestId("mobile-solution-time"),
+    ).toHaveTextContent("00:00s");
+    expect(
+      within(correctItem).queryByText("Quantitative"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(skippedItem).queryByText("Reasoning"),
+    ).not.toBeInTheDocument();
+
+    // Open Filter dropdown and apply MULTIPLE filters simultaneously (Correct + Skipped)
+    const filterBtn = within(solCard).getByTestId("sol-filter-btn");
+    fireEvent.click(filterBtn);
+    const dropdown = within(solCard).getByTestId("sol-filter-dropdown");
+
+    const correctCheckbox = within(
+      within(dropdown).getByTestId("sol-filter-opt-correct"),
+    ).getByRole("checkbox");
+    const skippedCheckbox = within(
+      within(dropdown).getByTestId("sol-filter-opt-skipped"),
+    ).getByRole("checkbox");
+
+    fireEvent.click(correctCheckbox);
+    expect(within(solCard).getAllByTestId("mobile-solution-item")).toHaveLength(
+      1,
+    );
+
+    fireEvent.click(skippedCheckbox);
+    expect(within(solCard).getAllByTestId("mobile-solution-item")).toHaveLength(
+      2,
+    );
+    expect(
+      within(solCard).getByTestId("sol-filter-active-count"),
+    ).toHaveTextContent("2");
+
+    fireEvent.click(within(dropdown).getByTestId("sol-filter-reset"));
+    expect(within(solCard).getAllByTestId("mobile-solution-item")).toHaveLength(
+      3,
+    );
+
+    // Expanding question shows ONLY options with correct/wrong markers (no explanation block)
+    fireEvent.click(within(solCard).getByText("Sample Wrong Numerical"));
+    const optsPanel = within(solCard).getByTestId("mobile-solution-options");
+    expect(within(optsPanel).getByText("Wrong Opt")).toBeInTheDocument();
+    expect(within(optsPanel).getByText("Right Opt")).toBeInTheDocument();
+    expect(within(optsPanel).getByText("✓ Correct")).toBeInTheDocument();
+    expect(within(optsPanel).getByText("✕ Your Answer")).toBeInTheDocument();
+    expect(
+      within(solCard).queryByText("Wrong explanation 2"),
+    ).not.toBeInTheDocument();
+
+    // Top bar Solution button is visible on mobile and launches /review route
+    const topSolBtn = screen.getByTestId("top-solution-btn");
+    expect(topSolBtn.className).not.toContain("hidden sm:flex");
+    expect(topSolBtn).toHaveTextContent("Solution");
+    fireEvent.click(topSolBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("review-route-page")).toBeInTheDocument();
+    });
   });
 
-  it("renders back to series as emoji on solution tab and text on other tabs", async () => {
+  it("renders Back to Series link in top bar cleanly without inline Solutions section", async () => {
     render(
       <HelmetProvider>
         <MemoryRouter
@@ -303,120 +442,11 @@ describe("TestResult Mobile Tabs", () => {
       expect(screen.getByTestId("back-to-series-btn")).toBeInTheDocument();
     });
 
-    const backBtn = screen.getByTestId("back-to-series-btn");
-    const tabSolution = screen.getByTestId("tab-solution");
-    const tabAnalysis = screen.getByTestId("tab-analysis");
-
-    // On Analysis tab: has text "Back to Series"
-    expect(backBtn).toHaveTextContent("Back to Series");
-
-    // Switch to Solution tab
-    fireEvent.click(tabSolution);
-    expect(backBtn).toHaveTextContent("🔙");
-    expect(backBtn).not.toHaveTextContent("Back to Series");
-
-    // Switch back to Analysis tab
-    fireEvent.click(tabAnalysis);
-    expect(backBtn).toHaveTextContent("Back to Series");
-  });
-
-  it("renders solution tab with one row of section filter and a filter button that applies across all sections", async () => {
-    render(
-      <HelmetProvider>
-        <MemoryRouter
-          initialEntries={["/ssc-cgl/tests/test-123/result"]}
-          future={ROUTER_FUTURE_FLAGS}
-        >
-          <Routes>
-            <Route
-              path="/:seriesSlug/tests/:testId/result"
-              element={<TestResult />}
-            />
-          </Routes>
-        </MemoryRouter>
-      </HelmetProvider>,
+    expect(screen.getByTestId("back-to-series-btn")).toHaveTextContent(
+      "Back to Series",
     );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("tab-solution")).toBeInTheDocument();
-    });
-
-    // Switch to Solution tab
-    fireEvent.click(screen.getByTestId("tab-solution"));
-
-    // Check header row: Solutions & Explanations, count, and Review button (no duplicate banner)
-    expect(screen.getByText("Solutions & Explanations")).toBeInTheDocument();
-    expect(screen.getByText(/Showing 1 of 1 questions/i)).toBeInTheDocument();
-    expect(screen.getByTestId("interactive-review-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("interactive-review-btn")).toHaveTextContent(
-      "Review",
-    );
-
-    // Check filter button shows filter-like icon only (not text) and section pill in same row
-    const filterBtn = screen.getByTestId("solutions-filter-btn");
-    expect(filterBtn).toBeInTheDocument();
-    expect(filterBtn.querySelector("svg")).toBeInTheDocument();
-    expect(filterBtn).not.toHaveTextContent("Filter");
-    expect(screen.getByTestId("section-pill-all")).toBeInTheDocument();
-
-    // Open filter button dropdown / responsive window
-    fireEvent.click(filterBtn);
-    expect(screen.getByTestId("solutions-filter-menu")).toBeInTheDocument();
-
-    // Check filter options are present
-    expect(screen.getByTestId("filter-option-all")).toHaveTextContent(
-      "All Questions",
-    );
-    expect(screen.getByTestId("filter-option-attempted")).toHaveTextContent(
-      "Attempted",
-    );
-    expect(screen.getByTestId("filter-option-wrong")).toHaveTextContent(
-      "Wrong",
-    );
-    expect(screen.getByTestId("filter-option-unattempted")).toHaveTextContent(
-      "Skipped",
-    );
-    expect(screen.getByTestId("filter-option-marked")).toHaveTextContent(
-      "Marked",
-    );
-    expect(screen.getByTestId("filter-option-correct")).toHaveTextContent(
-      "Correct",
-    );
-
-    // Select Wrong filter option (multi-select allows multiple, clicking Done closes)
-    fireEvent.click(screen.getByTestId("filter-option-wrong"));
-    fireEvent.click(screen.getByText("Done"));
-
-    // Window closes
     expect(
-      screen.queryByTestId("solutions-filter-menu"),
+      screen.queryByText("Solutions & Explanations"),
     ).not.toBeInTheDocument();
-
-    // Filter button now reflects active filter with icon only, NOT text "Wrong"
-    expect(screen.getByTestId("solutions-filter-btn")).not.toHaveTextContent(
-      "Wrong",
-    );
-    expect(screen.getByTestId("solutions-filter-btn").className).toContain(
-      "bg-indigo-600",
-    );
-
-    // Section filter remains on All Sections ("when this filter apply it apply on all sections")
-    const allSectionPill = screen.getByTestId("section-pill-all");
-    expect(allSectionPill.className).toContain("bg-indigo-600");
-
-    // Verify sticky header stretches edge-to-edge flush with zero top/side gap and opaque bg
-    const solutionsTitle = screen.getByText("Solutions & Explanations");
-    const stickyHeader = solutionsTitle.closest(".sticky");
-    expect(stickyHeader).toBeInTheDocument();
-    expect(stickyHeader.className).toContain("top-0");
-    expect(stickyHeader.className).toContain("w-full");
-    expect(stickyHeader.className).toContain("bg-white");
-    expect(stickyHeader.className).toContain("border-b");
-    expect(stickyHeader.className).not.toContain("rounded-2xl");
-    expect(stickyHeader.className).not.toContain("backdrop-blur-md");
-
-    // Verify main container has zero padding in solution tab so questions scroll inside seamlessly
-    const mainContainer = screen.getByRole("main");
-    expect(mainContainer.className).toContain("p-0");
   });
 });

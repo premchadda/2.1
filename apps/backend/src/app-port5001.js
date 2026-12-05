@@ -54,8 +54,17 @@ import {
 } from "./workers/accountPurgeWorker.js";
 import {
   validateOrigin,
+  restrictAdminOrigin,
+  validateAdminApiKey,
   secretsEqual,
 } from "./middleware/origin.middleware.js";
+import { normalizeFields } from "./middleware/normalize-fields.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "./middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "./middleware/audit.middleware.js";
+import { adminLimiter as adminGuardLimiter } from "./middleware/rateLimiterFactory.js";
 import { publicIdResponseMiddleware } from "./middleware/public-id-response.middleware.js";
 import cacheControlMiddleware from "./middleware/cacheControl.js";
 import { traceMiddleware } from "./middleware/trace.middleware.js";
@@ -1141,7 +1150,15 @@ app.use("/api/admin", adminRoutes);
 
 app.use(maintenanceMiddleware);
 
+const publicQuizzesRouter = express.Router();
+publicQuizzesRouter.get(["/", "/:id"], (req, res, next) => {
+  const suffix = req.url === "/" ? "" : req.url.replace(/^\/\?/, "?");
+  req.url = `/quizzes${suffix}`;
+  return testsRoutes(req, res, next);
+});
+
 app.use("/api/tests", validateCsrfToken, testsRoutes);
+app.use("/api/quizzes", publicQuizzesRouter);
 app.use("/api/questions", validateCsrfToken, questionsRoutes);
 app.use("/api/study", studyRoutes);
 app.use("/api/users", validateCsrfToken, usersRoutes);
@@ -1158,12 +1175,59 @@ app.use("/api/notes", protect, validateCsrfToken, notesRoutes);
 app.use("/api/bookmarks", validateCsrfToken, bookmarksRoutes);
 app.use("/api/notifications", validateCsrfToken, notificationsRoutes);
 app.use("/api/achievements", validateCsrfToken, achievementsRoutes);
-app.use("/api/blogs", validateCsrfToken, blogRoutes);
-app.use("/api/blog", validateCsrfToken, blogRoutes);
+const adminGuardRouter = express.Router();
+adminGuardRouter.use(normalizeFields({ methods: ["POST", "PUT", "PATCH"] }));
+adminGuardRouter.use(restrictAdminOrigin);
+adminGuardRouter.use(validateAdminApiKey);
+adminGuardRouter.use(protect);
+adminGuardRouter.use(admin);
+adminGuardRouter.use(adminGuardLimiter);
+adminGuardRouter.use(validateCsrfToken);
+adminGuardRouter.use(loadAdminPermissions);
+adminGuardRouter.use(requireAdminPermission);
+adminGuardRouter.use((req, res, next) => {
+  if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+    return next();
+  }
+  return auditMiddleware({ includeBody: true })(req, res, next);
+});
+
+const conditionalAdminGuard = (predicate) => (req, res, next) => {
+  if (!predicate(req)) return next();
+  return adminGuardRouter(req, res, next);
+};
+
+const isNonReadRequest = (req) =>
+  !["GET", "HEAD", "OPTIONS"].includes(String(req.method || "").toUpperCase());
+
+const isBlogAdminRequest = (req) => {
+  const path = req.path || "/";
+  return (
+    isNonReadRequest(req) || path === "/admin" || path.startsWith("/admin/")
+  );
+};
+
+app.use(
+  "/api/blogs",
+  conditionalAdminGuard(isBlogAdminRequest),
+  validateCsrfToken,
+  blogRoutes,
+);
+app.use(
+  "/api/blog",
+  conditionalAdminGuard(isBlogAdminRequest),
+  validateCsrfToken,
+  blogRoutes,
+);
 app.use("/api/referrals", validateCsrfToken, referralsRoutes);
 app.use("/api/doubts", validateCsrfToken, doubtsRoutes);
 app.use("/api/study-groups", validateCsrfToken, studyGroupsRoutes);
-app.use("/api/stages", validateCsrfToken, stageRoutes);
+app.use(
+  "/api/stages",
+  conditionalAdminGuard(isNonReadRequest),
+  validateCsrfToken,
+  stageRoutes,
+);
 app.use("/api/payments", validateCsrfToken, paymentRoutes);
 app.use("/api/current-affairs", validateCsrfToken, currentAffairsRoutes);
 app.use("/api/attempt", protect, validateCsrfToken, attemptRoutes);
@@ -1182,9 +1246,7 @@ app.use("/api/pyps", pypHierarchyRoutes);
 // once that page migrates to /admin/leaderboards/*.
 app.use(
   "/api/leaderboards/admin",
-  protect,
-  admin,
-  adminLimiter,
+  normalizeFields({ methods: ["POST", "PUT", "PATCH"] }),
   leaderboardAdminRoutes,
 );
 app.use("/api/enrollments", enrollmentsAdminRoutes);
@@ -1215,7 +1277,7 @@ app.use("/api/revision", validateCsrfToken, smartRevisionRoutes);
 app.use("/api/search/questions", questionSearchRoutes);
 app.use("/api/search/vector", vectorSearchRoutes);
 app.use("/api/test-templates", validateCsrfToken, testTemplateRoutes);
-app.use("/api/question-builder", validateCsrfToken, questionBuilderRoutes);
+app.use("/api/question-builder", questionBuilderRoutes);
 app.use("/api/test-builder", validateCsrfToken, testBuilderRoutes);
 app.use("/api/sections", validateCsrfToken, sectionRoutes);
 app.use("/api/study-materials", studyRoutes);
@@ -1553,7 +1615,9 @@ const startServer = async () => {
 };
 
 let shutdownPromise = null;
-const gracefulShutdown = async (signal) => {
+let shutdownExitCode = 0;
+const gracefulShutdown = async (signal, exitCode = 0) => {
+  shutdownExitCode = Math.max(shutdownExitCode, exitCode);
   if (shutdownPromise) return shutdownPromise;
   shutdownPromise = (async () => {
     logger.info(`${signal} received. Shutting down gracefully...`);
@@ -1623,7 +1687,7 @@ const gracefulShutdown = async (signal) => {
       await closeRedis();
       await dbHelpers.close();
       logger.info("Database connections closed");
-      process.exit(0);
+      process.exit(shutdownExitCode);
     } catch (error) {
       logger.error(`Error during shutdown: ${error.message}`);
       process.exit(1);
@@ -1646,7 +1710,7 @@ const fatalShutdown = (label, err) => {
   isShuttingDown = true;
   console.error(`[Fatal Error] ${label}:`, err);
   logger.error({ err }, label);
-  gracefulShutdown(label).finally(() => process.exit(1));
+  void gracefulShutdown(label, 1);
 };
 process.on("uncaughtException", (error) =>
   fatalShutdown("Uncaught Exception", error),

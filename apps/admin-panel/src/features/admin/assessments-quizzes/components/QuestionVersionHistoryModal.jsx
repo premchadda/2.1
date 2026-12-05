@@ -39,7 +39,49 @@ export default function QuestionVersionHistoryModal({
 
           <div className="p-6 overflow-y-auto flex-1">
             {versionHistory.loading && (
-              <p className="text-sm text-gray-500">Loading versions…</p>
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Loading version history"
+              >
+                <span className="sr-only">Loading versions…</span>
+
+                {/* Quality Score Card Skeleton */}
+                <div
+                  aria-hidden="true"
+                  className="mb-4 rounded-lg border border-indigo-100 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/10 p-3 space-y-2"
+                >
+                  <div className="skeleton-enhanced h-3 w-32 rounded" />
+                  <div className="flex items-center gap-3">
+                    <div className="skeleton-enhanced h-7 w-16 rounded" />
+                    <div className="skeleton-enhanced h-3.5 w-28 rounded" />
+                  </div>
+                </div>
+
+                {/* Version Timeline Rows Skeleton */}
+                <ul aria-hidden="true" className="space-y-3">
+                  {[0, 1, 2].map((rowIdx) => (
+                    <li
+                      key={rowIdx}
+                      className="border border-gray-200 dark:border-gray-700 rounded-xl p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <div className="skeleton-enhanced w-7 h-7 rounded-lg" />
+                          <div className="skeleton-enhanced h-4 w-16 rounded" />
+                          <div className="skeleton-enhanced h-4 w-14 rounded" />
+                        </div>
+                        <div className="skeleton-enhanced h-7 w-20 rounded-lg" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="skeleton-enhanced h-4 w-full rounded" />
+                        <div className="skeleton-enhanced h-4 w-3/4 rounded" />
+                      </div>
+                      <div className="skeleton-enhanced h-3 w-48 rounded" />
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             {versionHistory.error && (
               <p className="text-sm text-red-600">{versionHistory.error}</p>

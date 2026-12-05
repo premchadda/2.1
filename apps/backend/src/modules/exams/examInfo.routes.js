@@ -10,6 +10,50 @@ import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 
 const router = express.Router();
 
+const formatImportantDatesForClient = (val) => {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (typeof parsed.text === "string") return parsed.text;
+          if (Object.keys(parsed).length === 0) return "";
+        }
+      } catch {
+        /* plain string */
+      }
+    }
+    return val;
+  }
+  if (typeof val === "object") {
+    if (typeof val.text === "string") return val.text;
+    if (Object.keys(val).length === 0) return "";
+    return JSON.stringify(val);
+  }
+  return String(val);
+};
+
+const normalizeExamInfoResponse = (e) => {
+  const importantDates = formatImportantDatesForClient(
+    e.important_dates ??
+      e.importantDates ??
+      e.metadata?.importantDates ??
+      e.metadata?.important_dates,
+  );
+  return {
+    ...e,
+    categoryId: e.categoryId ?? e.category_id,
+    examId: e.examId ?? e.exam_id,
+    fullName: e.fullName ?? e.full_name,
+    isActive: e.isActive ?? e.is_active,
+    displayOrder: e.displayOrder ?? e.display_order,
+    importantDates,
+    important_dates: importantDates,
+  };
+};
+
 // @route   GET /api/exam-info
 // @desc    Get all exam information
 // @access  Public
@@ -22,19 +66,11 @@ router.get("/", responseCache("exam-info", 120), async (req, res) => {
       // and adds camelCase aliases for frontend compatibility. Listing columns
       // here would silently drop fields the frontend depends on if the schema
       // gains columns in a later migration.
-      "SELECT * FROM exams WHERE is_active = true OR is_active IS NULL ORDER BY display_order ASC, id ASC",
+      "SELECT * FROM exams WHERE (is_active = true OR is_active IS NULL) AND NOT COALESCE(is_deleted, false) ORDER BY display_order ASC, id ASC",
     );
     const exams = result.rows;
-    // Add camelCase aliases for frontend compatibility
-    // Keep snake_case originals and add camelCase aliases
-    const examsWithAliases = exams.map((e) => ({
-      ...e,
-      categoryId: e.category_id,
-      examId: e.exam_id,
-      fullName: e.full_name,
-      isActive: e.is_active,
-      displayOrder: e.display_order,
-    }));
+    // Add camelCase aliases for frontend compatibility and unwrap important_dates
+    const examsWithAliases = exams.map(normalizeExamInfoResponse);
     res.json({
       success: true,
       count: examsWithAliases.length,
@@ -116,12 +152,18 @@ router.get("/:id", async (req, res) => {
         slugFields: ["slug", "exam_id"],
       },
     );
-    if (!exam || !exam.isActive) {
+    if (
+      !exam ||
+      exam.isActive === false ||
+      exam.is_active === false ||
+      exam.isDeleted ||
+      exam.is_deleted
+    ) {
       return res
         .status(404)
         .json({ success: false, message: "Exam information not found" });
     }
-    res.json({ success: true, data: exam });
+    res.json({ success: true, data: normalizeExamInfoResponse(exam) });
   } catch (error) {
     res
       .status(500)
@@ -138,12 +180,15 @@ router.get("/category/:categoryId", async (req, res) => {
       categoryId: req.params.categoryId,
       isActive: true,
     });
-    exams.sort(
-      (a, b) =>
-        (a.display_order ?? a.displayOrder ?? 0) -
-        (b.display_order ?? b.displayOrder ?? 0),
-    );
-    res.json({ success: true, count: exams.length, data: exams });
+    const activeExams = exams
+      .filter((e) => !e.isDeleted && !e.is_deleted)
+      .sort(
+        (a, b) =>
+          (a.display_order ?? a.displayOrder ?? 0) -
+          (b.display_order ?? b.displayOrder ?? 0),
+      )
+      .map(normalizeExamInfoResponse);
+    res.json({ success: true, count: activeExams.length, data: activeExams });
   } catch (error) {
     res
       .status(500)

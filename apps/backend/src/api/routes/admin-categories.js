@@ -11,6 +11,25 @@ import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
+import { invalidateCurriculumCaches } from "../../utils/cache.js";
+
+const invalidateCategoryCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-test-categories"),
+    invalidateResponseCache("test-categories"),
+    invalidateResponseCache("test-categories-tree"),
+    invalidateResponseCache("exam-categories"),
+    invalidateResponseCache("admin-test-series-list"),
+    invalidateCurriculumCaches(),
+  ]);
+};
+
+const runInTransaction = (fn) => {
+  if (typeof dbHelpers.withTransaction === "function") {
+    return dbHelpers.withTransaction(fn);
+  }
+  return fn(pool);
+};
 
 const router = express.Router();
 
@@ -248,9 +267,7 @@ router.post(
       );
     }
 
-    await invalidateResponseCache("admin-test-categories");
-    await invalidateResponseCache("test-categories");
-    await invalidateResponseCache("test-categories-tree");
+    await invalidateCategoryCaches();
 
     res.status(201).json({ success: true, data: newCategory });
   }),
@@ -269,6 +286,9 @@ router.put(
     const updateData = { ...req.body, updatedAt: new Date().toISOString() };
     delete updateData.seriesStageScopes;
     delete updateData.series_stage_scopes;
+    delete updateData.test_series_ids;
+    delete updateData.childCount;
+    delete updateData.child_count;
     if (scope.scopes !== undefined) {
       updateData.seriesStageScopes =
         scope.scopes === null ? null : JSON.stringify(scope.scopes);
@@ -443,24 +463,30 @@ router.put(
       updateData.is_active = isActive;
     }
 
+    const hasExplicitSeriesMutation =
+      Object.hasOwn(req.body, "testSeriesId") ||
+      Object.hasOwn(req.body, "test_series_id") ||
+      Object.hasOwn(req.body, "series_id");
     let testSeriesIdArray = null;
-    const testSeriesInput =
-      updateData.testSeriesId ??
-      updateData.test_series_id ??
-      updateData.series_id;
+    if (hasExplicitSeriesMutation) {
+      const testSeriesInput =
+        updateData.testSeriesId ??
+        updateData.test_series_id ??
+        updateData.series_id;
 
-    if (Array.isArray(testSeriesInput)) {
-      testSeriesIdArray = testSeriesInput
-        .map(Number)
-        .filter((n) => !isNaN(n) && n > 0);
-    } else if (
-      testSeriesInput !== undefined &&
-      testSeriesInput !== null &&
-      testSeriesInput !== ""
-    ) {
-      const numId = Number(testSeriesInput);
-      if (!isNaN(numId) && numId > 0) {
-        testSeriesIdArray = [numId];
+      if (Array.isArray(testSeriesInput)) {
+        testSeriesIdArray = testSeriesInput
+          .map(Number)
+          .filter((n) => !isNaN(n) && n > 0);
+      } else if (
+        testSeriesInput !== undefined &&
+        testSeriesInput !== null &&
+        testSeriesInput !== ""
+      ) {
+        const numId = Number(testSeriesInput);
+        if (!isNaN(numId) && numId > 0) {
+          testSeriesIdArray = [numId];
+        }
       }
     }
 
@@ -510,22 +536,26 @@ router.put(
     }
 
     if (testSeriesIdArray !== null) {
-      await pool.query(
-        "DELETE FROM test_category_series WHERE test_category_id = $1",
-        [id],
-      );
-
-      for (const seriesId of testSeriesIdArray) {
-        await pool.query(
-          "INSERT INTO test_category_series (test_category_id, test_series_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [id, seriesId],
+      await runInTransaction(async (client) => {
+        await client.query(
+          "DELETE FROM test_category_series WHERE test_category_id = $1",
+          [id],
         );
-      }
+
+        if (testSeriesIdArray.length > 0) {
+          const placeholders = testSeriesIdArray
+            .map((_, i) => `($1, $${i + 2})`)
+            .join(", ");
+          await client.query(
+            `INSERT INTO test_category_series (test_category_id, test_series_id)
+             VALUES ${placeholders} ON CONFLICT DO NOTHING`,
+            [id, ...testSeriesIdArray],
+          );
+        }
+      });
     }
 
-    await invalidateResponseCache("admin-test-categories");
-    await invalidateResponseCache("test-categories");
-    await invalidateResponseCache("test-categories-tree");
+    await invalidateCategoryCaches();
 
     res.json({ success: true, data: updated });
   }),
@@ -536,6 +566,10 @@ router.delete(
   asyncHandler(async (req, res) => {
     const { id } = req.params;
     const userId = req.user?.id || null;
+    const isPermanent =
+      req.query.permanent === "true" ||
+      req.query.permanent === true ||
+      req.body?.permanent === true;
 
     const allCategories = await dbHelpers.find("testCategories", {
       includeInactive: true,
@@ -562,37 +596,53 @@ router.delete(
     const allIdsToDelete = [id, ...descendantIds].map((x) =>
       typeof x === "number" || /^\d+$/.test(String(x)) ? Number(x) : x,
     );
-
-    // Clean up junction rows so soft delete does not leave orphaned relations
-    await pool.query(
-      `DELETE FROM test_category_series WHERE test_category_id = ANY($1)`,
-      [allIdsToDelete],
-    );
-
-    for (const childId of descendantIds) {
-      await dbHelpers.softDelete("testCategories", childId, userId);
-    }
-
     const targetId =
       typeof id === "number" || /^\d+$/.test(String(id)) ? Number(id) : id;
-    const deleted = await dbHelpers.softDelete(
-      "testCategories",
-      targetId,
-      userId,
-    );
+
+    const deleted = await runInTransaction(async (client) => {
+      // Clean up active junction rows inside the transaction while preserving
+      // series_stage_scopes on soft-deleted test_categories rows for auditability.
+      await client.query(
+        `DELETE FROM test_category_series WHERE test_category_id = ANY($1)`,
+        [allIdsToDelete],
+      );
+
+      if (isPermanent) {
+        const { rowCount } = await client.query(
+          `DELETE FROM test_categories WHERE id = ANY($1::int[])`,
+          [
+            allIdsToDelete
+              .filter((x) => Number.isInteger(Number(x)))
+              .map(Number),
+          ],
+        );
+        return rowCount > 0;
+      }
+
+      for (const childId of descendantIds) {
+        await dbHelpers.softDelete("testCategories", childId, userId);
+      }
+
+      return dbHelpers.softDelete("testCategories", targetId, userId);
+    });
+
     if (!deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Category not found" });
     }
 
-    await invalidateResponseCache("admin-test-categories");
-    await invalidateResponseCache("test-categories");
-    await invalidateResponseCache("test-categories-tree");
+    logger.info(
+      `[Categories] ${isPermanent ? "Permanently deleted" : "Soft-deleted"} test category ${id} (${descendantIds.length} descendants)`,
+    );
+
+    await invalidateCategoryCaches();
 
     res.json({
       success: true,
-      message: "Category and children moved to trash",
+      message: isPermanent
+        ? "Category and children permanently deleted"
+        : "Category and children moved to trash",
     });
   }),
 );
@@ -628,9 +678,16 @@ router.get(
 router.get(
   "/exam-categories-list",
   asyncHandler(async (req, res) => {
-    const categories = await dbHelpers.find("examCategories", {
-      isActive: true,
-    });
+    const includeInactive =
+      req.query.includeInactive === "true" ||
+      req.query.includeInactive === true;
+    const rawCategories = await dbHelpers.find(
+      "examCategories",
+      includeInactive ? { includeInactive: true } : { isActive: true },
+    );
+    const categories = rawCategories.filter(
+      (c) => !c.isDeleted && !c.is_deleted,
+    );
     const sortedCategories = categories.sort(
       (a, b) =>
         (a.display_order ?? a.displayOrder ?? a.order ?? 0) -
@@ -788,7 +845,7 @@ router.post(
       updatedAt: new Date().toISOString(),
     });
 
-    await invalidateResponseCache("exam-categories");
+    await invalidateCategoryCaches();
 
     res.status(201).json({ success: true, data: newCategory });
   }),
@@ -891,7 +948,7 @@ router.put(
         .json({ success: false, message: "Category not found" });
     }
 
-    await invalidateResponseCache("exam-categories");
+    await invalidateCategoryCaches();
 
     res.json({ success: true, data: updated });
   }),
@@ -947,10 +1004,7 @@ router.delete(
         .json({ success: false, message: "Category not found" });
     }
 
-    await Promise.allSettled([
-      invalidateResponseCache("exam-categories"),
-      invalidateResponseCache("admin-test-series-list"),
-    ]);
+    await invalidateCategoryCaches();
 
     res.json({ success: true, message: "Category moved to trash" });
   }),

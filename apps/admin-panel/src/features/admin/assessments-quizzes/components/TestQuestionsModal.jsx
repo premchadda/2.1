@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import PropTypes from "prop-types";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
   X,
   Plus,
   Upload,
@@ -11,14 +13,18 @@ import {
   Edit3,
   History,
   Trash2,
+  Unlink,
   ChevronRight,
   Sparkles,
+  Library,
+  Search,
 } from "lucide-react";
-import { LoadingSpinner } from "./LoadingSpinner";
+import { adminAPI } from "../../../../shared/lib/dataService";
+import { QuestionCardListSkeleton } from "./LoadingSpinner";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
-import { getQuestionId } from "./questionHelpers";
+import { getQuestionId, getTestId } from "./questionHelpers";
 
 export default function TestQuestionsModal({
   isOpen,
@@ -38,12 +44,76 @@ export default function TestQuestionsModal({
   handleEdit,
   openVersionHistory,
   handleDelete,
+  onDetachQuestion,
+  onReorderQuestion,
+  onAttachQuestions,
   setShowBulkImport,
   onAddQuestion,
 }) {
+  const [showBankPicker, setShowBankPicker] = useState(false);
+  const [bankSearch, setBankSearch] = useState("");
+  const [bankQuestions, setBankQuestions] = useState([]);
+  const [bankLoading, setBankLoading] = useState(false);
+  const [bankPage, setBankPage] = useState(1);
+  const [bankHasMore, setBankHasMore] = useState(false);
+  const [selectedBankIds, setSelectedBankIds] = useState([]);
+  const [attaching, setAttaching] = useState(false);
+
+  const testId = selectedTest ? getTestId(selectedTest) : null;
+
+  const loadBankQuestions = useCallback(
+    async (pageNum = 1, searchStr = bankSearch, append = false) => {
+      if (!testId) return;
+      try {
+        setBankLoading(true);
+        const res = await adminAPI.getQuestions({
+          excludeTestId: testId,
+          includeInactive: true,
+          limit: 25,
+          page: pageNum,
+          ...(searchStr.trim() ? { search: searchStr.trim() } : {}),
+        });
+        const rows = res.data?.data || [];
+        setBankQuestions((prev) => (append ? [...prev, ...rows] : rows));
+        const pag = res.data?.pagination;
+        setBankPage(pageNum);
+        setBankHasMore(
+          pag
+            ? (pag.page || pageNum) < (pag.totalPages || 1)
+            : rows.length >= 25,
+        );
+      } catch {
+        // Error surfaced cleanly via empty state / toast in parent
+      } finally {
+        setBankLoading(false);
+      }
+    },
+    [testId, bankSearch],
+  );
+
+  useEffect(() => {
+    if (!showBankPicker || !testId) return;
+    const timer = setTimeout(() => {
+      loadBankQuestions(1, bankSearch, false);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [showBankPicker, testId, bankSearch, loadBankQuestions]);
+
   if (!isOpen || !selectedTest) return null;
 
   const testTitle = selectedTest.title || selectedTest.name || "Untitled Test";
+
+  const handleAttachSelected = async () => {
+    if (selectedBankIds.length === 0 || !onAttachQuestions) return;
+    try {
+      setAttaching(true);
+      await onAttachQuestions(selectedBankIds);
+      setSelectedBankIds([]);
+      setShowBankPicker(false);
+    } finally {
+      setAttaching(false);
+    }
+  };
 
   return createPortal(
     <div
@@ -96,7 +166,20 @@ export default function TestQuestionsModal({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {onAttachQuestions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedBankIds([]);
+                    setShowBankPicker(true);
+                  }}
+                  className="flex-1 sm:flex-none px-3 py-2 bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-700 rounded-xl text-xs sm:text-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+                >
+                  <Library className="w-3.5 h-3.5" />
+                  <span>Add from Bank</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowBulkImport?.(true)}
@@ -155,12 +238,12 @@ export default function TestQuestionsModal({
         {/* 2. Questions List Body */}
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 bg-gray-50/50 dark:bg-gray-900/40 pb-24 sm:pb-8 space-y-3">
           {testQuestionsLoading ? (
-            <div className="flex flex-col items-center justify-center p-8 my-6 text-center space-y-4">
-              <LoadingSpinner
-                size="lg"
-                message="Loading questions for this test..."
-              />
-            </div>
+            <QuestionCardListSkeleton
+              count={4}
+              showSearchBar={true}
+              variant="modal"
+              label="Loading questions for this test..."
+            />
           ) : filteredTestQuestions.length === 0 ? (
             <EmptyState
               icon={FileText}
@@ -232,6 +315,67 @@ export default function TestQuestionsModal({
                         className="flex items-center gap-1 shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {onReorderQuestion && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={
+                                testQuestions.findIndex(
+                                  (item) =>
+                                    String(getQuestionId(item)) ===
+                                    String(getQuestionId(q)),
+                                ) <= 0
+                              }
+                              onClick={() => {
+                                const fromPos = testQuestions.findIndex(
+                                  (item) =>
+                                    String(getQuestionId(item)) ===
+                                    String(getQuestionId(q)),
+                                );
+                                if (fromPos > 0) {
+                                  onReorderQuestion(q, fromPos, fromPos - 1);
+                                }
+                              }}
+                              className="p-1.5 rounded-lg border border-gray-200/80 dark:border-gray-700 text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-750 transition cursor-pointer disabled:opacity-30"
+                              title="Move Question Up"
+                              aria-label="Move Question Up"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={(() => {
+                                const fromPos = testQuestions.findIndex(
+                                  (item) =>
+                                    String(getQuestionId(item)) ===
+                                    String(getQuestionId(q)),
+                                );
+                                return (
+                                  fromPos < 0 ||
+                                  fromPos >= testQuestions.length - 1
+                                );
+                              })()}
+                              onClick={() => {
+                                const fromPos = testQuestions.findIndex(
+                                  (item) =>
+                                    String(getQuestionId(item)) ===
+                                    String(getQuestionId(q)),
+                                );
+                                if (
+                                  fromPos >= 0 &&
+                                  fromPos < testQuestions.length - 1
+                                ) {
+                                  onReorderQuestion(q, fromPos, fromPos + 1);
+                                }
+                              }}
+                              className="p-1.5 rounded-lg border border-gray-200/80 dark:border-gray-700 text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-750 transition cursor-pointer disabled:opacity-30"
+                              title="Move Question Down"
+                              aria-label="Move Question Down"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleQuestionPreview?.(q)}
@@ -256,6 +400,17 @@ export default function TestQuestionsModal({
                         >
                           <History className="w-3.5 h-3.5" />
                         </button>
+                        {onDetachQuestion && (
+                          <button
+                            type="button"
+                            onClick={() => onDetachQuestion(getQuestionId(q))}
+                            className="p-1.5 rounded-lg border border-gray-200/80 dark:border-gray-700 text-gray-500 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition cursor-pointer"
+                            title="Detach from Test (keep in Bank)"
+                            aria-label="Detach Question from Test"
+                          >
+                            <Unlink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleDelete?.(getQuestionId(q))}
@@ -292,6 +447,155 @@ export default function TestQuestionsModal({
           )}
         </div>
       </div>
+
+      {showBankPicker && (
+        <div
+          onClick={() => setShowBankPicker(false)}
+          className="fixed inset-0 z-[9980] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bank-picker-title"
+            className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
+          >
+            <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-800">
+              <div>
+                <h3
+                  id="bank-picker-title"
+                  className="text-sm sm:text-base font-bold text-gray-900 dark:text-white"
+                >
+                  Pick Existing Questions from Bank
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Excludes questions already attached to {testTitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBankPicker(false)}
+                aria-label="Close question bank picker"
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-gray-200 dark:border-gray-700">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Search bank questions"
+                  value={bankSearch}
+                  onChange={(e) => setBankSearch(e.target.value)}
+                  placeholder="Search bank questions by text, subject, or topic..."
+                  className="w-full pl-8 pr-3 py-2 border border-gray-200 dark:border-gray-700 rounded-xl text-xs bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {bankLoading && bankQuestions.length === 0 ? (
+                <div role="status" aria-busy="true" className="space-y-2">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="skeleton-enhanced h-16 rounded-xl"
+                    />
+                  ))}
+                </div>
+              ) : bankQuestions.length === 0 ? (
+                <p className="text-center text-xs text-gray-500 dark:text-gray-400 py-8">
+                  No unattached questions match your search.
+                </p>
+              ) : (
+                bankQuestions.map((bq) => {
+                  const bqId = getQuestionId(bq);
+                  const checked = selectedBankIds.some(
+                    (id) => String(id) === String(bqId),
+                  );
+                  return (
+                    <label
+                      key={bqId}
+                      className={`p-3 rounded-xl border flex items-start gap-3 text-xs cursor-pointer transition ${
+                        checked
+                          ? "bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-400"
+                          : "bg-gray-50/70 dark:bg-gray-800/50 border-gray-200 dark:border-gray-700"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedBankIds((prev) => [...prev, bqId]);
+                          } else {
+                            setSelectedBankIds((prev) =>
+                              prev.filter((id) => String(id) !== String(bqId)),
+                            );
+                          }
+                        }}
+                        className="mt-0.5 rounded text-indigo-600"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold text-gray-900 dark:text-white line-clamp-2">
+                          {bq.questionText || bq.question_text || bq.text}
+                        </p>
+                        <div className="flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                          <span className="uppercase font-semibold">
+                            {bq.type || "mcq"}
+                          </span>
+                          <span>• {bq.difficulty || "medium"}</span>
+                          <span>• {bq.status || "draft"}</span>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+              {bankHasMore && (
+                <button
+                  type="button"
+                  disabled={bankLoading}
+                  onClick={() =>
+                    loadBankQuestions(bankPage + 1, bankSearch, true)
+                  }
+                  className="w-full py-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {bankLoading ? "Loading..." : "Load More Questions"}
+                </button>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 flex items-center justify-between">
+              <span className="text-xs text-gray-500 dark:text-gray-400">
+                {selectedBankIds.length} selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBankPicker(false)}
+                  className="px-3.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedBankIds.length === 0 || attaching}
+                  onClick={handleAttachSelected}
+                  className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {attaching
+                    ? "Attaching..."
+                    : `Attach (${selectedBankIds.length})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>,
     document.body,
   );
@@ -315,6 +619,9 @@ TestQuestionsModal.propTypes = {
   handleEdit: PropTypes.func,
   openVersionHistory: PropTypes.func,
   handleDelete: PropTypes.func,
+  onDetachQuestion: PropTypes.func,
+  onReorderQuestion: PropTypes.func,
+  onAttachQuestions: PropTypes.func,
   setShowBulkImport: PropTypes.func,
   onAddQuestion: PropTypes.func,
 };

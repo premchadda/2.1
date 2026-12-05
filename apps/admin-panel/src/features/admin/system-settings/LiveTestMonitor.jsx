@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
+import { useSearchParams, Link } from "react-router-dom";
 import {
   Users,
   Activity,
@@ -9,8 +10,11 @@ import {
   Search,
   Filter,
   Download,
+  Shield,
+  ExternalLink,
 } from "lucide-react";
 import { useWebSocket } from "../../../shared/hooks/useWebSocket";
+import { adminAPI } from "../../../shared/lib/dataService";
 import { toast } from "react-hot-toast";
 import { timeAgo, exportToCSV } from "@trstprep/shared-config";
 
@@ -36,13 +40,70 @@ const StatusBadge = ({ status }) => (
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function LiveTestMonitor() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryTestId = searchParams.get("testId") || "";
+
   const [participants, setParticipants] = useState({});
   const [wsConnected, setWsConnected] = useState(false);
   const [activityLog, setActivityLog] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [liveTests, setLiveTests] = useState([]);
+  const [liveTestsLoading, setLiveTestsLoading] = useState(true);
+  const [selectedTestId, setSelectedTestId] = useState(queryTestId);
 
   const { isConnected, on, emit } = useWebSocket(true);
+
+  useEffect(() => {
+    setSelectedTestId(queryTestId);
+  }, [queryTestId]);
+
+  const fetchLiveTests = useCallback(async () => {
+    try {
+      setLiveTestsLoading(true);
+      const res = await adminAPI.getLiveTests();
+      const rows = res.data?.data || res.data || [];
+      setLiveTests(Array.isArray(rows) ? rows : []);
+    } catch {
+      setLiveTests([]);
+    } finally {
+      setLiveTestsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveTests();
+  }, [fetchLiveTests]);
+
+  const handleSelectLiveTest = useCallback(
+    (testIdValue) => {
+      const nextVal = testIdValue ? String(testIdValue) : "";
+      setSelectedTestId(nextVal);
+      const nextParams = new URLSearchParams(searchParams);
+      if (nextVal) nextParams.set("testId", nextVal);
+      else nextParams.delete("testId");
+      setSearchParams(nextParams, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const focusedLiveTest = useMemo(() => {
+    if (!selectedTestId) return null;
+    const target = String(selectedTestId);
+    return (
+      liveTests.find(
+        (lt) =>
+          String(lt.testId ?? "") === target ||
+          String(lt.liveTestId ?? lt.id ?? "") === target,
+      ) || null
+    );
+  }, [liveTests, selectedTestId]);
+
+  const focusedProctorId =
+    focusedLiveTest?.liveTestId ??
+    focusedLiveTest?.id ??
+    focusedLiveTest?.testId ??
+    selectedTestId;
 
   // Keep a local mirror of ws connection state
   useEffect(() => {
@@ -156,10 +217,24 @@ export default function LiveTestMonitor() {
   }, []);
 
   const entries = Object.values(participants);
-  const activeCount = entries.filter((e) => e.status === "active").length;
+  const scopedEntries = useMemo(() => {
+    if (!selectedTestId) return entries;
+    const matchIds = new Set(
+      [
+        selectedTestId,
+        focusedLiveTest?.testId,
+        focusedLiveTest?.liveTestId,
+        focusedLiveTest?.id,
+      ]
+        .filter((v) => v !== null && v !== undefined && v !== "")
+        .map((v) => String(v)),
+    );
+    return entries.filter((e) => matchIds.has(String(e.testId ?? "")));
+  }, [entries, selectedTestId, focusedLiveTest]);
+  const activeCount = scopedEntries.filter((e) => e.status === "active").length;
 
   const filteredEntries = useMemo(() => {
-    return entries
+    return scopedEntries
       .filter((e) => {
         if (statusFilter !== "all" && e.status !== statusFilter) return false;
         if (searchQuery.trim()) {
@@ -178,10 +253,10 @@ export default function LiveTestMonitor() {
         return true;
       })
       .sort((a, b) => b.lastSeen - a.lastSeen);
-  }, [entries, statusFilter, searchQuery]);
+  }, [scopedEntries, statusFilter, searchQuery]);
 
   const handleExportCSV = () => {
-    if (entries.length === 0) return;
+    if (scopedEntries.length === 0) return;
     const rows = [
       [
         "Attempt ID",
@@ -192,7 +267,7 @@ export default function LiveTestMonitor() {
         "Last Seen (Readable)",
       ],
 
-      ...entries.map((p) => [
+      ...scopedEntries.map((p) => [
         p.attemptId,
         p.userId || "",
         p.testId || "",
@@ -206,10 +281,11 @@ export default function LiveTestMonitor() {
   };
 
   const refresh = useCallback(() => {
+    fetchLiveTests();
     if (!isConnected) return;
     emit("admin:live-tests:subscribe");
     toast.success("Resubscribed to live-test monitoring");
-  }, [isConnected, emit]);
+  }, [fetchLiveTests, isConnected, emit]);
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
@@ -238,19 +314,140 @@ export default function LiveTestMonitor() {
           </span>
           <button
             onClick={handleExportCSV}
-            disabled={entries.length === 0}
+            disabled={scopedEntries.length === 0}
             className="flex items-center gap-1.5 text-xs sm:text-sm px-3.5 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 font-bold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 transition-all shadow-sm"
           >
             <Download className="w-3.5 h-3.5 text-emerald-600" /> Export CSV
           </button>
+          {focusedProctorId && (
+            <Link
+              to={`/admin/live-proctoring/${encodeURIComponent(String(focusedProctorId))}`}
+              className="flex items-center gap-1.5 text-xs sm:text-sm px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition-all shadow-sm"
+            >
+              <Shield className="w-3.5 h-3.5" /> Open Proctoring
+              <ExternalLink className="w-3 h-3 opacity-80" />
+            </Link>
+          )}
           <button
             onClick={refresh}
-            disabled={!wsConnected}
-            className="flex items-center gap-1.5 text-xs sm:text-sm px-3.5 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 font-bold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 transition-all shadow-sm"
+            className="flex items-center gap-1.5 text-xs sm:text-sm px-3.5 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 font-bold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 transition-all shadow-sm"
           >
             <RefreshCw className="w-3.5 h-3.5 text-indigo-500" /> Resync
           </button>
         </div>
+      </div>
+
+      {/* Live Test Sessions Selector + Proctoring Links */}
+      <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-gray-900 dark:text-white">
+              Live Test Sessions
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {selectedTestId
+                ? `Focused on ${focusedLiveTest?.testTitle || focusedLiveTest?.name || `Test #${selectedTestId}`}`
+                : "Select a live test to filter telemetry or launch its proctoring console."}
+            </p>
+          </div>
+          {selectedTestId && (
+            <button
+              type="button"
+              onClick={() => handleSelectLiveTest("")}
+              className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition"
+            >
+              Show All Live Tests
+            </button>
+          )}
+        </div>
+
+        {liveTestsLoading ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading live test sessions"
+            className="flex gap-2.5 overflow-x-auto pb-1"
+          >
+            <span className="sr-only">Loading live test sessions...</span>
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                aria-hidden="true"
+                className="min-w-[230px] p-3 rounded-xl border border-gray-100 dark:border-gray-700 space-y-2"
+              >
+                <div className="skeleton-enhanced h-4 w-36 rounded" />
+                <div className="skeleton-enhanced h-3 w-24 rounded" />
+              </div>
+            ))}
+          </div>
+        ) : liveTests.length === 0 ? (
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            No scheduled or active live tests found.
+          </p>
+        ) : (
+          <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+            {liveTests.map((lt) => {
+              const targetTestId = lt.testId ?? lt.liveTestId ?? lt.id;
+              const proctorId = lt.liveTestId ?? lt.id ?? lt.testId;
+              const isFocused =
+                Boolean(selectedTestId) &&
+                (String(lt.testId ?? "") === String(selectedTestId) ||
+                  String(lt.liveTestId ?? lt.id ?? "") ===
+                    String(selectedTestId));
+              return (
+                <div
+                  key={`${lt.liveTestId ?? "t"}-${targetTestId}`}
+                  className={`min-w-[240px] max-w-[300px] shrink-0 p-3 rounded-xl border transition-all flex flex-col justify-between gap-2 ${
+                    isFocused
+                      ? "bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-500 ring-1 ring-indigo-400/40"
+                      : "bg-gray-50/60 dark:bg-gray-900/40 border-gray-200/80 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-600"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectLiveTest(isFocused ? "" : targetTestId)
+                    }
+                    className="text-left space-y-1 w-full"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                        {lt.testTitle || lt.name || `Test #${targetTestId}`}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-cyan-100 dark:bg-cyan-900/40 text-cyan-700 dark:text-cyan-300 shrink-0">
+                        {lt.status || "live"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 font-mono">
+                      Test #{lt.testId ?? "—"} · {lt.participantsCount ?? 0}{" "}
+                      attempts
+                    </p>
+                  </button>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-gray-200/70 dark:border-gray-700/60">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectLiveTest(isFocused ? "" : targetTestId)
+                      }
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      {isFocused ? "Focused" : "Focus Monitor"}
+                    </button>
+                    {proctorId && (
+                      <Link
+                        to={`/admin/live-proctoring/${encodeURIComponent(String(proctorId))}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 hover:underline"
+                      >
+                        <Shield className="w-3 h-3" />
+                        Proctoring
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* KPI Cards */}
@@ -279,7 +476,7 @@ export default function LiveTestMonitor() {
             </div>
           </div>
           <div className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mt-2">
-            {entries.length}
+            {scopedEntries.length}
           </div>
         </div>
 
@@ -324,7 +521,9 @@ export default function LiveTestMonitor() {
                   onChange={(e) => setStatusFilter(e.target.value)}
                   className="text-xs sm:text-sm px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
                 >
-                  <option value="all">All Statuses ({entries.length})</option>
+                  <option value="all">
+                    All Statuses ({scopedEntries.length})
+                  </option>
                   <option value="active">Active Only</option>
                   <option value="submitted">Submitted</option>
                   <option value="expired">Expired</option>
@@ -374,7 +573,26 @@ export default function LiveTestMonitor() {
                           {p.userId ?? "—"}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-indigo-600 dark:text-indigo-400 font-bold">
-                          Test #{p.testId ?? "—"}
+                          {p.testId ? (
+                            <Link
+                              to={`/admin/live-proctoring/${encodeURIComponent(
+                                String(
+                                  liveTests.find(
+                                    (lt) =>
+                                      String(lt.testId ?? "") ===
+                                      String(p.testId),
+                                  )?.liveTestId ?? p.testId,
+                                ),
+                              )}`}
+                              className="hover:underline inline-flex items-center gap-1"
+                              title="Open live proctoring console"
+                            >
+                              Test #{p.testId}
+                              <ExternalLink className="w-3 h-3" />
+                            </Link>
+                          ) : (
+                            "Test #—"
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge status={p.status} />

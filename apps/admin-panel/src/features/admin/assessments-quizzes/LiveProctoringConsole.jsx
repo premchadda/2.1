@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
 import {
@@ -57,14 +57,21 @@ const RISK_TIER_STYLES = {
 
 export default function LiveProctoringConsole() {
   const { liveTestId: paramLiveTestId } = useParams();
-  const [liveTestId, setLiveTestId] = useState(paramLiveTestId || "1");
-  const [data, setData] = useState({
-    candidates: [],
-    summary: { low: 0, moderate: 0, high: 0, critical: 0 },
-    totalCandidates: 0,
-    highRiskCount: 0,
-  });
+  const [liveTestId, setLiveTestId] = useState(paramLiveTestId || "");
+  const [result, setResult] = useState(null);
+  const requestRef = useRef(0);
+  const data =
+    result?.testId === liveTestId
+      ? result
+      : {
+          candidates: [],
+          summary: { low: 0, moderate: 0, high: 0, critical: 0 },
+          totalCandidates: 0,
+          highRiskCount: 0,
+        };
   const [loading, setLoading] = useState(false);
+  const hasLoadedForTest = Boolean(liveTestId && result?.testId === liveTestId);
+  const isInitialLoading = loading && !hasLoadedForTest;
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [tierFilter, setTierFilter] = useState("ALL");
@@ -73,15 +80,26 @@ export default function LiveProctoringConsole() {
   const [interventionReason, setInterventionReason] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
 
+  useEffect(() => {
+    requestRef.current++;
+    setLiveTestId(paramLiveTestId || "");
+    setLoading(false);
+    setSelectedCandidate(null);
+    setInterventionAction(null);
+  }, [paramLiveTestId]);
+
   const fetchCandidates = useCallback(async () => {
-    if (!liveTestId) return;
+    if (!liveTestId || !/^[A-Za-z0-9_-]+$/.test(liveTestId)) return;
+    const requestId = ++requestRef.current;
     try {
       setLoading(true);
       const res = await apiClient.get(
         `/admin/live-tests/${liveTestId}/proctoring/candidates`,
       );
       const payload = res.data?.data || res.data || {};
-      setData({
+      if (requestRef.current !== requestId) return;
+      setResult({
+        testId: liveTestId,
         candidates: payload.candidates || [],
         summary: payload.summary || {
           low: 0,
@@ -96,7 +114,7 @@ export default function LiveProctoringConsole() {
     } catch (err) {
       logger.warn("[LiveProctoringConsole] Failed to load candidates:", err);
     } finally {
-      setLoading(false);
+      if (requestRef.current === requestId) setLoading(false);
     }
   }, [liveTestId]);
 
@@ -113,7 +131,15 @@ export default function LiveProctoringConsole() {
   }, [autoRefresh, fetchCandidates]);
 
   const handleExecuteIntervention = async () => {
-    if (!selectedCandidate || !interventionAction) return;
+    if (
+      !liveTestId ||
+      !selectedCandidate ||
+      !interventionAction ||
+      !data.candidates.some(
+        (candidate) => candidate.attemptId === selectedCandidate.attemptId,
+      )
+    )
+      return;
     try {
       setActionLoading(true);
       await apiClient.post(
@@ -193,7 +219,14 @@ export default function LiveProctoringConsole() {
               type="text"
               aria-label="Live Test ID"
               value={liveTestId}
-              onChange={(e) => setLiveTestId(e.target.value)}
+              placeholder="Select ID"
+              onChange={(e) => {
+                requestRef.current++;
+                setLoading(false);
+                setSelectedCandidate(null);
+                setInterventionAction(null);
+                setLiveTestId(e.target.value.trim());
+              }}
               className="w-16 font-bold text-gray-900 dark:text-white bg-transparent outline-none"
             />
           </div>
@@ -231,253 +264,368 @@ export default function LiveProctoringConsole() {
         </div>
       </div>
 
-      {/* Metric Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs">
-          <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
-            Total Candidates
-          </p>
-          <p className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mt-1">
-            {data.totalCandidates}
-          </p>
-          <p className="text-[11px] text-gray-400 mt-0.5">
-            Active exam sessions
-          </p>
-        </div>
-
-        <div className="bg-rose-50/60 dark:bg-rose-950/20 p-4 rounded-2xl border border-rose-200 dark:border-rose-900/50 shadow-xs">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold text-rose-700 dark:text-rose-400">
-              Critical Risk
-            </p>
-            <AlertOctagon className="w-4 h-4 text-rose-600" />
-          </div>
-          <p className="text-2xl sm:text-3xl font-black text-rose-700 dark:text-rose-300 mt-1">
-            {data.summary.critical}
-          </p>
-          <p className="text-[11px] text-rose-600/80 dark:text-rose-400/80 mt-0.5">
-            Immediate intervention
-          </p>
-        </div>
-
-        <div className="bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-200 dark:border-amber-900/50 shadow-xs">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
-              High Risk
-            </p>
-            <AlertTriangle className="w-4 h-4 text-amber-600" />
-          </div>
-          <p className="text-2xl sm:text-3xl font-black text-amber-700 dark:text-amber-300 mt-1">
-            {data.summary.high}
-          </p>
-          <p className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">
-            Multiple violations
-          </p>
-        </div>
-
-        <div className="bg-emerald-50/60 dark:bg-emerald-950/20 p-4 rounded-2xl border border-emerald-200 dark:border-emerald-900/50 shadow-xs">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-              Clean / Low Risk
-            </p>
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          </div>
-          <p className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
-            {data.summary.low}
-          </p>
-          <p className="text-[11px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
-            Normal telemetry
-          </p>
-        </div>
-      </div>
-
-      {/* Filters & Search */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-gray-800 p-3 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            aria-label="Search candidate name, email, or attempt ID"
-            placeholder="Search candidate name, email, or attempt ID..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500/20 text-gray-900 dark:text-white"
-          />
-        </div>
-
-        {/* Tier Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {["ALL", "CRITICAL", "HIGH", "MODERATE", "LOW"].map((tier) => (
-            <button
-              key={tier}
-              onClick={() => setTierFilter(tier)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                tierFilter === tier
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
-              }`}
-            >
-              {tier}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Candidate Grid */}
-      {filteredCandidates.length === 0 ? (
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 sm:p-8 border border-gray-100 dark:border-gray-700 text-center space-y-2">
-          <ShieldCheck className="w-12 h-12 text-emerald-500 mx-auto" />
-          <h3 className="text-base font-bold text-gray-900 dark:text-white">
-            No candidates match active filters
-          </h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            {data.totalCandidates === 0
-              ? "No live sessions currently in progress for this test ID."
-              : "Try adjusting your search query or tier filters."}
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredCandidates.map((c) => {
-            const tierConfig =
-              RISK_TIER_STYLES[c.riskTier] || RISK_TIER_STYLES.LOW;
-            const TierIcon = tierConfig.icon;
-
-            return (
+      {isInitialLoading ? (
+        <div
+          className="space-y-6"
+          role="status"
+          aria-busy="true"
+          aria-label="Loading live proctoring telemetry"
+        >
+          {/* Metric Summary Cards Skeleton */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+            {[0, 1, 2, 3].map((idx) => (
               <div
-                key={c.attemptId}
-                className={`p-4 rounded-2xl border ${tierConfig.border} ${tierConfig.bg} shadow-xs flex flex-col justify-between space-y-3 transition hover:shadow-md`}
+                key={idx}
+                className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs space-y-2.5"
               >
-                <div>
-                  {/* Card Header: Name + Risk Badge */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p
-                        className="font-extrabold text-sm text-gray-900 dark:text-white truncate"
-                        title={c.candidateName}
-                      >
-                        {c.candidateName}
-                      </p>
-                      <p
-                        className="text-[11px] text-gray-500 dark:text-gray-400 truncate"
-                        title={c.candidateEmail}
-                      >
-                        {c.candidateEmail}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${tierConfig.badge}`}
-                    >
-                      <TierIcon className="w-3 h-3" />
-                      {c.riskTier}
-                    </span>
-                  </div>
-
-                  {/* Status & Telemetry Row */}
-                  <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-black/5 dark:border-white/5 text-center">
-                    <div>
-                      <span className="text-[10px] font-bold text-gray-400">
-                        Status
-                      </span>
-                      <p
-                        className={`text-xs font-black mt-0.5 ${
-                          c.status === "PAUSED"
-                            ? "text-amber-600 dark:text-amber-400"
-                            : c.status === "SUBMITTED"
-                              ? "text-blue-600 dark:text-blue-400"
-                              : "text-emerald-600 dark:text-emerald-400"
-                        }`}
-                      >
-                        {c.status}
-                      </p>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] font-bold text-gray-400">
-                        Timer
-                      </span>
-                      <p className="text-xs font-bold text-gray-800 dark:text-gray-200 mt-0.5 flex items-center justify-center gap-1">
-                        <Clock className="w-3 h-3 text-indigo-500" />
-                        {Math.floor((c.remainingTimeSeconds || 0) / 60)}m
-                      </p>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] font-bold text-gray-400">
-                        Violations
-                      </span>
-                      <p className="text-xs font-black text-rose-600 dark:text-rose-400 mt-0.5">
-                        {c.incidentCount || 0}
-                      </p>
-                    </div>
-                  </div>
-
-                  {c.flagReason && (
-                    <div className="mt-2.5 p-2 rounded-lg bg-rose-100/70 dark:bg-rose-900/40 text-[11px] text-rose-900 dark:text-rose-200 font-medium">
-                      Flag: {c.flagReason}
-                    </div>
+                <div className="flex items-center justify-between">
+                  <div
+                    className="skeleton-enhanced h-3.5 w-24 rounded"
+                    aria-hidden="true"
+                  />
+                  {idx > 0 && (
+                    <div
+                      className="skeleton-enhanced w-4 h-4 rounded"
+                      aria-hidden="true"
+                    />
                   )}
                 </div>
+                <div
+                  className="skeleton-enhanced h-8 w-14 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced h-3 w-28 rounded"
+                  aria-hidden="true"
+                />
+              </div>
+            ))}
+          </div>
 
-                {/* Intervention Buttons */}
-                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-black/5 dark:border-white/5">
-                  <button
-                    onClick={() => {
-                      setSelectedCandidate(c);
-                      setInterventionAction("warning_banner");
-                      setInterventionReason(
-                        "Multiple tab switches / DevTools detected",
-                      );
-                    }}
-                    title="Send Warning Banner"
-                    className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-gray-200 dark:border-gray-700 text-amber-700 dark:text-amber-300 transition flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>Warn</span>
-                  </button>
+          {/* Filters & Search Skeleton */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-gray-800 p-3 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs">
+            <div
+              className="skeleton-enhanced h-8 w-full max-w-md rounded-xl"
+              aria-hidden="true"
+            />
+            <div className="flex items-center gap-1.5 overflow-hidden">
+              {[44, 72, 52, 78, 46].map((w, idx) => (
+                <div
+                  key={idx}
+                  className="skeleton-enhanced h-7 rounded-lg shrink-0"
+                  style={{ width: `${w}px` }}
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          </div>
 
-                  <button
-                    onClick={() => {
-                      setSelectedCandidate(c);
-                      setInterventionAction(
-                        c.isExamPaused ? "resume_exam" : "pause_exam",
-                      );
-                      setInterventionReason(
-                        c.isExamPaused
-                          ? "Candidate identity verified"
-                          : "Identity check / suspicious background audio",
-                      );
-                    }}
-                    title={c.isExamPaused ? "Resume Exam" : "Pause Exam"}
-                    className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border border-gray-200 dark:border-gray-700 text-indigo-700 dark:text-indigo-300 transition flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    {c.isExamPaused ? (
-                      <Play className="w-3.5 h-3.5" />
-                    ) : (
-                      <Pause className="w-3.5 h-3.5" />
-                    )}
-                    <span>{c.isExamPaused ? "Resume" : "Pause"}</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setSelectedCandidate(c);
-                      setInterventionAction("force_submit");
-                      setInterventionReason(
-                        "Proctoring rule violation - exam terminated",
-                      );
-                    }}
-                    title="Force Submit Exam"
-                    className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-gray-200 dark:border-gray-700 text-rose-700 dark:text-rose-300 transition flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <UserX className="w-3.5 h-3.5" />
-                    <span>Submit</span>
-                  </button>
+          {/* Candidate Grid Skeleton */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[0, 1, 2, 3, 4, 5].map((card) => (
+              <div
+                key={card}
+                className="p-4 rounded-2xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-xs flex flex-col justify-between space-y-3"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div
+                        className="skeleton-enhanced h-4 w-36 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3 w-44 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div
+                      className="skeleton-enhanced h-5 w-16 rounded-full shrink-0"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                    {[0, 1, 2].map((col) => (
+                      <div
+                        key={col}
+                        className="space-y-1.5 flex flex-col items-center"
+                      >
+                        <div
+                          className="skeleton-enhanced h-2.5 w-12 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-4 w-14 rounded"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-700">
+                  {[0, 1, 2].map((btn) => (
+                    <div
+                      key={btn}
+                      className="skeleton-enhanced h-7 rounded-lg"
+                      aria-hidden="true"
+                    />
+                  ))}
                 </div>
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
+      ) : (
+        <>
+          {/* Metric Summary Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs">
+              <p className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                Total Candidates
+              </p>
+              <p className="text-2xl sm:text-3xl font-black text-gray-900 dark:text-white mt-1">
+                {data.totalCandidates}
+              </p>
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                Active exam sessions
+              </p>
+            </div>
+
+            <div className="bg-rose-50/60 dark:bg-rose-950/20 p-4 rounded-2xl border border-rose-200 dark:border-rose-900/50 shadow-xs">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-rose-700 dark:text-rose-400">
+                  Critical Risk
+                </p>
+                <AlertOctagon className="w-4 h-4 text-rose-600" />
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-rose-700 dark:text-rose-300 mt-1">
+                {data.summary.critical}
+              </p>
+              <p className="text-[11px] text-rose-600/80 dark:text-rose-400/80 mt-0.5">
+                Immediate intervention
+              </p>
+            </div>
+
+            <div className="bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-200 dark:border-amber-900/50 shadow-xs">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
+                  High Risk
+                </p>
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-amber-700 dark:text-amber-300 mt-1">
+                {data.summary.high}
+              </p>
+              <p className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">
+                Multiple violations
+              </p>
+            </div>
+
+            <div className="bg-emerald-50/60 dark:bg-emerald-950/20 p-4 rounded-2xl border border-emerald-200 dark:border-emerald-900/50 shadow-xs">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                  Clean / Low Risk
+                </p>
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
+                {data.summary.low}
+              </p>
+              <p className="text-[11px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                Normal telemetry
+              </p>
+            </div>
+          </div>
+
+          {/* Filters & Search */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-gray-800 p-3 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                aria-label="Search candidate name, email, or attempt ID"
+                placeholder="Search candidate name, email, or attempt ID..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500/20 text-gray-900 dark:text-white"
+              />
+            </div>
+
+            {/* Tier Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {["ALL", "CRITICAL", "HIGH", "MODERATE", "LOW"].map((tier) => (
+                <button
+                  key={tier}
+                  onClick={() => setTierFilter(tier)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                    tierFilter === tier
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
+                  }`}
+                >
+                  {tier}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Candidate Grid */}
+          {filteredCandidates.length === 0 ? (
+            <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 sm:p-8 border border-gray-100 dark:border-gray-700 text-center space-y-2">
+              <ShieldCheck className="w-12 h-12 text-emerald-500 mx-auto" />
+              <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                No candidates match active filters
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {data.totalCandidates === 0
+                  ? "No live sessions currently in progress for this test ID."
+                  : "Try adjusting your search query or tier filters."}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredCandidates.map((c) => {
+                const tierConfig =
+                  RISK_TIER_STYLES[c.riskTier] || RISK_TIER_STYLES.LOW;
+                const TierIcon = tierConfig.icon;
+
+                return (
+                  <div
+                    key={c.attemptId}
+                    className={`p-4 rounded-2xl border ${tierConfig.border} ${tierConfig.bg} shadow-xs flex flex-col justify-between space-y-3 transition hover:shadow-md`}
+                  >
+                    <div>
+                      {/* Card Header: Name + Risk Badge */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p
+                            className="font-extrabold text-sm text-gray-900 dark:text-white truncate"
+                            title={c.candidateName}
+                          >
+                            {c.candidateName}
+                          </p>
+                          <p
+                            className="text-[11px] text-gray-500 dark:text-gray-400 truncate"
+                            title={c.candidateEmail}
+                          >
+                            {c.candidateEmail}
+                          </p>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${tierConfig.badge}`}
+                        >
+                          <TierIcon className="w-3 h-3" />
+                          {c.riskTier}
+                        </span>
+                      </div>
+
+                      {/* Status & Telemetry Row */}
+                      <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-black/5 dark:border-white/5 text-center">
+                        <div>
+                          <span className="text-[10px] font-bold text-gray-400">
+                            Status
+                          </span>
+                          <p
+                            className={`text-xs font-black mt-0.5 ${
+                              c.status === "PAUSED"
+                                ? "text-amber-600 dark:text-amber-400"
+                                : c.status === "SUBMITTED"
+                                  ? "text-blue-600 dark:text-blue-400"
+                                  : "text-emerald-600 dark:text-emerald-400"
+                            }`}
+                          >
+                            {c.status}
+                          </p>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-bold text-gray-400">
+                            Timer
+                          </span>
+                          <p className="text-xs font-bold text-gray-800 dark:text-gray-200 mt-0.5 flex items-center justify-center gap-1">
+                            <Clock className="w-3 h-3 text-indigo-500" />
+                            {Math.floor((c.remainingTimeSeconds || 0) / 60)}m
+                          </p>
+                        </div>
+
+                        <div>
+                          <span className="text-[10px] font-bold text-gray-400">
+                            Violations
+                          </span>
+                          <p className="text-xs font-black text-rose-600 dark:text-rose-400 mt-0.5">
+                            {c.incidentCount || 0}
+                          </p>
+                        </div>
+                      </div>
+
+                      {c.flagReason && (
+                        <div className="mt-2.5 p-2 rounded-lg bg-rose-100/70 dark:bg-rose-900/40 text-[11px] text-rose-900 dark:text-rose-200 font-medium">
+                          Flag: {c.flagReason}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Intervention Buttons */}
+                    <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-black/5 dark:border-white/5">
+                      <button
+                        onClick={() => {
+                          setSelectedCandidate(c);
+                          setInterventionAction("warning_banner");
+                          setInterventionReason(
+                            "Multiple tab switches / DevTools detected",
+                          );
+                        }}
+                        title="Send Warning Banner"
+                        className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-gray-200 dark:border-gray-700 text-amber-700 dark:text-amber-300 transition flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Warn</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          setSelectedCandidate(c);
+                          setInterventionAction(
+                            c.isExamPaused ? "resume_exam" : "pause_exam",
+                          );
+                          setInterventionReason(
+                            c.isExamPaused
+                              ? "Candidate identity verified"
+                              : "Identity check / suspicious background audio",
+                          );
+                        }}
+                        title={c.isExamPaused ? "Resume Exam" : "Pause Exam"}
+                        className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border border-gray-200 dark:border-gray-700 text-indigo-700 dark:text-indigo-300 transition flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        {c.isExamPaused ? (
+                          <Play className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5" />
+                        )}
+                        <span>{c.isExamPaused ? "Resume" : "Pause"}</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          setSelectedCandidate(c);
+                          setInterventionAction("force_submit");
+                          setInterventionReason(
+                            "Proctoring rule violation - exam terminated",
+                          );
+                        }}
+                        title="Force Submit Exam"
+                        className="p-1.5 rounded-lg text-xs font-bold bg-white dark:bg-gray-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-gray-200 dark:border-gray-700 text-rose-700 dark:text-rose-300 transition flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                        <span>Submit</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {/* Intervention Confirmation Modal */}

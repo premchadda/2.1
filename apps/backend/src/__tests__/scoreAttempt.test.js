@@ -1,9 +1,65 @@
 import {
   resolveQuestionMarks,
   scoreMcqAnswer,
+  scoreQuestionAnswer,
 } from "../shared/utils/scoreAttempt.js";
 
 describe("Scoring Engine (scoreAttempt)", () => {
+  test("an explicit typed response overrides default choice metadata", () => {
+    const rule = {
+      question: { question_type: "single_correct", type: "numeric" },
+      correctOption: -1,
+    };
+    expect(
+      scoreQuestionAnswer({ ...rule, selectedOption: "-1.00" }),
+    ).toMatchObject({ correct: 1, delta: 2 });
+    expect(
+      scoreQuestionAnswer({ ...rule, selectedOption: "-0x1" }),
+    ).toMatchObject({ wrong: 1, delta: -0.5 });
+    expect(scoreQuestionAnswer({ ...rule, selectedOption: "" })).toMatchObject({
+      unattempted: 1,
+      delta: 0,
+    });
+  });
+
+  test("descriptive keys preserve literal one-letter answers", () => {
+    const rule = {
+      question: { question_type: "descriptive" },
+      correctOption: "A",
+    };
+    expect(scoreQuestionAnswer({ ...rule, selectedOption: "A" })).toMatchObject(
+      { correct: 1 },
+    );
+    expect(scoreQuestionAnswer({ ...rule, selectedOption: 0 })).toMatchObject({
+      wrong: 1,
+    });
+  });
+
+  test("true or false accepts raw booleans without choices and indices with saved choices", () => {
+    const question = { question_type: "mcq", type: "true_false" };
+    expect(
+      scoreQuestionAnswer({
+        question,
+        selectedOption: false,
+        correctOption: 0,
+      }),
+    ).toMatchObject({ correct: 1 });
+    expect(
+      scoreQuestionAnswer({
+        question,
+        selectedOption: true,
+        correctOption: false,
+      }),
+    ).toMatchObject({ wrong: 1 });
+    expect(
+      scoreQuestionAnswer({
+        question: { ...question, options: ["True", "False"] },
+        selectedOption: 0,
+        correctOption: 0,
+      }),
+    ).toMatchObject({ correct: 1 });
+  });
+
   describe("resolveQuestionMarks", () => {
     test("defaults to +2 marks and -0.5 negative marks for standard SSC question", () => {
       const q = {};

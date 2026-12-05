@@ -195,10 +195,89 @@ export default function EmailTemplatesManager() {
 
   if (loading) {
     return (
-      <div className="p-6 flex items-center justify-center min-h-96">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-500">Loading email templates...</p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading email templates"
+        className="p-6 space-y-6"
+      >
+        {/* Header Skeleton */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-7 h-7 rounded-lg"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-44 rounded-lg"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-64 rounded"
+            />
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-9 w-44 rounded-lg"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-9 w-32 rounded-lg"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-9 w-9 rounded-lg"
+            />
+          </div>
+        </div>
+
+        {/* Templates List Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden divide-y divide-gray-200 dark:divide-gray-700">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="p-4 flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced w-5 h-5 rounded shrink-0"
+                />
+                <div className="space-y-1.5 flex-1 min-w-0">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-44 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3.5 w-72 max-w-full rounded"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-7 w-7 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-7 w-7 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-7 w-7 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-7 w-7 rounded"
+                />
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     );

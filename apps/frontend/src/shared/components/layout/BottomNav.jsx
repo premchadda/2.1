@@ -133,13 +133,13 @@ function BottomNav() {
       aria-label="Mobile navigation"
       className="fixed inset-x-0 bottom-0 z-[10000] pointer-events-none block md:hidden px-3 w-full max-w-full"
       style={{
-        paddingBottom: "max(calc(env(safe-area-inset-bottom, 0px) + 2px))",
+        paddingBottom: "max(4px, calc(env(safe-area-inset-bottom, 0px) + 4px))",
         transform: "translateZ(0)",
         WebkitTransform: "translateZ(0)",
       }}
     >
       <div
-        className="pointer-events-auto relative flex items-center justify-around px-2 py-1 max-w-md mx-auto bg-white/60 dark:bg-gray-900/60 backdrop-blur-2xl backdrop-saturate-150 rounded-xl shadow-[0_6px_24px_rgba(0,0,0,0.1)] border border-white/40 dark:border-white/10 overflow-hidden"
+        className="pointer-events-auto relative flex items-center justify-around px-2 py-1.5 max-w-md mx-auto bg-white/75 dark:bg-gray-900/75 backdrop-blur-2xl backdrop-saturate-150 rounded-2xl shadow-[0_6px_24px_rgba(0,0,0,0.1)] border border-white/40 dark:border-white/10 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Ambient top spectrum gradient accent */}
@@ -159,7 +159,7 @@ function BottomNav() {
               }
               aria-label={label}
               aria-current={active ? "page" : undefined}
-              className="group relative flex flex-col items-center justify-center py-0.5 px-0.5 sm:px-1 min-w-0 flex-1 max-w-[64px] transition-all duration-200 ease-out select-none"
+              className="group relative flex flex-col items-center justify-center py-1 px-0.5 sm:px-1 min-w-0 flex-1 max-w-[66px] transition-all duration-200 ease-out select-none"
               style={{ WebkitTapHighlightColor: "transparent" }}
             >
               {/* Icon Container Badge with vibrant item color */}
@@ -221,7 +221,7 @@ function BottomNav() {
               {/* Text Label */}
               <span
                 title={label}
-                className={`text-[9.5px] leading-tight tracking-tight transition-all duration-200 truncate w-full text-center mt-0.5 ${
+                className={`text-[10px] leading-tight tracking-tight transition-all duration-200 truncate w-full text-center mt-0.5 ${
                   active
                     ? `font-bold ${color.activeText}`
                     : `font-medium text-gray-600 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-white`

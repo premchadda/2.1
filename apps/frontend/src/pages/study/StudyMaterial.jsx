@@ -26,6 +26,8 @@ import {
   TrendingUp,
   Star,
   Clock,
+  Lock,
+  Crown,
 } from "lucide-react";
 import ComingSoon from "../../shared/components/common/ComingSoon";
 import SearchBox from "../../shared/components/common/SearchBox";
@@ -279,12 +281,213 @@ function StudyMaterial() {
   // Loading state
   if (loading && subjects.length === 0) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300">
-            Loading study materials...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading study materials"
+      >
+        <span className="sr-only">Loading study materials...</span>
+        {/* Breadcrumb */}
+        <div className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center gap-2">
+            <div
+              className="h-3.5 w-12 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-3 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-28 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* Header & Search Filter */}
+        <div className="bg-white dark:bg-gray-800/80 border-b border-gray-100 dark:border-gray-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-8">
+            <div className="flex-1 max-w-2xl space-y-3">
+              <div
+                className="h-8 w-64 max-w-full rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-96 max-w-full rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-11 w-full rounded-xl skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="hidden md:grid grid-cols-2 gap-2.5 shrink-0">
+              {[1, 2, 3, 4].map((badge) => (
+                <div
+                  key={`sm-hero-badge-${badge}`}
+                  className="h-10 w-36 rounded-xl skeleton-enhanced"
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Main Content Grid */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-8 space-y-10">
+              {/* Continue Where You Left Off */}
+              <div className="space-y-4">
+                <div
+                  className="h-6 w-56 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div className="flex gap-4 overflow-hidden">
+                  {[1, 2, 3].map((card) => (
+                    <div
+                      key={`sm-resume-skel-${card}`}
+                      className="flex-shrink-0 w-64 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 space-y-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="w-12 h-12 rounded-xl skeleton-enhanced shrink-0"
+                          aria-hidden="true"
+                        />
+                        <div className="flex-1 space-y-2">
+                          <div
+                            className="h-4 w-3/4 rounded skeleton-enhanced"
+                            aria-hidden="true"
+                          />
+                          <div
+                            className="h-3 w-1/2 rounded skeleton-enhanced"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className="h-1.5 w-full rounded-full skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Browse by Category / Subject Cards */}
+              <div className="space-y-6">
+                <div
+                  className="h-6 w-48 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                {[1, 2].map((group) => (
+                  <div
+                    key={`sm-group-skel-${group}`}
+                    className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700/80 p-5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-4">
+                        <div
+                          className="w-12 h-12 rounded-2xl skeleton-enhanced shrink-0"
+                          aria-hidden="true"
+                        />
+                        <div className="space-y-2">
+                          <div
+                            className="h-5 w-40 rounded skeleton-enhanced"
+                            aria-hidden="true"
+                          />
+                          <div
+                            className="h-3 w-52 rounded skeleton-enhanced"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className="w-8 h-8 rounded-full skeleton-enhanced shrink-0"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-5 mt-4 border-t border-gray-100 dark:border-gray-700/60">
+                      {[1, 2, 3, 4].map((sub) => (
+                        <div
+                          key={`sm-sub-skel-${group}-${sub}`}
+                          className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 flex items-start gap-4"
+                        >
+                          <div
+                            className="w-14 h-14 rounded-xl skeleton-enhanced shrink-0"
+                            aria-hidden="true"
+                          />
+                          <div className="flex-1 min-w-0 space-y-3">
+                            <div
+                              className="h-5 w-3/4 rounded skeleton-enhanced"
+                              aria-hidden="true"
+                            />
+                            <div className="flex gap-2">
+                              <div
+                                className="h-5 w-16 rounded skeleton-enhanced"
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="h-5 w-20 rounded skeleton-enhanced"
+                                aria-hidden="true"
+                              />
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div
+                                className="h-11 rounded-lg skeleton-enhanced"
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="h-11 rounded-lg skeleton-enhanced"
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="h-11 rounded-lg skeleton-enhanced"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Sidebar */}
+            <aside className="lg:col-span-4 space-y-6">
+              <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 p-6 space-y-5">
+                <div
+                  className="h-5 w-36 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                {[1, 2, 3, 4].map((row) => (
+                  <div
+                    key={`sm-pop-skel-${row}`}
+                    className="flex items-center gap-4"
+                  >
+                    <div
+                      className="w-12 h-12 rounded-xl skeleton-enhanced shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="flex-1 space-y-2">
+                      <div
+                        className="h-4 w-3/4 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="h-3 w-1/2 rounded skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
     );
@@ -383,10 +586,28 @@ function StudyMaterial() {
 
           {/* Content */}
           <div className="flex-1 min-w-0">
-            <div className="flex justify-between items-start mb-1">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white group-hover:text-brand-start transition-colors truncate pr-2">
-                {subject.title}
-              </h3>
+            <div className="flex justify-between items-start gap-2 mb-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="text-lg font-bold text-gray-900 dark:text-white group-hover:text-brand-start transition-colors truncate">
+                  {subject.title}
+                </h3>
+                {(subject.isLocked || subject.isPro || subject.is_pro) && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide flex-shrink-0 ${
+                      subject.isLocked
+                        ? "bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-700/60"
+                        : "bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:border-indigo-700/60"
+                    }`}
+                  >
+                    {subject.isLocked ? (
+                      <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                    ) : (
+                      <Crown className="w-2.5 h-2.5" aria-hidden="true" />
+                    )}
+                    PRO
+                  </span>
+                )}
+              </div>
               <div className="w-6 h-6 rounded-full bg-gray-50 dark:bg-gray-900 flex items-center justify-center group-hover:bg-brand-start transition-colors flex-shrink-0">
                 <ChevronRight className="w-3 h-3 text-gray-400 dark:text-gray-500 group-hover:text-white transition-colors" />
               </div>
@@ -779,9 +1000,33 @@ function StudyMaterial() {
                           </div>
                         </div>
                         <div className="flex-1 min-w-0">
-                          <h3 className="font-bold text-gray-800 dark:text-gray-200 text-sm truncate group-hover:text-brand-start transition-colors">
-                            {item.title}
-                          </h3>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3 className="font-bold text-gray-800 dark:text-gray-200 text-sm truncate group-hover:text-brand-start transition-colors">
+                              {item.title}
+                            </h3>
+                            {(item.isLocked || item.isPro || item.is_pro) && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide flex-shrink-0 ${
+                                  item.isLocked
+                                    ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                                    : "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                                }`}
+                              >
+                                {item.isLocked ? (
+                                  <Lock
+                                    className="w-2.5 h-2.5"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Crown
+                                    className="w-2.5 h-2.5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                PRO
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2 mt-1">
                             <span className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
                               <Video className="w-3 h-3" /> {item.videos || 0}

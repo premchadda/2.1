@@ -1,3 +1,8 @@
+import {
+  isAttemptAnswerBlank,
+  matchesTypedAnswer,
+  normalizeBooleanAnswer,
+} from "../../../shared/utils/attemptAnswers.js";
 import { useState } from "react";
 import PropTypes from "prop-types";
 import {
@@ -53,12 +58,7 @@ const resolveReviewAttemptStatus = (
     currentQ?.userAnswer ??
     currentQ?.selectedOption;
 
-  const isSkipped =
-    userAns === undefined ||
-    userAns === null ||
-    userAns === -1 ||
-    userAns === "" ||
-    (Array.isArray(userAns) && userAns.length === 0);
+  const isSkipped = isAttemptAnswerBlank(currentQ, userAns);
 
   if (isSkipped) {
     return { isSkipped: true, isCorrect: false };
@@ -72,21 +72,15 @@ const resolveReviewAttemptStatus = (
     return { isSkipped: false, isCorrect: Boolean(currentQ.is_correct) };
   }
 
-  // Numeric / integer question type
-  if (currentQ?.type === "integer" || currentQ?.type === "numeric") {
-    const rawCorrect =
-      currentQ?.correctAnswer ??
+  const typedMatch = matchesTypedAnswer(
+    currentQ,
+    userAns,
+    currentQ?.correctAnswer ??
       currentQ?.correct_answer ??
       currentQ?.correctOption ??
-      currentQ?.correct_option;
-    if (rawCorrect === undefined || rawCorrect === null) {
-      return { isSkipped: false, isCorrect: false };
-    }
-    const isCorrect =
-      String(userAns).trim().toLowerCase() ===
-      String(rawCorrect).trim().toLowerCase();
-    return { isSkipped: false, isCorrect };
-  }
+      currentQ?.correct_option,
+  );
+  if (typedMatch !== null) return { isSkipped: false, isCorrect: typedMatch };
 
   const rawCorrect =
     typeof resolveCorrectIndex === "function"
@@ -490,7 +484,7 @@ export default function QuestionViewer({
               }
               return (
                 <label
-                  key={`option-${idx}`}
+                  key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
                   className={`flex items-center gap-3 rounded-xl border-2 cursor-pointer transition-all ${optionButtonClass} ${isReviewMode ? "cursor-default p-2 sm:p-2.5" : "p-2.5 sm:p-3"}`}
                 >
                   <input
@@ -554,67 +548,82 @@ export default function QuestionViewer({
         />
       )}
 
-      {/* True/False Buttons */}
-      {currentQ?.type === "true-false" && (
-        <div className="flex gap-4">
-          {[true, false].map((val) => {
-            const isOriginalSelected = answers[currentQuestion] === val;
-            const isReattemptSelected = reviewCurrentResponse === val;
-            const rawCorrect =
-              currentQ.correctOption ??
-              currentQ.correct_option ??
-              currentQ.correctAnswer ??
-              currentQ.correct_answer ??
-              currentQ.correct;
-            const isCorrectOption =
-              rawCorrect === val ||
-              (typeof rawCorrect === "string" &&
-                rawCorrect.toLowerCase() === String(val));
-            let btnClass =
-              "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
-            if (reviewMode) {
-              if (isReattemptActive && !hasReattemptedCurrentQ) {
-                btnClass =
-                  "border-gray-200 dark:border-gray-600 hover:border-indigo-400 hover:bg-indigo-50/50 text-gray-700 dark:text-gray-300 cursor-pointer";
-              } else if (isCorrectOption) {
-                btnClass =
-                  "border-green-500 bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-200";
-              } else if (
-                (isReattemptActive
-                  ? isReattemptSelected
-                  : isOriginalSelected) &&
-                !isCorrectOption
-              ) {
-                btnClass =
-                  "border-red-500 bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-200";
-              }
-            } else if (isOriginalSelected) {
-              btnClass =
-                "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
-            }
-            return (
-              <button
-                key={String(val)}
-                onClick={() => {
-                  if (reviewMode && !isReattemptActive) return;
-                  handleAnswer(val);
-                }}
-                disabled={reviewMode && !isReattemptActive}
-                className={`flex-1 border-2 rounded-xl font-bold transition-all ${btnClass} ${
-                  reviewMode && !isReattemptActive
-                    ? "cursor-default p-2.5 sm:p-3 text-xs sm:text-sm"
-                    : "p-3 sm:p-3.5 text-sm sm:text-base cursor-pointer"
-                }`}
-              >
-                {val ? "True" : "False"}
-              </button>
-            );
-          })}
-        </div>
+      {currentQ?.type === "descriptive" && (
+        <textarea
+          aria-label="Written answer"
+          value={
+            reviewMode && isReattemptActive
+              ? (reviewCurrentResponse ?? "")
+              : (answers[currentQuestion] ?? "")
+          }
+          onChange={(event) => handleAnswer(event.target.value)}
+          readOnly={reviewMode && !isReattemptActive}
+          className="w-full rounded-xl border border-gray-300 bg-white p-3 dark:border-gray-600 dark:bg-gray-700"
+        />
       )}
 
+      {/* True/False Buttons */}
+      {currentQ?.type === "true-false" &&
+        !(getLocalizedField(currentQ.options, language) || []).length && (
+          <div className="flex gap-4">
+            {[true, false].map((val) => {
+              const isOriginalSelected =
+                normalizeBooleanAnswer(answers[currentQuestion]) === val;
+              const isReattemptSelected =
+                normalizeBooleanAnswer(reviewCurrentResponse) === val;
+              const rawCorrect =
+                currentQ.correctOption ??
+                currentQ.correct_option ??
+                currentQ.correctAnswer ??
+                currentQ.correct_answer ??
+                currentQ.correct;
+              const isCorrectOption =
+                normalizeBooleanAnswer(rawCorrect) === val;
+              let btnClass =
+                "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
+              if (reviewMode) {
+                if (isReattemptActive && !hasReattemptedCurrentQ) {
+                  btnClass =
+                    "border-gray-200 dark:border-gray-600 hover:border-indigo-400 hover:bg-indigo-50/50 text-gray-700 dark:text-gray-300 cursor-pointer";
+                } else if (isCorrectOption) {
+                  btnClass =
+                    "border-green-500 bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-200";
+                } else if (
+                  (isReattemptActive
+                    ? isReattemptSelected
+                    : isOriginalSelected) &&
+                  !isCorrectOption
+                ) {
+                  btnClass =
+                    "border-red-500 bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-200";
+                }
+              } else if (isOriginalSelected) {
+                btnClass =
+                  "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
+              }
+              return (
+                <button
+                  key={String(val)}
+                  onClick={() => {
+                    if (reviewMode && !isReattemptActive) return;
+                    handleAnswer(val);
+                  }}
+                  disabled={reviewMode && !isReattemptActive}
+                  className={`flex-1 border-2 rounded-xl font-bold transition-all ${btnClass} ${
+                    reviewMode && !isReattemptActive
+                      ? "cursor-default p-2.5 sm:p-3 text-xs sm:text-sm"
+                      : "p-3 sm:p-3.5 text-sm sm:text-base cursor-pointer"
+                  }`}
+                >
+                  {val ? "True" : "False"}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
       {/* MCQ / Default Options Grid */}
-      {(!currentQ?.type || currentQ?.type === "mcq") && (
+      {(!currentQ?.type || ["mcq", "true-false"].includes(currentQ.type)) && (
         <div
           className={`grid grid-cols-1 w-full ${reviewMode ? "gap-2" : "gap-2 md:gap-2.5"}`}
         >
@@ -718,7 +727,7 @@ export default function QuestionViewer({
 
                 return (
                   <button
-                    key={`option-${idx}`}
+                    key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
                     data-testid={`option-${idx}`}
                     onClick={() => {
                       if (reviewMode && !isReattemptActive) return;

@@ -1,10 +1,13 @@
+import {
+  fetchExamSeasons,
+  selectExamSeasons,
+} from "../../shared/utils/examSeasons.js";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowRight, Calendar, ChevronDown, ChevronUp } from "lucide-react";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import {
-  apiClient,
   getExamCategories,
   getTests,
   getTestSeries,
@@ -160,14 +163,11 @@ export default function ExamCategory() {
       const [testSeries, tests, seasons] = await Promise.all([
         getTestSeries(),
         getTests(),
-        apiClient
-          .get("/api/exam-seasons", { signal })
-          .then(({ data }) => (Array.isArray(data?.data) ? data.data : []))
-          .catch((error) => {
-            if (!signal.aborted)
-              logger.error("Could not load exam seasons:", error);
-            return [];
-          }),
+        fetchExamSeasons({ signal }).catch((error) => {
+          if (!signal.aborted)
+            logger.error("Could not load exam seasons:", error);
+          return [];
+        }),
       ]);
       if (signal?.aborted) return;
 
@@ -229,8 +229,72 @@ export default function ExamCategory() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-8"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading exam category"
+      >
+        <span className="sr-only">Loading exam category...</span>
+
+        {/* Category Hero Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-gradient-to-br from-indigo-700 via-indigo-800 to-slate-900 py-8 md:py-10"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            <div className="h-4 w-48 rounded skeleton-enhanced opacity-35" />
+            <div className="flex flex-col md:flex-row md:items-center gap-6">
+              <div className="w-20 h-20 md:w-24 md:h-24 rounded-3xl skeleton-enhanced opacity-35 shrink-0" />
+              <div className="flex-1 space-y-3">
+                <div className="h-9 sm:h-12 w-64 max-w-full rounded-xl skeleton-enhanced opacity-40" />
+                <div className="h-5 w-full max-w-2xl rounded-lg skeleton-enhanced opacity-25" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Stats / Filter Strip + Exam Cards Grid */}
+        <div
+          aria-hidden="true"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6"
+        >
+          <div className="flex flex-wrap gap-3">
+            {[1, 2, 3].map((pill) => (
+              <div
+                key={pill}
+                className="h-8 w-28 rounded-lg skeleton-enhanced"
+              />
+            ))}
+          </div>
+
+          <div className="space-y-6">
+            {[1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className="bg-white dark:bg-gray-800 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 p-5 md:p-6"
+              >
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+                  <div className="flex items-start md:items-center gap-4 flex-1 min-w-0">
+                    <div className="w-14 h-14 rounded-xl skeleton-enhanced shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-2.5">
+                      <div className="h-5 w-44 max-w-full rounded skeleton-enhanced" />
+                      <div className="h-3.5 w-72 max-w-full rounded skeleton-enhanced" />
+                      <div className="flex gap-2.5">
+                        <div className="h-6 w-28 rounded-md skeleton-enhanced" />
+                        <div className="h-6 w-24 rounded-md skeleton-enhanced" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 w-full md:w-auto">
+                    <div className="flex-1 md:flex-none h-10 md:w-32 rounded-xl skeleton-enhanced" />
+                    <div className="w-10 h-10 rounded-xl skeleton-enhanced shrink-0" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -314,21 +378,13 @@ export default function ExamCategory() {
           {categoryData.exams &&
             categoryData.exams.map((exam, idx) => {
               const examId = exam.id || exam.examId;
-              const examKeys = [exam.id, exam.examId, exam.exam_id, exam.slug]
-                .filter((value) => value != null)
-                .map(String);
-              const examYears = [
-                ...new Set(
-                  examSeasons
-                    .filter((season) =>
-                      [season.exam_id, season.exam_code].some((value) =>
-                        examKeys.includes(String(value)),
-                      ),
-                    )
-                    .map((season) => Number(season.year))
-                    .filter((year) => Number.isInteger(year) && year > 0),
-                ),
-              ].sort((first, second) => second - first);
+              const examYears = selectExamSeasons(
+                examSeasons,
+                exam.id,
+                exam.examId,
+                exam.exam_id,
+                exam.slug,
+              ).map((season) => String(season.year));
               const isExpanded = expandedExams[examId];
               const testCount = examTestCounts[examId] || 0;
               const seriesCount = examSeriesCounts[examId] || 0;

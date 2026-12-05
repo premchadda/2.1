@@ -136,9 +136,89 @@ const VirtualTable = forwardRef(
       : columns;
 
     if (loading) {
+      const skeletonColumns =
+        visibleColumns.length > 0
+          ? visibleColumns
+          : Array.from({ length: 4 }, (_, idx) => ({
+              key: `col-${idx}`,
+              width: 200,
+            }));
+      const widthClasses = ["w-3/4", "w-2/3", "w-4/5", "w-1/2"];
+
       return (
-        <div className="flex items-center justify-center py-8">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading virtualized table data"
+          className={`bg-white dark:bg-gray-800 rounded-lg shadow dark:shadow-gray-700 overflow-hidden ${className}`}
+        >
+          <span className="sr-only">Loading table data...</span>
+          <div
+            aria-hidden="true"
+            className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between"
+          >
+            <div className="skeleton-enhanced h-4 w-24 rounded" />
+            <div className="skeleton-enhanced h-7 w-20 rounded-lg" />
+          </div>
+
+          <div aria-hidden="true" className="overflow-x-auto">
+            <div className="flex border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-700">
+              {skeletonColumns.map((column, index) => (
+                <div
+                  key={column.key || index}
+                  className="px-6 py-3 flex-shrink-0"
+                  style={{ width: column.width || 200 }}
+                >
+                  {column.header ? (
+                    <span className="text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
+                      {column.header}
+                    </span>
+                  ) : (
+                    <div className="skeleton-enhanced h-3 w-20 rounded" />
+                  )}
+                </div>
+              ))}
+              <div
+                className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider flex-shrink-0"
+                style={{ width: 120 }}
+              >
+                Actions
+              </div>
+            </div>
+
+            <div>
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((rowIdx) => (
+                <div
+                  key={rowIdx}
+                  style={{ height: itemHeight }}
+                  className="flex items-center border-b border-gray-200 dark:border-gray-700"
+                >
+                  {skeletonColumns.map((column, colIdx) => (
+                    <div
+                      key={column.key || colIdx}
+                      className="px-6 py-3 flex-shrink-0"
+                      style={{ width: column.width || 200 }}
+                    >
+                      <div
+                        className={`skeleton-enhanced h-3.5 rounded ${
+                          widthClasses[(rowIdx + colIdx) % widthClasses.length]
+                        }`}
+                      />
+                    </div>
+                  ))}
+                  <div
+                    className="px-6 py-3 flex-shrink-0"
+                    style={{ width: 120 }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="skeleton-enhanced h-6 w-6 rounded" />
+                      <div className="skeleton-enhanced h-6 w-6 rounded" />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       );
     }

@@ -5,55 +5,338 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
+import {
+  invalidateStudyCaches,
+  invalidatePracticeCaches,
+} from "../../utils/cache.js";
 
 const router = express.Router();
 
 router.use(protect);
 router.use(admin);
 
-// Tables that participate in the recycle bin. dbHelpers.softDelete() sets
-// is_deleted = true / is_active = false (migration 032 pattern), so the trash
-// list must query { is_deleted: true } — NOT { _orphaned: true }.
-const TRASH_TABLES = [
-  "tests",
+// Static whitelist mapping logical/alias table keys to physical PostgreSQL
+// table names. Never interpolate unmapped req.query.table values into SQL.
+const TRASH_TABLE_MAP = Object.freeze({
+  // Core & legacy keys
+  tests: "tests",
+  questions: "questions",
+  test_series: "test_series",
+  subjects: "subjects",
+  topics: "subject_topics",
+  subject_topics: "subject_topics",
+  chapters: "subject_chapters",
+  subject_chapters: "subject_chapters",
+  units: "subject_units",
+  subject_units: "subject_units",
+  subtopics: "subject_subtopics",
+  subject_subtopics: "subject_subtopics",
+  parts: "subject_parts",
+  subject_parts: "subject_parts",
+  study_materials: "study_materials",
+  subject_videos: "subject_videos",
+  subject_pdfs: "subject_pdfs",
+  topic_tests: "topic_tests",
+  banners: "banners",
+  faqs: "faqs",
+  coupons: "coupons",
+  notifications: "notifications",
+  email_templates: "email_templates",
+  tag_configs: "tag_configs",
+  // Group 3/4/5 tables
+  exam_categories: "exam_categories",
+  exams: "exams",
+  exam_seasons: "exam_seasons",
+  stages: "stages",
+  test_categories: "test_categories",
+  test_sections: "test_sections",
+  blogs: "blogs",
+  current_affairs: "current_affairs",
+  ca_quizzes: "ca_quizzes",
+  passages: "passages",
+  quizzes: "quizzes",
+});
+
+// Ordered child-first so purgeAllTrash removes dependent rows before parents.
+const TRASH_LIST_TABLES = Object.freeze([
+  "ca_quizzes",
+  "topic_tests",
+  "subject_pdfs",
+  "subject_videos",
+  "subject_subtopics",
+  "subject_topics",
+  "subject_chapters",
+  "subject_units",
+  "subject_parts",
   "questions",
+  "passages",
+  "quizzes",
+  "test_sections",
+  "tests",
+  "test_categories",
   "test_series",
+  "stages",
+  "exam_seasons",
+  "exams",
+  "exam_categories",
   "subjects",
-  "topics",
-  "chapters",
   "study_materials",
+  "blogs",
+  "current_affairs",
   "banners",
   "faqs",
   "coupons",
   "notifications",
   "email_templates",
   "tag_configs",
-];
+]);
 
-const TABLE_LABELS = {
+const ALLOWED_PHYSICAL_TABLES = new Set(TRASH_LIST_TABLES);
+
+const TABLE_LABELS = Object.freeze({
   tests: "Test",
   questions: "Question",
   test_series: "Test Series",
   subjects: "Subject",
-  topics: "Topic",
-  chapters: "Chapter",
+  subject_topics: "Topic",
+  subject_chapters: "Chapter",
+  subject_units: "Unit",
+  subject_subtopics: "Subtopic",
+  subject_parts: "Subject Part",
   study_materials: "Study Material",
+  subject_videos: "Subject Video",
+  subject_pdfs: "Subject PDF",
+  topic_tests: "Topic Test",
   banners: "Banner",
   faqs: "FAQ",
   coupons: "Coupon",
   notifications: "Notification",
   email_templates: "Email Template",
   tag_configs: "Tag Config",
+  exam_categories: "Exam Category",
+  exams: "Exam",
+  exam_seasons: "Exam Season",
+  stages: "Stage",
+  test_categories: "Test Category",
+  test_sections: "Test Section",
+  blogs: "Blog",
+  current_affairs: "Current Affairs",
+  ca_quizzes: "CA Quiz",
+  passages: "Passage",
+  quizzes: "Quiz",
+});
+
+const CURRICULUM_RESEQUENCE_TABLES = new Set([
+  "subject_units",
+  "subject_chapters",
+  "subject_topics",
+  "subject_subtopics",
+]);
+
+const resolveTrashTable = (rawTable) => {
+  if (typeof rawTable !== "string") return null;
+  const physical = TRASH_TABLE_MAP[rawTable.trim()];
+  if (!physical || !ALLOWED_PHYSICAL_TABLES.has(physical)) return null;
+  return physical;
 };
 
-// Trash rows are typically is_active = false, and dbHelpers.find() applies a
-// default is_active = true scope — opt out so deleted rows are returned.
-const TRASH_QUERY = { is_deleted: true, includeInactive: true };
+const quoteWhitelistedTable = (physicalTable) => {
+  if (!ALLOWED_PHYSICAL_TABLES.has(physicalTable)) {
+    throw new Error(`Invalid trash table: ${physicalTable}`);
+  }
+  return `"${physicalTable}"`;
+};
+
+const getTrashPredicate = async (physicalTable) => {
+  const [hasIsDeleted, hasDeletedAt] = await Promise.all([
+    dbHelpers.columnExists(physicalTable, "is_deleted").catch(() => false),
+    dbHelpers.columnExists(physicalTable, "deleted_at").catch(() => false),
+  ]);
+  if (hasIsDeleted && hasDeletedAt) {
+    return "(COALESCE(is_deleted, false) = true OR deleted_at IS NOT NULL)";
+  }
+  if (hasIsDeleted) return "is_deleted = true";
+  if (hasDeletedAt) return "deleted_at IS NOT NULL";
+  return null;
+};
+
+const validTrashId = (id) =>
+  /^(?:[1-9][0-9]*|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(id);
+
+const invalidateTrashCaches = async (physicalTable = null) => {
+  const tasks = [invalidateResponseCache("admin-trash")];
+  if (
+    !physicalTable ||
+    [
+      "subjects",
+      "subject_parts",
+      "subject_units",
+      "subject_chapters",
+      "subject_topics",
+      "subject_subtopics",
+      "study_materials",
+      "subject_videos",
+      "subject_pdfs",
+      "topic_tests",
+      "questions",
+    ].includes(physicalTable)
+  ) {
+    tasks.push(invalidateStudyCaches(), invalidatePracticeCaches());
+  }
+  if (
+    !physicalTable ||
+    physicalTable === "tests" ||
+    physicalTable === "test_series"
+  ) {
+    tasks.push(
+      invalidateResponseCache("admin-tests-list"),
+      invalidateResponseCache("tests-list-v2"),
+      invalidateResponseCache("admin-test-series-list"),
+    );
+  }
+  if (
+    !physicalTable ||
+    physicalTable === "exam_categories" ||
+    physicalTable === "exams"
+  ) {
+    tasks.push(
+      invalidateResponseCache("exam-categories"),
+      invalidateResponseCache("exam-info"),
+    );
+  }
+  if (!physicalTable || physicalTable === "stages") {
+    tasks.push(
+      invalidateResponseCache("admin-stages-list"),
+      invalidateResponseCache("stages-list"),
+    );
+  }
+  if (!physicalTable || physicalTable === "tag_configs") {
+    tasks.push(invalidateResponseCache("admin-tag-configs"));
+  }
+  await Promise.allSettled(tasks);
+};
+
+async function tableExists(client, tableName) {
+  const res = await client.query(
+    `SELECT to_regclass($1) IS NOT NULL AS exists`,
+    [`public.${tableName}`],
+  );
+  return Boolean(res.rows[0]?.exists);
+}
+
+/**
+ * Clean up safe relational dependencies before permanent deletion of a trashed
+ * parent record inside an active DB transaction. Refuses destructive purge when
+ * historical attempt records depend on the item.
+ */
+async function cleanupRelationsBeforePurge(client, physicalTable, id) {
+  if (physicalTable === "tests") {
+    const attemptCheck = await client.query(
+      "SELECT 1 FROM attempts WHERE test_id = $1 LIMIT 1",
+      [id],
+    );
+    if (attemptCheck.rows.length > 0) {
+      return {
+        blocked: true,
+        status: 409,
+        message:
+          "Cannot permanently delete a test that has student attempts; keep it soft-deleted to preserve attempt history.",
+      };
+    }
+    await client.query("DELETE FROM test_questions WHERE test_id = $1", [id]);
+    await client.query("DELETE FROM topic_tests WHERE test_id = $1", [id]);
+    await client.query(
+      "UPDATE test_sections SET test_id = NULL WHERE test_id = $1",
+      [id],
+    );
+    return { blocked: false };
+  }
+
+  if (physicalTable === "questions") {
+    const [ansCheck, snapCheck] = await Promise.all([
+      client.query(
+        "SELECT 1 FROM attempt_answers WHERE question_id = $1 LIMIT 1",
+        [id],
+      ),
+      client.query(
+        "SELECT 1 FROM attempt_question_snapshots WHERE question_id = $1 LIMIT 1",
+        [id],
+      ),
+    ]);
+    if (ansCheck.rows.length > 0 || snapCheck.rows.length > 0) {
+      return {
+        blocked: true,
+        status: 409,
+        message:
+          "Cannot permanently delete a question referenced by historical student attempts.",
+      };
+    }
+    await client.query("DELETE FROM test_questions WHERE question_id = $1", [
+      id,
+    ]);
+    if (await tableExists(client, "quiz_questions")) {
+      await client.query("DELETE FROM quiz_questions WHERE question_id = $1", [
+        id,
+      ]);
+    }
+    return { blocked: false };
+  }
+
+  if (physicalTable === "quizzes") {
+    if (await tableExists(client, "quiz_questions")) {
+      await client.query("DELETE FROM quiz_questions WHERE quiz_id = $1", [id]);
+    }
+    await client.query(
+      "UPDATE questions SET quiz_id = NULL WHERE quiz_id = $1",
+      [id],
+    );
+    return { blocked: false };
+  }
+
+  if (physicalTable === "test_categories") {
+    await client.query(
+      "DELETE FROM test_category_series WHERE test_category_id = $1",
+      [id],
+    );
+    return { blocked: false };
+  }
+
+  if (physicalTable === "test_series") {
+    await client.query(
+      "DELETE FROM test_category_series WHERE test_series_id = $1",
+      [id],
+    );
+    await client.query(
+      "UPDATE tests SET series_id = NULL, _orphaned = true WHERE series_id = $1",
+      [id],
+    );
+    return { blocked: false };
+  }
+
+  if (physicalTable === "exams") {
+    await client.query("UPDATE banners SET exam_id = NULL WHERE exam_id = $1", [
+      id,
+    ]);
+    await client.query(
+      "UPDATE tag_configs SET exam_id = NULL WHERE exam_id = $1",
+      [id],
+    );
+    await client.query("UPDATE stages SET exam_id = NULL WHERE exam_id = $1", [
+      id,
+    ]);
+    return { blocked: false };
+  }
+
+  return { blocked: false };
+}
 
 /**
  * GET /api/admin/trash
- * List all soft-deleted items across the configurable trash tables.
+ * List all soft-deleted items across all Group 3/4/5 & core trash tables.
  */
 router.get(
   "/",
@@ -63,18 +346,29 @@ router.get(
   async (req, res) => {
     try {
       const results = await Promise.allSettled(
-        TRASH_TABLES.map(async (table) => {
-          const rows = await dbHelpers.find(table, TRASH_QUERY, 50);
+        TRASH_LIST_TABLES.map(async (physicalTable) => {
+          const predicate = await getTrashPredicate(physicalTable);
+          if (!predicate) return [];
+
+          const quotedTable = quoteWhitelistedTable(physicalTable);
+          const { rows: rawRows } = await pool.query(
+            `SELECT * FROM ${quotedTable} WHERE ${predicate} LIMIT 50`,
+          );
+          const rows = rawRows.map((r) => dbHelpers.toCamel(r));
+
           return rows.map((row) => ({
             id: row.id || row.public_id || row._id,
             publicId: row.public_id || row.publicId,
             name:
               row.name ||
               row.title ||
+              row.label ||
               row.question ||
+              row.questionText ||
+              row.slug ||
               `Item ${row.id || row._id}`,
-            type: TABLE_LABELS[table] || table,
-            table,
+            type: TABLE_LABELS[physicalTable] || physicalTable,
+            table: physicalTable,
             deletedAt:
               row.deleted_at ||
               row.deletedAt ||
@@ -89,9 +383,9 @@ router.get(
       );
 
       const items = [];
-      for (const res of results) {
-        if (res.status === "fulfilled" && Array.isArray(res.value)) {
-          items.push(...res.value);
+      for (const result of results) {
+        if (result.status === "fulfilled" && Array.isArray(result.value)) {
+          items.push(...result.value);
         }
       }
 
@@ -121,36 +415,93 @@ router.get(
 
 /**
  * PUT /api/admin/trash/:id/restore
- * Restore a soft-deleted item: clear is_deleted, re-activate, and clear the
- * deletion audit fields. `_orphaned`/`isActive` camel aliases are included so
- * the update matches both legacy and standardized column names (toSnake
- * normalizes them; updateById filters out columns that don't exist).
+ * Restore a soft-deleted item inside a transaction.
  */
 router.put("/:id/restore", protect, admin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { table } = req.query;
-    if (!table || !TRASH_TABLES.includes(table)) {
+    const physicalTable = resolveTrashTable(req.query.table);
+    if (!physicalTable) {
       return res
         .status(400)
         .json({ success: false, message: "Missing or invalid table name" });
     }
-    const numericId = parseInt(id, 10);
-    const lookupId = Number.isNaN(numericId) ? id : numericId;
-    const restored = await dbHelpers.updateById(table, lookupId, {
-      is_deleted: false,
-      is_active: true,
-      isActive: true,
-      _orphaned: false,
-      deleted_at: null,
-      deleted_by: null,
+    if (!validTrashId(id)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid trash item ID" });
+    }
+
+    const predicate = await getTrashPredicate(physicalTable);
+    if (!predicate) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Table does not support soft delete",
+        });
+    }
+
+    const quotedTable = quoteWhitelistedTable(physicalTable);
+    const restored = await dbHelpers.withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT * FROM ${quotedTable} WHERE id::text = $1 AND ${predicate} FOR UPDATE`,
+        [id.toLowerCase()],
+      );
+      if (!rows.length) return null;
+      const targetRow = rows[0];
+
+      const restorePatch = {
+        is_deleted: false,
+        is_active: true,
+        isActive: true,
+        _orphaned: false,
+        deleted_at: null,
+        deleted_by: null,
+      };
+      if (
+        physicalTable === "quizzes" &&
+        Array.isArray(targetRow.question_ids)
+      ) {
+        restorePatch.question_count = targetRow.question_ids.length;
+      }
+
+      const updated = await dbHelpers.updateById(
+        physicalTable,
+        targetRow.id,
+        restorePatch,
+        client,
+      );
+
+      if (physicalTable === "tests" && updated?.series_id) {
+        await client.query(
+          "UPDATE test_series SET updated_at = NOW() WHERE id = $1",
+          [updated.series_id],
+        );
+      }
+
+      return updated;
     });
+
     if (!restored) {
       return res
         .status(404)
         .json({ success: false, message: "Item not found in trash" });
     }
-    res.json({ success: true, message: "Item restored" });
+
+    if (
+      CURRICULUM_RESEQUENCE_TABLES.has(physicalTable) &&
+      (restored.subjectId || restored.subject_id)
+    ) {
+      await dbHelpers
+        .resequenceAndPrefixCurriculum(
+          restored.subjectId || restored.subject_id,
+        )
+        .catch(() => {});
+    }
+
+    await invalidateTrashCaches(physicalTable);
+    res.json({ success: true, message: "Item restored", data: restored });
   } catch (error) {
     res.status(500).json({
       success: false,
@@ -163,48 +514,51 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
 const purgeAllTrash = async (_req, res) => {
   try {
     let purged = 0;
-    const results = await Promise.allSettled(
-      TRASH_TABLES.map(async (table) => {
-        if (!TRASH_TABLES.includes(table) || !/^[a-zA-Z0-9_]+$/.test(table)) {
-          return 0;
-        }
-        try {
-          const hasIsDeleted = await dbHelpers.columnExists(
-            table,
-            "is_deleted",
+
+    for (const physicalTable of TRASH_LIST_TABLES) {
+      const predicate = await getTrashPredicate(physicalTable);
+      if (!predicate) continue;
+
+      const quotedTable = quoteWhitelistedTable(physicalTable);
+      try {
+        const count = await dbHelpers.withTransaction(async (client) => {
+          const { rows } = await client.query(
+            `SELECT id FROM ${quotedTable} WHERE ${predicate} FOR UPDATE`,
           );
-          if (hasIsDeleted) {
-            const deleteRes = await pool.query(
-              `DELETE FROM "${table}" WHERE is_deleted = true`,
-            );
-            return deleteRes.rowCount || 0;
-          }
-          return 0;
-        } catch {
-          // If foreign key constraint prevents bulk delete, fall back to individual deleteById
-          const rows = await dbHelpers
-            .find(table, TRASH_QUERY, 500)
-            .catch(() => []);
-          let subPurged = 0;
+          if (!rows.length) return 0;
+
+          let deletedInTable = 0;
           for (const row of rows) {
-            const id = row.id || row._id;
-            if (id) {
-              const ok = await dbHelpers
-                .deleteById(table, id)
-                .catch(() => false);
-              if (ok) subPurged += 1;
+            await client.query("SAVEPOINT trash_purge_row");
+            try {
+              const guard = await cleanupRelationsBeforePurge(
+                client,
+                physicalTable,
+                row.id,
+              );
+              if (guard.blocked) {
+                await client.query("ROLLBACK TO SAVEPOINT trash_purge_row");
+                continue;
+              }
+              const delRes = await client.query(
+                `DELETE FROM ${quotedTable} WHERE id = $1 AND ${predicate}`,
+                [row.id],
+              );
+              deletedInTable += delRes.rowCount || 0;
+              await client.query("RELEASE SAVEPOINT trash_purge_row");
+            } catch {
+              await client.query("ROLLBACK TO SAVEPOINT trash_purge_row");
             }
           }
-          return subPurged;
-        }
-      }),
-    );
-
-    for (const r of results) {
-      if (r.status === "fulfilled" && typeof r.value === "number") {
-        purged += r.value;
+          return deletedInTable;
+        });
+        purged += count;
+      } catch {
+        // Non-fatal: continue purging remaining tables
       }
     }
+
+    await invalidateTrashCaches();
 
     if (purged === 0) {
       return res.json({
@@ -230,32 +584,85 @@ const purgeAllTrash = async (_req, res) => {
 /**
  * DELETE /api/admin/trash
  * DELETE /api/admin/trash/empty
- * Permanently delete ALL soft-deleted items across all trash tables.
+ * Permanently delete ALL eligible soft-deleted items across all trash tables.
  */
 router.delete("/empty", protect, admin, purgeAllTrash);
 router.delete("/", protect, admin, purgeAllTrash);
 
 /**
  * DELETE /api/admin/trash/:id
- * Permanently delete an item.
+ * Permanently delete a single trashed item inside a transaction.
  */
 router.delete("/:id", protect, admin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { table } = req.query;
-    if (!table || !TRASH_TABLES.includes(table)) {
+    const physicalTable = resolveTrashTable(req.query.table);
+    if (!physicalTable) {
       return res
         .status(400)
         .json({ success: false, message: "Missing or invalid table name" });
     }
-    const numericId = parseInt(id, 10);
-    const lookupId = Number.isNaN(numericId) ? id : numericId;
-    const deleted = await dbHelpers.deleteById(table, lookupId);
-    if (!deleted) {
+    if (!validTrashId(id)) {
       return res
-        .status(404)
-        .json({ success: false, message: "Item not found in trash" });
+        .status(400)
+        .json({ success: false, message: "Invalid trash item ID" });
     }
+
+    const predicate = await getTrashPredicate(physicalTable);
+    if (!predicate) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Table does not support soft delete",
+        });
+    }
+
+    const quotedTable = quoteWhitelistedTable(physicalTable);
+    const outcome = await dbHelpers.withTransaction(async (client) => {
+      const { rows: found } = await client.query(
+        `SELECT * FROM ${quotedTable} WHERE id::text = $1 AND ${predicate} FOR UPDATE`,
+        [id.toLowerCase()],
+      );
+      if (!found.length) {
+        return { status: 404, message: "Item not found in trash" };
+      }
+
+      const targetId = found[0].id;
+      const guard = await cleanupRelationsBeforePurge(
+        client,
+        physicalTable,
+        targetId,
+      );
+      if (guard.blocked) {
+        return { status: guard.status, message: guard.message };
+      }
+
+      const { rows: deletedRows } = await client.query(
+        `DELETE FROM ${quotedTable} WHERE id = $1 AND ${predicate} RETURNING *`,
+        [targetId],
+      );
+      if (!deletedRows.length) {
+        return { status: 404, message: "Item not found in trash" };
+      }
+      return { status: 200, deleted: deletedRows[0] };
+    });
+
+    if (outcome.status !== 200) {
+      return res.status(outcome.status).json({
+        success: false,
+        message: outcome.message,
+      });
+    }
+
+    const deleted = outcome.deleted;
+    if (CURRICULUM_RESEQUENCE_TABLES.has(physicalTable) && deleted.subject_id) {
+      await dbHelpers
+        .resequenceAndPrefixCurriculum(deleted.subject_id)
+        .catch(() => {});
+    }
+
+    await invalidateTrashCaches(physicalTable);
     res.json({ success: true, message: "Item permanently deleted" });
   } catch (error) {
     res.status(500).json({

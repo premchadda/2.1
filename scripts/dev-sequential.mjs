@@ -1,31 +1,44 @@
 import { spawn } from 'child_process'
+import { pathToFileURL } from 'node:url'
 
 const BACKEND_URL = process.env.VITE_BACKEND_URL || 'http://localhost:5001'
 const HEALTH_URL = `${BACKEND_URL}/api/health`
 
-async function checkHealth() {
-  try {
-    const res = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(1500) })
-    return res.status >= 200 && res.status < 500
-  } catch {
+export async function checkHealth(endpoint = HEALTH_URL, fetcher = fetch) {
+  const primary = new URL(endpoint)
+  const endpoints = [primary]
+  if (primary.hostname === 'localhost') {
+    const fallback = new URL(primary)
+    fallback.hostname = '127.0.0.1'
+    endpoints.push(fallback)
+  }
+  for (const url of endpoints) {
     try {
-      const fallbackUrl = HEALTH_URL.replace('localhost', '127.0.0.1')
-      const res = await fetch(fallbackUrl, { signal: AbortSignal.timeout(1500) })
-      return res.status >= 200 && res.status < 500
+      const response = await fetcher(url, { signal: AbortSignal.timeout(1500), redirect: 'error' })
+      if (!response.ok) continue
+      const health = await response.json()
+      if ((response.status === 200 && health?.status === 'ok') ||
+          (response.status === 206 && health?.dbHealth?.healthy === true)) return true
     } catch {
-      return false
+      // Try the IPv4 fallback when localhost resolves to an unreachable service.
     }
   }
+  return false
 }
 
 let backendExited = false
 let backendExitCode = null
 
 async function waitForBackendReady() {
-  const maxAttempts = parseInt(process.env.DEV_BACKEND_TIMEOUT_SEC || '120', 10)
-  console.log(`[dev:seq] ⏳ Step 1/3: Waiting for backend to initialize at ${HEALTH_URL} (max ${maxAttempts}s)...`)
+  const timeoutSeconds = Number(process.env.DEV_BACKEND_TIMEOUT_SEC || 120)
+  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+    throw new Error('DEV_BACKEND_TIMEOUT_SEC must be a positive number')
+  }
+  const startedAt = performance.now()
+  const deadline = startedAt + timeoutSeconds * 1000
+  console.log(`[dev:seq] ⏳ Step 1/3: Waiting for backend to initialize at ${HEALTH_URL} (max ${timeoutSeconds}s)...`)
   let attempts = 0
-  while (attempts < maxAttempts) {
+  while (performance.now() < deadline) {
     if (backendExited) {
       throw new Error(`trstprep-backend exited prematurely with code ${backendExitCode}. Aborting startup.`)
     }
@@ -36,13 +49,13 @@ async function waitForBackendReady() {
       return
     }
     if (attempts % 5 === 0) {
-      process.stdout.write(`\n[dev:seq] Backend initializing... (${attempts}s)`)
+      process.stdout.write(`\n[dev:seq] Backend initializing... (${Math.round((performance.now() - startedAt) / 1000)}s)`)
     } else {
       process.stdout.write('.')
     }
-    await new Promise((r) => setTimeout(r, 1000))
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(1000, deadline - performance.now()))))
   }
-  throw new Error(`Timed out after ${maxAttempts}s waiting for backend at ${HEALTH_URL}`)
+  throw new Error(`Timed out after ${timeoutSeconds}s waiting for backend at ${HEALTH_URL}`)
 }
 
 const processes = []
@@ -91,7 +104,7 @@ async function main() {
   spawnProcess('trstprep-admin', `${pkgMgr} --filter trstprep-admin run dev`)
 }
 
-function cleanup() {
+function cleanup(exitCode = 0) {
   console.log('\n[dev:seq] Shutting down all processes...')
   processes.forEach((proc) => {
     if (proc && proc.pid) {
@@ -104,13 +117,15 @@ function cleanup() {
       } catch {}
     }
   })
-  setTimeout(() => process.exit(0), 500)
+  setTimeout(() => process.exit(exitCode), 500)
 }
 
-process.on('SIGINT', cleanup)
-process.on('SIGTERM', cleanup)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.on('SIGINT', () => cleanup())
+  process.on('SIGTERM', () => cleanup())
 
-main().catch((err) => {
-  console.error('[dev:seq] Error:', err)
-  cleanup()
-})
+  main().catch((err) => {
+    console.error('[dev:seq] Error:', err)
+    cleanup(1)
+  })
+}

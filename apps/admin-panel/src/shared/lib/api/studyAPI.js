@@ -1,52 +1,59 @@
 import { ValidationError } from "@trstprep/shared-config";
 import { apiClient } from "../apiClient.js";
 
-// NOTE: Public study routes use SLUG-based routing, not ID-based
-// - GET /study - Get all study materials
-// - GET /study/:slug - Get study material by slug
-// - GET /study/:slug/chapters - Get chapters by slug
-// Admin routes use ID-based routing (see adminAPI.studyMaterials)
+// Admin study API uses /admin/study-materials and /admin/chapters (including inactive records).
 export const studyAPI = {
-  // Get all study materials (public)
-  getAll: () => apiClient.get("/study"),
+  getAll: (params = {}) =>
+    apiClient.get("/admin/study-materials", {
+      params: { includeInactive: true, ...params },
+    }),
 
-  // Get study material by SLUG (public endpoint uses slug, not ID)
-  getBySlug: (slug) => {
+  getBySlug: (slug, params = {}) => {
     if (!slug || String(slug).trim() === "")
       throw new ValidationError("Study material slug is required");
-    return apiClient.get(`/study/${encodeURIComponent(String(slug))}`);
+    return apiClient.get("/admin/study-materials", {
+      params: { slug: String(slug), includeInactive: true, ...params },
+    });
   },
 
-  // Alias for backward compatibility - accepts either slug or id
-  // WARNING: This calls the slug-based endpoint, so pass slug not ID
-  getById: (slugOrId) => {
-    if (!slugOrId || String(slugOrId).trim() === "")
-      throw new ValidationError("Study material slug or ID is required");
-    return apiClient.get(`/study/${encodeURIComponent(String(slugOrId))}`);
-  },
-
-  // Get chapters for a study material by SLUG
-  getChaptersBySlug: (slug) => {
-    if (!slug || String(slug).trim() === "")
-      throw new ValidationError("Study material slug is required");
-    return apiClient.get(`/study/${encodeURIComponent(String(slug))}/chapters`);
-  },
-
-  // Alias for backward compatibility - accepts either slug or id
-  // WARNING: This calls the slug-based endpoint, so pass slug not ID
-  getChapters: (slugOrId) => {
-    if (!slugOrId || String(slugOrId).trim() === "")
+  getById: (id) => {
+    if (id === undefined || id === null || String(id).trim() === "")
       throw new ValidationError("Study material slug or ID is required");
     return apiClient.get(
-      `/study/${encodeURIComponent(String(slugOrId))}/chapters`,
+      `/admin/study-materials/${encodeURIComponent(String(id))}`,
     );
   },
 
-  // Get a specific resource (alias for getBySlug)
-  getResource: (slug) => {
+  getChaptersBySlug: (slug, params = {}) => {
     if (!slug || String(slug).trim() === "")
-      throw new ValidationError("Resource slug is required");
-    return apiClient.get(`/study/${encodeURIComponent(String(slug))}`);
+      throw new ValidationError("Study material slug is required");
+    return apiClient.get("/admin/chapters", {
+      params: { slug: String(slug), includeInactive: true, ...params },
+    });
+  },
+
+  getChapters: (studyMaterialId, params = {}) => {
+    if (
+      studyMaterialId === undefined ||
+      studyMaterialId === null ||
+      String(studyMaterialId).trim() === ""
+    )
+      throw new ValidationError("Study material slug or ID is required");
+    return apiClient.get("/admin/chapters", {
+      params: {
+        studyMaterialId: String(studyMaterialId),
+        includeInactive: true,
+        ...params,
+      },
+    });
+  },
+
+  getResource: (id) => {
+    if (id === undefined || id === null || String(id).trim() === "")
+      throw new ValidationError("Resource ID is required");
+    return apiClient.get(
+      `/admin/study-materials/${encodeURIComponent(String(id))}`,
+    );
   },
 };
 

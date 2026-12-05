@@ -31,6 +31,9 @@ import {
   Info,
   ListChecks,
   HelpCircle,
+  Crown,
+  Lock,
+  X,
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
 import {
@@ -52,6 +55,24 @@ const formatDuration = (value, fallback = "") => {
   if (value === undefined || value === null || value === "") return fallback;
   if (typeof value === "number") return `${value} min`;
   return value;
+};
+
+const isStudyAssetLocked = (item, kind = "video", subjectLocked = false) => {
+  if (!item) return false;
+  if (item.isLocked || item.requiresPro) return true;
+  const hasSource =
+    kind === "pdf"
+      ? Boolean(item.pdfUrl || item.pdf_url || item.url)
+      : Boolean(
+          item.videoUrl ||
+          item.video_url ||
+          item.url ||
+          item.fortspyId ||
+          item.fortspy_id,
+        );
+  if (!hasSource && subjectLocked) return true;
+  const isProFlag = Boolean(item.isPro || item.is_pro);
+  return isProFlag && !hasSource;
 };
 
 const getPreferredTab = (chapter) => {
@@ -148,6 +169,11 @@ export default function StudyMaterialChapter() {
     isClosed: false,
   });
   const [pdfViewer, setPdfViewer] = useState({ isOpen: false, data: null });
+  const [proLockModal, setProLockModal] = useState({
+    isOpen: false,
+    title: "",
+    kind: "video",
+  });
   const [activeTab, setActiveTab] = useState("overview");
   const [activeTopicIndex, setActiveTopicIndex] = useState(0);
   const [discussions, setDiscussions] = useState([]);
@@ -253,6 +279,11 @@ export default function StudyMaterialChapter() {
   const activeVideo =
     videoPlayer.data ||
     (displayedVideos.length > 0 ? displayedVideos[0] : null);
+  const activeVideoLocked = isStudyAssetLocked(
+    activeVideo,
+    "video",
+    Boolean(subject?.isLocked),
+  );
 
   useEffect(() => {
     if (!chapter) return;
@@ -642,30 +673,48 @@ export default function StudyMaterialChapter() {
   };
 
   const handleVideoClick = (videoData) => {
+    const locked = isStudyAssetLocked(
+      videoData,
+      "video",
+      Boolean(subject?.isLocked),
+    );
+    const url =
+      videoData?.videoUrl || videoData?.video_url || videoData?.url || "";
     setActiveTab("videos");
     setVideoPlayer({
-      isOpen: true,
-      isClosed: false,
-      data: {
-        title: videoData.title || videoData.name || "Educational Video",
-        description: videoData.description || "",
-        url: videoData.videoUrl || videoData.url || "",
-        duration: videoData.duration || 0,
-        fortspyId: videoData.fortspyId,
-        fortspyKey: videoData.fortspyKey,
-        isEncrypted: videoData.isEncrypted,
-        ...videoData,
-      },
+      isOpen: !locked,
+      isClosed: locked,
+      data: locked
+        ? videoData
+        : {
+            title: videoData.title || videoData.name || "Educational Video",
+            description: videoData.description || "",
+            url,
+            duration: videoData.duration || 0,
+            fortspyId: videoData.fortspyId,
+            fortspyKey: videoData.fortspyKey,
+            isEncrypted: videoData.isEncrypted,
+            ...videoData,
+          },
     });
   };
 
   const handlePDFClick = (pdfData) => {
+    const url = pdfData?.pdfUrl || pdfData?.pdf_url || pdfData?.url || "";
+    if (isStudyAssetLocked(pdfData, "pdf", Boolean(subject?.isLocked))) {
+      setProLockModal({
+        isOpen: true,
+        title: pdfData?.title || pdfData?.name || "Pro Study Notes",
+        kind: "pdf",
+      });
+      return;
+    }
     setPdfViewer({
       isOpen: true,
       data: {
         title: pdfData.title || pdfData.name || "Study Material PDF",
         description: pdfData.description || "",
-        url: pdfData.pdfUrl || pdfData.url || "",
+        url,
         fileName: pdfData.fileName || pdfData.title || "document.pdf",
         totalPages: pdfData.totalPages ?? pdfData.pages ?? 0,
       },
@@ -674,12 +723,210 @@ export default function StudyMaterialChapter() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-brand-start border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-300 font-medium">
-            Loading chapter...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading chapter"
+      >
+        <span className="sr-only">Loading chapter...</span>
+        {/* Breadcrumb */}
+        <div className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center gap-2">
+            <div
+              className="h-3.5 w-12 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-24 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-28 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-36 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* Chapter Header Banner */}
+        <div className="bg-white dark:bg-gray-800/90 border-b border-gray-100 dark:border-gray-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="flex-1 min-w-0 space-y-3">
+              <div className="flex items-center gap-2">
+                <div
+                  className="h-5 w-16 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div
+                  className="h-5 w-24 rounded-md skeleton-enhanced"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="h-9 w-80 max-w-full rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-full max-w-xl rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div className="flex items-center gap-2 pt-1">
+                <div
+                  className="h-8 w-20 rounded-lg skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div
+                  className="h-8 w-20 rounded-lg skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                <div
+                  className="h-8 w-20 rounded-lg skeleton-enhanced"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+            <div className="hidden lg:block w-full lg:w-[360px] shrink-0">
+              <div className="rounded-3xl border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50 p-5 space-y-4">
+                <div className="flex items-center gap-4">
+                  <div
+                    className="w-16 h-16 rounded-full skeleton-enhanced shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 space-y-2">
+                    <div
+                      className="h-3 w-24 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-5 w-28 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div
+                    className="h-12 rounded-xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-12 rounded-xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-12 rounded-xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Reading Body + Sidebar Index */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+            {/* Chapter Reading Body (3/4) */}
+            <div className="lg:col-span-3 space-y-6">
+              <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between">
+                  <div
+                    className="h-7 w-56 rounded-xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="h-6 w-16 rounded-lg skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="p-2 pb-0">
+                  <div className="grid grid-cols-4 gap-1.5 bg-gray-50/50 dark:bg-gray-800/50 p-1.5 rounded-2xl border border-gray-100 dark:border-gray-700">
+                    {[1, 2, 3, 4].map((tab) => (
+                      <div
+                        key={`smc-tab-skel-${tab}`}
+                        className="h-9 rounded-xl skeleton-enhanced"
+                        aria-hidden="true"
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="p-4 sm:p-6 space-y-6">
+                  <div className="space-y-3">
+                    <div
+                      className="h-6 w-48 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-4 w-full rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-4 w-11/12 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-4 w-4/5 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {[1, 2, 3, 4].map((block) => (
+                      <div
+                        key={`smc-block-skel-${block}`}
+                        className="p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5"
+                      >
+                        <div
+                          className="h-4 w-1/2 rounded skeleton-enhanced"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="h-3.5 w-full rounded skeleton-enhanced"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="h-3.5 w-5/6 rounded skeleton-enhanced"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Sidebar Index (1/4) */}
+            <aside className="lg:col-span-1 space-y-6">
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm p-4 space-y-3">
+                <div
+                  className="h-4 w-32 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                {[1, 2, 3, 4, 5].map((topic) => (
+                  <div
+                    key={`smc-topic-skel-${topic}`}
+                    className="h-11 w-full rounded-xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm p-5 space-y-3">
+                <div
+                  className="h-4 w-28 rounded skeleton-enhanced"
+                  aria-hidden="true"
+                />
+                {[1, 2, 3, 4].map((chap) => (
+                  <div
+                    key={`smc-chap-skel-${chap}`}
+                    className="h-12 w-full rounded-2xl skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
     );
@@ -1032,6 +1279,35 @@ export default function StudyMaterialChapter() {
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           {/* Main Content Area (3/4 on desktop) */}
           <div className="lg:col-span-3 space-y-6">
+            {subject?.isLocked && (
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <Crown className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                      Pro Chapter Content
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
+                        <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                        Locked
+                      </span>
+                    </h2>
+                    <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 mt-0.5">
+                      Upgrade to Trstprep Pass Pro to unlock all video lectures
+                      and PDF study notes in this chapter.
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to="/pass"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold transition-colors shrink-0"
+                >
+                  <Crown className="w-4 h-4" aria-hidden="true" />
+                  Upgrade to Pro
+                </Link>
+              </div>
+            )}
             {/* Unified Content Card */}
             <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden flex flex-col">
               {/* TOP: Topic No & Name */}
@@ -1273,10 +1549,33 @@ export default function StudyMaterialChapter() {
                                             );
                                           else setActiveTab("videos");
                                         }}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition"
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                          topicSpecificVideos[0] &&
+                                          isStudyAssetLocked(
+                                            topicSpecificVideos[0],
+                                            "video",
+                                            Boolean(subject?.isLocked),
+                                          )
+                                            ? "bg-amber-100 dark:bg-amber-900/40 border border-amber-200 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-200/70 dark:hover:bg-amber-900/60"
+                                            : "bg-indigo-600 text-white hover:bg-indigo-700"
+                                        }`}
                                       >
-                                        <Play className="w-3 h-3 fill-current" />
-                                        Watch Video
+                                        {topicSpecificVideos[0] &&
+                                        isStudyAssetLocked(
+                                          topicSpecificVideos[0],
+                                          "video",
+                                          Boolean(subject?.isLocked),
+                                        ) ? (
+                                          <>
+                                            <Lock className="w-3 h-3" />
+                                            Pro Video
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Play className="w-3 h-3 fill-current" />
+                                            Watch Video
+                                          </>
+                                        )}
                                       </button>
                                     ) : null}
 
@@ -1291,10 +1590,33 @@ export default function StudyMaterialChapter() {
                                             );
                                           else setActiveTab("notes");
                                         }}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-gray-800 dark:text-gray-200 text-xs font-bold hover:bg-gray-50 transition"
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
+                                          topicSpecificPdfs[0] &&
+                                          isStudyAssetLocked(
+                                            topicSpecificPdfs[0],
+                                            "pdf",
+                                            Boolean(subject?.isLocked),
+                                          )
+                                            ? "bg-amber-50 dark:bg-amber-900/30 border-amber-200 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                            : "bg-white dark:bg-gray-700 border-gray-200 dark:border-gray-600 text-gray-800 dark:text-gray-200 hover:bg-gray-50"
+                                        }`}
                                       >
-                                        <FileText className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                        Notes
+                                        {topicSpecificPdfs[0] &&
+                                        isStudyAssetLocked(
+                                          topicSpecificPdfs[0],
+                                          "pdf",
+                                          Boolean(subject?.isLocked),
+                                        ) ? (
+                                          <>
+                                            <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                                            Pro Notes
+                                          </>
+                                        ) : (
+                                          <>
+                                            <FileText className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                            Notes
+                                          </>
+                                        )}
                                       </button>
                                     ) : null}
 
@@ -1419,7 +1741,43 @@ export default function StudyMaterialChapter() {
                       {displayedVideos.length > 0 && activeVideo ? (
                         <div className="space-y-6">
                           {/* Full-size Video Player Frame directly inside tab */}
-                          {!videoPlayer.isClosed ? (
+                          {activeVideoLocked ? (
+                            <div className="relative aspect-video w-full rounded-2xl bg-gradient-to-br from-slate-900 via-amber-950/60 to-slate-900 border border-amber-500/40 overflow-hidden shadow-md flex items-center justify-center p-6 text-center">
+                              <div className="max-w-md flex flex-col items-center gap-3">
+                                <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shadow-lg">
+                                  <Lock
+                                    className="w-7 h-7"
+                                    aria-hidden="true"
+                                  />
+                                </div>
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/30 text-[10px] font-black uppercase tracking-widest text-amber-300">
+                                  <Crown
+                                    className="w-3 h-3"
+                                    aria-hidden="true"
+                                  />
+                                  Pro Video Lesson
+                                </span>
+                                <h3 className="text-white font-bold text-base sm:text-lg leading-snug">
+                                  {activeVideo.title || "Video Lesson"}
+                                </h3>
+                                <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+                                  This lecture is included with Trstprep Pass
+                                  Pro. Upgrade your plan to stream the full
+                                  lesson and unlock all chapter videos.
+                                </p>
+                                <Link
+                                  to="/pass"
+                                  className="mt-1 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs sm:text-sm transition-colors shadow-lg"
+                                >
+                                  <Crown
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                  Upgrade to Pro
+                                </Link>
+                              </div>
+                            </div>
+                          ) : !videoPlayer.isClosed ? (
                             <div className="w-full rounded-2xl overflow-hidden shadow-md border border-gray-200 dark:border-gray-700 bg-black">
                               <VideoPlayer
                                 isOpen={true}
@@ -1471,8 +1829,16 @@ export default function StudyMaterialChapter() {
                             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300">
-                                    Now Playing
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                      activeVideoLocked
+                                        ? "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300"
+                                        : "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
+                                    }`}
+                                  >
+                                    {activeVideoLocked
+                                      ? "Pro Locked"
+                                      : "Now Playing"}
                                   </span>
                                   {activeVideo.duration ? (
                                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500 dark:text-gray-400">
@@ -1505,19 +1871,31 @@ export default function StudyMaterialChapter() {
                               </h4>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 {displayedVideos.map((video, index) => {
-                                  const isSelected =
-                                    String(
-                                      video.id ||
-                                        video._id ||
-                                        video.publicId ||
-                                        index,
-                                    ) ===
-                                      String(
-                                        activeVideo.id ||
-                                          activeVideo._id ||
-                                          activeVideo.publicId ||
-                                          "",
-                                      ) || video.url === activeVideo.url;
+                                  const vId =
+                                    video.id || video._id || video.publicId;
+                                  const aId =
+                                    activeVideo?.id ||
+                                    activeVideo?._id ||
+                                    activeVideo?.publicId;
+                                  const isSelected = Boolean(
+                                    video === activeVideo ||
+                                    (vId !== undefined &&
+                                      aId !== undefined &&
+                                      String(vId) === String(aId)) ||
+                                    (video.url &&
+                                      activeVideo?.url &&
+                                      video.url === activeVideo.url),
+                                  );
+                                  const isVideoLocked = isStudyAssetLocked(
+                                    video,
+                                    "video",
+                                    Boolean(subject?.isLocked),
+                                  );
+                                  const isVideoPro = Boolean(
+                                    isVideoLocked ||
+                                    video.isPro ||
+                                    video.is_pro,
+                                  );
 
                                   return (
                                     <button
@@ -1526,18 +1904,28 @@ export default function StudyMaterialChapter() {
                                       onClick={() => handleVideoClick(video)}
                                       className={`group flex items-center gap-3 p-3 rounded-xl border text-left transition-all ${
                                         isSelected
-                                          ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-sm"
-                                          : "border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-200 dark:hover:border-blue-800 hover:shadow-sm"
+                                          ? isVideoLocked
+                                            ? "border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 shadow-sm"
+                                            : "border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-sm"
+                                          : isVideoLocked
+                                            ? "border-amber-200/70 dark:border-amber-800/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-300 dark:hover:border-amber-700 hover:shadow-sm"
+                                            : "border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-blue-200 dark:hover:border-blue-800 hover:shadow-sm"
                                       }`}
                                     >
                                       <div
                                         className={`relative w-20 aspect-video rounded-lg shrink-0 flex items-center justify-center overflow-hidden ${
-                                          isSelected
-                                            ? "bg-blue-600 text-white"
-                                            : "bg-gray-900 text-white group-hover:bg-blue-600 transition-colors"
+                                          isVideoLocked
+                                            ? "bg-amber-900/90 text-amber-300"
+                                            : isSelected
+                                              ? "bg-blue-600 text-white"
+                                              : "bg-gray-900 text-white group-hover:bg-blue-600 transition-colors"
                                         }`}
                                       >
-                                        <Play className="w-5 h-5 fill-current" />
+                                        {isVideoLocked ? (
+                                          <Lock className="w-5 h-5" />
+                                        ) : (
+                                          <Play className="w-5 h-5 fill-current" />
+                                        )}
                                         {video.duration ? (
                                           <span className="absolute bottom-1 right-1 text-[8px] font-bold bg-black/70 text-white px-1 rounded">
                                             {formatDuration(video.duration)}
@@ -1545,20 +1933,53 @@ export default function StudyMaterialChapter() {
                                         ) : null}
                                       </div>
                                       <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-1.5 mb-0.5">
+                                        <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
                                           <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500">
                                             Lesson {index + 1}
                                           </span>
                                           {isSelected && (
-                                            <span className="text-[9px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-wider">
-                                              • Playing
+                                            <span
+                                              className={`text-[9px] font-black uppercase tracking-wider ${
+                                                isVideoLocked
+                                                  ? "text-amber-600 dark:text-amber-400"
+                                                  : "text-blue-600 dark:text-blue-400"
+                                              }`}
+                                            >
+                                              •{" "}
+                                              {isVideoLocked
+                                                ? "Locked"
+                                                : "Playing"}
+                                            </span>
+                                          )}
+                                          {isVideoPro && (
+                                            <span
+                                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase ${
+                                                isVideoLocked
+                                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                                                  : "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300"
+                                              }`}
+                                            >
+                                              {isVideoLocked ? (
+                                                <Lock
+                                                  className="w-2.5 h-2.5"
+                                                  aria-hidden="true"
+                                                />
+                                              ) : (
+                                                <Crown
+                                                  className="w-2.5 h-2.5"
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                              {isVideoLocked ? "Locked" : "Pro"}
                                             </span>
                                           )}
                                         </div>
                                         <h5
                                           className={`text-xs font-bold line-clamp-2 ${
                                             isSelected
-                                              ? "text-blue-600 dark:text-blue-400"
+                                              ? isVideoLocked
+                                                ? "text-amber-700 dark:text-amber-300"
+                                                : "text-blue-600 dark:text-blue-400"
                                               : "text-gray-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400"
                                           }`}
                                         >
@@ -1609,38 +2030,94 @@ export default function StudyMaterialChapter() {
                     <div className="p-2">
                       {chapterPdfs.length > 0 ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {chapterPdfs.map((pdf, index) => (
-                            <button
-                              key={
-                                pdf.id ||
-                                pdf._id ||
-                                `${index}-${pdf.title || "pdf"}`
-                              }
-                              type="button"
-                              onClick={() => handlePDFClick(pdf)}
-                              className="group flex items-start gap-4 p-5 rounded-2xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-green-200 dark:hover:border-green-800 hover:shadow-md transition-all duration-300 text-left"
-                            >
-                              <div className="w-12 h-12 rounded-xl bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 flex items-center justify-center shadow-sm shrink-0 group-hover:bg-green-600 group-hover:text-white transition-colors">
-                                <FileText className="w-6 h-6" />
-                              </div>
-                              <div className="min-w-0">
-                                <h3 className="font-bold text-gray-900 dark:text-white group-hover:text-green-600 dark:group-hover:text-green-400 transition-colors line-clamp-2">
-                                  {pdf.title}
-                                </h3>
-                                <div className="flex items-center gap-2 mt-1">
-                                  <span className="text-xs font-bold text-green-700 dark:text-green-300 uppercase tracking-wider">
-                                    {pdf.pages || pdf.totalPages || 0} Pages
-                                  </span>
-                                  <span className="text-gray-300 dark:text-gray-500">
-                                    •
-                                  </span>
-                                  <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                                    PDF Document
-                                  </span>
+                          {chapterPdfs.map((pdf, index) => {
+                            const isPdfLocked = isStudyAssetLocked(
+                              pdf,
+                              "pdf",
+                              Boolean(subject?.isLocked),
+                            );
+                            const isPdfPro = Boolean(
+                              isPdfLocked || pdf.isPro || pdf.is_pro,
+                            );
+                            return (
+                              <button
+                                key={
+                                  pdf.id ||
+                                  pdf._id ||
+                                  `${index}-${pdf.title || "pdf"}`
+                                }
+                                type="button"
+                                onClick={() => handlePDFClick(pdf)}
+                                className={`group flex items-start gap-4 p-5 rounded-2xl border transition-all duration-300 text-left ${
+                                  isPdfLocked
+                                    ? "border-amber-200/80 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/15 hover:border-amber-300 dark:hover:border-amber-700 hover:shadow-md"
+                                    : "border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-green-200 dark:hover:border-green-800 hover:shadow-md"
+                                }`}
+                              >
+                                <div
+                                  className={`w-12 h-12 rounded-xl flex items-center justify-center shadow-sm shrink-0 transition-colors ${
+                                    isPdfLocked
+                                      ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 group-hover:bg-amber-600 group-hover:text-white"
+                                      : "bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 group-hover:bg-green-600 group-hover:text-white"
+                                  }`}
+                                >
+                                  {isPdfLocked ? (
+                                    <Lock className="w-6 h-6" />
+                                  ) : (
+                                    <FileText className="w-6 h-6" />
+                                  )}
                                 </div>
-                              </div>
-                            </button>
-                          ))}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <h3
+                                      className={`font-bold transition-colors line-clamp-2 ${
+                                        isPdfLocked
+                                          ? "text-gray-900 dark:text-white group-hover:text-amber-700 dark:group-hover:text-amber-300"
+                                          : "text-gray-900 dark:text-white group-hover:text-green-600 dark:group-hover:text-green-400"
+                                      }`}
+                                    >
+                                      {pdf.title}
+                                    </h3>
+                                    {isPdfPro && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide shrink-0 ${
+                                          isPdfLocked
+                                            ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                                            : "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300"
+                                        }`}
+                                      >
+                                        {isPdfLocked ? (
+                                          <Lock
+                                            className="w-2.5 h-2.5"
+                                            aria-hidden="true"
+                                          />
+                                        ) : (
+                                          <Crown
+                                            className="w-2.5 h-2.5"
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        {isPdfLocked ? "Locked" : "Pro"}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 mt-1 flex-wrap">
+                                    <span className="text-xs font-bold text-green-700 dark:text-green-300 uppercase tracking-wider">
+                                      {pdf.pages || pdf.totalPages || 0} Pages
+                                    </span>
+                                    <span className="text-gray-300 dark:text-gray-500">
+                                      •
+                                    </span>
+                                    <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                                      {isPdfLocked
+                                        ? "Pro PDF Document"
+                                        : "PDF Document"}
+                                    </span>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
                         </div>
                       ) : (
                         <div className="text-center py-8 bg-gray-50 dark:bg-gray-900 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-700">
@@ -2391,6 +2868,67 @@ export default function StudyMaterialChapter() {
         onClose={() => setPdfViewer({ isOpen: false, data: null })}
         pdfData={pdfViewer.data}
       />
+
+      {proLockModal.isOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="chapter-pro-lock-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="w-11 h-11 rounded-xl bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setProLockModal({ isOpen: false, title: "", kind: "video" })
+                }
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                aria-label="Close upgrade prompt"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <h3
+              id="chapter-pro-lock-title"
+              className="text-lg font-bold text-gray-900 dark:text-white"
+            >
+              Unlock with Trstprep Pass Pro
+            </h3>
+            <p className="text-sm text-gray-600 dark:text-gray-300 mt-1.5">
+              <span className="font-semibold text-gray-800 dark:text-gray-100">
+                {proLockModal.title}
+              </span>{" "}
+              is included with Pro. Upgrade to unlock all{" "}
+              {proLockModal.kind === "pdf"
+                ? "PDF notes and downloads"
+                : "video lectures"}{" "}
+              for this chapter.
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setProLockModal({ isOpen: false, title: "", kind: "video" })
+                }
+                className="px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+              >
+                Maybe Later
+              </button>
+              <Link
+                to="/pass"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold transition-colors"
+              >
+                <Crown className="w-4 h-4" aria-hidden="true" />
+                Upgrade to Pro
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showResumeBar && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 animate-slide-in-up">

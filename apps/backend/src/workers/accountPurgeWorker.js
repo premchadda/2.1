@@ -17,11 +17,28 @@
  *    audit logs (preserving non-PII operational integrity), and deletes the user record.
  */
 
-import { pool } from "../infrastructure/database/postgres-helpers.js";
+import {
+  execSavepoint,
+  pool,
+} from "../infrastructure/database/postgres-helpers.js";
 import { getRedisClient } from "../infrastructure/cache/redisClient.js";
 import logger from "../infrastructure/logger/logger.js";
 
 let purgeIntervalHandle = null;
+
+// Optional legacy relations may be absent. PostgreSQL requires rolling back
+// the failed statement to a savepoint before the main transaction can continue.
+async function withOptionalLegacyRelation(client, callback) {
+  const name = "purge_legacy_relation";
+  await execSavepoint(client, "SAVEPOINT", name);
+  try {
+    await callback();
+  } catch (error) {
+    await execSavepoint(client, "ROLLBACK TO SAVEPOINT", name);
+    if (!["42P01", "42703"].includes(error.code)) throw error;
+  }
+  await execSavepoint(client, "RELEASE SAVEPOINT", name);
+}
 
 /**
  * Execute secure purging for a single user account in an isolated transaction.
@@ -30,10 +47,13 @@ export async function purgeSingleUser(client, user) {
   const userId = user.id;
 
   // 1. Invalidate & remove all active sessions
-  await client.query("DELETE FROM user_sessions WHERE user_id = $1", [userId]);
+  const { rows: sessions } = await client.query(
+    "DELETE FROM user_sessions WHERE user_id = $1 RETURNING session_id",
+    [userId],
+  );
 
   // 2. Anonymize audit logs (retain security event trail without personal data linkage)
-  try {
+  await withOptionalLegacyRelation(client, async () => {
     await client.query(
       `UPDATE audit_logs 
        SET user_id = NULL,
@@ -46,12 +66,7 @@ export async function purgeSingleUser(client, user) {
        WHERE user_id = $1`,
       [userId],
     );
-  } catch (auditErr) {
-    logger.warn(
-      `[DPDP Purge] Anonymizing audit logs warning for user ${userId}:`,
-      auditErr.message,
-    );
-  }
+  });
 
   // 3. Nullify audit/creator NO ACTION foreign keys that would block deletion
   const noActionTables = [
@@ -63,14 +78,12 @@ export async function purgeSingleUser(client, user) {
   ];
 
   for (const { table, column } of noActionTables) {
-    try {
-      await client.query(
+    await withOptionalLegacyRelation(client, () =>
+      client.query(
         `UPDATE ${table} SET ${column} = NULL WHERE ${column} = $1`,
         [userId],
-      );
-    } catch {
-      // Best effort in case table or column does not exist in schema
-    }
+      ),
+    );
   }
 
   // 4. Cascade delete dependent student records (bookmarks, recommendations, notifications, sessions)
@@ -80,17 +93,12 @@ export async function purgeSingleUser(client, user) {
     "bookmarks",
     "notifications",
     "device_tokens",
-    "user_sessions",
   ];
 
   for (const table of userDependentTables) {
-    try {
-      const safeTable = table.replace(/[^a-zA-Z0-9_]/g, "");
-      const deleteSql = 'DELETE FROM "' + safeTable + '" WHERE user_id = $1';
-      await client.query(deleteSql, [userId]);
-    } catch {
-      // Table may not exist or already dropped
-    }
+    await withOptionalLegacyRelation(client, () =>
+      client.query(`DELETE FROM "${table}" WHERE user_id = $1`, [userId]),
+    );
   }
 
   // 5. Delete the user row permanently
@@ -99,46 +107,22 @@ export async function purgeSingleUser(client, user) {
     [userId],
   );
 
-  // 6. Record compliance audit record of statutory erasure
-  try {
-    await client.query(
-      `INSERT INTO audit_logs (
-        action, entity_type, entity_id, status, details, created_at
-      ) VALUES ($1, $2, $3, $4, $5, NOW())`,
-      [
-        "DPDP_ACCOUNT_PURGED",
-        "user",
-        String(userId),
-        "success",
-        JSON.stringify({
-          purgedAt: new Date().toISOString(),
-          compliance: "DPDP Act 2023 Section 8(7) / 12(3)",
-          originalDeletionRequestedDate:
-            user.deletion_date || user.deletionDate,
-        }),
-      ],
-    );
-  } catch (logErr) {
-    logger.warn(
-      `[DPDP Purge] Could not write audit log for user ${userId}:`,
-      logErr.message,
-    );
+  if (deleteResult.rowCount !== 1) {
+    throw new Error("Account erasure did not delete the scheduled row");
   }
 
-  // 7. Clear Redis caches / keys if redis is ready
-  const redis = getRedisClient();
-  if (redis && redis.status === "ready") {
-    try {
-      const keys = await redis.keys(`*${userId}*`);
-      if (keys.length > 0) {
-        await redis.del(...keys);
-      }
-    } catch {
-      // Best-effort cache cleanup
-    }
-  }
-
-  return deleteResult.rowCount > 0;
+  await client.query(
+    `INSERT INTO audit_logs (action, entity_type, entity_id, status, details, created_at)
+     VALUES ($1, $2, $3, $4, $5, NOW())`,
+    [
+      "DPDP_ACCOUNT_PURGED",
+      "user",
+      String(userId),
+      "success",
+      JSON.stringify({ purgedAt: new Date().toISOString() }),
+    ],
+  );
+  return (sessions || []).map(({ session_id }) => session_id).filter(Boolean);
 }
 
 /**
@@ -178,9 +162,9 @@ export async function purgeExpiredAccounts(options = {}) {
   try {
     // Query users where deletion has been requested and grace period has elapsed
     const query = `
-      SELECT id, email, phone, mobile, deletion_date, created_at
+      SELECT id, deletion_date
       FROM users
-      WHERE (deletion_requested = true OR deletion_requested = 'true')
+      WHERE deletion_requested IS TRUE
         AND deletion_date IS NOT NULL
         AND deletion_date <= NOW()
       ORDER BY deletion_date ASC
@@ -213,9 +197,29 @@ export async function purgeExpiredAccounts(options = {}) {
     for (const user of expiredUsers) {
       try {
         await client.query("BEGIN");
-        await purgeSingleUser(client, user);
+        const { rows } = await client.query(
+          `SELECT id FROM users WHERE id = $1 AND deletion_requested IS TRUE
+             AND deletion_date <= NOW() FOR UPDATE`,
+          [user.id],
+        );
+        if (rows.length === 0) {
+          await client.query("ROLLBACK");
+          continue;
+        }
+        const sessionIds = await purgeSingleUser(client, user);
         await client.query("COMMIT");
         purgedCount++;
+        try {
+          const redis = getRedisClient();
+          if (redis?.status === "ready") {
+            await redis.del(
+              `user:cache:${user.id}`,
+              ...sessionIds.map((id) => `session:${id}`),
+            );
+          }
+        } catch (err) {
+          logger.warn({ err }, "[DPDP Purge] Post-commit cache cleanup failed");
+        }
         logger.info(
           `[DPDP Purge] Successfully purged user ID ${user.id} in compliance with DPDP Act 2023.`,
         );

@@ -8,7 +8,6 @@ import {
   X,
   AlertTriangle,
   Languages,
-  Loader2,
   CheckCircle2,
 } from "lucide-react";
 import MathRenderer from "../../../shared/components/MathRenderer";
@@ -273,11 +272,29 @@ export default function SocraticHintModal({
           {/* Hint Display Box */}
           <div className="min-h-[120px] p-4 rounded-xl bg-slate-50 dark:bg-gray-900/80 border border-slate-200 dark:border-gray-700 flex flex-col justify-center">
             {loading ? (
-              <div className="flex flex-col items-center justify-center py-6 gap-2 text-gray-500 dark:text-gray-400">
-                <Loader2 className="w-6 h-6 animate-spin text-purple-600" />
-                <span className="text-xs font-medium">
-                  Synthesizing Socratic clue...
-                </span>
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Synthesizing Socratic clue"
+                className="space-y-2.5 py-2"
+              >
+                <span className="sr-only">Synthesizing Socratic clue...</span>
+                <div
+                  aria-hidden="true"
+                  className="h-3.5 w-2/5 rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-3.5 w-full rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-3.5 w-11/12 rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-3.5 w-3/4 rounded skeleton-enhanced"
+                />
               </div>
             ) : error ? (
               <p className="text-xs text-rose-500">{error}</p>

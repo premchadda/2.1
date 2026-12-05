@@ -6,9 +6,18 @@ const need = (v, msg) => {
     throw new ValidationError(msg);
 };
 export const examAPI = {
-  getCategories: () => apiClient.get("/admin/exam-categories"),
-  getExams: () => apiClient.get("/exams"),
-  getExamInfo: () => apiClient.get("/admin/exam-info"),
+  getCategories: (params = {}) =>
+    apiClient.get("/admin/exam-categories", {
+      params: { includeInactive: true, ...params },
+    }),
+  getExams: (params = {}) =>
+    apiClient.get("/admin/exams", {
+      params: { includeInactive: true, ...params },
+    }),
+  getExamInfo: (params = {}) =>
+    apiClient.get("/admin/exam-info", {
+      params: { includeInactive: true, ...params },
+    }),
   getExamUpdates: (examId) => {
     need(examId, "examId required");
     return apiClient.get(

@@ -33,6 +33,10 @@ import {
   Play,
 } from "lucide-react";
 import ContentHierarchySidebar from "./components/ContentHierarchySidebar";
+import {
+  serializeContentDraft,
+  toContentSlug,
+} from "./components/contentDraft";
 import ContentReader from "../../../shared/components/common/ContentReader";
 import PDFViewer from "../../../shared/components/common/PDFViewer";
 import VideoPlayer from "../../../shared/components/common/VideoPlayer";
@@ -65,19 +69,13 @@ const distinctCatalogEntries = (rows, type) => {
   );
 };
 
-// Auto-generate a URL-safe slug from a title string
-const toSlug = (str) =>
-  str
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-
 export default function ContentManagement() {
   const [loading, setLoading] = useState(true);
   const [studyMaterials, setStudyMaterials] = useState([]);
   const [subjects, setSubjects] = useState([]);
   const [chapters, setChapters] = useState([]);
+  const [allChaptersLookup, setAllChaptersLookup] = useState([]);
+  const [allTopicsLookup, setAllTopicsLookup] = useState([]);
   const [subjectTopics, setSubjectTopics] = useState([]);
 
   // Hierarchy selection — stored as IDs
@@ -115,9 +113,14 @@ export default function ContentManagement() {
   const [editForm, setEditForm] = useState({
     title: "",
     description: "",
+    content: "",
     studyMaterialId: "",
+    subjectId: "",
     chapterId: "",
     topicId: "",
+    isActive: true,
+    order: 0,
+    isPro: false,
   });
   const [saving, setSaving] = useState(false);
   // cascading dropdowns for edit modal
@@ -130,8 +133,10 @@ export default function ContentManagement() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [addForm, setAddForm] = useState({});
   const [availableTests, setAvailableTests] = useState([]); // for tests tab picker
+  const [availableQuizzes, setAvailableQuizzes] = useState([]); // for quizzes picker
+  const [assessmentsLoaded, setAssessmentsLoaded] = useState(false);
   const [testsLoading, setTestsLoading] = useState(false);
-  const [uploadingField, setUploadingField] = useState(null); // 'videoUrl' | 'pdfUrl' | 'thumbnail'
+  const [uploadingField, setUploadingField] = useState(null); // 'videoUrl' | 'pdfUrl' | 'thumbnail' | 'edit:...'
   const [modalChapters, setModalChapters] = useState([]); // chapters for the study material picked inside the add modal
   const [modalChaptersLoading, setModalChaptersLoading] = useState(false);
   const [modalTopics, setModalTopics] = useState([]); // topics for the chapter picked inside the add modal
@@ -147,19 +152,35 @@ export default function ContentManagement() {
   const [pageSize] = useState(12);
   const [sortBy, setSortBy] = useState("newest"); // newest | oldest | title | duration
   const [filterPro, setFilterPro] = useState("all"); // all | pro | free
+  const [filterStatus, setFilterStatus] = useState("all"); // all | active | inactive
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const searchDebounceRef = useRef(null);
 
-  // ── Generic file uploader: POST multipart to /admin/upload, return public URL ──
-  const handleFileUpload = async (file, fieldKey, category, event = null) => {
+  // ── Generic file uploader: POST multipart to /admin/assets/upload, return public URL ──
+  const handleFileUpload = async (
+    file,
+    fieldKey,
+    category,
+    event = null,
+    target = "add",
+  ) => {
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error("File exceeds maximum allowed size (10MB)");
+    const maxBytes =
+      category === "video"
+        ? 100 * 1024 * 1024
+        : category === "pdf"
+          ? 50 * 1024 * 1024
+          : 10 * 1024 * 1024;
+    const maxLabel =
+      category === "video" ? "100MB" : category === "pdf" ? "50MB" : "10MB";
+    if (file.size > maxBytes) {
+      toast.error(`File exceeds maximum allowed size (${maxLabel})`);
       if (event?.target) event.target.value = "";
       return;
     }
+    const uploadStateKey = target === "edit" ? `edit:${fieldKey}` : fieldKey;
     try {
-      setUploadingField(fieldKey);
+      setUploadingField(uploadStateKey);
       const fd = new FormData();
       fd.append("file", file);
       fd.append("category", category);
@@ -167,7 +188,23 @@ export default function ContentManagement() {
       const res = await api.post("/admin/assets/upload", fd);
       const url = res.data?.data?.url;
       if (!url) throw new Error("No URL returned from server");
-      setAdd(fieldKey, url);
+      if (target === "edit") {
+        setEditForm((prev) => ({
+          ...prev,
+          [fieldKey]: url,
+          ...(category === "pdf" && !prev.fileSize
+            ? { fileSize: Math.max(1, Math.round(file.size / 1024)) }
+            : {}),
+        }));
+      } else {
+        setAddForm((prev) => ({
+          ...prev,
+          [fieldKey]: url,
+          ...(category === "pdf" && !prev.fileSize
+            ? { fileSize: Math.max(1, Math.round(file.size / 1024)) }
+            : {}),
+        }));
+      }
       toast.success("File uploaded successfully");
     } catch (err) {
       logger.error("Upload failed:", err);
@@ -225,12 +262,13 @@ export default function ContentManagement() {
     let active = true;
 
     const fetchCatalog = async () => {
-      const [materialsResult, subjectsResult] = await Promise.allSettled([
-        api
-          .get("/admin/subjects-list")
-          .catch(() => api.get("/admin/study-materials")),
-        api.get("/admin/subjects"),
-      ]);
+      const [materialsResult, subjectsResult, chaptersResult, topicsResult] =
+        await Promise.allSettled([
+          api.get("/admin/study-materials"),
+          api.get("/admin/subjects"),
+          api.get("/admin/chapters"),
+          api.get("/admin/topics"),
+        ]);
       if (!active) return;
       if (materialsResult.status === "fulfilled") {
         setStudyMaterials(
@@ -248,6 +286,12 @@ export default function ContentManagement() {
         );
       } else {
         toast.error("Failed to load subjects");
+      }
+      if (chaptersResult.status === "fulfilled") {
+        setAllChaptersLookup(catalogRows(chaptersResult.value));
+      }
+      if (topicsResult.status === "fulfilled") {
+        setAllTopicsLookup(catalogRows(topicsResult.value));
       }
       setLoading(false);
     };
@@ -336,6 +380,7 @@ export default function ContentManagement() {
       const params = new URLSearchParams();
       if (selectedMaterialId)
         params.append("studyMaterialId", selectedMaterialId);
+      else if (selectedSubjectId) params.append("subjectId", selectedSubjectId);
       if (selectedChapterId) params.append("chapterId", selectedChapterId);
       if (selectedTopicId) params.append("topicId", selectedTopicId);
 
@@ -358,7 +403,13 @@ export default function ContentManagement() {
     } finally {
       if (request === contentRequest.current) setContentLoading(false);
     }
-  }, [selectedMaterialId, selectedChapterId, selectedTopicId, getEndpoint]);
+  }, [
+    selectedMaterialId,
+    selectedSubjectId,
+    selectedChapterId,
+    selectedTopicId,
+    getEndpoint,
+  ]);
 
   useEffect(() => {
     fetchContentItems();
@@ -367,80 +418,146 @@ export default function ContentManagement() {
     };
   }, [fetchContentItems]);
 
-  // ── When the Add modal's study material changes, load chapters ──
+  // ── Shared tests + quizzes loader (avoids duplicate fetches) ──
+  const ensureAssessmentsLoaded = useCallback(async () => {
+    if (assessmentsLoaded || testsLoading) return;
+    try {
+      setTestsLoading(true);
+      const [testsRes, quizzesRes] = await Promise.allSettled([
+        api.get("/admin/tests"),
+        api.get("/admin/quizzes"),
+      ]);
+      if (testsRes.status === "fulfilled") {
+        setAvailableTests(testsRes.value.data?.data || []);
+      } else {
+        toast.error("Failed to load tests list");
+      }
+      if (quizzesRes.status === "fulfilled") {
+        setAvailableQuizzes(quizzesRes.value.data?.data || []);
+      }
+      setAssessmentsLoaded(true);
+    } catch {
+      toast.error("Failed to load tests and quizzes");
+    } finally {
+      setTestsLoading(false);
+    }
+  }, [assessmentsLoaded, testsLoading]);
+
+  // ── When the Add modal's material or subject changes, load chapters cleanly ──
   useEffect(() => {
+    if (!showAddModal) return;
     const smId = addForm.studyMaterialId;
-    if (!smId) {
+    const subId = addForm.subjectId;
+    if (!smId && !subId) {
       setModalChapters([]);
       return;
     }
-    // Reuse sidebar chapters if same material — keep chapter/topic as-is
-    if (smId === selectedMaterialId && chapters.length > 0) {
+    if (
+      ((smId && smId === selectedMaterialId) ||
+        (subId && subId === selectedSubjectId)) &&
+      chapters.length > 0
+    ) {
       setModalChapters(chapters);
       return;
     }
-    // Different material: reset downstream and fetch
-    setAddForm((prev) => ({ ...prev, chapterId: "", topicId: "" }));
-    setModalTopics([]);
+    const controller = new AbortController();
     const fetchModalChapters = async () => {
       try {
         setModalChaptersLoading(true);
-        const res = await api.get(`/admin/chapters?studyMaterialId=${smId}`);
-        if (res.data.success) setModalChapters(res.data.data || []);
+        const query = subId
+          ? `subjectId=${encodeURIComponent(subId)}`
+          : `studyMaterialId=${encodeURIComponent(smId)}`;
+        const res = await api.get(`/admin/chapters?${query}`, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted && res.data.success) {
+          setModalChapters(res.data.data || []);
+        }
       } catch (err) {
-        logger.error("Failed to load chapters for modal:", err);
+        if (!controller.signal.aborted) {
+          logger.error("Failed to load chapters for modal:", err);
+        }
       } finally {
-        setModalChaptersLoading(false);
+        if (!controller.signal.aborted) setModalChaptersLoading(false);
       }
     };
     fetchModalChapters();
-  }, [addForm.studyMaterialId, chapters, selectedMaterialId]);
+    return () => controller.abort();
+  }, [
+    showAddModal,
+    addForm.studyMaterialId,
+    addForm.subjectId,
+    chapters,
+    selectedMaterialId,
+    selectedSubjectId,
+  ]);
 
   // ── When the Add modal's chapter changes, load topics ──
   useEffect(() => {
+    if (!showAddModal) return;
     const cId = addForm.chapterId;
     if (!cId) {
       setModalTopics([]);
-      setAddForm((prev) => ({ ...prev, topicId: "" }));
       return;
     }
-    // Reuse sidebar topics if same chapter
     if (cId === selectedChapterId && sidebarTopics.length > 0) {
       setModalTopics(sidebarTopics);
       return;
     }
-    // Different chapter: reset topic and fetch
-    setAddForm((prev) => ({ ...prev, topicId: "" }));
+    const controller = new AbortController();
     const fetchModalTopics = async () => {
       try {
         setModalTopicsLoading(true);
-        const res = await api.get(`/admin/topics?chapterId=${cId}`);
-        if (res.data.success) setModalTopics(res.data.data || []);
+        const res = await api.get(`/admin/topics?chapterId=${cId}`, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted && res.data.success) {
+          setModalTopics(res.data.data || []);
+        }
       } catch (err) {
-        logger.error("Failed to load topics for modal:", err);
+        if (!controller.signal.aborted) {
+          logger.error("Failed to load topics for modal:", err);
+        }
       } finally {
-        setModalTopicsLoading(false);
+        if (!controller.signal.aborted) setModalTopicsLoading(false);
       }
     };
     fetchModalTopics();
-  }, [addForm.chapterId, selectedChapterId, sidebarTopics]);
+    return () => controller.abort();
+  }, [showAddModal, addForm.chapterId, selectedChapterId, sidebarTopics]);
 
   // ── Edit handlers ──
   const handleEdit = (item) => {
     setEditingItem(item);
     const smId = String(item.studyMaterialId || item.study_material_id || "");
+    const linkedMaterial = studyMaterials.find((m) => m.id === smId);
+    const subId = String(
+      item.subjectId ||
+        item.subject_id ||
+        linkedMaterial?.subjectId ||
+        linkedMaterial?.subject_id ||
+        "",
+    );
     const cId = String(item.chapterId || item.chapter_id || "");
     const tId = String(item.topicId || item.topic_id || "");
     setEditForm({
       title: item.title || item.name || "",
       description: item.description || "",
+      content: item.content || item.htmlContent || item.html_content || "",
       studyMaterialId: smId,
+      subjectId: subId,
       chapterId: cId,
       topicId: tId,
       videoUrl: item.videoUrl || item.video_url || item.url || "",
       thumbnail: item.thumbnail || "",
       duration: item.duration ?? "",
-      pdfUrl: item.pdfUrl || item.pdf_url || item.fileUrl || item.url || "",
+      pdfUrl:
+        item.pdfUrl ||
+        item.pdf_url ||
+        item.fileUrl ||
+        item.file_url ||
+        item.url ||
+        "",
       fileSize: item.fileSize ?? item.file_size ?? "",
       pages: item.pages ?? "",
       testId: String(item.testId || item.test_id || ""),
@@ -448,122 +565,79 @@ export default function ContentManagement() {
       icon: item.icon || "book-open",
       order: item.order ?? item.displayOrder ?? item.display_order ?? 0,
       isPro: Boolean(item.isPro ?? item.is_pro),
+      isActive: item.isActive !== false && item.is_active !== false,
       // FortSpy (videos tab; migration 141)
       fortspyId: item.fortspyId || item.fortspy_id || "",
       fortspyKey: item.fortspyKey || item.fortspy_key || "",
       isEncrypted: !!(item.isEncrypted ?? item.is_encrypted),
     });
-    if (activeTab === "tests" && availableTests.length === 0) {
-      setTestsLoading(true);
-      api
-        .get("/admin/tests")
-        .then((r) => setAvailableTests(r.data?.data || []))
-        .catch(() => toast.error("Failed to load tests list"))
-        .finally(() => setTestsLoading(false));
-    }
-    // Pre-load chapters for the item's study material
-    if (smId) {
-      setEditChaptersLoading(true);
-      api
-        .get(`/admin/chapters?studyMaterialId=${smId}`)
-        .then((r) => setEditChapters(r.data?.data || []))
-        .catch(() => toast.error("Failed to load related data"))
-        .finally(() => setEditChaptersLoading(false));
-    } else {
-      setEditChapters([]);
-    }
-    // Pre-load topics for the item's chapter
-    if (cId) {
-      setEditTopicsLoading(true);
-      api
-        .get(`/admin/topics?chapterId=${cId}`)
-        .then((r) => setEditTopics(r.data?.data || []))
-        .catch(() => toast.error("Failed to load related data"))
-        .finally(() => setEditTopicsLoading(false));
-    } else {
-      setEditTopics([]);
+    if (activeTab === "tests") {
+      ensureAssessmentsLoaded();
     }
     setShowEditModal(true);
   };
 
-  // When edit-modal study material changes, reload chapters
+  // When edit-modal material/subject changes (or modal opens), load chapters once
   useEffect(() => {
     const smId = editForm.studyMaterialId;
-    if (!showEditModal || !smId) {
+    const subId = editForm.subjectId;
+    if (!showEditModal || (!smId && !subId)) {
       setEditChapters([]);
       return;
     }
+    const controller = new AbortController();
     setEditChaptersLoading(true);
+    const query = subId
+      ? `subjectId=${encodeURIComponent(subId)}`
+      : `studyMaterialId=${encodeURIComponent(smId)}`;
     api
-      .get(`/admin/chapters?studyMaterialId=${smId}`)
-      .then((r) => setEditChapters(r.data?.data || []))
-      .catch(() => toast.error("Failed to load related data"))
-      .finally(() => setEditChaptersLoading(false));
-  }, [editForm.studyMaterialId, showEditModal]);
+      .get(`/admin/chapters?${query}`, { signal: controller.signal })
+      .then((r) => {
+        if (!controller.signal.aborted) setEditChapters(r.data?.data || []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          toast.error("Failed to load related data");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setEditChaptersLoading(false);
+      });
+    return () => controller.abort();
+  }, [editForm.studyMaterialId, editForm.subjectId, showEditModal]);
 
-  // When edit-modal chapter changes, reload topics
+  // When edit-modal chapter changes (or modal opens), load topics once
   useEffect(() => {
     const cId = editForm.chapterId;
     if (!showEditModal || !cId) {
       setEditTopics([]);
       return;
     }
+    const controller = new AbortController();
     setEditTopicsLoading(true);
     api
-      .get(`/admin/topics?chapterId=${cId}`)
-      .then((r) => setEditTopics(r.data?.data || []))
-      .catch(() => toast.error("Failed to load related data"))
-      .finally(() => setEditTopicsLoading(false));
+      .get(`/admin/topics?chapterId=${cId}`, { signal: controller.signal })
+      .then((r) => {
+        if (!controller.signal.aborted) setEditTopics(r.data?.data || []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          toast.error("Failed to load related data");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setEditTopicsLoading(false);
+      });
+    return () => controller.abort();
   }, [editForm.chapterId, showEditModal]);
 
   const handleEditSubmit = async () => {
     if (!editingItem) return;
     if (saving) return;
-    if (activeTab !== "tests" && !editForm.title?.trim()) {
-      toast.error("Title is required");
-      return;
-    }
-    if (activeTab === "tests" && !editForm.testId && !editForm.title?.trim()) {
-      toast.error("Please select a test or enter a title");
-      return;
-    }
+    const { payload, error } = serializeContentDraft(activeTab, editForm);
+    if (error) return toast.error(error);
     try {
       setSaving(true);
       const endpoint = getEndpoint();
       const itemId = editingItem._id || editingItem.id;
-      const payload = {
-        title: String(editForm.title || "").trim(),
-        description: String(editForm.description || "").trim(),
-      };
-      if (activeTab !== "notes") {
-        payload.studyMaterialId = editForm.studyMaterialId || null;
-        payload.chapterId = editForm.chapterId || null;
-        payload.topicId = editForm.topicId || null;
-      }
-      if (activeTab === "videos") {
-        payload.videoUrl = editForm.videoUrl?.trim() || "";
-        payload.thumbnail = editForm.thumbnail?.trim() || "";
-        payload.duration = Number(editForm.duration) || 0;
-        payload.isPro = !!editForm.isPro;
-        // FortSpy linkage for videos (migration 141). Key is write-only.
-        payload.fortspyId = editForm.fortspyId?.trim() || null;
-        if (editForm.fortspyKey?.trim()) {
-          payload.fortspyKey = editForm.fortspyKey.trim();
-        }
-        payload.isEncrypted = !!editForm.isEncrypted;
-      } else if (activeTab === "pdfs") {
-        payload.pdfUrl = editForm.pdfUrl?.trim() || "";
-        payload.fileSize = Number(editForm.fileSize) || 0;
-        payload.pages = Number(editForm.pages) || 0;
-        payload.isPro = !!editForm.isPro;
-      } else if (activeTab === "tests") {
-        payload.testId = editForm.testId || null;
-        payload.testType = editForm.testType || "practice";
-      } else if (activeTab === "notes") {
-        payload.name = String(editForm.title || "").trim();
-        payload.icon = editForm.icon?.trim() || "book-open";
-        payload.order = Number(editForm.order) || 0;
-      }
       await api.put(`${endpoint}/${itemId}`, payload);
       toast.success("Content updated successfully");
       setShowEditModal(false);
@@ -604,14 +678,31 @@ export default function ContentManagement() {
 
   // ── Add modal ──
   const openAddModal = () => {
+    const linkedMaterialId =
+      selectedMaterialId ||
+      (selectedSubjectId
+        ? studyMaterials.find(
+            (m) =>
+              String(m.subjectId ?? m.subject_id ?? "") === selectedSubjectId,
+          )?.id || ""
+        : "");
+    const linkedSubjectId =
+      selectedSubjectId ||
+      (selectedMaterialId
+        ? String(
+            selectedContext?.subjectId ?? selectedContext?.subject_id ?? "",
+          )
+        : "");
     // Seed the form with current sidebar selections so user doesn't have to re-pick
     setAddForm({
-      studyMaterialId: selectedMaterialId,
-      chapterId: selectedMaterialId ? selectedChapterId : "",
-      topicId: selectedMaterialId ? selectedTopicId : "",
+      studyMaterialId: linkedMaterialId,
+      subjectId: linkedSubjectId,
+      chapterId: linkedMaterialId || linkedSubjectId ? selectedChapterId : "",
+      topicId: linkedMaterialId || linkedSubjectId ? selectedTopicId : "",
       title: "",
       slug: "",
       description: "",
+      content: "",
       // video-specific
       videoUrl: "",
       thumbnail: "",
@@ -626,6 +717,7 @@ export default function ContentManagement() {
       pages: "",
       // shared
       isPro: false,
+      isActive: true,
       // tests-specific
       testId: "",
       testType: "practice",
@@ -634,13 +726,8 @@ export default function ContentManagement() {
       icon: "book-open",
       order: "",
     });
-    if (activeTab === "tests" && availableTests.length === 0) {
-      setTestsLoading(true);
-      api
-        .get("/admin/tests")
-        .then((r) => setAvailableTests(r.data?.data || []))
-        .catch(() => toast.error("Failed to load tests list"))
-        .finally(() => setTestsLoading(false));
+    if (activeTab === "tests") {
+      ensureAssessmentsLoaded();
     }
     setShowAddModal(true);
   };
@@ -650,82 +737,13 @@ export default function ContentManagement() {
 
   const handleAddSubmit = async () => {
     if (saving) return;
+    const { payload, error } = serializeContentDraft(activeTab, addForm, {
+      creating: true,
+    });
+    if (error) return toast.error(error);
     try {
-      const endpoint = getEndpoint();
-
-      let payload = {};
-
-      if (activeTab === "videos") {
-        if (!addForm.title || !addForm.videoUrl || !addForm.studyMaterialId) {
-          toast.error("Study Material, Title and Video URL are required");
-          return;
-        }
-        payload = {
-          studyMaterialId: addForm.studyMaterialId,
-          chapterId: addForm.chapterId || null,
-          topicId: addForm.topicId || null,
-          title: addForm.title,
-          slug: addForm.slug || toSlug(addForm.title),
-          description: addForm.description,
-          videoUrl: addForm.videoUrl,
-          thumbnail: addForm.thumbnail || "",
-          duration: Number(addForm.duration) || 0,
-          isPro: addForm.isPro,
-          // FortSpy encrypted stream (migration 141). The key is write-only:
-          // public APIs never return it; the stream token endpoint resolves
-          // it server-side.
-          fortspyId: addForm.fortspyId?.trim() || null,
-          fortspyKey: addForm.fortspyKey?.trim() || null,
-          isEncrypted: !!addForm.isEncrypted,
-        };
-      } else if (activeTab === "pdfs") {
-        if (!addForm.title || !addForm.pdfUrl || !addForm.studyMaterialId)
-          return toast.error("Study Material, Title and PDF URL are required");
-        payload = {
-          studyMaterialId: addForm.studyMaterialId,
-          chapterId: addForm.chapterId || null,
-          topicId: addForm.topicId || null,
-          title: addForm.title,
-          slug: addForm.slug || toSlug(addForm.title),
-          description: addForm.description,
-          pdfUrl: addForm.pdfUrl,
-          fileSize: Number(addForm.fileSize) || 0,
-          pages: Number(addForm.pages) || 0,
-          isPro: addForm.isPro,
-        };
-      } else if (activeTab === "tests") {
-        if (!addForm.studyMaterialId || !addForm.testId)
-          return toast.error("Study Material and Test are required");
-        payload = {
-          studyMaterialId: addForm.studyMaterialId,
-          chapterId: addForm.chapterId || null,
-          topicId: addForm.topicId || null,
-          testId: addForm.testId,
-          testType: addForm.testType || "practice",
-        };
-      } else if (activeTab === "notes") {
-        if (!addForm.title) {
-          toast.error("Title is required");
-          return;
-        }
-        payload = {
-          title: addForm.title,
-          name: addForm.name || addForm.title,
-          slug: addForm.slug || toSlug(addForm.title),
-          description: addForm.description,
-          icon: addForm.icon || "book-open",
-          order: Number(addForm.order) || 0,
-        };
-      } else {
-        toast.error("Invalid content type");
-        return;
-      }
-
-      if (!payload || Object.keys(payload).length === 0) {
-        toast.error("Invalid payload");
-        return;
-      }
       setSaving(true);
+      const endpoint = getEndpoint();
       await api.post(endpoint, payload);
       toast.success(
         `${tabs.find((t) => t.id === activeTab)?.label} added successfully`,
@@ -762,6 +780,7 @@ export default function ContentManagement() {
     selectedChapterId,
     selectedTopicId,
     filterPro,
+    filterStatus,
     sortBy,
   ]);
 
@@ -828,6 +847,11 @@ export default function ContentManagement() {
     // Pro filter
     if (filterPro === "pro") list = list.filter((i) => i.isPro === true);
     else if (filterPro === "free") list = list.filter((i) => !i.isPro);
+    // Active/Inactive status filter
+    if (filterStatus === "active")
+      list = list.filter((i) => i.isActive !== false && i.is_active !== false);
+    else if (filterStatus === "inactive")
+      list = list.filter((i) => i.isActive === false || i.is_active === false);
     // Sort
     if (sortBy === "newest")
       list.sort(
@@ -858,6 +882,7 @@ export default function ContentManagement() {
     selectedTopicId,
     debouncedSearch,
     filterPro,
+    filterStatus,
     sortBy,
   ]);
 
@@ -927,14 +952,55 @@ export default function ContentManagement() {
     }
   };
 
-  // ── Derived display labels ──
-  const selectedChapter = chapters.find(
-    (c) => String(c._id || c.id) === selectedChapterId,
-  );
-  const selectedTopic = sidebarTopics.find(
-    (t) => String(t._id || t.id) === selectedTopicId,
+  const resolveItemHierarchyLabel = useCallback(
+    (item) => {
+      const matId = String(
+        item.studyMaterialId ?? item.study_material_id ?? "",
+      );
+      const subId = String(item.subjectId ?? item.subject_id ?? "");
+      const chId = String(item.chapterId ?? item.chapter_id ?? "");
+      const topId = String(item.topicId ?? item.topic_id ?? "");
+
+      const matObj = studyMaterials.find((m) => m.id === matId);
+      const resolvedSubId =
+        subId || String(matObj?.subjectId ?? matObj?.subject_id ?? "");
+      const subObj = subjects.find((s) => s.id === resolvedSubId);
+      const chObj =
+        chapters.find((c) => getId(c) === chId) ||
+        allChaptersLookup.find((c) => getId(c) === chId);
+      const topObj =
+        sidebarTopics.find((t) => getId(t) === topId) ||
+        subjectTopics.find((t) => getId(t) === topId) ||
+        allTopicsLookup.find((t) => getId(t) === topId);
+
+      const primaryLabel =
+        item.subjectName ||
+        subObj?.name ||
+        subObj?.title ||
+        item.studyMaterialTitle ||
+        matObj?.title ||
+        matObj?.name ||
+        "";
+      const chLabel = item.chapterTitle || chObj?.title || chObj?.name || "";
+      const topLabel = item.topicName || topObj?.name || topObj?.title || "";
+
+      return (
+        [primaryLabel, chLabel, topLabel].filter(Boolean).join(" › ") ||
+        "Unlinked"
+      );
+    },
+    [
+      studyMaterials,
+      subjects,
+      chapters,
+      allChaptersLookup,
+      sidebarTopics,
+      subjectTopics,
+      allTopicsLookup,
+    ],
   );
 
+  // ── Derived display helper only ──
   if (loading) {
     return (
       <div className="p-3 sm:p-4 max-w-7xl mx-auto space-y-4 animate-pulse">
@@ -1178,9 +1244,19 @@ export default function ContentManagement() {
                       onChange={(e) => setFilterPro(e.target.value)}
                       className="px-3 py-2.5 text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl focus:ring-2 focus:ring-indigo-500"
                     >
-                      <option value="all">All</option>
+                      <option value="all">All Access</option>
                       <option value="pro">Pro only</option>
                       <option value="free">Free only</option>
+                    </select>
+                    <select
+                      aria-label="Status"
+                      value={filterStatus}
+                      onChange={(e) => setFilterStatus(e.target.value)}
+                      className="px-3 py-2.5 text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="all">All Status</option>
+                      <option value="active">Active only</option>
+                      <option value="inactive">Inactive only</option>
                     </select>
                     <select
                       aria-label="Sort by"
@@ -1244,9 +1320,19 @@ export default function ContentManagement() {
                   onChange={(e) => setFilterPro(e.target.value)}
                   className="flex-1 px-3 py-2 text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl"
                 >
-                  <option value="all">All content</option>
+                  <option value="all">All access</option>
                   <option value="pro">Pro</option>
                   <option value="free">Free</option>
+                </select>
+                <select
+                  aria-label="Status"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                  className="flex-1 px-3 py-2 text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl"
+                >
+                  <option value="all">All status</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
                 </select>
                 <select
                   aria-label="Sort by"
@@ -1353,12 +1439,16 @@ export default function ContentManagement() {
                             <Plus className="w-4 h-4" /> Add{" "}
                             {activeTabData?.label}
                           </button>
-                          {(selectedContextKey || searchQuery) && (
+                          {(selectedContextKey ||
+                            searchQuery ||
+                            filterPro !== "all" ||
+                            filterStatus !== "all") && (
                             <button
                               onClick={() => {
                                 selectContext("");
                                 setSearchQuery("");
                                 setFilterPro("all");
+                                setFilterStatus("all");
                               }}
                               className="w-full sm:w-auto px-4 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-semibold"
                             >
@@ -1381,10 +1471,21 @@ export default function ContentManagement() {
                       const idStr = String(item._id || item.id);
                       const isSelected = selectedItemIds.has(idStr);
                       const isPro = !!item.isPro;
+                      const isInactive =
+                        item.isActive === false || item.is_active === false;
+                      const hierarchyLabel = resolveItemHierarchyLabel(item);
+                      const videoSrc =
+                        item.videoUrl || item.video_url || item.url;
+                      const pdfSrc =
+                        item.pdfUrl ||
+                        item.pdf_url ||
+                        item.fileUrl ||
+                        item.file_url ||
+                        item.url;
                       return (
                         <div
                           key={idStr}
-                          className={`group bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-3 shadow-sm border-2 transition-all hover:shadow-md flex flex-col ${isSelected ? "border-indigo-400 bg-indigo-50/30 dark:bg-indigo-900/10" : "border-gray-100 dark:border-gray-700 hover:border-indigo-200"}`}
+                          className={`group bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-2.5 sm:p-3 shadow-sm border-2 transition-all hover:shadow-md flex flex-col ${isSelected ? "border-indigo-400 bg-indigo-50/30 dark:bg-indigo-900/10" : "border-gray-100 dark:border-gray-700 hover:border-indigo-200"} ${isInactive ? "opacity-80" : ""}`}
                         >
                           <div className="flex items-start justify-between mb-2">
                             <div className="flex items-center gap-2">
@@ -1403,6 +1504,11 @@ export default function ContentManagement() {
                               </div>
                             </div>
                             <div className="flex items-center gap-0.5 sm:gap-1">
+                              {isInactive && (
+                                <span className="px-1.5 py-0.5 bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-full text-[10px] font-bold border border-gray-200 dark:border-gray-600">
+                                  Inactive
+                                </span>
+                              )}
                               {isPro && (
                                 <span className="hidden sm:inline px-1.5 sm:px-2 py-0.5 bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 rounded-full text-[10px] font-black border border-amber-200">
                                   PRO
@@ -1414,38 +1520,36 @@ export default function ContentManagement() {
                                   title="Pro"
                                 />
                               )}
-                              {activeTab === "videos" &&
-                                (item.videoUrl || item.url) && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewVideo({
-                                        title: item.title,
-                                        url: item.videoUrl || item.url,
-                                      })
-                                    }
-                                    className="p-1 sm:p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
-                                    title="Watch Video"
-                                  >
-                                    <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-                                  </button>
-                                )}
-                              {activeTab === "pdfs" &&
-                                (item.pdfUrl || item.url) && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewPdf({
-                                        title: item.title,
-                                        url: item.pdfUrl || item.url,
-                                      })
-                                    }
-                                    className="p-1 sm:p-1.5 text-blue-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition"
-                                    title="Preview PDF"
-                                  >
-                                    <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-                                  </button>
-                                )}
+                              {activeTab === "videos" && videoSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewVideo({
+                                      title: item.title,
+                                      url: videoSrc,
+                                    })
+                                  }
+                                  className="p-1 sm:p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
+                                  title="Watch Video"
+                                >
+                                  <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                                </button>
+                              )}
+                              {activeTab === "pdfs" && pdfSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPdf({
+                                      title: item.title,
+                                      url: pdfSrc,
+                                    })
+                                  }
+                                  className="p-1 sm:p-1.5 text-blue-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition"
+                                  title="Preview PDF"
+                                >
+                                  <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                                </button>
+                              )}
                               {activeTab === "notes" &&
                                 (item.content ||
                                   item.htmlContent ||
@@ -1523,8 +1627,14 @@ export default function ContentManagement() {
                           >
                             {item.title || item.name || "Untitled"}
                           </h4>
-                          <p className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 line-clamp-2 mb-2 min-h-[28px] sm:min-h-[32px] leading-snug">
+                          <p className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 line-clamp-2 mb-1.5 min-h-[28px] sm:min-h-[32px] leading-snug">
                             {item.description || "No description."}
+                          </p>
+                          <p
+                            className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium truncate mb-2"
+                            title={hierarchyLabel}
+                          >
+                            {hierarchyLabel}
                           </p>
                           <div className="flex flex-wrap gap-1 mb-2">
                             {item.duration > 0 && (
@@ -1684,15 +1794,11 @@ export default function ContentManagement() {
                               </div>
                             </td>
                             <td className="px-3 py-3 hidden md:table-cell">
-                              <span className="text-xs text-gray-600 dark:text-gray-400">
-                                {[
-                                  selectedContext?.title ||
-                                    selectedContext?.name,
-                                  selectedChapter?.title,
-                                  selectedTopic?.title,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" › ") || "Unlinked"}
+                              <span
+                                className="text-xs text-gray-600 dark:text-gray-400 block max-w-[200px] truncate"
+                                title={resolveItemHierarchyLabel(item)}
+                              >
+                                {resolveItemHierarchyLabel(item)}
                               </span>
                             </td>
                             <td className="px-3 py-3 hidden lg:table-cell">
@@ -1715,41 +1821,63 @@ export default function ContentManagement() {
                               </div>
                             </td>
                             <td className="px-3 py-3">
-                              <span
-                                className={`px-2 py-1 rounded-full text-[11px] font-bold border ${item.isPro ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-emerald-50 text-emerald-700 border-emerald-200"}`}
-                              >
-                                {item.isPro ? "Pro" : "Free"}
-                              </span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-2 py-1 rounded-full text-[11px] font-bold border ${item.isPro ? "bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800" : "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"}`}
+                                >
+                                  {item.isPro ? "Pro" : "Free"}
+                                </span>
+                                {(item.isActive === false ||
+                                  item.is_active === false) && (
+                                  <span className="px-2 py-1 rounded-full text-[11px] font-bold border bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-600">
+                                    Inactive
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-3">
                               <div className="flex items-center justify-end gap-1">
                                 {activeTab === "videos" &&
-                                  (item.videoUrl || item.url) && (
+                                  (item.videoUrl ||
+                                    item.video_url ||
+                                    item.url) && (
                                     <button
                                       type="button"
                                       onClick={() =>
                                         setPreviewVideo({
                                           title: item.title,
-                                          url: item.videoUrl || item.url,
+                                          url:
+                                            item.videoUrl ||
+                                            item.video_url ||
+                                            item.url,
                                         })
                                       }
-                                      className="p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
+                                      className="p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition"
                                       title="Watch Video"
                                     >
                                       <Play className="w-3.5 h-3.5" />
                                     </button>
                                   )}
                                 {activeTab === "pdfs" &&
-                                  (item.pdfUrl || item.url) && (
+                                  (item.pdfUrl ||
+                                    item.pdf_url ||
+                                    item.fileUrl ||
+                                    item.file_url ||
+                                    item.url) && (
                                     <button
                                       type="button"
                                       onClick={() =>
                                         setPreviewPdf({
                                           title: item.title,
-                                          url: item.pdfUrl || item.url,
+                                          url:
+                                            item.pdfUrl ||
+                                            item.pdf_url ||
+                                            item.fileUrl ||
+                                            item.file_url ||
+                                            item.url,
                                         })
                                       }
-                                      className="p-1.5 text-blue-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition"
+                                      className="p-1.5 text-blue-500 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition"
                                       title="Preview PDF"
                                     >
                                       <Eye className="w-3.5 h-3.5" />
@@ -1940,7 +2068,48 @@ export default function ContentManagement() {
                         htmlFor="edit-video-url"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Video URL
+                        Video File / URL
+                      </label>
+                      <label
+                        className="flex flex-col items-center justify-center gap-1.5 w-full h-20 border-2 border-dashed border-indigo-300 dark:border-indigo-700 rounded-xl bg-indigo-50/70 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/30 cursor-pointer transition mb-2"
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleFileUpload(
+                            e.dataTransfer.files[0],
+                            "videoUrl",
+                            "video",
+                            null,
+                            "edit",
+                          );
+                        }}
+                      >
+                        <input
+                          type="file"
+                          aria-label="Upload replacement video file"
+                          accept="video/*"
+                          className="hidden"
+                          onChange={(e) =>
+                            handleFileUpload(
+                              e.target.files[0],
+                              "videoUrl",
+                              "video",
+                              e,
+                              "edit",
+                            )
+                          }
+                        />
+                        {uploadingField === "edit:videoUrl" ? (
+                          <div className="flex items-center gap-2 text-xs text-indigo-600 dark:text-indigo-400">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Uploading video…</span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">
+                            Drop or click to upload replacement video (max
+                            100MB)
+                          </span>
+                        )}
                       </label>
                       <input
                         id="edit-video-url"
@@ -1953,37 +2122,58 @@ export default function ContentManagement() {
                           }))
                         }
                         placeholder="https://..."
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
                         <label
                           htmlFor="edit-thumbnail"
                           className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                         >
-                          Thumbnail URL
+                          Thumbnail URL / Upload
                         </label>
-                        <input
-                          id="edit-thumbnail"
-                          type="url"
-                          value={editForm.thumbnail || ""}
-                          onChange={(e) =>
-                            setEditForm((prev) => ({
-                              ...prev,
-                              thumbnail: e.target.value,
-                            }))
-                          }
-                          placeholder="https://..."
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-                        />
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="edit-thumbnail"
+                            type="url"
+                            value={editForm.thumbnail || ""}
+                            onChange={(e) =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                thumbnail: e.target.value,
+                              }))
+                            }
+                            placeholder="https://..."
+                            className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          />
+                          <label className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-xs font-medium cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 shrink-0">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleFileUpload(
+                                  e.target.files[0],
+                                  "thumbnail",
+                                  "image",
+                                  e,
+                                  "edit",
+                                )
+                              }
+                            />
+                            {uploadingField === "edit:thumbnail"
+                              ? "Uploading…"
+                              : "Upload"}
+                          </label>
+                        </div>
                       </div>
                       <div>
                         <label
                           htmlFor="edit-duration"
                           className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                         >
-                          Duration (seconds)
+                          Duration (sec)
                         </label>
                         <input
                           id="edit-duration"
@@ -1996,26 +2186,65 @@ export default function ContentManagement() {
                               duration: e.target.value,
                             }))
                           }
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={!!editForm.isPro}
-                        onChange={(e) =>
-                          setEditForm((prev) => ({
-                            ...prev,
-                            isPro: e.target.checked,
-                          }))
-                        }
-                        className="rounded accent-indigo-600"
-                      />
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Pro Content (requires Pro Pass)
-                      </span>
-                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-center pt-1">
+                      <div>
+                        <label
+                          htmlFor="edit-video-order"
+                          className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1"
+                        >
+                          Display Order
+                        </label>
+                        <input
+                          id="edit-video-order"
+                          type="number"
+                          min="0"
+                          value={editForm.order ?? 0}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              order: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-1.5 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={!!editForm.isPro}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isPro: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-indigo-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Pro Content
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={editForm.isActive !== false}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isActive: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 )}
 
@@ -2027,7 +2256,47 @@ export default function ContentManagement() {
                         htmlFor="edit-pdf-url"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        PDF URL
+                        PDF File / URL
+                      </label>
+                      <label
+                        className="flex flex-col items-center justify-center gap-1.5 w-full h-20 border-2 border-dashed border-blue-300 dark:border-blue-700 rounded-xl bg-blue-50/70 dark:bg-blue-900/20 hover:bg-blue-100 dark:hover:bg-blue-900/30 cursor-pointer transition mb-2"
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleFileUpload(
+                            e.dataTransfer.files[0],
+                            "pdfUrl",
+                            "pdf",
+                            null,
+                            "edit",
+                          );
+                        }}
+                      >
+                        <input
+                          type="file"
+                          aria-label="Upload replacement PDF file"
+                          accept="application/pdf"
+                          className="hidden"
+                          onChange={(e) =>
+                            handleFileUpload(
+                              e.target.files[0],
+                              "pdfUrl",
+                              "pdf",
+                              e,
+                              "edit",
+                            )
+                          }
+                        />
+                        {uploadingField === "edit:pdfUrl" ? (
+                          <div className="flex items-center gap-2 text-xs text-blue-600 dark:text-blue-400">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Uploading PDF…</span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-blue-600 dark:text-blue-400 font-medium">
+                            Drop or click to upload replacement PDF (max 50MB)
+                          </span>
+                        )}
                       </label>
                       <input
                         id="edit-pdf-url"
@@ -2040,10 +2309,10 @@ export default function ContentManagement() {
                           }))
                         }
                         placeholder="https://..."
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-3">
                       <div>
                         <label
                           htmlFor="edit-file-size"
@@ -2062,7 +2331,7 @@ export default function ContentManagement() {
                               fileSize: e.target.value,
                             }))
                           }
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                       <div>
@@ -2083,61 +2352,71 @@ export default function ContentManagement() {
                               pages: e.target.value,
                             }))
                           }
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="edit-pdf-order"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Order
+                        </label>
+                        <input
+                          id="edit-pdf-order"
+                          type="number"
+                          min="0"
+                          value={editForm.order ?? 0}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              order: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={!!editForm.isPro}
-                        onChange={(e) =>
-                          setEditForm((prev) => ({
-                            ...prev,
-                            isPro: e.target.checked,
-                          }))
-                        }
-                        className="rounded accent-indigo-600"
-                      />
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Pro Content (requires Pro Pass)
-                      </span>
-                    </label>
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={!!editForm.isPro}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isPro: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-indigo-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Pro Content (requires Pro Pass)
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={editForm.isActive !== false}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isActive: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 )}
 
                 {/* ── Topic-tests edit fields ── */}
                 {activeTab === "tests" && (
                   <div className="space-y-3">
-                    <div>
-                      <label
-                        htmlFor="edit-linked-test"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Linked Test
-                      </label>
-                      <select
-                        id="edit-linked-test"
-                        value={editForm.testId || ""}
-                        onChange={(e) =>
-                          setEditForm((prev) => ({
-                            ...prev,
-                            testId: e.target.value,
-                          }))
-                        }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-                      >
-                        <option value="">— Select a test —</option>
-                        {availableTests.map((t) => (
-                          <option
-                            key={t._id || t.id}
-                            value={String(t._id || t.id)}
-                          >
-                            {t.title} {t.seriesId ? "" : "(unlinked)"}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
                     <div>
                       <label
                         htmlFor="edit-test-type"
@@ -2154,7 +2433,7 @@ export default function ContentManagement() {
                             testType: e.target.value,
                           }))
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                       >
                         <option value="practice">Practice</option>
                         <option value="mock">Mock</option>
@@ -2162,53 +2441,271 @@ export default function ContentManagement() {
                         <option value="pyq">Previous Year</option>
                       </select>
                     </div>
+                    <div>
+                      <label
+                        htmlFor="edit-linked-test"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Linked{" "}
+                        {editForm.testType === "quiz" ? "Quiz / Test" : "Test"}
+                      </label>
+                      <select
+                        id="edit-linked-test"
+                        value={editForm.testId || ""}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            testId: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">
+                          — Select a{" "}
+                          {editForm.testType === "quiz" ? "quiz" : "test"} —
+                        </option>
+                        {editForm.testType === "quiz" ? (
+                          <>
+                            {availableQuizzes.length > 0 && (
+                              <optgroup label="Quizzes">
+                                {availableQuizzes.map((q) => (
+                                  <option
+                                    key={`q-${q._id || q.id}`}
+                                    value={String(q._id || q.id)}
+                                  >
+                                    {q.title || q.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {availableTests.length > 0 && (
+                              <optgroup label="Tests">
+                                {availableTests.map((t) => (
+                                  <option
+                                    key={`t-${t._id || t.id}`}
+                                    value={String(t._id || t.id)}
+                                  >
+                                    {t.title} {t.seriesId ? "" : "(unlinked)"}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {availableTests.length > 0 && (
+                              <optgroup label="Tests">
+                                {availableTests.map((t) => (
+                                  <option
+                                    key={`t-${t._id || t.id}`}
+                                    value={String(t._id || t.id)}
+                                  >
+                                    {t.title} {t.seriesId ? "" : "(unlinked)"}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {availableQuizzes.length > 0 && (
+                              <optgroup label="Quizzes">
+                                {availableQuizzes.map((q) => (
+                                  <option
+                                    key={`q-${q._id || q.id}`}
+                                    value={String(q._id || q.id)}
+                                  >
+                                    {q.title || q.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </>
+                        )}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-center pt-1">
+                      <div>
+                        <label
+                          htmlFor="edit-test-order"
+                          className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1"
+                        >
+                          Order
+                        </label>
+                        <input
+                          id="edit-test-order"
+                          type="number"
+                          min="0"
+                          value={editForm.order ?? 0}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              order: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-1.5 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={!!editForm.isPro}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isPro: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-indigo-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Pro Only
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={editForm.isActive !== false}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isActive: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 )}
 
                 {/* ── Study Materials (notes tab) edit fields ── */}
                 {activeTab === "notes" && (
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label
-                        htmlFor="edit-icon"
+                        htmlFor="edit-note-subject"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Icon
+                        Linked Subject
                       </label>
-                      <input
-                        id="edit-icon"
-                        type="text"
-                        value={editForm.icon || ""}
+                      <select
+                        id="edit-note-subject"
+                        value={editForm.subjectId || ""}
                         onChange={(e) =>
                           setEditForm((prev) => ({
                             ...prev,
-                            icon: e.target.value,
+                            subjectId: e.target.value,
                           }))
                         }
-                        placeholder="book-open"
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-                      />
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">— Unlinked —</option>
+                        {subjects.map((s) => (
+                          <option key={s.contextKey} value={s.id}>
+                            {s.name || s.title}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label
-                        htmlFor="edit-display-order"
+                        htmlFor="edit-notes-content"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Display Order
+                        Notes Content (Markdown / HTML)
                       </label>
-                      <input
-                        id="edit-display-order"
-                        type="number"
-                        min="0"
-                        value={editForm.order ?? 0}
+                      <textarea
+                        id="edit-notes-content"
+                        value={editForm.content || ""}
                         onChange={(e) =>
                           setEditForm((prev) => ({
                             ...prev,
-                            order: e.target.value,
+                            content: e.target.value,
                           }))
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        rows={5}
+                        placeholder="Write or paste formatted study notes content…"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm font-mono focus:ring-2 focus:ring-indigo-500"
                       />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="edit-icon"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Icon
+                        </label>
+                        <input
+                          id="edit-icon"
+                          type="text"
+                          value={editForm.icon || ""}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              icon: e.target.value,
+                            }))
+                          }
+                          placeholder="book-open"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="edit-display-order"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Display Order
+                        </label>
+                        <input
+                          id="edit-display-order"
+                          type="number"
+                          min="0"
+                          value={editForm.order ?? 0}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              order: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={!!editForm.isPro}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isPro: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-indigo-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Pro Content
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={editForm.isActive !== false}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              isActive: e.target.checked,
+                            }))
+                          }
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
                     </div>
                   </div>
                 )}
@@ -2297,42 +2794,103 @@ export default function ContentManagement() {
                     <h3 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-3 flex items-center gap-1.5">
                       <Link2 className="w-3.5 h-3.5" /> Curriculum Link
                     </h3>
-                    <div className="bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 rounded-xl p-4 space-y-3">
-                      {/* Subject — enhanced dropdown, no search bar */}
-                      <div>
-                        <label
-                          htmlFor="subject"
-                          className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 flex items-center justify-between"
-                        >
-                          <span>Study Material</span>
-                          <span className="text-[10px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 px-1.5 py-0.5 rounded-full border">
-                            {studyMaterials.length}
-                          </span>
-                        </label>
-                        <div className="relative">
-                          <select
-                            id="subject"
-                            value={editForm.studyMaterialId || ""}
-                            onChange={(e) =>
-                              setEditForm((prev) => ({
-                                ...prev,
-                                studyMaterialId: e.target.value,
-                                chapterId: "",
-                                topicId: "",
-                              }))
-                            }
-                            className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm"
+                    <div className="bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800 rounded-xl p-4 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {/* Subject link */}
+                        <div>
+                          <label
+                            htmlFor="edit-subject-link"
+                            className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 flex items-center justify-between"
                           >
-                            <option value="">
-                              — Unlinked — ({studyMaterials.length})
-                            </option>
-                            {studyMaterials.map((m) => (
-                              <option key={m.contextKey} value={m.id}>
-                                {m.title || m.name}
+                            <span>Subject</span>
+                            <span className="text-[10px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 px-1.5 py-0.5 rounded-full border dark:border-indigo-700">
+                              {subjects.length}
+                            </span>
+                          </label>
+                          <div className="relative">
+                            <select
+                              id="edit-subject-link"
+                              value={editForm.subjectId || ""}
+                              onChange={(e) => {
+                                const nextSubId = e.target.value;
+                                const matchedMat = nextSubId
+                                  ? studyMaterials.find(
+                                      (m) =>
+                                        String(
+                                          m.subjectId ?? m.subject_id ?? "",
+                                        ) === nextSubId,
+                                    )
+                                  : null;
+                                setEditForm((prev) => ({
+                                  ...prev,
+                                  subjectId: nextSubId,
+                                  studyMaterialId: matchedMat
+                                    ? matchedMat.id
+                                    : nextSubId
+                                      ? ""
+                                      : prev.studyMaterialId,
+                                  chapterId: "",
+                                  topicId: "",
+                                }));
+                              }}
+                              className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm"
+                            >
+                              <option value="">— Any Subject —</option>
+                              {subjects.map((s) => (
+                                <option key={s.contextKey} value={s.id}>
+                                  {s.name || s.title}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                          </div>
+                        </div>
+
+                        {/* Study Material */}
+                        <div>
+                          <label
+                            htmlFor="subject"
+                            className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 flex items-center justify-between"
+                          >
+                            <span>Study Material</span>
+                            <span className="text-[10px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 px-1.5 py-0.5 rounded-full border dark:border-indigo-700">
+                              {studyMaterials.length}
+                            </span>
+                          </label>
+                          <div className="relative">
+                            <select
+                              id="subject"
+                              value={editForm.studyMaterialId || ""}
+                              onChange={(e) => {
+                                const nextSmId = e.target.value;
+                                const matObj = studyMaterials.find(
+                                  (m) => m.id === nextSmId,
+                                );
+                                const linkedSub =
+                                  matObj?.subjectId ?? matObj?.subject_id ?? "";
+                                setEditForm((prev) => ({
+                                  ...prev,
+                                  studyMaterialId: nextSmId,
+                                  subjectId: linkedSub
+                                    ? String(linkedSub)
+                                    : prev.subjectId,
+                                  chapterId: "",
+                                  topicId: "",
+                                }));
+                              }}
+                              className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm"
+                            >
+                              <option value="">
+                                — Unlinked — ({studyMaterials.length})
                               </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                              {studyMaterials.map((m) => (
+                                <option key={m.contextKey} value={m.id}>
+                                  {m.title || m.name}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                          </div>
                         </div>
                       </div>
 
@@ -2360,7 +2918,9 @@ export default function ContentManagement() {
                             }))
                           }
                           disabled={
-                            !editForm.studyMaterialId || editChaptersLoading
+                            (!editForm.studyMaterialId &&
+                              !editForm.subjectId) ||
+                            editChaptersLoading
                           }
                           className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-lg text-sm disabled:opacity-40 focus:ring-2 focus:ring-indigo-500"
                         >
@@ -2553,41 +3113,106 @@ export default function ContentManagement() {
               </div>
 
               <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
-                {/* ── Shared: Study Material picker (always shown) ── */}
+                {/* ── Shared: Subject & Study Material picker ── */}
                 {activeTab !== "notes" && (
                   <div className="space-y-3">
-                    {/* Row 1: Study Material — enhanced dropdown, no search bar */}
-                    <div>
-                      <label
-                        htmlFor="study-material"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between"
-                      >
-                        <span>
-                          Study Material <span className="text-red-500">*</span>
-                        </span>
-                        <span className="text-[11px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 px-1.5 py-0.5 rounded-full border">
-                          {studyMaterials.length}
-                        </span>
-                      </label>
-                      <div className="relative">
-                        <select
-                          id="study-material"
-                          value={addForm.studyMaterialId || ""}
-                          onChange={(e) =>
-                            setAdd("studyMaterialId", e.target.value)
-                          }
-                          className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-600 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm hover:border-indigo-300 transition"
+                    {/* Row 1: Subject + Study Material */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="add-subject-link"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between"
                         >
-                          <option value="">
-                            — Select — ({studyMaterials.length})
-                          </option>
-                          {studyMaterials.map((m) => (
-                            <option key={m.contextKey} value={m.id}>
-                              {m.title || m.name}
+                          <span>Subject</span>
+                          <span className="text-[11px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 px-1.5 py-0.5 rounded-full border dark:border-indigo-700">
+                            {subjects.length}
+                          </span>
+                        </label>
+                        <div className="relative">
+                          <select
+                            id="add-subject-link"
+                            value={addForm.subjectId || ""}
+                            onChange={(e) => {
+                              const nextSubId = e.target.value;
+                              const matchedMat = nextSubId
+                                ? studyMaterials.find(
+                                    (m) =>
+                                      String(
+                                        m.subjectId ?? m.subject_id ?? "",
+                                      ) === nextSubId,
+                                  )
+                                : null;
+                              setAddForm((prev) => ({
+                                ...prev,
+                                subjectId: nextSubId,
+                                studyMaterialId: matchedMat
+                                  ? matchedMat.id
+                                  : nextSubId
+                                    ? ""
+                                    : prev.studyMaterialId,
+                                chapterId: "",
+                                topicId: "",
+                              }));
+                            }}
+                            className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-600 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm hover:border-indigo-300 transition"
+                          >
+                            <option value="">— Select Subject —</option>
+                            {subjects.map((s) => (
+                              <option key={s.contextKey} value={s.id}>
+                                {s.name || s.title}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                        </div>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="study-material"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between"
+                        >
+                          <span>
+                            Study Material{" "}
+                            <span className="text-red-500">*</span>
+                          </span>
+                          <span className="text-[11px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300 px-1.5 py-0.5 rounded-full border dark:border-indigo-700">
+                            {studyMaterials.length}
+                          </span>
+                        </label>
+                        <div className="relative">
+                          <select
+                            id="study-material"
+                            value={addForm.studyMaterialId || ""}
+                            onChange={(e) => {
+                              const nextSmId = e.target.value;
+                              const matObj = studyMaterials.find(
+                                (m) => m.id === nextSmId,
+                              );
+                              const linkedSub =
+                                matObj?.subjectId ?? matObj?.subject_id ?? "";
+                              setAddForm((prev) => ({
+                                ...prev,
+                                studyMaterialId: nextSmId,
+                                subjectId: linkedSub
+                                  ? String(linkedSub)
+                                  : prev.subjectId,
+                                chapterId: "",
+                                topicId: "",
+                              }));
+                            }}
+                            className="w-full appearance-none pl-3 pr-8 py-2.5 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-600 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 truncate shadow-sm hover:border-indigo-300 transition"
+                          >
+                            <option value="">
+                              — Select — ({studyMaterials.length})
                             </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                            {studyMaterials.map((m) => (
+                              <option key={m.contextKey} value={m.id}>
+                                {m.title || m.name}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                        </div>
                       </div>
                     </div>
 
@@ -2608,11 +3233,18 @@ export default function ContentManagement() {
                         <select
                           id="chapter-2"
                           value={addForm.chapterId || ""}
-                          onChange={(e) => setAdd("chapterId", e.target.value)}
-                          disabled={
-                            !addForm.studyMaterialId || modalChaptersLoading
+                          onChange={(e) =>
+                            setAddForm((prev) => ({
+                              ...prev,
+                              chapterId: e.target.value,
+                              topicId: "",
+                            }))
                           }
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm disabled:opacity-50 focus:ring-2 focus:ring-indigo-500"
+                          disabled={
+                            (!addForm.studyMaterialId && !addForm.subjectId) ||
+                            modalChaptersLoading
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm disabled:opacity-50 focus:ring-2 focus:ring-indigo-500"
                         >
                           <option value="">— None —</option>
                           {modalChapters.map((c) => (
@@ -2690,8 +3322,19 @@ export default function ContentManagement() {
                         type="text"
                         value={addForm.title}
                         onChange={(e) => {
-                          setAdd("title", e.target.value);
-                          setAdd("slug", toSlug(e.target.value));
+                          const nextTitle = e.target.value;
+                          setAddForm((prev) => {
+                            const shouldSyncSlug =
+                              !prev.slug ||
+                              prev.slug === toContentSlug(prev.title);
+                            return {
+                              ...prev,
+                              title: nextTitle,
+                              ...(shouldSyncSlug
+                                ? { slug: toContentSlug(nextTitle) }
+                                : {}),
+                            };
+                          });
                         }}
                         placeholder="e.g. Introduction to Algebra"
                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
@@ -2785,7 +3428,7 @@ export default function ContentManagement() {
                           <>
                             <FolderOpen className="w-6 h-6 text-indigo-400 dark:text-indigo-500" />
                             <span className="text-xs text-indigo-500">
-                              Click or drag &amp; drop a video file
+                              Click or drag &amp; drop a video file (max 100MB)
                             </span>
                           </>
                         )}
@@ -2885,18 +3528,47 @@ export default function ContentManagement() {
                         />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={addForm.isPro}
-                        onChange={(e) => setAdd("isPro", e.target.checked)}
-                        className="rounded"
-                      />
-
-                      <span className="text-sm text-gray-700 dark:text-gray-300">
-                        Pro content only
-                      </span>
-                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-center">
+                      <div>
+                        <label
+                          htmlFor="add-video-order"
+                          className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1"
+                        >
+                          Order
+                        </label>
+                        <input
+                          id="add-video-order"
+                          type="number"
+                          min="0"
+                          value={addForm.order ?? ""}
+                          onChange={(e) => setAdd("order", e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-1.5 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isPro}
+                          onChange={(e) => setAdd("isPro", e.target.checked)}
+                          className="rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Pro content only
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isActive !== false}
+                          onChange={(e) => setAdd("isActive", e.target.checked)}
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                     {/* ── FortSpy encrypted stream (migration 141) ── */}
                     <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-900/10 p-3 space-y-3">
                       <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -3015,7 +3687,7 @@ export default function ContentManagement() {
                           <>
                             <FolderOpen className="w-6 h-6 text-blue-400 dark:text-blue-500" />
                             <span className="text-xs text-blue-500">
-                              Click or drag &amp; drop a PDF file
+                              Click or drag &amp; drop a PDF file (max 50MB)
                             </span>
                           </>
                         )}
@@ -3033,7 +3705,7 @@ export default function ContentManagement() {
                         />
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-3">
                       <div>
                         <label
                           htmlFor="file-size-kb"
@@ -3048,7 +3720,7 @@ export default function ContentManagement() {
                           value={addForm.fileSize}
                           onChange={(e) => setAdd("fileSize", e.target.value)}
                           placeholder="e.g. 2048"
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                       <div>
@@ -3065,22 +3737,51 @@ export default function ContentManagement() {
                           value={addForm.pages}
                           onChange={(e) => setAdd("pages", e.target.value)}
                           placeholder="e.g. 24"
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="add-pdf-order"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Order
+                        </label>
+                        <input
+                          id="add-pdf-order"
+                          type="number"
+                          min="0"
+                          value={addForm.order ?? ""}
+                          onChange={(e) => setAdd("order", e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={addForm.isPro}
-                        onChange={(e) => setAdd("isPro", e.target.checked)}
-                        className="rounded"
-                      />
-
-                      <span className="text-sm text-gray-700 dark:text-gray-300">
-                        Pro content only
-                      </span>
-                    </label>
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isPro}
+                          onChange={(e) => setAdd("isPro", e.target.checked)}
+                          className="rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Pro content only
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isActive !== false}
+                          onChange={(e) => setAdd("isActive", e.target.checked)}
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                   </>
                 )}
 
@@ -3095,26 +3796,106 @@ export default function ContentManagement() {
                         Link Test <span className="text-red-500">*</span>
                       </label>
                       {testsLoading ? (
-                        <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 py-2">
-                          <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-indigo-500" />
-                          Loading tests…
+                        <div
+                          className="space-y-2"
+                          role="status"
+                          aria-busy="true"
+                          aria-label="Loading tests"
+                        >
+                          <div className="w-full h-10 px-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-900 flex items-center justify-between">
+                            <div
+                              className="skeleton-enhanced h-4 w-40 rounded"
+                              aria-hidden="true"
+                            />
+                            <div
+                              className="skeleton-enhanced h-4 w-4 rounded"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <div className="border border-gray-100 dark:border-gray-700 rounded-lg divide-y divide-gray-100 dark:divide-gray-700 bg-white dark:bg-gray-800">
+                            {[0, 1, 2].map((i) => (
+                              <div
+                                key={i}
+                                className="px-3 py-2 flex items-center justify-between gap-2"
+                              >
+                                <div
+                                  className="skeleton-enhanced h-3.5 w-48 rounded"
+                                  aria-hidden="true"
+                                />
+                                <div
+                                  className="skeleton-enhanced h-4 w-14 rounded-full"
+                                  aria-hidden="true"
+                                />
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       ) : (
                         <select
                           id="link-test"
                           value={addForm.testId}
                           onChange={(e) => setAdd("testId", e.target.value)}
-                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                         >
-                          <option value="">— Select a test —</option>
-                          {availableTests.map((t) => (
-                            <option
-                              key={t._id || t.id}
-                              value={String(t._id || t.id)}
-                            >
-                              {t.title} {t.seriesId ? "" : "(unlinked)"}
-                            </option>
-                          ))}
+                          <option value="">
+                            — Select a{" "}
+                            {addForm.testType === "quiz" ? "quiz" : "test"} —
+                          </option>
+                          {addForm.testType === "quiz" ? (
+                            <>
+                              {availableQuizzes.length > 0 && (
+                                <optgroup label="Quizzes">
+                                  {availableQuizzes.map((q) => (
+                                    <option
+                                      key={`q-${q._id || q.id}`}
+                                      value={String(q._id || q.id)}
+                                    >
+                                      {q.title || q.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {availableTests.length > 0 && (
+                                <optgroup label="Tests">
+                                  {availableTests.map((t) => (
+                                    <option
+                                      key={`t-${t._id || t.id}`}
+                                      value={String(t._id || t.id)}
+                                    >
+                                      {t.title} {t.seriesId ? "" : "(unlinked)"}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {availableTests.length > 0 && (
+                                <optgroup label="Tests">
+                                  {availableTests.map((t) => (
+                                    <option
+                                      key={`t-${t._id || t.id}`}
+                                      value={String(t._id || t.id)}
+                                    >
+                                      {t.title} {t.seriesId ? "" : "(unlinked)"}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {availableQuizzes.length > 0 && (
+                                <optgroup label="Quizzes">
+                                  {availableQuizzes.map((q) => (
+                                    <option
+                                      key={`q-${q._id || q.id}`}
+                                      value={String(q._id || q.id)}
+                                    >
+                                      {q.title || q.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          )}
                         </select>
                       )}
                     </div>
@@ -3129,7 +3910,7 @@ export default function ContentManagement() {
                         id="test-type"
                         value={addForm.testType}
                         onChange={(e) => setAdd("testType", e.target.value)}
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                       >
                         <option value="practice">Practice</option>
                         <option value="mock">Mock</option>
@@ -3137,44 +3918,148 @@ export default function ContentManagement() {
                         <option value="pyq">Previous Year</option>
                       </select>
                     </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-center pt-1">
+                      <div>
+                        <label
+                          htmlFor="add-test-order"
+                          className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1"
+                        >
+                          Order
+                        </label>
+                        <input
+                          id="add-test-order"
+                          type="number"
+                          min="0"
+                          value={addForm.order ?? ""}
+                          onChange={(e) => setAdd("order", e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-1.5 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={!!addForm.isPro}
+                          onChange={(e) => setAdd("isPro", e.target.checked)}
+                          className="rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Pro only
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-4">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isActive !== false}
+                          onChange={(e) => setAdd("isActive", e.target.checked)}
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
+                    </div>
                   </>
                 )}
 
                 {/* ── Study Materials (notes tab) specific ── */}
                 {activeTab === "notes" && (
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label
-                        htmlFor="icon"
+                        htmlFor="add-note-subject"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Icon
+                        Linked Subject
                       </label>
-                      <input
-                        id="icon"
-                        type="text"
-                        value={addForm.icon}
-                        onChange={(e) => setAdd("icon", e.target.value)}
-                        placeholder="book-open"
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-                      />
+                      <select
+                        id="add-note-subject"
+                        value={addForm.subjectId || ""}
+                        onChange={(e) => setAdd("subjectId", e.target.value)}
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">— Unlinked —</option>
+                        {subjects.map((s) => (
+                          <option key={s.contextKey} value={s.id}>
+                            {s.name || s.title}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label
-                        htmlFor="display-order"
+                        htmlFor="add-notes-content"
                         className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                       >
-                        Display Order
+                        Notes Content (Markdown / HTML)
                       </label>
-                      <input
-                        id="display-order"
-                        type="number"
-                        min="0"
-                        value={addForm.order}
-                        onChange={(e) => setAdd("order", e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                      <textarea
+                        id="add-notes-content"
+                        value={addForm.content || ""}
+                        onChange={(e) => setAdd("content", e.target.value)}
+                        rows={4}
+                        placeholder="Write or paste formatted study notes content…"
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm font-mono focus:ring-2 focus:ring-indigo-500"
                       />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="icon"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Icon
+                        </label>
+                        <input
+                          id="icon"
+                          type="text"
+                          value={addForm.icon}
+                          onChange={(e) => setAdd("icon", e.target.value)}
+                          placeholder="book-open"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="display-order"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        >
+                          Display Order
+                        </label>
+                        <input
+                          id="display-order"
+                          type="number"
+                          min="0"
+                          value={addForm.order}
+                          onChange={(e) => setAdd("order", e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={!!addForm.isPro}
+                          onChange={(e) => setAdd("isPro", e.target.checked)}
+                          className="rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Pro content only
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={addForm.isActive !== false}
+                          onChange={(e) => setAdd("isActive", e.target.checked)}
+                          className="rounded accent-emerald-600"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">
+                          Active
+                        </span>
+                      </label>
                     </div>
                   </div>
                 )}

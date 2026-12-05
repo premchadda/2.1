@@ -2,6 +2,13 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { Layers, X } from "lucide-react";
 
+const slugifyCurriculumName = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
 export default function CurriculumGeneralModal({
   modalConfig,
   setModalConfig,
@@ -11,11 +18,12 @@ export default function CurriculumGeneralModal({
   handleSave,
   HIERARCHY_TABS,
   subjects = [],
+  parts = [],
   units = [],
   chapters = [],
   topics = [],
   subtopics: _subtopics = [],
-  selectedSubject: _selectedSubject,
+  selectedSubject,
   getEntityId,
   slugError = "",
   onSlugBlur,
@@ -27,6 +35,44 @@ export default function CurriculumGeneralModal({
   ) {
     return null;
   }
+
+  const selectedSubjectId = selectedSubject
+    ? String(getEntityId(selectedSubject))
+    : "";
+  const safeParts = Array.isArray(parts) ? parts : [];
+  const safeUnits = Array.isArray(units) ? units : [];
+  const safeSubjects = Array.isArray(subjects) ? subjects : [];
+
+  const unitMatchesSubject = (u, subId) => {
+    if (!subId) return true;
+    const uSub = String(u?.subjectId ?? u?.subject_id ?? u?.subject ?? "");
+    if (uSub === subId) return true;
+    const partId = String(u?.partId ?? u?.part_id ?? "");
+    if (!partId) return false;
+    const part = safeParts.find((p) => String(getEntityId(p)) === partId);
+    return part
+      ? String(part?.subjectId ?? part?.subject_id ?? "") === subId
+      : false;
+  };
+
+  const chapterSubjects = selectedSubjectId
+    ? safeSubjects.filter((s) => String(getEntityId(s)) === selectedSubjectId)
+    : safeSubjects;
+  const chapterUnits = selectedSubjectId
+    ? safeUnits.filter((u) => unitMatchesSubject(u, selectedSubjectId))
+    : safeUnits;
+  const unitTabParts = formData.parentId
+    ? safeParts.filter(
+        (p) =>
+          String(p?.subjectId ?? p?.subject_id ?? "") ===
+          String(formData.parentId),
+      )
+    : selectedSubjectId
+      ? safeParts.filter(
+          (p) =>
+            String(p?.subjectId ?? p?.subject_id ?? "") === selectedSubjectId,
+        )
+      : safeParts;
 
   return createPortal(
     <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
@@ -79,29 +125,62 @@ export default function CurriculumGeneralModal({
           )}
 
           {modalConfig.tabId === "units" && (
-            <div>
-              <label
-                htmlFor="assign-to-subject-2"
-                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-              >
-                Assign to Subject *
-              </label>
-              <select
-                id="assign-to-subject-2"
-                required
-                value={formData.parentId}
-                onChange={(e) =>
-                  setFormData((f) => ({ ...f, parentId: e.target.value }))
-                }
-                className="w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
-              >
-                <option value="">-- Select Subject --</option>
-                {subjects.map((s) => (
-                  <option key={getEntityId(s)} value={getEntityId(s)}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="assign-to-subject-2"
+                  className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                >
+                  Assign to Subject *
+                </label>
+                <select
+                  id="assign-to-subject-2"
+                  required
+                  value={formData.parentId}
+                  onChange={(e) =>
+                    setFormData((f) => ({
+                      ...f,
+                      parentId: e.target.value,
+                      partId: "",
+                    }))
+                  }
+                  className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                >
+                  <option value="">-- Select Subject --</option>
+                  {safeSubjects.map((s) => (
+                    <option key={getEntityId(s)} value={getEntityId(s)}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {unitTabParts.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="assign-to-part"
+                    className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                  >
+                    Part (optional)
+                  </label>
+                  <select
+                    id="assign-to-part"
+                    value={formData.partId || ""}
+                    onChange={(e) =>
+                      setFormData((f) => ({ ...f, partId: e.target.value }))
+                    }
+                    className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm"
+                  >
+                    <option value="">
+                      -- No Part (Direct under Subject) --
+                    </option>
+                    {unitTabParts.map((p) => (
+                      <option key={getEntityId(p)} value={getEntityId(p)}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           )}
 
@@ -120,22 +199,41 @@ export default function CurriculumGeneralModal({
                 onChange={(e) =>
                   setFormData((f) => ({ ...f, parentId: e.target.value }))
                 }
-                className="w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
+                className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
               >
                 <option value="">-- Select Parent --</option>
                 <optgroup label="Directly under Subject">
-                  {subjects.map((s) => (
+                  {(chapterSubjects.length > 0
+                    ? chapterSubjects
+                    : safeSubjects
+                  ).map((s) => (
                     <option key={getEntityId(s)} value={getEntityId(s)}>
                       {s.name}
                     </option>
                   ))}
                 </optgroup>
                 <optgroup label="Inside a Unit">
-                  {units.map((u) => (
-                    <option key={getEntityId(u)} value={getEntityId(u)}>
-                      {u.name}
-                    </option>
-                  ))}
+                  {(chapterUnits.length > 0 ? chapterUnits : safeUnits).map(
+                    (u) => {
+                      const uSubId = String(
+                        u?.subjectId ?? u?.subject_id ?? u?.subject ?? "",
+                      );
+                      const parentSub = safeSubjects.find(
+                        (s) => String(getEntityId(s)) === uSubId,
+                      );
+                      const showSubPrefix =
+                        !selectedSubjectId &&
+                        safeSubjects.length > 1 &&
+                        parentSub?.name;
+                      return (
+                        <option key={getEntityId(u)} value={getEntityId(u)}>
+                          {showSubPrefix
+                            ? `${parentSub.name} — ${u.name}`
+                            : u.name}
+                        </option>
+                      );
+                    },
+                  )}
                 </optgroup>
               </select>
             </div>
@@ -208,15 +306,21 @@ export default function CurriculumGeneralModal({
               type="text"
               value={formData.name}
               onChange={(e) => {
-                setFormData((f) => ({
-                  ...f,
-                  name: e.target.value,
-                  slug:
-                    f.slug ||
-                    e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-                }));
+                const nextName = e.target.value;
+                setFormData((f) => {
+                  const shouldAutoSlug =
+                    !modalConfig.item &&
+                    (!f.slug || f.slug === slugifyCurriculumName(f.name));
+                  return {
+                    ...f,
+                    name: nextName,
+                    slug: shouldAutoSlug
+                      ? slugifyCurriculumName(nextName)
+                      : f.slug,
+                  };
+                });
               }}
-              className="w-full border rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 outline-none"
+              className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
               placeholder="e.g., Fundamentals of Physics"
             />
           </div>
@@ -282,10 +386,48 @@ export default function CurriculumGeneralModal({
                   description: e.target.value,
                 }))
               }
-              className="w-full border rounded-lg px-3 py-2 text-sm"
+              className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white text-sm"
               rows={2}
               placeholder="Optional description..."
             />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <div>
+              <label
+                htmlFor="curriculum-order"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+              >
+                Order
+              </label>
+              <input
+                id="curriculum-order"
+                type="number"
+                value={formData.order ?? 0}
+                onChange={(e) =>
+                  setFormData((f) => ({
+                    ...f,
+                    order: parseInt(e.target.value, 10) || 0,
+                  }))
+                }
+                className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white text-sm font-mono"
+              />
+            </div>
+            <label
+              htmlFor="curriculum-active"
+              className="flex items-center gap-2 pt-5 cursor-pointer select-none text-sm font-medium text-gray-700 dark:text-gray-300"
+            >
+              <input
+                id="curriculum-active"
+                type="checkbox"
+                checked={formData.isActive !== false}
+                onChange={(e) =>
+                  setFormData((f) => ({ ...f, isActive: e.target.checked }))
+                }
+                className="w-4 h-4 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500"
+              />
+              <span>Active</span>
+            </label>
           </div>
 
           <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 mt-6">

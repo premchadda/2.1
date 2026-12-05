@@ -12,16 +12,19 @@ import {
   Check,
   AlertCircle,
 } from "lucide-react";
-// NOTE: dataService default-exports the shared axios instance (apiClient).
-// Import it by its canonical name so call sites read as apiClient.get(...).
-import apiClient from "../../shared/lib/dataService";
+import { getExamYearlyData } from "../../shared/lib/dataService";
+import {
+  fetchExamSeasons,
+  listExamYears,
+  mergeExamSeasonYears,
+  selectExamSeasons,
+} from "../../shared/utils/examSeasons.js";
 
 export default function ExamCompare() {
   const { examId } = useParams();
   const [examData, setExamData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState(null);
-  const [selectedYears, _setSelectedYears] = useState(["2026", "2025"]);
   // Stored AbortController for the in-flight fetch — aborted on unmount and
   // before starting a new fetch (retry / examId change) to avoid leaks and
   // late responses overwriting newer state.
@@ -39,22 +42,37 @@ export default function ExamCompare() {
     try {
       setLoading(true);
       setErrorMessage(null);
-      const response = await apiClient.get(
-        `/api/exams/${examId}/compare?years=${selectedYears.join(",")}`,
-        { signal },
-      );
-      if (signal?.aborted) return;
-      if (response.data?.success) {
-        setExamData(response.data.data);
-      } else {
-        setExamData(null);
-        setErrorMessage(
-          response.data?.message ||
-            "Comparison data is not available for this exam yet.",
-        );
+      const [seasonResult, yearlyResult] = await Promise.allSettled([
+        fetchExamSeasons({ signal }),
+        getExamYearlyData(examId),
+      ]);
+      if (signal.aborted) return;
+      if (
+        seasonResult.status === "rejected" &&
+        yearlyResult.status === "rejected"
+      ) {
+        throw seasonResult.reason;
       }
+
+      const seasons = selectExamSeasons(
+        seasonResult.status === "fulfilled" ? seasonResult.value : [],
+        examId,
+      );
+      const legacyYears =
+        yearlyResult.status === "fulfilled"
+          ? yearlyResult.value.data?.data
+          : undefined;
+      const data = mergeExamSeasonYears(seasons, legacyYears);
+      const years = (
+        seasons.length
+          ? seasons.map((season) => String(season.year))
+          : listExamYears(data)
+      ).slice(0, 2);
+      setExamData(years.map((year) => ({ ...data[year], year })));
+      if (!years.length)
+        setErrorMessage("Comparison data is not available for this exam yet.");
     } catch (error) {
-      if (error.name !== "AbortError") {
+      if (!signal.aborted && error.name !== "AbortError") {
         logger.error("Failed to fetch exam compare data:", error);
         setExamData(null);
         setErrorMessage(
@@ -76,18 +94,18 @@ export default function ExamCompare() {
   };
 
   const comparisonFields = [
-    { label: "Notification Date", key: "notificationDate" },
+    { label: "Notification Date", key: "notificationDate", isDate: true },
     { label: "Application Start", key: "applicationStart", isDate: true },
     { label: "Application End", key: "applicationEnd", isDate: true },
-    { label: "Exam Date", key: "examDateStart", isDate: true },
+    { label: "Exam Date", key: "tier1ExamDate", isDate: true },
     { label: "Result Date", key: "resultDate", isDate: true },
-    { label: "Total Vacancy", key: "vacancies", isNumber: true },
+    { label: "Total Vacancy", key: "vacancy", isNumber: true },
   ];
 
   const getValue = (yearData, field) => {
     if (!yearData) return "-";
     const value = yearData[field.key];
-    if (!value) return "-";
+    if (value == null || value === "") return "-";
     if (field.isDate) {
       return new Date(value).toLocaleDateString("en-IN", {
         day: "numeric",

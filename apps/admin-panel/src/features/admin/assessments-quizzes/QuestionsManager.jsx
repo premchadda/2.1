@@ -12,6 +12,8 @@ import {
   History,
   ShieldAlert,
   ListFilter,
+  Download,
+  BookOpen,
 } from "lucide-react";
 
 import { adminAPI, questionsAPI } from "../../../shared/lib/dataService";
@@ -29,11 +31,18 @@ import { getCategoryLabel } from "../../../shared/utils/categoryHelpers.js";
 
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 
-import { LoadingSpinner } from "./components/LoadingSpinner";
+import {
+  AssessmentCatalogSkeleton,
+  AuditViewSkeleton,
+} from "./components/LoadingSpinner";
 import { CategoryTabBar } from "./components/CategoryTabBar";
 import { BulkImportModal } from "./components/BulkImportModal";
 import { StatsCard } from "./components/StatsCard";
 import QuestionForm from "./components/QuestionForm";
+import {
+  alignOptionTranslations,
+  getChoiceOptionIds,
+} from "./components/questionOptionEdits";
 import ActivityLogModal from "./components/ActivityLogModal";
 import SimpleTestModal from "./components/SimpleTestModal";
 import QuestionPreviewDrawer from "./components/QuestionPreviewDrawer";
@@ -46,10 +55,12 @@ import QuestionDetailList from "./components/QuestionDetailList";
 import SeriesWorkspaceModal from "./components/SeriesWorkspaceModal";
 import AuditQuestionsView from "./components/AuditQuestionsView";
 import ImportHistoryModal from "./components/ImportHistoryModal";
+import PassagesModal from "./components/PassagesModal";
 import {
   getTestCategoryRecord,
   getTestStageIds,
   isTestCategoryEligible,
+  resolveTestCategoryTabId,
 } from "../../../shared/utils/categoryHelpers.js";
 
 import {
@@ -86,12 +97,14 @@ const DEFAULT_FORM_DATA = {
   type: "mcq",
   category: "mock-tests",
   subject: "",
+  subjectId: null,
   chapter: "",
   chapterId: null,
   topic: "",
   topicId: null,
   subtopicId: null,
   section: "",
+  sectionId: null,
   difficulty: "medium",
   marks: 2,
   negativeMarks: 0.5,
@@ -101,6 +114,8 @@ const DEFAULT_FORM_DATA = {
   // save is blocked otherwise. See handle-save guard.
   correctOption: null,
   explanation: "",
+  explanationHi: "",
+  hint: "",
   status: "draft",
   tags: [],
   imageAssetId: null,
@@ -109,6 +124,7 @@ const DEFAULT_FORM_DATA = {
   questionNumber: null,
   testId: null,
   testSeriesId: null,
+  expectedVersion: null,
 };
 
 const DEFAULT_TEST_FORM = {
@@ -211,17 +227,6 @@ function QuestionsManager() {
   });
   const [previewTest, setPreviewTest] = useState(null);
 
-  // Left rail and saved filters state (NF-04)
-  const [_leftRailOpen, _setLeftRailOpen] = useState(true);
-  const [savedFilters, setSavedFilters] = useState(() => {
-    try {
-      const stored = localStorage.getItem("trstprep_saved_filters_questions");
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
-
   const handleQuestionPreview = (q) => {
     setPreviewQuestion(normalizeQuestion(q));
   };
@@ -315,55 +320,6 @@ function QuestionsManager() {
     setPreviewTest(t);
   };
 
-  const _handleSaveFilter = () => {
-    const name = prompt("Enter a name for this custom filter view:");
-    if (!name || !name.trim()) return;
-
-    const newFilter = {
-      id: `filter-${Date.now()}`,
-      name: name.trim(),
-      filters: {
-        activeCategory,
-        activeExamCategoryId,
-        activeExamId,
-        activeStageId,
-        selectedSection,
-      },
-    };
-
-    const updated = [...savedFilters, newFilter];
-    setSavedFilters(updated);
-    localStorage.setItem(
-      "trstprep_saved_filters_questions",
-      JSON.stringify(updated),
-    );
-    toast.success(`Filter "${name}" saved!`);
-  };
-
-  const _handleApplyFilter = (filterData) => {
-    if (filterData.activeCategory) setActiveCategory(filterData.activeCategory);
-    if (filterData.activeExamCategoryId !== undefined)
-      setActiveExamCategoryId(filterData.activeExamCategoryId);
-    if (filterData.activeExamId !== undefined)
-      setActiveExamId(filterData.activeExamId);
-    if (filterData.activeStageId !== undefined)
-      setActiveStageId(filterData.activeStageId);
-    if (filterData.selectedSection !== undefined)
-      setSelectedSection(filterData.selectedSection);
-    toast.success("Saved filter view applied");
-  };
-
-  const _handleDeleteSavedFilter = (e, filterId) => {
-    e.stopPropagation();
-    const updated = savedFilters.filter((f) => f.id !== filterId);
-    setSavedFilters(updated);
-    localStorage.setItem(
-      "trstprep_saved_filters_questions",
-      JSON.stringify(updated),
-    );
-    toast.success("Saved filter removed");
-  };
-
   // URL Persistence effects (NF-06)
   useEffect(() => {
     const params = {};
@@ -388,7 +344,11 @@ function QuestionsManager() {
 
   const initialUrlSeriesIdRef = useRef(searchParams.get("seriesId"));
   const initialUrlTestIdRef = useRef(searchParams.get("testId"));
+  const pendingUrlHydrationRef = useRef(
+    Boolean(searchParams.get("testId") || searchParams.get("seriesId")),
+  );
   const initialHydratedRef = useRef({ series: false, test: false });
+  const prevFilterSignatureRef = useRef(null);
 
   useEffect(() => {
     if (initialHydratedRef.current.series) return;
@@ -403,6 +363,9 @@ function QuestionsManager() {
         (s) => String(getSeriesId(s)) === initialSeriesId,
       );
       if (found) setSelectedSeries(found);
+      if (!initialUrlTestIdRef.current) {
+        pendingUrlHydrationRef.current = false;
+      }
     }
   }, [testSeriesList, selectedSeries]);
 
@@ -413,6 +376,40 @@ function QuestionsManager() {
       initialHydratedRef.current.test = true;
       return;
     }
+    if (loading) return;
+
+    const applyHydratedTest = (testData) => {
+      if (!testData) {
+        pendingUrlHydrationRef.current = false;
+        return;
+      }
+      const tabId = resolveTestCategoryTabId(
+        {
+          type: testData.type,
+          isLive: testData.isLive ?? testData.is_live,
+          categoryId: testData.testCategoryId || testData.test_category_id,
+        },
+        flattenCategories(allTestCategories),
+      );
+      if (tabId) setActiveCategory(tabId);
+      const linkedSeries = testSeriesList.find((s) =>
+        idsEqual(getSeriesId(s), getTestSeriesIdFromTest(testData)),
+      );
+      if (linkedSeries) {
+        setSelectedSeries(linkedSeries);
+        const ecId = getSeriesExamCategoryId(linkedSeries);
+        const exId = getSeriesExamId(linkedSeries);
+        if (ecId) setActiveExamCategoryId(String(ecId));
+        if (exId) setActiveExamId(String(exId));
+      }
+      const stId = getStageIdFromTest(testData);
+      if (stId) setActiveStageId(String(stId));
+      setSelectedTest(testData);
+      setTimeout(() => {
+        pendingUrlHydrationRef.current = false;
+      }, 0);
+    };
+
     if (!selectedTest) {
       initialHydratedRef.current.test = true;
       if (testsList.length > 0) {
@@ -420,21 +417,22 @@ function QuestionsManager() {
           (t) => String(getTestId(t)) === initialTestId,
         );
         if (found) {
-          setSelectedTest(found);
+          applyHydratedTest(found);
           return;
         }
       }
       adminAPI.apiClient
-        .get(`/admin/tests/${initialTestId}`)
+        .get(`/admin/tests/${encodeURIComponent(initialTestId)}`)
         .then((res) => {
           const testData = res.data?.data || res.data;
-          if (testData) setSelectedTest(testData);
+          applyHydratedTest(testData);
         })
         .catch((err) => {
           logger.error("Failed to load test from URL param:", err);
+          pendingUrlHydrationRef.current = false;
         });
     }
-  }, [testsList, selectedTest]);
+  }, [loading, testsList, testSeriesList, allTestCategories, selectedTest]);
 
   const handleBackToTests = () => {
     setSelectedTest(null);
@@ -466,12 +464,14 @@ function QuestionsManager() {
   // Bulk import state
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [showImportHistory, setShowImportHistory] = useState(false);
+  const [showPassagesModal, setShowPassagesModal] = useState(false);
   const [activeViewMode, setActiveViewMode] = useState("questions"); // "questions" | "audit"
   const [showActivityLog, setShowActivityLog] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [statusFilter, setStatusFilter] = useState("all");
 
   // Trash view state
-  const [showTrash, _setShowTrash] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
   const [allTestCategories, setAllTestCategories] = useState([]);
   const [trashedQuestions, setTrashedQuestions] = useState([]);
   const [questionStats, setQuestionStats] = useState(null);
@@ -513,26 +513,60 @@ function QuestionsManager() {
     }, {});
   }, [questions, testsList, allTestCategories]);
 
-  // Fetch questions with server-side pagination
-  const fetchQuestionsPage = async (pageNum, search) => {
-    try {
+  // Fetch questions with server-side pagination (merging so test questions are never wiped)
+  const fetchQuestionsPage = useCallback(
+    async (pageNum, search) => {
+      try {
+        const res = await questionsAPI.getAll({
+          page: pageNum,
+          limit: 50,
+          search,
+          includeInactive: true,
+          ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+        });
+        if (res.data?.success) {
+          const rawQuestions = res.data.data || [];
+          const normalized = rawQuestions.map(normalizeQuestion);
+          setQuestions((prev) => {
+            const map = new Map(prev.map((q) => [String(q._id || q.id), q]));
+            for (const nq of normalized) map.set(String(nq._id || nq.id), nq);
+            return Array.from(map.values());
+          });
+          const pag = res.data.pagination;
+          if (pag) {
+            setTotalCount(pag.totalCount || 0);
+          }
+        }
+      } catch (error) {
+        logger.error("Failed to fetch questions page:", error);
+      }
+    },
+    [statusFilter],
+  );
+
+  const reloadSelectedTestQuestions = useCallback(
+    async (testOverride = selectedTest) => {
+      if (!testOverride) return;
+      const testId =
+        getTestId(testOverride) || testOverride.id || testOverride._id;
       const res = await questionsAPI.getAll({
-        page: pageNum,
-        limit: 50,
-        search,
+        testId,
+        limit: 100,
+        includeInactive: true,
+        ...(statusFilter !== "all" ? { status: statusFilter } : {}),
       });
       if (res.data?.success) {
-        const rawQuestions = res.data.data || [];
-        setQuestions(rawQuestions.map(normalizeQuestion));
-        const pag = res.data.pagination;
-        if (pag) {
-          setTotalCount(pag.totalCount || 0);
-        }
+        const loadedQs = (res.data.data || []).map(normalizeQuestion);
+        setQuestions((prev) => {
+          const remaining = prev.filter(
+            (q) => !idsEqual(getTestIdFromQuestion(q), testId),
+          );
+          return [...remaining, ...loadedQs];
+        });
       }
-    } catch (error) {
-      logger.error("Failed to fetch questions page:", error);
-    }
-  };
+    },
+    [selectedTest, statusFilter],
+  );
 
   // Load questions for selected test on demand
   useEffect(() => {
@@ -544,20 +578,20 @@ function QuestionsManager() {
         setTestQuestionsLoading(true);
         const testId =
           getTestId(selectedTest) || selectedTest.id || selectedTest._id;
-        const res = await questionsAPI.getAll({ testId, limit: 100 });
+        const res = await questionsAPI.getAll({
+          testId,
+          limit: 100,
+          includeInactive: true,
+          ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+        });
         if (res.data?.success && isMounted) {
           const loadedQs = (res.data.data || []).map(normalizeQuestion);
-          if (loadedQs.length > 0) {
-            setQuestions((prev) => {
-              const loadedIds = new Set(
-                loadedQs.map((q) => String(q.id || q._id)),
-              );
-              const remaining = prev.filter(
-                (q) => !loadedIds.has(String(q.id || q._id)),
-              );
-              return [...remaining, ...loadedQs];
-            });
-          }
+          setQuestions((prev) => {
+            const remaining = prev.filter(
+              (q) => !idsEqual(getTestIdFromQuestion(q), testId),
+            );
+            return [...remaining, ...loadedQs];
+          });
         }
       } catch (err) {
         logger.error("Failed to load questions for test:", err);
@@ -570,7 +604,7 @@ function QuestionsManager() {
     return () => {
       isMounted = false;
     };
-  }, [selectedTest]);
+  }, [selectedTest, statusFilter]);
 
   // Fetch initial core data (lightweight, cached)
   useEffect(() => {
@@ -698,12 +732,22 @@ function QuestionsManager() {
     loadTaxonomies();
   }, [showForm, selectedTest]);
 
-  // Refetch questions when page or searchTerm changes
+  const refreshPassages = useCallback(async () => {
+    try {
+      const res = await adminAPI.getPassages({ limit: 100 });
+      const rows = res.data?.data;
+      if (Array.isArray(rows)) setPassages(rows);
+    } catch (err) {
+      logger.error("Failed to refresh passages:", err);
+    }
+  }, []);
+
+  // Refetch questions when page, searchTerm, or statusFilter changes (skip overwriting when a test is open)
   useEffect(() => {
-    if (!loading) {
+    if (!loading && !selectedTest && !pendingUrlHydrationRef.current) {
       fetchQuestionsPage(page, searchTerm);
     }
-  }, [page, searchTerm, loading]);
+  }, [page, searchTerm, loading, selectedTest, fetchQuestionsPage]);
 
   const flatTestCategories = useMemo(
     () => flattenCategories(allTestCategories),
@@ -933,6 +977,7 @@ function QuestionsManager() {
   }, [testsList, questions]);
 
   useEffect(() => {
+    if (pendingUrlHydrationRef.current) return;
     if (!activeExamCategoryId && examCategories.length > 0) {
       const first = examCategories[0];
       setActiveExamCategoryId(first.categoryId || first.slug || first.id);
@@ -940,6 +985,7 @@ function QuestionsManager() {
   }, [activeExamCategoryId, examCategories]);
 
   useEffect(() => {
+    if (pendingUrlHydrationRef.current) return;
     if (!activeExamCategoryId) {
       setActiveExamId("");
       return;
@@ -957,6 +1003,17 @@ function QuestionsManager() {
   }, [activeExamCategoryId, examsForActiveCategory, activeExamId]);
 
   useEffect(() => {
+    const signature = `${activeCategory}|${activeExamCategoryId}|${activeExamId}|${activeStageId}`;
+    if (pendingUrlHydrationRef.current) {
+      prevFilterSignatureRef.current = signature;
+      return;
+    }
+    if (prevFilterSignatureRef.current === null) {
+      prevFilterSignatureRef.current = signature;
+      return;
+    }
+    if (prevFilterSignatureRef.current === signature) return;
+    prevFilterSignatureRef.current = signature;
     setSelectedSeries(null);
     setSelectedTest(null);
     setCurrentPage(1);
@@ -966,6 +1023,7 @@ function QuestionsManager() {
 
   // Auto-select first stage when exam changes and no stage is selected
   useEffect(() => {
+    if (pendingUrlHydrationRef.current) return;
     if (!activeExamId) {
       setActiveStageId("");
       return;
@@ -994,7 +1052,21 @@ function QuestionsManager() {
     setSubCategoryLevel2("");
     setSubCategoryLevel3("");
     setSubCategoryLevel4("");
-    setSelectedTest(null);
+    if (!pendingUrlHydrationRef.current) {
+      setSelectedTest((prevTest) => {
+        if (
+          prevTest &&
+          selectedSeries &&
+          idsEqual(
+            getTestSeriesIdFromTest(prevTest),
+            getSeriesId(selectedSeries),
+          )
+        ) {
+          return prevTest;
+        }
+        return null;
+      });
+    }
     setSelectedIds([]);
     resetTestForm();
     setShowTestBulkUpload(false);
@@ -1379,8 +1451,17 @@ function QuestionsManager() {
       questionTextHi: normalizedQ.questionTextHi || "",
       options: paddedOptions,
       optionsHi: normalizedQ.optionsHi || [],
+      optionIds: getChoiceOptionIds(normalizedQ),
+      explanationHi:
+        normalizedQ.explanationHi ?? normalizedQ.explanation_hi ?? "",
       tags: normalizedQ.tags || [],
       subject: normalizedQ.subject || normalizedQ.subjectId || "",
+      subjectId:
+        normalizedQ.subjectId ??
+        normalizedQ.subject_id ??
+        (normalizedQ.subject && /^\d+$/.test(String(normalizedQ.subject))
+          ? Number(normalizedQ.subject)
+          : null),
       chapter:
         normalizedQ.chapter ||
         (normalizedQ.chapterId != null ? String(normalizedQ.chapterId) : ""),
@@ -1391,6 +1472,9 @@ function QuestionsManager() {
       topicId: normalizedQ.topicId ?? null,
       subtopicId: normalizedQ.subtopicId ?? null,
       section: normalizedQ.section || "",
+      sectionId: normalizedQ.sectionId ?? normalizedQ.section_id ?? null,
+      hint: normalizedQ.hint ?? "",
+      expectedVersion: normalizedQ.version ?? 1,
       imageAssetId:
         normalizedQ.imageAssetId ?? normalizedQ.image_asset_id ?? null,
       imageUrl: normalizedQ.imageUrl || "",
@@ -1406,6 +1490,41 @@ function QuestionsManager() {
   const handleSubmit = async (data) => {
     try {
       setSaving(true);
+      const rawSubjectVal = String(data.subjectId ?? data.subject ?? "").trim();
+      const matchedSubject = subjects.find((s) =>
+        [s.id, s._id, s.slug, s.name, s.label]
+          .filter((v) => v !== null && v !== undefined && v !== "")
+          .some((v) => String(v).toLowerCase() === rawSubjectVal.toLowerCase()),
+      );
+      const resolvedSubjectId =
+        data.subjectId ??
+        (matchedSubject
+          ? /^\d+$/.test(String(matchedSubject._id || matchedSubject.id))
+            ? Number(matchedSubject._id || matchedSubject.id)
+            : matchedSubject._id || matchedSubject.id
+          : /^\d+$/.test(rawSubjectVal)
+            ? Number(rawSubjectVal)
+            : null);
+      const resolvedSubjectLabel =
+        matchedSubject?.name || matchedSubject?.label || data.subject || "";
+
+      const resolvedSectionName =
+        data.section || (selectedSection !== "all" ? selectedSection : "");
+      const matchedSection = sections.find(
+        (s) =>
+          (data.sectionId != null &&
+            String(s.id ?? s._id) === String(data.sectionId)) ||
+          String(s.name || s.title || "").toLowerCase() ===
+            String(resolvedSectionName).toLowerCase(),
+      );
+      const resolvedSectionId =
+        data.sectionId ??
+        (matchedSection
+          ? /^\d+$/.test(String(matchedSection.id ?? matchedSection._id))
+            ? Number(matchedSection.id ?? matchedSection._id)
+            : (matchedSection.id ?? matchedSection._id)
+          : null);
+
       const resolvedChapterId =
         data.chapterId ??
         (data.chapter && /^\d+$/.test(String(data.chapter))
@@ -1437,27 +1556,39 @@ function QuestionsManager() {
         categoryId: activeTestCategoryRecord
           ? getEntityId(activeTestCategoryRecord)
           : null,
-        subject: data.subject,
+        subject: resolvedSubjectLabel,
+        subjectId: resolvedSubjectId,
         chapter: data.chapter,
         chapterId: resolvedChapterId,
         topic: data.topic,
         topicId: resolvedTopicId,
         subtopicId: data.subtopicId ?? null,
-        section:
-          data.section || (selectedSection !== "all" ? selectedSection : ""),
+        section: resolvedSectionName,
+        sectionId: resolvedSectionId,
         difficulty: data.difficulty,
         marks: data.marks,
         negativeMarks: data.negativeMarks,
         options: data.options,
-        optionsHi: data.optionsHi || [],
+        optionsHi: alignOptionTranslations(data.options || [], data.optionsHi),
+        ...(editingId &&
+          Array.isArray(data.optionIds) && {
+            optionIds: (data.options || []).map(
+              (_, index) => data.optionIds[index] ?? null,
+            ),
+          }),
         correctOption: resolvedCorrectOption,
         explanation: data.explanation,
+        explanationHi: data.explanationHi ?? "",
+        hint: data.hint ?? "",
         status: data.status,
         tags: data.tags,
         imageAssetId: data.imageAssetId || null,
         imageUrl: data.imageUrl || "",
         passageId: data.passageId || null,
         questionNumber: data.questionNumber || null,
+        ...(editingId && data.expectedVersion != null
+          ? { expectedVersion: Number(data.expectedVersion) }
+          : {}),
       };
 
       // BUGFIX (first-option-marked-correct): reject saves where no correct
@@ -1510,21 +1641,11 @@ function QuestionsManager() {
         toast.success("Question created successfully!");
       }
 
-      // Refresh questions - paginated to avoid OOM (was 2000)
-      const res = await questionsAPI.getAll({ page: 1, limit: 50 });
-      if (res.data?.success || Array.isArray(res.data?.data)) {
-        const rawQuestions = res.data.data || res.data || [];
-        const normalizedQuestions = Array.isArray(rawQuestions)
-          ? rawQuestions.map(normalizeQuestion)
-          : [];
-        // Merge with existing to avoid losing >50 bank, just refresh current view
-        if (normalizedQuestions.length)
-          setQuestions((prev) => {
-            const map = new Map(prev.map((q) => [String(q._id || q.id), q]));
-            for (const nq of normalizedQuestions)
-              map.set(String(nq._id || nq.id), nq);
-            return Array.from(map.values());
-          });
+      if (selectedTest) {
+        await reloadSelectedTestQuestions();
+        await refreshTests();
+      } else {
+        await fetchQuestionsPage(page, searchTerm);
       }
 
       setShowForm(false);
@@ -1532,7 +1653,19 @@ function QuestionsManager() {
       setFormData(DEFAULT_FORM_DATA);
     } catch (error) {
       logger.error("Failed to save question:", error);
-      toast.error("Failed to save question");
+      if (
+        error.response?.status === 409 ||
+        error.response?.data?.code === "VERSION_CONFLICT"
+      ) {
+        toast.error(
+          error.response?.data?.message ||
+            "Version conflict: this question was modified elsewhere. Refreshing...",
+        );
+        if (selectedTest) await reloadSelectedTestQuestions();
+        else await fetchQuestionsPage(page, searchTerm);
+      } else {
+        toast.error(error.response?.data?.message || "Failed to save question");
+      }
     } finally {
       setSaving(false);
     }
@@ -1802,8 +1935,17 @@ function QuestionsManager() {
               .filter(Boolean)
           : [],
       };
-      // Remove undefined and null values for optional ID and string fields to avoid validation errors
+      // Preserve explicit null on edit for clearable nullable FKs (stage_id, exam_id, test_category_id)
       Object.keys(payload).forEach((key) => {
+        if (
+          editingTestId &&
+          payload[key] === null &&
+          (key === "stage_id" ||
+            key === "exam_id" ||
+            key === "test_category_id")
+        ) {
+          return;
+        }
         if (
           (key === "slug" || key.endsWith("_id") || key === "category") &&
           (payload[key] === undefined ||
@@ -1941,9 +2083,35 @@ function QuestionsManager() {
     }
   };
 
-  // Export handler
-  const _handleExport = async () => {
+  // Export handler (CSV or JSON)
+  const handleExport = async (format = "csv") => {
     try {
+      if (format === "json") {
+        const res = await questionsAPI.getAll({
+          page: 1,
+          limit: 100,
+          includeInactive: true,
+          ...(selectedTest
+            ? { testId: getTestId(selectedTest) }
+            : { category: activeCategory }),
+          ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+        });
+        const rows = res.data?.data || [];
+        const blob = new Blob([JSON.stringify(rows, null, 2)], {
+          type: "application/json;charset=utf-8",
+        });
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `questions_export_${Date.now()}.json`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+        toast.success(`Exported ${rows.length} questions as JSON`);
+        return;
+      }
+
       const params = new URLSearchParams();
       if (selectedTest)
         params.append("testId", selectedTest._id || selectedTest.id);
@@ -1974,15 +2142,73 @@ function QuestionsManager() {
     }
   };
 
+  // Test-level placement handlers (Attach from Bank, Reorder, Detach without global delete)
+  const handleAttachQuestions = async (questionIds) => {
+    if (!selectedTest || !questionIds?.length) return;
+    const testId = getTestId(selectedTest);
+    try {
+      await adminAPI.attachTestQuestions(testId, { questionIds });
+      toast.success(`Attached ${questionIds.length} question(s) to test`);
+      await reloadSelectedTestQuestions();
+      await refreshTests();
+    } catch (err) {
+      logger.error("Failed to attach questions:", err);
+      toast.error(err.response?.data?.message || "Failed to attach questions");
+    }
+  };
+
+  const handleReorderQuestion = async (question, fromPosition, toPosition) => {
+    if (!selectedTest) return;
+    const testId = getTestId(selectedTest);
+    const questionId = getQuestionId(question);
+    try {
+      await adminAPI.apiClient.put("/admin/questions/reorder", {
+        testId,
+        questionId,
+        fromPosition,
+        toPosition,
+      });
+      toast.success("Question order updated");
+      await reloadSelectedTestQuestions();
+    } catch (err) {
+      logger.error("Failed to reorder question:", err);
+      toast.error(err.response?.data?.message || "Failed to reorder question");
+    }
+  };
+
+  const handleDetachQuestion = async (questionId) => {
+    if (!selectedTest || !questionId) return;
+    const confirmed = await confirmOnce({
+      title: "Detach Question from Test",
+      message:
+        "Detach this question from the test? The question will remain in the question bank.",
+      confirmText: "Detach",
+    });
+    if (!confirmed) return;
+    const testId = getTestId(selectedTest);
+    try {
+      await adminAPI.detachTestQuestion(testId, questionId);
+      toast.success("Question detached from test");
+      await reloadSelectedTestQuestions();
+      await refreshTests();
+    } catch (err) {
+      logger.error("Failed to detach question:", err);
+      toast.error(err.response?.data?.message || "Failed to detach question");
+    }
+  };
+
   // Load trashed questions
   const loadTrashedQuestions = async () => {
     try {
-      const res = await adminAPI.apiClient.get("/admin/trash");
+      const res = await adminAPI.apiClient.get("/admin/trash", {
+        params: { table: "questions" },
+      });
       if (res.data?.success) {
         const items = res.data.data || [];
         setTrashedQuestions(
           items.filter(
             (item) =>
+              item.table === "questions" ||
               item.collection === "questions" ||
               item.table_name === "questions",
           ),
@@ -1990,45 +2216,24 @@ function QuestionsManager() {
       }
     } catch (err) {
       logger.error("Failed to load trash:", err);
+      toast.error("Failed to load trashed questions");
     }
   };
 
   // Restore question from trash
   const handleRestoreQuestion = async (id) => {
     try {
-      await adminAPI.apiClient.put(`/admin/questions/${id}/restore`);
+      await adminAPI.restoreTrashItem(id, "questions");
       toast.success("Question restored!");
       await loadTrashedQuestions();
-      // Refresh active questions (paginated)
-      const res = await questionsAPI.getAll({ page: 1, limit: 50 });
-      if (res.data?.success) {
-        setQuestions(
-          (res.data.data || []).map((q) => ({
-            ...q,
-            questionText: q.questionText || q.question_text || "",
-            questionTextHi: q.questionTextHi || "",
-            // BUGFIX: was `?? 0` — restored questions came back with Option A
-            // falsely marked correct whenever the field needed alias mapping.
-            correctOption:
-              q.correctOption ??
-              q.correct_option ??
-              q.correctAnswer ??
-              q.correct_answer ??
-              null,
-            negativeMarks: q.negativeMarks ?? 0,
-            options: Array.isArray(q.options) ? q.options : [],
-            optionsHi: q.optionsHi || q.options_hi || [],
-            category: q.category || "mock-tests",
-            section: q.section || "",
-            passageId: q.passageId || q.passage_id || null,
-            questionNumber: q.questionNumber || q.question_number || null,
-            imageUrl: q.imageUrl || q.image_url || "",
-          })),
-        );
+      if (selectedTest) {
+        await reloadSelectedTestQuestions();
+      } else {
+        await fetchQuestionsPage(page, searchTerm);
       }
     } catch (err) {
       logger.error("Restore failed:", err);
-      toast.error("Failed to restore question");
+      toast.error(err.response?.data?.message || "Failed to restore question");
     }
   };
 
@@ -2041,7 +2246,7 @@ function QuestionsManager() {
   };
 
   if (loading) {
-    return <LoadingSpinner />;
+    return <AssessmentCatalogSkeleton />;
   }
 
   // Breadcrumb labels
@@ -2121,56 +2326,68 @@ function QuestionsManager() {
       {/* Main Content */}
       <div className="w-full">
         {showTrash && (
-          <div className="mb-6 bg-white rounded-xl border border-gray-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-bold text-gray-900">
-                Trashed Questions
-              </h2>
-              <p className="text-sm text-gray-500 mt-1">
-                {trashedQuestions.length} questions in trash
-              </p>
+          <div className="mb-6 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                  Trashed Questions
+                </h2>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                  {trashedQuestions.length} questions in trash
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTrash(false)}
+                className="px-3 py-1.5 text-xs font-semibold border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+              >
+                Back to Questions
+              </button>
             </div>
             {trashedQuestions.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <Trash2 className="w-12 h-12 mx-auto mb-3 text-gray-300" />
+              <div className="p-8 text-center text-gray-500 dark:text-gray-400">
+                <Trash2 className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
                 <p className="font-medium">Trash is empty</p>
               </div>
             ) : (
-              <div className="divide-y divide-gray-100">
-                {trashedQuestions.map((item, idx) => (
-                  <div
-                    key={item.id || idx}
-                    className="px-6 py-4 flex items-center justify-between"
-                  >
-                    <div>
-                      <p
-                        className="text-sm font-medium text-gray-900 truncate max-w-md"
-                        title={
-                          item.data?.questionText ||
-                          item.data?.question_text ||
-                          `Question #${item.id}`
-                        }
-                      >
-                        {item.data?.questionText ||
-                          item.data?.question_text ||
-                          `Question #${item.id}`}
-                      </p>
-                      <p className="text-xs text-gray-500 mt-1">
-                        Deleted:{" "}
-                        {item.deletedAt
-                          ? new Date(item.deletedAt).toLocaleDateString()
-                          : "Unknown"}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => handleRestoreQuestion(item.id)}
-                      className="flex items-center gap-2 px-3 py-1.5 text-sm bg-green-50 text-green-700 border border-green-200 rounded-lg hover:bg-green-100 transition-colors"
+              <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                {trashedQuestions.map((item, idx) => {
+                  const orig = item.original || item.data || {};
+                  const titleText =
+                    orig.questionText ||
+                    orig.question_text ||
+                    item.name ||
+                    `Question #${item.id}`;
+                  return (
+                    <div
+                      key={item.id || idx}
+                      className="px-6 py-4 flex items-center justify-between gap-3"
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      Restore
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <p
+                          className="text-sm font-medium text-gray-900 dark:text-white truncate max-w-md"
+                          title={titleText}
+                        >
+                          {titleText}
+                        </p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                          Deleted:{" "}
+                          {item.deletedAt
+                            ? new Date(item.deletedAt).toLocaleDateString()
+                            : "Unknown"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreQuestion(item.id)}
+                        className="flex items-center gap-2 px-3 py-1.5 text-sm bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border border-green-200 dark:border-green-800 rounded-lg hover:bg-green-100 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        Restore
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2235,11 +2452,61 @@ function QuestionsManager() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                aria-label="Filter questions by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300"
+              >
+                <option value="all">Status: All (incl. Drafts)</option>
+                <option value="active">Active</option>
+                <option value="draft">Draft</option>
+                <option value="archived">Archived</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowPassagesModal(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                title="Manage reading passages"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                Passages
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTrash(true);
+                  loadTrashedQuestions();
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                title="View trashed questions"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                Trash
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport("csv")}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                title="Export questions as CSV"
+              >
+                <Download className="w-3.5 h-3.5 text-gray-500" />
+                CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport("json")}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
+                title="Export questions as JSON"
+              >
+                <Download className="w-3.5 h-3.5 text-gray-500" />
+                JSON
+              </button>
               <button
                 type="button"
                 onClick={() => setShowImportHistory(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 rounded-lg hover:bg-gray-50 text-gray-700 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
                 title="View import history and validation logs"
               >
                 <History className="w-3.5 h-3.5 text-gray-500" />
@@ -2248,7 +2515,7 @@ function QuestionsManager() {
               <button
                 type="button"
                 onClick={() => setShowBulkImport(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg transition-colors cursor-pointer"
               >
                 Bulk Import
               </button>
@@ -2260,12 +2527,7 @@ function QuestionsManager() {
         {!showTrash && activeViewMode === "audit" && (
           <div className="mb-6">
             {testQuestionsLoading ? (
-              <div className="p-8 text-center bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-xs">
-                <LoadingSpinner />
-                <p className="text-xs text-gray-500 mt-2">
-                  Analyzing questions for quality assurance...
-                </p>
-              </div>
+              <AuditViewSkeleton />
             ) : (
               <AuditQuestionsView
                 questions={testQuestions.length > 0 ? testQuestions : questions}
@@ -2393,6 +2655,9 @@ function QuestionsManager() {
           handleEdit={handleEdit}
           openVersionHistory={openVersionHistory}
           handleDelete={handleDelete}
+          onDetachQuestion={handleDetachQuestion}
+          onReorderQuestion={handleReorderQuestion}
+          onAttachQuestions={handleAttachQuestions}
           questions={questions}
         />
 
@@ -2446,6 +2711,26 @@ function QuestionsManager() {
           passages={passages}
           sections={sections}
           saving={saving}
+          onOpenPassages={() => setShowPassagesModal(true)}
+        />
+
+        {/* Passages CRUD Modal */}
+        <PassagesModal
+          isOpen={showPassagesModal}
+          onClose={() => setShowPassagesModal(false)}
+          subjects={subjects}
+          chapters={chapters}
+          topics={topics}
+          onPassagesChanged={refreshPassages}
+          onSelectPassage={
+            showForm
+              ? (pid) =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    passageId: /^\d+$/.test(String(pid)) ? Number(pid) : pid,
+                  }))
+              : undefined
+          }
         />
 
         {/* Bulk Import Modal */}

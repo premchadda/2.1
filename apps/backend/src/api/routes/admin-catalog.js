@@ -4,6 +4,7 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { parseAssetId } from "../../shared/utils/parseAssetId.js";
 import { buildAssetUrlMap } from "./admin-assets.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
@@ -72,6 +73,14 @@ const parseQuizQuestionIds = (questionIds) => {
   ];
 };
 
+const invalidateQuizCaches = async () => {
+  await Promise.allSettled([
+    invalidateResponseCache("tests-tag-v2"),
+    invalidateResponseCache("public-quizzes"),
+    invalidateResponseCache("tests-list-v2"),
+  ]);
+};
+
 const syncQuizQuestions = async (
   quizId,
   questionIds,
@@ -81,8 +90,8 @@ const syncQuizQuestions = async (
   const cleanIds = parseQuizQuestionIds(questionIds);
   const exec = async (client) => {
     await client.query(
-      "UPDATE quizzes SET question_ids = $1::jsonb, total_questions = $2 WHERE id = $3",
-      [JSON.stringify(cleanIds), cleanIds.length, quizId],
+      "UPDATE quizzes SET question_ids = $1::integer[], total_questions = $2 WHERE id = $3",
+      [cleanIds, cleanIds.length, quizId],
     );
     if (cleanIds.length > 0) {
       // Only claim unowned questions so shared questions are not stolen from other quizzes
@@ -100,11 +109,72 @@ const syncQuizQuestions = async (
         [quizId],
       );
     }
+
+    // Sync normalized quiz_questions M2M junction table when present (post-migration 170)
+    try {
+      const regRes = await client.query(
+        "SELECT to_regclass('public.quiz_questions') IS NOT NULL AS enabled",
+      );
+      if (regRes?.rows?.[0]?.enabled) {
+        if (cleanIds.length > 0) {
+          await client.query(
+            "DELETE FROM quiz_questions WHERE quiz_id = $1 AND NOT (question_id = ANY($2::int[]))",
+            [quizId, cleanIds],
+          );
+          await client.query(
+            `INSERT INTO quiz_questions (quiz_id, question_id, order_index)
+             SELECT $1, u.qid, (u.ord - 1)::int
+             FROM unnest($2::int[]) WITH ORDINALITY AS u(qid, ord)
+             ON CONFLICT (quiz_id, question_id) DO UPDATE
+               SET order_index = EXCLUDED.order_index`,
+            [quizId, cleanIds],
+          );
+        } else {
+          await client.query("DELETE FROM quiz_questions WHERE quiz_id = $1", [
+            quizId,
+          ]);
+        }
+      }
+    } catch (m2mErr) {
+      logger.warn("[Quizzes] quiz_questions M2M sync skipped:", m2mErr.message);
+    }
   };
   if (existingClient) {
     await exec(existingClient);
   } else {
     await runQuizTransaction(exec);
+  }
+};
+
+const resolveExistingQuizQuestionIds = async (quiz) => {
+  const fromArray = parseQuizQuestionIds(
+    quiz?.questionIds ?? quiz?.question_ids,
+  );
+  if (fromArray.length > 0) return fromArray;
+  const quizId = quiz?.id ?? quiz?._id;
+  if (!quizId || typeof dbHelpers.pool?.query !== "function") return [];
+
+  try {
+    const regRes = await dbHelpers.pool.query(
+      "SELECT to_regclass('public.quiz_questions') IS NOT NULL AS enabled",
+    );
+    if (regRes?.rows?.[0]?.enabled) {
+      const m2mRes = await dbHelpers.pool.query(
+        "SELECT question_id FROM quiz_questions WHERE quiz_id = $1 ORDER BY order_index ASC",
+        [quizId],
+      );
+      const ids = parseQuizQuestionIds(
+        (m2mRes?.rows || []).map((r) => r.question_id),
+      );
+      if (ids.length > 0) return ids;
+    }
+    const qRes = await dbHelpers.pool.query(
+      "SELECT id FROM questions WHERE quiz_id = $1 AND COALESCE(is_deleted, false) = false",
+      [quizId],
+    );
+    return parseQuizQuestionIds((qRes?.rows || []).map((r) => r.id));
+  } catch {
+    return [];
   }
 };
 
@@ -140,9 +210,46 @@ const validateActiveQuizQuestions = async (payload) => {
 };
 
 const handleUpdateQuiz = asyncHandler(async (req, res) => {
+  const existing = await dbHelpers.findById("quizzes", req.params.id);
+  if (!existing) {
+    return res.status(404).json({ success: false, message: "Quiz not found" });
+  }
+
+  const expectedVersion =
+    req.body?.expectedVersion ?? req.body?.expected_version;
+  if (
+    expectedVersion !== undefined &&
+    expectedVersion !== null &&
+    expectedVersion !== ""
+  ) {
+    const currentVersion = Number(existing.version ?? 1);
+    if (Number(expectedVersion) !== currentVersion) {
+      return res.status(409).json({
+        success: false,
+        code: "VERSION_CONFLICT",
+        message: `Quiz has been modified by another user (expected version ${expectedVersion}, current version ${currentVersion})`,
+        currentVersion,
+      });
+    }
+  }
+
   const normalized = normalizeQuizPayload(req.body);
-  if (Array.isArray(normalized.question_ids)) {
-    const validationErr = await validateActiveQuizQuestions(normalized);
+  const effectiveStatus = normalized.status ?? existing.status;
+  const effectiveIsActive =
+    normalized.is_active ?? existing.isActive ?? existing.is_active;
+  const isActivatingOrActive =
+    effectiveIsActive !== false && effectiveStatus !== "draft";
+
+  if (isActivatingOrActive) {
+    const effectiveQuestionIds = Array.isArray(normalized.question_ids)
+      ? normalized.question_ids
+      : await resolveExistingQuizQuestionIds(existing);
+    const validationErr = await validateActiveQuizQuestions({
+      ...normalized,
+      status: effectiveStatus,
+      is_active: effectiveIsActive,
+      question_ids: effectiveQuestionIds,
+    });
     if (validationErr) {
       return res.status(validationErr.status).json({
         success: false,
@@ -151,12 +258,15 @@ const handleUpdateQuiz = asyncHandler(async (req, res) => {
       });
     }
   }
+
+  const nextVersion = Number(existing.version ?? 1) + 1;
   const updated = await runQuizTransaction(async (client) => {
     const updatedQuiz = await dbHelpers.updateById(
       "quizzes",
       req.params.id,
       {
         ...normalized,
+        version: nextVersion,
         updatedAt: new Date().toISOString(),
       },
       client,
@@ -174,6 +284,7 @@ const handleUpdateQuiz = asyncHandler(async (req, res) => {
   if (!updated) {
     return res.status(404).json({ success: false, message: "Quiz not found" });
   }
+  await invalidateQuizCaches();
   res.json({ success: true, data: updated });
 });
 
@@ -226,6 +337,14 @@ const normalizeQuizPayload = (body = {}) => {
   set("subject", body.subject);
   set("chapter", body.chapter);
   set("topic", body.topic);
+  const parseOptionalInt = (v) => {
+    if (v === undefined || v === null || v === "") return undefined;
+    const n = parseInt(v, 10);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+  };
+  set("subject_id", parseOptionalInt(body.subjectId ?? body.subject_id));
+  set("chapter_id", parseOptionalInt(body.chapterId ?? body.chapter_id));
+  set("topic_id", parseOptionalInt(body.topicId ?? body.topic_id));
   set("category", body.category);
   set("slug", body.slug);
   set("difficulty", body.difficulty);
@@ -240,13 +359,13 @@ const normalizeQuizPayload = (body = {}) => {
       body.questionCount ??
       body.question_count,
   );
-  set(
-    "passing_score",
+  const passingVal =
     body.passingMarks ??
-      body.passing_marks ??
-      body.passingScore ??
-      body.passing_score,
-  );
+    body.passing_marks ??
+    body.passingScore ??
+    body.passing_score;
+  set("passing_score", passingVal);
+  set("passing_marks", passingVal);
   set("negative_marking", body.negativeMarking ?? body.negative_marking);
   set("is_pro", body.isPro ?? body.is_pro);
   set("is_public", body.isPublic ?? body.is_public);
@@ -256,7 +375,17 @@ const normalizeQuizPayload = (body = {}) => {
   set("show_answers", body.showAnswers ?? body.show_answers);
   set("created_by", body.createdBy ?? body.created_by);
   set("metadata", body.metadata);
-  set("tags", body.tags);
+  if (Array.isArray(body.tags)) {
+    set("tags", body.tags.map((t) => String(t).trim()).filter(Boolean));
+  } else if (typeof body.tags === "string") {
+    set(
+      "tags",
+      body.tags
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean),
+    );
+  }
   // Options array from common header variants: Option(s) A-D, Option 1-4,
   // choiceA-D / choice_1-4 (case/space/underscore-insensitive).
   let quizOptions = body.options ?? lowerMap["options"];
@@ -348,6 +477,7 @@ router.post(
       }
       return inserted;
     });
+    await invalidateQuizCaches();
     res.status(201).json({ success: true, data: duplicated });
   }),
 );
@@ -621,8 +751,55 @@ router.delete(
 router.get(
   "/quizzes",
   asyncHandler(async (req, res) => {
-    const quizzes = await dbHelpers.find("quizzes", { include_inactive: true });
-    res.json({ success: true, data: quizzes || [] });
+    const query = { include_inactive: true };
+    if (req.query.active === "true") {
+      delete query.include_inactive;
+      query.isActive = true;
+    } else if (req.query.active === "false") {
+      query.isActive = false;
+    }
+    let quizzes = (await dbHelpers.find("quizzes", query)) || [];
+
+    const reqSubjectId = req.query.subjectId ?? req.query.subject_id;
+    const reqSubject = req.query.subject;
+    if (reqSubjectId) {
+      quizzes = quizzes.filter(
+        (q) =>
+          String(q.subjectId ?? q.subject_id ?? "") === String(reqSubjectId) ||
+          String(q.subject ?? "").toLowerCase() ===
+            String(reqSubjectId).toLowerCase(),
+      );
+    } else if (reqSubject && reqSubject !== "all") {
+      const subLower = String(reqSubject).trim().toLowerCase();
+      quizzes = quizzes.filter(
+        (q) =>
+          String(q.subject ?? "").toLowerCase() === subLower ||
+          String(q.subjectId ?? q.subject_id ?? "") === String(reqSubject),
+      );
+    }
+    if (req.query.status && req.query.status !== "all") {
+      const targetSt = String(req.query.status).trim().toLowerCase();
+      quizzes = quizzes.filter((q) => {
+        const st = String(
+          q.status || (q.isActive || q.is_active ? "active" : "draft"),
+        ).toLowerCase();
+        return st === targetSt;
+      });
+    }
+    if (req.query.search) {
+      const s = String(req.query.search).toLowerCase();
+      quizzes = quizzes.filter(
+        (q) =>
+          String(q.title || "")
+            .toLowerCase()
+            .includes(s) ||
+          String(q.topic || "")
+            .toLowerCase()
+            .includes(s),
+      );
+    }
+
+    res.json({ success: true, data: quizzes });
   }),
 );
 
@@ -635,6 +812,7 @@ router.post(
         .status(400)
         .json({ success: false, message: "Quiz title is required" });
     }
+    if (payload.is_public === undefined) payload.is_public = true;
     const validationErr = await validateActiveQuizQuestions(payload);
     if (validationErr) {
       return res.status(validationErr.status).json({
@@ -648,6 +826,7 @@ router.post(
         "quizzes",
         {
           ...payload,
+          version: 1,
           createdAt: new Date().toISOString(),
         },
         client,
@@ -657,7 +836,79 @@ router.post(
       }
       return inserted;
     });
+    await invalidateQuizCaches();
     res.status(201).json({ success: true, data: newQuiz });
+  }),
+);
+
+// POST /api/admin/quizzes/bulk-status - Bulk activate/deactivate quizzes with empty-quiz guard (P0-08)
+router.post(
+  "/quizzes/bulk-status",
+  asyncHandler(async (req, res) => {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids
+      : Array.isArray(req.body?.quizIds)
+        ? req.body.quizIds
+        : [];
+    if (ids.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Quiz IDs array is required" });
+    }
+    const targetStatus =
+      req.body?.status === "draft" || req.body?.isActive === false
+        ? "draft"
+        : "active";
+    const isActivating = targetStatus === "active";
+
+    const updated = [];
+    const errors = [];
+    for (const id of ids) {
+      const existing = await dbHelpers.findById("quizzes", id);
+      if (!existing) {
+        errors.push({ id, message: "Quiz not found" });
+        continue;
+      }
+      if (isActivating) {
+        const qIds = await resolveExistingQuizQuestionIds(existing);
+        const validationErr = await validateActiveQuizQuestions({
+          ...existing,
+          status: "active",
+          is_active: true,
+          question_ids: qIds,
+        });
+        if (validationErr) {
+          errors.push({
+            id,
+            code: validationErr.code,
+            message: validationErr.message,
+          });
+          continue;
+        }
+      }
+      const saved = await dbHelpers.updateById("quizzes", id, {
+        status: targetStatus,
+        is_active: isActivating,
+        version: Number(existing.version ?? 1) + 1,
+        updatedAt: new Date().toISOString(),
+      });
+      if (saved) updated.push(saved);
+    }
+
+    if (updated.length === 0 && errors.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: errors[0].message,
+        errors,
+      });
+    }
+    await invalidateQuizCaches();
+    res.json({
+      success: true,
+      updated: updated.length,
+      data: updated,
+      ...(errors.length > 0 ? { errors } : {}),
+    });
   }),
 );
 
@@ -730,25 +981,56 @@ router.post(
     }
     const inserted = [];
     const skipped = [];
-    items.forEach((item, index) => {
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
       const payload = normalizeQuizPayload(item || {});
       if (!payload.title) {
         skipped.push({
           row: index + 1,
           reason: `Missing title/name (received: ${Object.keys(item || {}).join(", ")})`,
         });
-        return;
+        continue;
+      }
+      if (payload.is_public === undefined) payload.is_public = true;
+      const validationErr = await validateActiveQuizQuestions(payload);
+      if (validationErr) {
+        skipped.push({
+          row: index + 1,
+          code: validationErr.code,
+          reason: validationErr.message,
+        });
+        continue;
       }
       inserted.push(payload);
-    });
-    const results = [];
-    for (const payload of inserted) {
-      const q = await dbHelpers.insertOne("quizzes", {
-        ...payload,
-        createdAt: new Date().toISOString(),
-      });
-      results.push(q);
     }
+    if (inserted.length === 0 && skipped.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: skipped[0].reason || "No valid quizzes to import",
+        skipped: skipped.length,
+        skipDetails: skipped,
+      });
+    }
+    const results = await runQuizTransaction(async (client) => {
+      const saved = [];
+      for (const payload of inserted) {
+        const q = await dbHelpers.insertOne(
+          "quizzes",
+          {
+            ...payload,
+            version: 1,
+            createdAt: new Date().toISOString(),
+          },
+          client,
+        );
+        if (q?.id && Array.isArray(payload.question_ids)) {
+          await syncQuizQuestions(q.id, payload.question_ids, client);
+        }
+        saved.push(q);
+      }
+      return saved;
+    });
+    await invalidateQuizCaches();
     res.status(201).json({
       success: true,
       count: results.length,
@@ -983,6 +1265,7 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Quiz not found" });
     }
+    await invalidateQuizCaches();
     res.json({ success: true, message: "Quiz moved to trash" });
   }),
 );

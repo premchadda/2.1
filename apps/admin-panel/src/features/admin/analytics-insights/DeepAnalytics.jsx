@@ -70,6 +70,14 @@ const formatNumber = (num) => {
   return Number(num).toLocaleString("en-IN");
 };
 
+const metric = (value) =>
+  (typeof value === "number" || (typeof value === "string" && value.trim())) &&
+  Number.isFinite(Number(value))
+    ? Number(value)
+    : null;
+
+const formatPercent = (value) => (value === null ? "Unavailable" : `${value}%`);
+
 export default function DeepAnalytics() {
   const [activeTab, setActiveTab] = useState("funnel");
   const [loading, setLoading] = useState(true);
@@ -337,6 +345,13 @@ export default function DeepAnalytics() {
       dau.forEach((d) => {
         csv += `${d.date},${d.count}\n`;
       });
+    } else if (activeTab === "diagnostics") {
+      csv += "Section,Metric,Value\n";
+      for (const [section, values] of Object.entries(diagnostics)) {
+        for (const [name, value] of Object.entries(values)) {
+          csv += `${section},${name},${value ?? ""}\n`;
+        }
+      }
     } else {
       csv += "Cohort,Size,P1,P2,P3,P4,P5,P6\n";
       cohorts.forEach((c) => {
@@ -365,32 +380,350 @@ export default function DeepAnalytics() {
   const diagnostics = useMemo(() => {
     return {
       difficulty: {
-        easy: Number(diagnosticsData?.difficulty?.easy ?? 38),
-        medium: Number(diagnosticsData?.difficulty?.medium ?? 45),
-        hard: Number(diagnosticsData?.difficulty?.hard ?? 17),
+        easy: metric(diagnosticsData?.difficulty?.easy),
+        medium: metric(diagnosticsData?.difficulty?.medium),
+        hard: metric(diagnosticsData?.difficulty?.hard),
       },
       reliability: {
-        completionRate: Number(
-          diagnosticsData?.reliability?.completionRate ?? 98.4,
+        completionRate: metric(diagnosticsData?.reliability?.completionRate),
+        anomalousDropouts: metric(
+          diagnosticsData?.reliability?.anomalousDropouts,
         ),
-        anomalousDropouts: Number(
-          diagnosticsData?.reliability?.anomalousDropouts ?? 0,
-        ),
-        totalRecentSessions: Number(
-          diagnosticsData?.reliability?.totalRecentSessions ?? 100,
+        totalRecentSessions: metric(
+          diagnosticsData?.reliability?.totalRecentSessions,
         ),
       },
       practiceBridge: {
-        practiceActiveAvgScore: Number(
-          diagnosticsData?.practiceBridge?.practiceActiveAvgScore ?? 78.4,
+        practiceActiveAvgScore: metric(
+          diagnosticsData?.practiceBridge?.practiceActiveAvgScore,
         ),
-        mockOnlyAvgScore: Number(
-          diagnosticsData?.practiceBridge?.mockOnlyAvgScore ?? 55.6,
+        mockOnlyAvgScore: metric(
+          diagnosticsData?.practiceBridge?.mockOnlyAvgScore,
         ),
-        delta: Number(diagnosticsData?.practiceBridge?.delta ?? 22.8),
+        delta: metric(diagnosticsData?.practiceBridge?.delta),
       },
     };
   }, [diagnosticsData]);
+
+  const hasAnyData = Boolean(
+    funnelData ||
+    cohortData ||
+    engagementData ||
+    userScoresData ||
+    diagnosticsData,
+  );
+
+  if (loading && !hasAnyData) {
+    return (
+      <div
+        className="p-3 sm:p-4 max-w-7xl mx-auto space-y-3.5"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading deep analytics"
+      >
+        {/* Top unified tabs & actions skeleton */}
+        <div className="flex items-center justify-between gap-2 p-1.5 bg-white dark:bg-gray-800/90 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-700/80 overflow-hidden">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {[128, 124, 118, 144, 126].map((w, idx) => (
+              <div
+                key={idx}
+                className="skeleton-enhanced h-8 rounded-xl shrink-0"
+                style={{ width: `${w}px` }}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 pl-1.5 pr-0.5">
+            <div
+              className="skeleton-enhanced h-8 w-20 rounded-xl"
+              aria-hidden="true"
+            />
+            <div
+              className="skeleton-enhanced h-8 w-28 rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* 5 Summary KPI cards skeleton */}
+        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-3">
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className={`bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-2 ${
+                idx === 4 ? "col-span-3 sm:col-span-1" : ""
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <div
+                  className="skeleton-enhanced h-3 w-16 rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced w-5 h-5 sm:w-7 sm:h-7 rounded-lg shrink-0"
+                  aria-hidden="true"
+                />
+              </div>
+              <div
+                className="skeleton-enhanced h-6 w-16 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-2.5 w-20 rounded"
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Active tab content skeleton */}
+        {activeTab === "cohort" ? (
+          <div className="space-y-3.5">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-3 sm:p-4 flex items-center justify-between gap-3 flex-wrap">
+              <div
+                className="skeleton-enhanced h-8 w-64 rounded-xl"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-6 w-44 rounded-lg"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
+              <div className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 px-4 py-3 grid grid-cols-8 gap-3">
+                {[0, 1, 2, 3, 4, 5, 6, 7].map((c) => (
+                  <div
+                    key={c}
+                    className="skeleton-enhanced h-3 w-16 rounded"
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+              <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                {[0, 1, 2, 3, 4, 5].map((r) => (
+                  <div
+                    key={r}
+                    className="px-4 py-3 grid grid-cols-8 gap-3 items-center"
+                  >
+                    <div
+                      className="skeleton-enhanced h-4 w-20 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-12 rounded"
+                      aria-hidden="true"
+                    />
+                    {[0, 1, 2, 3, 4, 5].map((cell) => (
+                      <div
+                        key={cell}
+                        className="skeleton-enhanced h-6 w-12 mx-auto rounded-lg"
+                        aria-hidden="true"
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : activeTab === "engagement" ? (
+          <div className="space-y-3.5">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-3 sm:p-4 flex items-center justify-between gap-3">
+              <div
+                className="skeleton-enhanced h-8 w-52 rounded-xl"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-8 w-36 rounded-xl"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {[0, 1].map((chart) => (
+                <div
+                  key={chart}
+                  className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-4 sm:p-5 space-y-3"
+                >
+                  <div
+                    className="skeleton-enhanced h-4 w-48 rounded"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-56 w-full rounded-xl"
+                    aria-hidden="true"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : activeTab === "scores" ? (
+          <div className="space-y-3.5">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-2.5 sm:p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div
+                className="skeleton-enhanced h-9 w-full lg:w-72 rounded-xl"
+                aria-hidden="true"
+              />
+              <div className="flex items-center gap-1.5 overflow-hidden">
+                {[80, 110, 80, 84, 96].map((w, idx) => (
+                  <div
+                    key={idx}
+                    className="skeleton-enhanced h-8 rounded-xl shrink-0"
+                    style={{ width: `${w}px` }}
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
+              <div className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 px-4 py-3 grid grid-cols-6 gap-4">
+                {[0, 1, 2, 3, 4, 5].map((c) => (
+                  <div
+                    key={c}
+                    className={`skeleton-enhanced h-3 w-20 rounded ${c >= 3 ? "ml-auto" : ""}`}
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+              <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                {[0, 1, 2, 3, 4, 5].map((r) => (
+                  <div
+                    key={r}
+                    className="px-4 py-3 grid grid-cols-6 gap-4 items-center"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className="skeleton-enhanced w-7 h-7 rounded-lg shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div className="space-y-1 flex-1">
+                        <div
+                          className="skeleton-enhanced h-3.5 w-24 rounded"
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="skeleton-enhanced h-2.5 w-32 rounded"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
+                    <div
+                      className="skeleton-enhanced h-5 w-14 rounded-md"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-5 w-24 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-12 ml-auto rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-10 ml-auto rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-4 w-12 ml-auto rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : activeTab === "diagnostics" ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {[0, 1, 2].map((card) => (
+              <div
+                key={card}
+                className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex items-center gap-2">
+                  <div
+                    className="skeleton-enhanced w-5 h-5 rounded"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-4 w-44 rounded"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div
+                  className="skeleton-enhanced h-3 w-full rounded"
+                  aria-hidden="true"
+                />
+                <div
+                  className="skeleton-enhanced h-3 w-4/5 rounded"
+                  aria-hidden="true"
+                />
+                <div className="space-y-2.5 pt-2">
+                  <div
+                    className="skeleton-enhanced h-8 w-full rounded-xl"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-8 w-full rounded-xl"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-4 sm:p-5 space-y-4">
+            <div className="space-y-1.5">
+              <div
+                className="skeleton-enhanced h-4 w-52 rounded"
+                aria-hidden="true"
+              />
+              <div
+                className="skeleton-enhanced h-3 w-80 max-w-full rounded"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="space-y-3">
+              {[100, 82, 65, 48, 28].map((pct, idx) => (
+                <div key={idx} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="skeleton-enhanced w-5 h-5 rounded-md"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3.5 w-32 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-12 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-3.5 w-10 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div className="h-3 w-full bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden p-0.5">
+                    <div
+                      className="skeleton-enhanced h-full rounded-full"
+                      style={{ width: `${pct}%` }}
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div
+              className="skeleton-enhanced h-16 w-full rounded-xl"
+              aria-hidden="true"
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="p-3 sm:p-4 max-w-7xl mx-auto space-y-3.5">
@@ -1013,7 +1346,7 @@ export default function DeepAnalytics() {
               <div className="flex justify-between font-bold">
                 <span>Easy (Foundation)</span>
                 <span className="text-emerald-600">
-                  {diagnostics.difficulty.easy}%
+                  {formatPercent(diagnostics.difficulty.easy)}
                 </span>
               </div>
               <div className="w-full bg-gray-100 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
@@ -1028,7 +1361,7 @@ export default function DeepAnalytics() {
               <div className="flex justify-between font-bold pt-1">
                 <span>Medium (Standard)</span>
                 <span className="text-blue-600">
-                  {diagnostics.difficulty.medium}%
+                  {formatPercent(diagnostics.difficulty.medium)}
                 </span>
               </div>
               <div className="w-full bg-gray-100 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
@@ -1043,7 +1376,7 @@ export default function DeepAnalytics() {
               <div className="flex justify-between font-bold pt-1">
                 <span>Hard (Advanced Ranker)</span>
                 <span className="text-purple-600">
-                  {diagnostics.difficulty.hard}%
+                  {formatPercent(diagnostics.difficulty.hard)}
                 </span>
               </div>
               <div className="w-full bg-gray-100 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
@@ -1070,16 +1403,17 @@ export default function DeepAnalytics() {
             </p>
             <div className="pt-2 text-center space-y-1">
               <p className="text-3xl font-black text-emerald-600 dark:text-emerald-400">
-                {diagnostics.reliability.completionRate}%
+                {formatPercent(diagnostics.reliability.completionRate)}
               </p>
               <p className="text-[10px] font-bold text-gray-400 uppercase">
                 Test Session Integrity
               </p>
             </div>
             <p className="text-[11px] text-gray-500 dark:text-gray-400 pt-2 border-t border-gray-100 dark:border-gray-800">
-              {diagnostics.reliability.anomalousDropouts === 0
-                ? `Zero anomalous dropouts detected across the last ${diagnostics.reliability.totalRecentSessions} active sessions.`
-                : `${diagnostics.reliability.anomalousDropouts} anomalous dropout(s) detected across ${diagnostics.reliability.totalRecentSessions} sessions.`}
+              {diagnostics.reliability.totalRecentSessions &&
+              diagnostics.reliability.anomalousDropouts !== null
+                ? `${diagnostics.reliability.anomalousDropouts} potential dropouts flagged across ${diagnostics.reliability.totalRecentSessions} recent sessions.`
+                : "No recent session data available."}
             </p>
           </div>
 
@@ -1091,26 +1425,23 @@ export default function DeepAnalytics() {
               </h4>
             </div>
             <p className="text-xs text-gray-400">
-              Students who solve Practice Lab questions score on average{" "}
-              <strong>
-                {diagnostics.practiceBridge.delta > 0
-                  ? `+${diagnostics.practiceBridge.delta}`
-                  : diagnostics.practiceBridge.delta}
-                % higher
-              </strong>{" "}
-              on full mock tests.
+              {diagnostics.practiceBridge.delta === null
+                ? "A score comparison needs completed attempts from both groups."
+                : `Average score difference: ${diagnostics.practiceBridge.delta > 0 ? "+" : ""}${diagnostics.practiceBridge.delta} percentage points for users with Practice Lab activity.`}
             </p>
             <div className="pt-2 space-y-2 text-xs font-bold">
               <div className="flex items-center justify-between p-2 rounded-xl bg-gray-50 dark:bg-gray-800/60">
                 <span className="text-gray-500">Practice Lab Active</span>
                 <span className="text-indigo-600 dark:text-indigo-400">
-                  Avg {diagnostics.practiceBridge.practiceActiveAvgScore}% Score
+                  {formatPercent(
+                    diagnostics.practiceBridge.practiceActiveAvgScore,
+                  )}
                 </span>
               </div>
               <div className="flex items-center justify-between p-2 rounded-xl bg-gray-50 dark:bg-gray-800/60">
                 <span className="text-gray-500">Mock Only</span>
                 <span className="text-gray-700 dark:text-gray-300">
-                  Avg {diagnostics.practiceBridge.mockOnlyAvgScore}% Score
+                  {formatPercent(diagnostics.practiceBridge.mockOnlyAvgScore)}
                 </span>
               </div>
             </div>

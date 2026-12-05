@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ChevronRight, Plus, Crown } from "lucide-react";
+import { ChevronRight, Plus, Crown, Users } from "lucide-react";
 import { useState } from "react";
 import { isSeriesEnrolled } from "../../lib/enrollment.js";
 import { parseLanguageList } from "../../lib/language.js";
@@ -15,6 +15,7 @@ function TestSeriesCard({
   onEnroll,
   showCategories = true,
   className = "",
+  index = null,
 }) {
   const {
     _id,
@@ -146,10 +147,10 @@ function TestSeriesCard({
       return (
         <Link
           to={targetUrl}
-          className={`w-full py-2 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1 shadow-sm transition-all ${
+          className={`w-full py-2 text-xs font-semibold rounded-xl border flex items-center justify-center gap-1 transition-colors ${
             isSeriesPro
-              ? "bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-amber-500/15"
-              : "bg-gradient-to-r from-brand-start to-brand-end hover:opacity-95"
+              ? "bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border-amber-200/80 hover:border-amber-600 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50 dark:hover:bg-amber-600 dark:hover:text-white"
+              : "bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border-indigo-200/70 hover:border-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/50 dark:hover:bg-indigo-600 dark:hover:text-white"
           }`}
           aria-label={
             requiresPro && !hasProPass
@@ -166,7 +167,7 @@ function TestSeriesCard({
       return (
         <Link
           to="/pass"
-          className="w-full py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 shadow-sm shadow-amber-500/20 transition-all active:scale-98"
+          className="w-full py-2 bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200/80 hover:border-amber-600 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50 dark:hover:bg-amber-600 dark:hover:text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors active:scale-98"
         >
           <Crown className="w-3.5 h-3.5" />
           <span>Get Pro</span>
@@ -177,7 +178,7 @@ function TestSeriesCard({
       return (
         <button
           onClick={handleEnrollClick}
-          className="w-full py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1 shadow-sm transition-all active:scale-98"
+          className="w-full py-2 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200/80 hover:border-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/50 dark:hover:bg-emerald-600 dark:hover:text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1 transition-colors active:scale-98"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Add</span>
@@ -188,7 +189,7 @@ function TestSeriesCard({
       return (
         <Link
           to={`/test-series/${seriesId}`}
-          className="w-full py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 shadow-sm shadow-amber-500/20 transition-all active:scale-98"
+          className="w-full py-2 bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200/80 hover:border-amber-600 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50 dark:hover:bg-amber-600 dark:hover:text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors active:scale-98"
         >
           <Crown className="w-3.5 h-3.5" />
           <span>View Pro Series</span>
@@ -199,7 +200,7 @@ function TestSeriesCard({
     return (
       <Link
         to={`/test-series/${seriesId}`}
-        className="w-full py-2 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1 bg-gradient-to-r from-brand-start to-brand-end hover:opacity-95 shadow-sm transition-all"
+        className="w-full py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1 bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200/70 hover:border-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/50 dark:hover:bg-indigo-600 dark:hover:text-white transition-colors"
       >
         View
         <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -214,13 +215,18 @@ function TestSeriesCard({
 
   return (
     <div
-      className={`test-series-card h-full flex flex-col self-stretch ${className || "flex-shrink-0 w-[250px] sm:w-[270px] md:w-[280px] max-w-full"}`}
+      style={
+        typeof index === "number"
+          ? { "--card-index": Math.min(index, 8) }
+          : undefined
+      }
+      className={`test-series-card card-enter h-full flex flex-col self-stretch ${className || "flex-shrink-0 w-[250px] sm:w-[270px] md:w-[280px] max-w-full"}`}
     >
       <Card
         variant="default"
         padding="p-0"
         hover
-        className="h-full flex flex-col justify-between overflow-hidden group"
+        className="h-full flex flex-col justify-between overflow-hidden group card-hover-lift cursor-card"
       >
         <Link to={targetUrl} className="flex-1 flex flex-col p-4">
           {/* Top Row: Logo + Exam Name on Left | PRO/FREE + Users on Right */}
@@ -260,8 +266,9 @@ function TestSeriesCard({
                   FREE
                 </Badge>
               )}
-              <span className="text-xs text-gray-500 dark:text-gray-400 font-medium ml-0.5">
-                👥 {formatUserCount(displayUserCount)}
+              <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-medium tabular-nums ml-0.5">
+                <Users className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                {formatUserCount(displayUserCount)}
               </span>
             </div>
           </div>
@@ -290,7 +297,7 @@ function TestSeriesCard({
               {freeTests || 0} Free
             </span>
             <span
-              className="text-cyan-500 dark:text-cyan-400 font-medium truncate max-w-[100px] text-right"
+              className="text-slate-500 dark:text-slate-400 font-medium truncate max-w-[100px] text-right"
               title={parsedLanguages.join(", ")}
             >
               {parsedLanguages.join(", ")}

@@ -1,28 +1,105 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
-import { FileText, Search, Download, Eye, BarChart2, X } from "lucide-react";
+import {
+  FileText,
+  Search,
+  Download,
+  Eye,
+  BarChart2,
+  X,
+  Trophy,
+} from "lucide-react";
 import { adminAPI } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
 
 // FIX C6: ResultsManager now has working Export CSV, View Details modal, and Analytics buttons
+const formatAnswerDisplay = (
+  rawVal,
+  explicitLetter,
+  explicitText,
+  options = [],
+) => {
+  const isBlank =
+    rawVal === "-" || rawVal === "" || rawVal === null || rawVal === undefined;
+  if (isBlank && !explicitLetter && !explicitText) {
+    return { letter: null, text: null, display: "—", isSkipped: true };
+  }
+  let letter = explicitLetter || null;
+  let text = explicitText || null;
+
+  if (!letter) {
+    if (typeof rawVal === "string" && /^[A-Za-z]$/.test(rawVal.trim())) {
+      letter = rawVal.trim().toUpperCase();
+      const idx = letter.charCodeAt(0) - 65;
+      if (!text && Array.isArray(options) && options[idx] !== undefined) {
+        const opt = options[idx];
+        text =
+          typeof opt === "object"
+            ? (opt?.text ?? opt?.label ?? opt?.value ?? "")
+            : String(opt);
+      }
+    } else {
+      const num = Number(rawVal);
+      if (Number.isInteger(num) && num >= 0 && num < 26) {
+        letter = String.fromCharCode(65 + num);
+        if (!text && Array.isArray(options) && options[num] !== undefined) {
+          const opt = options[num];
+          text =
+            typeof opt === "object"
+              ? (opt?.text ?? opt?.label ?? opt?.value ?? "")
+              : String(opt);
+        }
+      }
+    }
+  }
+
+  const display = letter
+    ? text
+      ? `${letter}. ${text}`
+      : letter
+    : String(rawVal ?? "—");
+  return { letter, text, display, isSkipped: false };
+};
 
 export default function ResultsManager() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [searchTerm, setSearchTerm] = useState(
+    () => searchParams.get("search") || "",
+  );
+  const [filter, setFilter] = useState(
+    () => searchParams.get("status") || "all",
+  );
+  const [testIdFilter, setTestIdFilter] = useState(
+    () => searchParams.get("testId") || "all",
+  );
+  const [seriesIdFilter, setSeriesIdFilter] = useState(
+    () => searchParams.get("seriesId") || "all",
+  );
+  const [fromDate, setFromDate] = useState(
+    () => searchParams.get("from") || "",
+  );
+  const [toDate, setToDate] = useState(() => searchParams.get("to") || "");
+  const [testsList, setTestsList] = useState([]);
+  const [seriesList, setSeriesList] = useState([]);
   const [selectedResult, setSelectedResult] = useState(null);
   const [showAnalytics, setShowAnalytics] = useState(null);
+  const [detailAttempt, setDetailAttempt] = useState(null);
   const [questionDetail, setQuestionDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(15);
+  const filterMountedRef = useRef(false);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filter]);
+  }, [searchTerm, filter, testIdFilter, seriesIdFilter, fromDate, toDate]);
 
   // Parse "85%"-style strings as well as numbers.
   const pctOf = (v) => {
@@ -34,40 +111,97 @@ export default function ResultsManager() {
     return Number.isFinite(n) ? n : 0;
   };
 
-  useEffect(() => {
-    fetchResults();
-  }, []);
+  const isResultPassed = (r) => {
+    if (typeof r?.passed === "boolean") return r.passed;
+    if (r?.passingMarks !== null && r?.passingMarks !== undefined) {
+      return (Number(r?.score) || 0) >= Number(r.passingMarks);
+    }
+    return pctOf(r?.percentage) >= 50;
+  };
 
-  const fetchResults = async () => {
-    try {
-      const pageLimit = 500;
-      const firstRes = await adminAPI.getResults({ page: 1, limit: pageLimit });
-      if (firstRes.data?.success) {
-        let allRows = firstRes.data.data || [];
-        const totalPagesCount = firstRes.data?.pagination?.totalPages || 1;
-        const maxPages = Math.min(totalPagesCount, 10);
-        if (maxPages > 1) {
-          const rest = await Promise.all(
-            Array.from({ length: maxPages - 1 }, (_, i) =>
-              adminAPI.getResults({ page: i + 2, limit: pageLimit }),
-            ),
-          );
-          for (const r of rest) {
-            if (r.data?.success && Array.isArray(r.data.data)) {
-              allRows = allRows.concat(r.data.data);
+  const fetchResults = useCallback(
+    async (overrideParams) => {
+      try {
+        const pageLimit = 500;
+        const filterParams = overrideParams ?? {
+          ...(testIdFilter !== "all" ? { testId: testIdFilter } : {}),
+          ...(seriesIdFilter !== "all" ? { seriesId: seriesIdFilter } : {}),
+          ...(filter !== "all" ? { status: filter } : {}),
+          ...(searchTerm.trim() ? { search: searchTerm.trim() } : {}),
+          ...(fromDate ? { from: fromDate } : {}),
+          ...(toDate ? { to: toDate } : {}),
+        };
+        const firstRes = await adminAPI.getResults({
+          page: 1,
+          limit: pageLimit,
+          ...filterParams,
+        });
+        if (!firstRes) return;
+        if (firstRes.data?.success) {
+          let allRows = firstRes.data.data || [];
+          const totalPagesCount = firstRes.data?.pagination?.totalPages || 1;
+          const maxPages = Math.min(totalPagesCount, 10);
+          if (maxPages > 1) {
+            const rest = await Promise.all(
+              Array.from({ length: maxPages - 1 }, (_, i) =>
+                adminAPI.getResults({
+                  page: i + 2,
+                  limit: pageLimit,
+                  ...filterParams,
+                }),
+              ),
+            );
+            for (const r of rest) {
+              if (r?.data?.success && Array.isArray(r.data.data)) {
+                allRows = allRows.concat(r.data.data);
+              }
             }
           }
+          setResults(allRows);
         }
-        setResults(allRows);
+      } catch (error) {
+        logger.error("Failed to fetch results:", error);
+        toast.error("Failed to load results");
+        setResults([]);
+      } finally {
+        setLoading(false);
       }
-    } catch (error) {
-      logger.error("Failed to fetch results:", error);
-      toast.error("Failed to load results");
-      setResults([]);
-    } finally {
-      setLoading(false);
+    },
+    [testIdFilter, seriesIdFilter, filter, searchTerm, fromDate, toDate],
+  );
+
+  useEffect(() => {
+    fetchResults({});
+    // Load filter dropdown metadata when available
+    if (typeof adminAPI.getTests === "function") {
+      Promise.resolve(adminAPI.getTests({ limit: 200 }))
+        .then((res) => {
+          const rows = res?.data?.data?.tests || res?.data?.data || [];
+          if (Array.isArray(rows)) setTestsList(rows);
+        })
+        .catch(() => {});
     }
-  };
+    if (typeof adminAPI.getTestSeries === "function") {
+      Promise.resolve(adminAPI.getTestSeries({ limit: 200 }))
+        .then((res) => {
+          const rows = res?.data?.data || [];
+          if (Array.isArray(rows)) setSeriesList(rows);
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!filterMountedRef.current) {
+      filterMountedRef.current = true;
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      fetchResults();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [fetchResults]);
 
   // FIX C6: Export CSV handler (exports the FILTERED set, CSV-sanitized)
   const sanitizeCsvCell = (v) => {
@@ -130,6 +264,7 @@ export default function ResultsManager() {
 
   useEffect(() => {
     if (!showAnalytics) {
+      setDetailAttempt(null);
       setQuestionDetail(null);
       setDetailError(null);
       return;
@@ -143,12 +278,16 @@ export default function ResultsManager() {
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
+    setDetailAttempt(null);
     setQuestionDetail(null);
     adminAPI
       .getResultDetail(attemptId)
       .then((res) => {
         if (cancelled) return;
         const payload = res?.data?.data ?? res?.data ?? null;
+        if (payload?.attempt) {
+          setDetailAttempt(payload.attempt);
+        }
         const questions =
           payload?.questions ||
           payload?.answers ||
@@ -181,13 +320,38 @@ export default function ResultsManager() {
   const filteredResults = results.filter((r) => {
     const search = searchTerm.toLowerCase();
     const matchesSearch =
+      !search ||
       (r.userName || "").toLowerCase().includes(search) ||
-      (r.testName || "").toLowerCase().includes(search);
+      (r.testName || "").toLowerCase().includes(search) ||
+      (r.seriesName || "").toLowerCase().includes(search) ||
+      String(r.id || "").includes(search);
+    const passed = isResultPassed(r);
     const matchesFilter =
       filter === "all" ||
-      (filter === "passed" && pctOf(r.percentage) >= 50) ||
-      (filter === "failed" && pctOf(r.percentage) < 50);
-    return matchesSearch && matchesFilter;
+      (filter === "passed" && passed) ||
+      (filter === "failed" && !passed);
+    const matchesTest =
+      testIdFilter === "all" || String(r.testId ?? "") === String(testIdFilter);
+    const matchesSeries =
+      seriesIdFilter === "all" ||
+      String(r.seriesId ?? "") === String(seriesIdFilter);
+    const attemptedTs = r.attemptedAt
+      ? new Date(r.attemptedAt).getTime()
+      : null;
+    const matchesFrom =
+      !fromDate || !attemptedTs || attemptedTs >= new Date(fromDate).getTime();
+    const matchesTo =
+      !toDate ||
+      !attemptedTs ||
+      attemptedTs <= new Date(`${toDate}T23:59:59.999Z`).getTime();
+    return (
+      matchesSearch &&
+      matchesFilter &&
+      matchesTest &&
+      matchesSeries &&
+      matchesFrom &&
+      matchesTo
+    );
   });
 
   const totalPages = Math.ceil(filteredResults.length / pageSize);
@@ -205,8 +369,8 @@ export default function ResultsManager() {
   const pct = (r) => pctOf(r?.percentage);
   const stats = {
     total: results.length,
-    passed: results.filter((r) => pct(r) >= 50).length,
-    failed: results.filter((r) => pct(r) < 50).length,
+    passed: results.filter((r) => isResultPassed(r)).length,
+    failed: results.filter((r) => !isResultPassed(r)).length,
     avgScore:
       results.length > 0
         ? Math.round(
@@ -223,7 +387,158 @@ export default function ResultsManager() {
   };
 
   if (loading) {
-    return <div className="p-6">Loading...</div>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading test results"
+        className="p-3 sm:p-4 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-2">
+          <div className="space-y-2">
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-7 w-40 rounded-lg"
+            />
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-56 rounded"
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-32 rounded-lg"
+          />
+        </div>
+
+        {/* Stats Skeleton */}
+        <div className="p-3 grid grid-cols-2 md:grid-cols-4 gap-4">
+          {Array.from({ length: 4 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 p-4 rounded-lg shadow border dark:border-gray-700 space-y-2"
+            >
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-3.5 w-24 rounded"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-16 rounded-md"
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Filters Skeleton */}
+        <div className="flex flex-col sm:flex-row gap-4">
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 flex-1 rounded-lg"
+          />
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-full sm:w-36 rounded-lg"
+          />
+        </div>
+
+        {/* Table Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-gray-50 dark:bg-gray-900">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    User
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Test
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Score
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Percentage
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Rank
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Time
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Date
+                  </th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-28 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-40 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-14 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-12 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-6 w-12 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-16 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced h-4 w-20 rounded"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-6 w-6 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-6 w-6 rounded"
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -237,14 +552,25 @@ export default function ResultsManager() {
             View and analyze all test results
           </p>
         </div>
-        {/* FIX C6: Export CSV button now works */}
-        <button
-          onClick={handleExportCSV}
-          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
-        >
-          <Download className="w-5 h-5" />
-          Export CSV
-        </button>
+        {/* Header Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate("/admin/leaderboards")}
+            className="flex items-center gap-2 px-4 py-2 border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-sm font-semibold transition"
+          >
+            <Trophy className="w-4 h-4" />
+            Leaderboards
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold transition"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+        </div>
       </div>
 
       {/* Stats */}
@@ -280,28 +606,82 @@ export default function ResultsManager() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4 mb-6">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 w-5 h-5" />
+      <div className="bg-white dark:bg-gray-800 p-3 sm:p-4 rounded-xl border border-gray-200 dark:border-gray-700 mb-6 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 w-4 h-4" />
+            <input
+              type="text"
+              aria-label="Search by user or test"
+              placeholder="Search by user, test, series, or attempt ID..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <select
+            aria-label="Filter"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="all">All Results</option>
+            <option value="passed">Passed</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <select
+            aria-label="Filter by test series"
+            value={seriesIdFilter}
+            onChange={(e) => setSeriesIdFilter(e.target.value)}
+            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="all">All Test Series</option>
+            {seriesList.map((s) => {
+              const sid = s.id ?? s._id;
+              return (
+                <option key={sid} value={sid}>
+                  {s.title || s.name || `Series #${sid}`}
+                </option>
+              );
+            })}
+          </select>
+
+          <select
+            aria-label="Filter by test"
+            value={testIdFilter}
+            onChange={(e) => setTestIdFilter(e.target.value)}
+            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="all">All Tests</option>
+            {testsList.map((t) => {
+              const tid = t.id ?? t._id;
+              return (
+                <option key={tid} value={tid}>
+                  {t.title || t.name || `Test #${tid}`}
+                </option>
+              );
+            })}
+          </select>
+
           <input
-            type="text"
-            aria-label="Search by user or test"
-            placeholder="Search by user or test..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+            type="date"
+            aria-label="From date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+          />
+
+          <input
+            type="date"
+            aria-label="To date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
           />
         </div>
-        <select
-          aria-label="Filter"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
-        >
-          <option value="all">All Results</option>
-          <option value="passed">Passed</option>
-          <option value="failed">Failed</option>
-        </select>
       </div>
 
       {/* Table */}
@@ -355,7 +735,15 @@ export default function ResultsManager() {
                     </p>
                   </td>
                   <td className="px-4 py-3 text-gray-900 dark:text-white">
-                    {result.score}/{result.totalMarks}
+                    <div>
+                      {result.score}/{result.totalMarks}
+                    </div>
+                    {result.passingMarks !== null &&
+                      result.passingMarks !== undefined && (
+                        <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                          Pass: {result.passingMarks}
+                        </div>
+                      )}
                   </td>
                   <td className="px-4 py-3">
                     <span
@@ -517,7 +905,7 @@ export default function ResultsManager() {
                     <p
                       className={`font-bold text-lg ${getScoreColor(selectedResult.percentage)}`}
                     >
-                      {selectedResult.percentage}%
+                      {pctOf(selectedResult.percentage)}%
                     </p>
                   </div>
                   <div>
@@ -526,6 +914,26 @@ export default function ResultsManager() {
                     </label>
                     <p className="font-bold text-indigo-600 dark:text-indigo-400 text-lg">
                       {selectedResult.rank ? `#${selectedResult.rank}` : "–"}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                      Passing Marks
+                    </label>
+                    <p className="font-bold text-gray-900 dark:text-white text-lg">
+                      {selectedResult.passingMarks !== null &&
+                      selectedResult.passingMarks !== undefined
+                        ? selectedResult.passingMarks
+                        : "—"}
+                      <span
+                        className={`ml-2 text-xs px-2 py-0.5 rounded-full font-semibold ${
+                          isResultPassed(selectedResult)
+                            ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
+                            : "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                        }`}
+                      >
+                        {isResultPassed(selectedResult) ? "Passed" : "Failed"}
+                      </span>
                     </p>
                   </div>
                   <div>
@@ -608,18 +1016,64 @@ export default function ResultsManager() {
                       Rank
                     </span>
                     <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                      {showAnalytics.rank ? `#${showAnalytics.rank}` : "–"}
+                      {(detailAttempt?.rank ?? showAnalytics.rank)
+                        ? `#${detailAttempt?.rank ?? showAnalytics.rank}`
+                        : "–"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sm text-gray-500 dark:text-gray-400">
+                      Passing Marks
+                    </span>
+                    <span className="font-semibold text-gray-900 dark:text-white">
+                      {(detailAttempt?.passingMarks ??
+                        showAnalytics.passingMarks) != null
+                        ? (detailAttempt?.passingMarks ??
+                          showAnalytics.passingMarks)
+                        : "—"}
                     </span>
                   </div>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-2">
-                    Question-wise breakdown
-                  </h3>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                      Question-wise breakdown
+                    </h3>
+                    {Array.isArray(questionDetail) &&
+                      questionDetail.some((q) => q.fromSnapshot) && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                          Attempt Snapshot Verified
+                        </span>
+                      )}
+                  </div>
                   {detailLoading && (
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Loading question-wise detail…
-                    </p>
+                    <div
+                      role="status"
+                      aria-busy="true"
+                      aria-label="Loading question-wise detail"
+                      className="space-y-2 rounded-xl border border-gray-100 dark:border-gray-600 p-3"
+                    >
+                      {Array.from({ length: 3 }).map((_, idx) => (
+                        <div key={idx} className="flex items-center gap-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-6 rounded"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 flex-1 rounded"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-12 rounded"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-4 w-14 rounded"
+                          />
+                        </div>
+                      ))}
+                    </div>
                   )}
                   {!detailLoading &&
                     Array.isArray(questionDetail) &&
@@ -652,45 +1106,69 @@ export default function ResultsManager() {
                                 q.question ||
                                 q.title ||
                                 `Question ${idx + 1}`;
-                              const selected =
+                              const rawSelected =
                                 q.selectedOption ??
                                 q.selected ??
                                 q.userAnswer ??
-                                "-";
-                              const correct =
+                                null;
+                              const rawCorrect =
                                 q.correctOption ??
                                 q.correctAnswer ??
                                 q.answer ??
-                                "-";
+                                null;
+                              const selectedInfo = formatAnswerDisplay(
+                                rawSelected,
+                                q.selectedOptionLetter,
+                                q.selectedOptionText,
+                                q.options,
+                              );
+                              const correctInfo = formatAnswerDisplay(
+                                rawCorrect,
+                                q.correctOptionLetter,
+                                q.correctOptionText,
+                                q.options,
+                              );
                               const isSkipped =
-                                selected === "-" ||
-                                selected === "" ||
-                                selected === null ||
-                                selected === undefined ||
+                                selectedInfo.isSkipped ||
                                 q.isSkipped === true ||
                                 q.is_skipped === true;
                               const isCorrect =
                                 !isSkipped &&
                                 (q.isCorrect ??
                                   q.is_correct ??
-                                  (String(selected) === String(correct) &&
-                                    selected !== "-"));
+                                  (selectedInfo.letter && correctInfo.letter
+                                    ? selectedInfo.letter === correctInfo.letter
+                                    : String(rawSelected) ===
+                                      String(rawCorrect)));
                               return (
-                                <tr key={q._id ?? q.id ?? `row-${idx}`}>
+                                <tr
+                                  key={
+                                    q._id ??
+                                    q.id ??
+                                    q.questionId ??
+                                    `row-${idx}`
+                                  }
+                                >
                                   <td className="px-3 py-2 text-gray-500 dark:text-gray-400">
-                                    {idx + 1}
+                                    {q.questionNumber ?? idx + 1}
                                   </td>
                                   <td
-                                    className="px-3 py-2 text-gray-900 dark:text-white max-w-[220px] truncate"
+                                    className="px-3 py-2 text-gray-900 dark:text-white max-w-[200px] truncate"
                                     title={String(qText)}
                                   >
                                     {String(qText).slice(0, 80)}
                                   </td>
-                                  <td className="px-3 py-2 text-gray-700 dark:text-gray-300">
-                                    {String(selected)}
+                                  <td
+                                    className="px-3 py-2 text-gray-700 dark:text-gray-300 max-w-[140px] truncate"
+                                    title={selectedInfo.display}
+                                  >
+                                    {selectedInfo.display}
                                   </td>
-                                  <td className="px-3 py-2 text-gray-700 dark:text-gray-300">
-                                    {String(correct)}
+                                  <td
+                                    className="px-3 py-2 text-gray-700 dark:text-gray-300 max-w-[140px] truncate"
+                                    title={correctInfo.display}
+                                  >
+                                    {correctInfo.display}
                                   </td>
                                   <td className="px-3 py-2">
                                     <span

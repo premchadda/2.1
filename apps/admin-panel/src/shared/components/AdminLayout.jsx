@@ -32,7 +32,7 @@ import { Logo, PageTransition } from "./index.jsx";
 const CommandPalette = lazy(() => import("./common/CommandPalette.jsx"));
 const AdminBottomNav = lazy(() => import("./AdminBottomNav.jsx"));
 import { filterAndRank, getHighlightedParts } from "../utils/searchUtils";
-import { getResourceFromSegment, hasPermission } from "../lib/rbac";
+import { canAccessResource, getResourceFromSegment } from "../lib/rbac";
 import { isSafeImageUrl } from "../lib/sanitizeHtml";
 import { DEV_FALLBACK_URL } from "../lib/apiBase.js";
 import { getAssetUrl } from "@trstprep/shared-config";
@@ -200,13 +200,7 @@ export default function AdminLayout() {
       const segments = item.path.split("/").filter(Boolean);
       const segment = segments.length <= 1 ? "dashboard" : segments[1];
       const resource = getResourceFromSegment(segment);
-      if (resource === "dashboard") return true;
-      return (
-        hasPermission(permissions, `${resource}:view`, false) ||
-        hasPermission(permissions, `${resource}:read`, false) ||
-        hasPermission(permissions, `${resource}:manage`, false) ||
-        hasPermission(permissions, `${resource}:*`, false)
-      );
+      return canAccessResource(permissions, resource, false);
     },
     [user],
   );

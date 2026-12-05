@@ -10,6 +10,12 @@ import Stage from "../../data/models/Stage.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  findStageAssociations,
+  invalidateStageCaches,
+  parseStageIdArray,
+  syncExamsStageIds,
+} from "./admin-stages.js";
 
 const adminMutation = [
   restrictAdminOrigin,
@@ -19,26 +25,6 @@ const adminMutation = [
   loadAdminPermissions,
   auditMiddleware({ includeBody: true }),
 ];
-
-// FIX BUG-018: Use JSON arrays instead of PostgreSQL array format
-const parseExamIds = (value) => {
-  if (Array.isArray(value)) {
-    return value.map((id) => Number(id)).filter((id) => !isNaN(id));
-  }
-  // Handle incoming PostgreSQL array format by converting to JSON array
-  if (
-    typeof value === "string" &&
-    value.startsWith("{") &&
-    value.endsWith("}")
-  ) {
-    return value
-      .slice(1, -1)
-      .split(",")
-      .map((id) => Number(id.trim()))
-      .filter((id) => !isNaN(id));
-  }
-  return value;
-};
 
 const router = express.Router();
 
@@ -96,7 +82,7 @@ router.get("/with-test-counts", async (req, res) => {
 router.get("/:id", async (req, res) => {
   try {
     const stage = await Stage.findById(req.params.id);
-    if (!stage) {
+    if (!stage || stage.isDeleted || stage.is_deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Stage not found" });
@@ -115,7 +101,7 @@ router.get("/:id", async (req, res) => {
 router.get("/slug/:slug", async (req, res) => {
   try {
     const stage = await Stage.findBySlug(req.params.slug);
-    if (!stage) {
+    if (!stage || stage.isDeleted || stage.is_deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Stage not found" });
@@ -407,6 +393,7 @@ router.post("/initialize", ...adminMutation, async (req, res) => {
       createdStages.push(stage);
     }
 
+    await invalidateStageCaches();
     res.status(201).json({
       success: true,
       message: `Created ${createdStages.length} default stages`,
@@ -425,7 +412,21 @@ router.post("/initialize", ...adminMutation, async (req, res) => {
 // @access  Admin
 router.post("/", ...adminMutation, async (req, res) => {
   try {
-    const { name, slug, description, order, icon, isActive } = req.body;
+    const name = String(req.body.name || "").trim();
+    const slug = String(req.body.slug || "").trim();
+    const { description, icon } = req.body;
+    const rawOrder =
+      req.body.order ??
+      req.body.displayOrder ??
+      req.body.display_order ??
+      req.body.orderIndex ??
+      req.body.order_index;
+    const order = Number.isFinite(Number(rawOrder)) ? Number(rawOrder) : 0;
+    const rawIsActive = req.body.isActive ?? req.body.is_active;
+    const examIds = parseStageIdArray(req.body.examIds ?? req.body.exam_ids);
+    const categoryIds = parseStageIdArray(
+      req.body.categoryIds ?? req.body.category_ids,
+    );
 
     if (!name || !slug) {
       return res.status(400).json({
@@ -434,10 +435,10 @@ router.post("/", ...adminMutation, async (req, res) => {
       });
     }
 
-    // Check if slug already exists
+    // Check if slug already exists (ignoring soft-deleted)
     const existing = await Stage.findBySlug(slug);
-    if (existing) {
-      return res.status(400).json({
+    if (existing && !existing.isDeleted && !existing.is_deleted) {
+      return res.status(409).json({
         success: false,
         message: "Stage with this slug already exists",
       });
@@ -446,13 +447,18 @@ router.post("/", ...adminMutation, async (req, res) => {
     const stage = await Stage.create({
       name,
       slug,
-      description,
-      order: order || 0,
-      icon,
-      examIds: req.body.examIds || [],
-      categoryIds: req.body.categoryIds || [],
-      isActive: isActive !== undefined ? isActive : true,
+      description: description || "",
+      order,
+      icon: icon || "",
+      examIds,
+      categoryIds,
+      isActive: rawIsActive !== undefined ? Boolean(rawIsActive) : true,
     });
+
+    if (stage?.id && examIds.length > 0) {
+      await syncExamsStageIds(stage.id, examIds);
+    }
+    await invalidateStageCaches();
 
     res.status(201).json({ success: true, data: stage });
   } catch (error) {
@@ -467,33 +473,69 @@ router.post("/", ...adminMutation, async (req, res) => {
 // @access  Admin
 router.put("/:id", ...adminMutation, async (req, res) => {
   try {
-    const { name, slug, description, order, icon, isActive } = req.body;
-
     const updateData = {};
-    if (name !== undefined) updateData.name = name;
-    if (slug !== undefined) {
-      // Check if slug already exists for another stage
-      const existing = await Stage.findBySlug(slug);
+    if (req.body.name !== undefined) {
+      const trimmedName = String(req.body.name).trim();
+      if (!trimmedName) {
+        return res.status(400).json({
+          success: false,
+          message: "Stage name cannot be empty",
+        });
+      }
+      updateData.name = trimmedName;
+    }
+    if (req.body.slug !== undefined) {
+      const trimmedSlug = String(req.body.slug).trim();
+      if (!trimmedSlug) {
+        return res.status(400).json({
+          success: false,
+          message: "Stage slug cannot be empty",
+        });
+      }
+      const existing = await Stage.findBySlug(trimmedSlug);
       if (
         existing &&
-        existing._id !== req.params.id &&
-        existing.id !== parseInt(req.params.id)
+        !existing.isDeleted &&
+        !existing.is_deleted &&
+        String(existing._id ?? existing.id) !== String(req.params.id)
       ) {
-        return res.status(400).json({
+        return res.status(409).json({
           success: false,
           message: "Stage with this slug already exists",
         });
       }
-      updateData.slug = slug;
+      updateData.slug = trimmedSlug;
     }
-    if (description !== undefined) updateData.description = description;
-    if (order !== undefined) updateData.order = order;
-    if (icon !== undefined) updateData.icon = icon;
-    if (req.body.examIds !== undefined)
-      updateData.examIds = parseExamIds(req.body.examIds);
-    if (req.body.categoryIds !== undefined)
-      updateData.categoryIds = parseExamIds(req.body.categoryIds);
-    if (isActive !== undefined) updateData.isActive = isActive;
+    if (req.body.description !== undefined) {
+      updateData.description = req.body.description ?? "";
+    }
+    const rawOrder =
+      req.body.order ??
+      req.body.displayOrder ??
+      req.body.display_order ??
+      req.body.orderIndex ??
+      req.body.order_index;
+    if (rawOrder !== undefined) {
+      const parsedOrder = Number(rawOrder);
+      updateData.order = Number.isFinite(parsedOrder) ? parsedOrder : 0;
+    }
+    if (req.body.icon !== undefined) updateData.icon = req.body.icon ?? "";
+    const rawExamId = req.body.examId ?? req.body.exam_id;
+    if (rawExamId !== undefined) {
+      updateData.examId = rawExamId === "" ? null : rawExamId;
+    }
+    const rawExamIds = req.body.examIds ?? req.body.exam_ids;
+    if (rawExamIds !== undefined) {
+      updateData.examIds = parseStageIdArray(rawExamIds);
+    }
+    const rawCategoryIds = req.body.categoryIds ?? req.body.category_ids;
+    if (rawCategoryIds !== undefined) {
+      updateData.categoryIds = parseStageIdArray(rawCategoryIds);
+    }
+    const rawIsActive = req.body.isActive ?? req.body.is_active;
+    if (rawIsActive !== undefined) {
+      updateData.isActive = Boolean(rawIsActive);
+    }
 
     const stage = await Stage.updateById(req.params.id, updateData);
 
@@ -503,55 +545,15 @@ router.put("/:id", ...adminMutation, async (req, res) => {
         .json({ success: false, message: "Stage not found" });
     }
 
-    // ✅ AUTO INVERSE RELATIONSHIP SYNC
-    // Automatically update exam.stageIds when stage.examIds changes
-    if (req.body.examIds !== undefined) {
+    if (rawExamIds !== undefined) {
       try {
-        const exams = await dbHelpers.find("exams", { isActive: true });
-        const stageId = stage.id || stage._id;
-
-        // Remove this stage from all exams first
-        for (const exam of exams) {
-          let currentStageIds = exam.stageIds || [];
-          if (typeof currentStageIds === "string") {
-            try {
-              currentStageIds = JSON.parse(currentStageIds);
-            } catch {
-              currentStageIds = [];
-            }
-          }
-
-          const hadStage = currentStageIds.some(
-            (id) => String(id) === String(stageId),
-          );
-          const shouldHaveStage = updateData.examIds.some(
-            (id) =>
-              String(id) === String(exam.id) ||
-              String(id) === String(exam.examId),
-          );
-
-          if (hadStage && !shouldHaveStage) {
-            // Remove stage from this exam
-            const newStageIds = currentStageIds.filter(
-              (id) => String(id) !== String(stageId),
-            );
-            await dbHelpers.updateById("exams", exam.id, {
-              stageIds: newStageIds,
-            });
-          } else if (!hadStage && shouldHaveStage) {
-            // Add stage to this exam
-            const newStageIds = [...currentStageIds, stageId];
-            await dbHelpers.updateById("exams", exam.id, {
-              stageIds: newStageIds,
-            });
-          }
-        }
+        await syncExamsStageIds(stage.id || stage._id, updateData.examIds);
       } catch (syncError) {
         console.error("Auto sync failed:", syncError);
-        // Don't fail the request if sync fails - stage was still updated successfully
       }
     }
 
+    await invalidateStageCaches();
     res.json({ success: true, data: stage });
   } catch (error) {
     res
@@ -566,81 +568,14 @@ router.put("/:id", ...adminMutation, async (req, res) => {
 router.delete("/:id", ...adminMutation, async (req, res) => {
   try {
     const stage = await Stage.findById(req.params.id);
-    if (!stage) {
+    if (!stage || stage.isDeleted || stage.is_deleted) {
       return res
         .status(404)
         .json({ success: false, message: "Stage not found" });
     }
 
-    const stageId = req.params.id;
-
-    // Check all tables that reference stages
-    // Note: examCategories no longer linked to stages
-    const checks = [
-      { table: "tests", field: "stageId", label: "tests" },
-      { table: "testCategories", field: "stageId", label: "test categories" },
-      { table: "exams", field: "stageIds", label: "exams", isArray: true },
-      {
-        table: "testSeries",
-        field: "stages",
-        label: "test series",
-        isArray: true,
-      },
-      {
-        table: "subjects",
-        field: "stage_ids",
-        label: "subjects",
-        isArray: true,
-      },
-      {
-        table: "studyMaterials",
-        field: "stage_ids",
-        label: "study materials",
-        isArray: true,
-      },
-      { table: "pypPapers", field: "stage_id", label: "previous year papers" },
-    ];
-
-    const associations = [];
-
-    for (const check of checks) {
-      let items;
-      if (check.isArray) {
-        // For array fields, we need to check if the stageId is in the array
-        const allItems = await dbHelpers.find(check.table, { isActive: true });
-        items = allItems.filter((item) => {
-          const arr = item[check.field];
-          if (!arr) return false;
-          if (typeof arr === "string") {
-            try {
-              return (
-                JSON.parse(arr).includes(Number(stageId)) ||
-                JSON.parse(arr).includes(stageId)
-              );
-            } catch {
-              return false;
-            }
-          }
-          if (Array.isArray(arr)) {
-            return (
-              arr.includes(Number(stageId)) ||
-              arr.includes(stageId) ||
-              arr.includes(String(stageId))
-            );
-          }
-          return false;
-        });
-      } else {
-        items = await dbHelpers.find(check.table, {
-          [check.field]: stageId,
-          isActive: true,
-        });
-      }
-
-      if (items.length > 0) {
-        associations.push({ table: check.label, count: items.length });
-      }
-    }
+    const stageId = stage.id ?? req.params.id;
+    const associations = await findStageAssociations(stageId, stage.name);
 
     if (associations.length > 0) {
       const details = associations
@@ -653,7 +588,8 @@ router.delete("/:id", ...adminMutation, async (req, res) => {
     }
 
     await Stage.softDelete(req.params.id, req.user.id);
-    res.json({ success: true, message: "Stage deleted successfully" });
+    await invalidateStageCaches();
+    res.json({ success: true, message: "Stage moved to trash" });
   } catch (error) {
     res
       .status(500)
@@ -683,6 +619,7 @@ router.put("/:id/reorder", ...adminMutation, async (req, res) => {
     }
 
     await Stage.updateById(req.params.id, { order: newOrder });
+    await invalidateStageCaches();
 
     res.json({ success: true, message: "Stage order updated" });
   } catch (error) {
@@ -739,6 +676,7 @@ router.post("/sync-exam-ids", ...adminMutation, async (req, res) => {
       }
     }
 
+    await invalidateStageCaches();
     res.json({
       success: true,
       message: `Synced exam stage_ids. Updated ${updatedCount} exam(s).`,
@@ -848,6 +786,7 @@ router.post("/update-exam-ids", ...adminMutation, async (req, res) => {
       await dbHelpers.updateById("exams", exam.id, { stageIds });
     }
 
+    await invalidateStageCaches();
     res.json({
       success: true,
       message: `Reconciled ${stagesUpdated} stage exam lists via slug resolution. examsUpdated=${examsUpdated} (${examsUpdateNote})`,
@@ -975,6 +914,7 @@ router.post("/sync-all", ...adminMutation, async (req, res) => {
       await dbHelpers.updateById("exams", exam.id, { stageIds });
     }
 
+    await invalidateStageCaches();
     res.json({
       success: true,
       message: `Sync complete: ${syncCount} exam stage_ids synced, ${stagesUpdated} stage exam lists reconciled via slug resolution. examsUpdated=${examsUpdated} (${examsUpdateNote})`,

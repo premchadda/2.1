@@ -113,19 +113,92 @@ export const AdminTable = ({
       )
     : safeColumns;
 
+  const hasActions = Boolean(onView || onEdit || onToggleActive || onDelete);
+
   if (loading) {
+    const skeletonCols =
+      visibleColumns.length > 0
+        ? visibleColumns
+        : Array.from({ length: 5 }, (_, idx) => ({ key: `col-${idx}` }));
+    const skeletonWidths = ["w-3/4", "w-2/3", "w-4/5", "w-1/2", "w-3/5"];
+
     return (
-      <div className="flex flex-col items-center justify-center py-8 bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600 dark:border-indigo-400"></div>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 font-medium">
-          Loading data...
-        </p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading table data"
+        className={`bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm overflow-hidden transition-colors ${className}`}
+      >
+        <span className="sr-only">Loading data...</span>
+        <div
+          aria-hidden="true"
+          className="px-3 sm:px-4 py-2.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2.5"
+        >
+          <div
+            className={`skeleton-enhanced rounded-xl ${
+              searchable ? "h-8 w-full sm:w-64" : "h-4 w-20"
+            }`}
+          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="skeleton-enhanced h-7 w-16 rounded-xl" />
+          </div>
+        </div>
+
+        <div aria-hidden="true" className="overflow-x-auto scrollbar-thin">
+          <table className="w-full text-left">
+            <thead className="bg-gray-50/80 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800">
+              <tr>
+                {skeletonCols.map((column, idx) => (
+                  <th key={column.key || idx} className="px-3 sm:px-4 py-3">
+                    <div
+                      className={`skeleton-enhanced h-3 rounded ${
+                        idx % 2 === 0 ? "w-20" : "w-16"
+                      }`}
+                    />
+                  </th>
+                ))}
+                {hasActions && (
+                  <th className="px-3 sm:px-4 py-3 text-right">
+                    <div className="skeleton-enhanced h-3 w-14 rounded ml-auto" />
+                  </th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-gray-800/80 bg-white dark:bg-gray-900">
+              {[0, 1, 2, 3, 4, 5].map((rowIdx) => (
+                <tr key={rowIdx}>
+                  {skeletonCols.map((column, colIdx) => (
+                    <td
+                      key={column.key || colIdx}
+                      className="px-3 sm:px-4 py-3 whitespace-nowrap"
+                    >
+                      <div
+                        className={`skeleton-enhanced h-3.5 rounded ${
+                          skeletonWidths[
+                            (rowIdx + colIdx) % skeletonWidths.length
+                          ]
+                        }`}
+                      />
+                    </td>
+                  ))}
+                  {hasActions && (
+                    <td className="px-3 sm:px-4 py-3 whitespace-nowrap text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                        <div className="skeleton-enhanced h-6 w-6 rounded-md" />
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     );
   }
 
   const displayData = searchable ? filteredData : safeData;
-  const hasActions = Boolean(onView || onEdit || onToggleActive || onDelete);
 
   return (
     <div

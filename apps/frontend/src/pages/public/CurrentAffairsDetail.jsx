@@ -23,6 +23,9 @@ const CurrentAffairsDetail = () => {
   const [quizResult, setQuizResult] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showQuiz, setShowQuiz] = useState(false);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizUnavailableForId, setQuizUnavailableForId] = useState(null);
+  const quizUnavailable = quizUnavailableForId === articleId;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -71,11 +74,35 @@ const CurrentAffairsDetail = () => {
       return;
     }
     try {
+      setQuizLoading(true);
       const response = await api.get(`/api/current-affairs/${articleId}/quiz`);
-      setQuiz(response.data?.data || null);
+      const quizData = response.data?.data || null;
+      if (
+        !quizData ||
+        !Array.isArray(quizData.questions) ||
+        quizData.questions.length === 0
+      ) {
+        setQuizUnavailableForId(articleId);
+        setQuiz(null);
+        setShowQuiz(false);
+        toast("No quiz is available for this article yet.", { icon: "ℹ️" });
+        return;
+      }
+      setQuizUnavailableForId(null);
+      setQuiz(quizData);
       setShowQuiz(true);
     } catch (error) {
+      if (getErrorStatus(error) === 404) {
+        setQuizUnavailableForId(articleId);
+        setQuiz(null);
+        setShowQuiz(false);
+        toast("No quiz is available for this article yet.", { icon: "ℹ️" });
+        return;
+      }
       logger.error("Error fetching quiz:", error);
+      toast.error("Could not load quiz right now. Please try again.");
+    } finally {
+      setQuizLoading(false);
     }
   };
 
@@ -112,7 +139,103 @@ const CurrentAffairsDetail = () => {
   };
 
   if (loading) {
-    return <div className="ca-detail-loading">Loading article...</div>;
+    return (
+      <div
+        className="ca-detail-container"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading article"
+      >
+        <span className="sr-only">Loading article...</span>
+        <div className="ca-detail-header">
+          <div
+            className="h-9 w-48 rounded-[10px] skeleton-enhanced"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="ca-detail-main">
+          <div className="ca-detail-article">
+            {/* Meta row */}
+            <div className="ca-detail-meta">
+              <div
+                className="h-6 w-24 rounded-full skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-4 w-28 rounded skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-6 w-16 rounded-md skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+
+            {/* Article Header */}
+            <div className="space-y-2.5 mb-5">
+              <div
+                className="h-8 w-5/6 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-8 w-2/3 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+
+            {/* Excerpt / Cover Callout */}
+            <div
+              className="h-24 w-full rounded-xl skeleton-enhanced mb-6"
+              aria-hidden="true"
+            />
+
+            {/* Cover Block */}
+            <div
+              className="h-48 sm:h-56 w-full rounded-xl skeleton-enhanced mb-7"
+              aria-hidden="true"
+            />
+
+            {/* Paragraph Skeletons */}
+            <div className="space-y-3 mb-8">
+              {["w-full", "w-11/12", "w-full", "w-4/5", "w-full", "w-3/4"].map(
+                (widthClass, idx) => (
+                  <div
+                    key={`ca-para-${idx}`}
+                    className={`h-4 ${widthClass} rounded skeleton-enhanced`}
+                    aria-hidden="true"
+                  />
+                ),
+              )}
+            </div>
+
+            {/* Topics & Quiz Button */}
+            <div className="ca-detail-topics">
+              <div
+                className="h-5 w-32 rounded skeleton-enhanced mb-3"
+                aria-hidden="true"
+              />
+              <div className="ca-detail-topics-list">
+                {[1, 2, 3, 4].map((pill) => (
+                  <div
+                    key={`ca-topic-${pill}`}
+                    className="h-7 w-20 rounded-full skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="ca-detail-quiz-section">
+              <div
+                className="h-12 w-56 max-w-full rounded-xl skeleton-enhanced mx-auto"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (!article) {
@@ -224,12 +347,22 @@ const CurrentAffairsDetail = () => {
 
               {/* Quiz Button */}
               <div className="ca-detail-quiz-section">
-                <button
-                  className="ca-detail-btn-quiz focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  onClick={fetchQuiz}
-                >
-                  📝 Take Quiz on this Article
-                </button>
+                {quizUnavailable ? (
+                  <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-sm font-medium text-gray-600 dark:text-gray-300">
+                    <span>No quiz is available for this article yet.</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={quizLoading}
+                    className="ca-detail-btn-quiz focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                    onClick={fetchQuiz}
+                  >
+                    {quizLoading
+                      ? "Loading Quiz..."
+                      : "📝 Take Quiz on this Article"}
+                  </button>
+                )}
               </div>
             </article>
           </>
@@ -257,11 +390,15 @@ const CurrentAffairsDetail = () => {
                   >
                     <h3 className="ca-quiz-question-title flex items-center gap-1.5">
                       <span>Question {idx + 1}:</span>
-                      <MathRenderer text={sanitizeHtml(question.text)} />
+                      <MathRenderer
+                        text={sanitizeHtml(
+                          question.text || question.question || "",
+                        )}
+                      />
                     </h3>
 
                     <div className="ca-quiz-options">
-                      {question.options.map((option, optIdx) => (
+                      {(question.options || []).map((option, optIdx) => (
                         <label
                           key={
                             typeof option === "string"

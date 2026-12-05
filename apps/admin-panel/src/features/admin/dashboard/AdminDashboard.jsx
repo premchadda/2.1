@@ -348,7 +348,7 @@ export default function AdminDashboard() {
     {
       title: "Live Tests",
       icon: Video,
-      link: "/admin/live-tests",
+      link: "/admin/live-monitor",
       cardBg:
         "bg-rose-50/80 dark:bg-rose-950/20 border-rose-100 dark:border-rose-900/30 hover:border-rose-400",
       iconBg: "bg-rose-500 text-white shadow-rose-500/30",

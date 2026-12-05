@@ -4,6 +4,7 @@ import { apiClient } from "../lib/dataService";
 let cachedCategories = null;
 let cachedExamInfo = null;
 let cachedExams = null;
+let cachedIncludeInactive = null;
 let categoriesPromise = null;
 let examInfoPromise = null;
 let examsPromise = null;
@@ -12,148 +13,210 @@ let lastFetchedExamInfo = 0;
 let lastFetchedExams = 0;
 const HOOK_CACHE_TTL = 60_000;
 
-export function useExamCategories() {
-  const [categories, setCategories] = useState(() => cachedCategories || []);
-  const [examInfo, setExamInfo] = useState(() => cachedExamInfo || []);
-  const [exams, setExams] = useState(() => cachedExams || []);
+export function invalidateExamCategoriesCache() {
+  cachedCategories = null;
+  cachedExamInfo = null;
+  cachedExams = null;
+  cachedIncludeInactive = null;
+  categoriesPromise = null;
+  examInfoPromise = null;
+  examsPromise = null;
+  lastFetchedCategories = 0;
+  lastFetchedExamInfo = 0;
+  lastFetchedExams = 0;
+}
+
+export function useExamCategories({ includeInactive = true } = {}) {
+  const [categories, setCategories] = useState(() =>
+    cachedIncludeInactive === includeInactive ? cachedCategories || [] : [],
+  );
+  const [examInfo, setExamInfo] = useState(() =>
+    cachedIncludeInactive === includeInactive ? cachedExamInfo || [] : [],
+  );
+  const [exams, setExams] = useState(() =>
+    cachedIncludeInactive === includeInactive ? cachedExams || [] : [],
+  );
   const [loading, setLoading] = useState(
-    () => !cachedCategories || !cachedExamInfo || !cachedExams,
+    () =>
+      cachedIncludeInactive !== includeInactive ||
+      !cachedCategories ||
+      !cachedExamInfo ||
+      !cachedExams,
   );
   const [error, setError] = useState(null);
 
-  const fetchCategories = useCallback(async (force = false) => {
-    if (
-      !force &&
-      cachedCategories &&
-      Date.now() - lastFetchedCategories < HOOK_CACHE_TTL
-    ) {
-      setCategories(cachedCategories);
-      return;
-    }
-    if (!force) setLoading(true);
-    setError(null);
-    try {
-      if (!categoriesPromise || force) {
-        categoriesPromise = apiClient
-          .get("/exam-categories")
-          .then((response) => {
-            const data = response.data;
-            const payload = data?.data || data;
-            const arr = Array.isArray(payload)
-              ? payload
-              : Array.isArray(data?.data)
-                ? data.data
-                : [];
-            if (Array.isArray(arr)) {
-              const filtered = arr
-                .filter((cat) => cat?.id !== "all" && cat?.isActive !== false)
-                .sort((a, b) => (a.order || 0) - (b.order || 0));
-              cachedCategories = filtered;
-              lastFetchedCategories = Date.now();
+  const fetchCategories = useCallback(
+    async (force = false) => {
+      if (
+        !force &&
+        cachedIncludeInactive === includeInactive &&
+        cachedCategories &&
+        Date.now() - lastFetchedCategories < HOOK_CACHE_TTL
+      ) {
+        setCategories(cachedCategories);
+        return;
+      }
+      if (!force) setLoading(true);
+      setError(null);
+      try {
+        if (
+          !categoriesPromise ||
+          force ||
+          cachedIncludeInactive !== includeInactive
+        ) {
+          categoriesPromise = apiClient
+            .get("/admin/exam-categories", {
+              params: { includeInactive },
+            })
+            .then((response) => {
+              const data = response.data;
+              const payload = data?.data || data;
+              const arr = Array.isArray(payload)
+                ? payload
+                : Array.isArray(data?.data)
+                  ? data.data
+                  : [];
+              if (Array.isArray(arr)) {
+                const filtered = arr
+                  .filter(
+                    (cat) =>
+                      cat?.id !== "all" &&
+                      (includeInactive || cat?.isActive !== false),
+                  )
+                  .sort((a, b) => (a.order || 0) - (b.order || 0));
+                cachedCategories = filtered;
+                cachedIncludeInactive = includeInactive;
+                lastFetchedCategories = Date.now();
+                return filtered;
+              }
+              if (data?.success === false)
+                throw new Error(data.message || "Failed to fetch categories");
+              return arr;
+            })
+            .finally(() => {
+              categoriesPromise = null;
+            });
+        }
+        const data = await categoriesPromise;
+        setCategories(data);
+      } catch (err) {
+        setError(err.response?.data?.message || err.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [includeInactive],
+  );
+
+  const fetchExamInfo = useCallback(
+    async (force = false) => {
+      if (
+        !force &&
+        cachedIncludeInactive === includeInactive &&
+        cachedExamInfo &&
+        Date.now() - lastFetchedExamInfo < HOOK_CACHE_TTL
+      ) {
+        setExamInfo(cachedExamInfo);
+        return;
+      }
+      if (!force) setLoading(true);
+      setError(null);
+      try {
+        if (
+          !examInfoPromise ||
+          force ||
+          cachedIncludeInactive !== includeInactive
+        ) {
+          examInfoPromise = apiClient
+            .get("/admin/exam-info", {
+              params: { includeInactive },
+            })
+            .then((response) => {
+              const data = response.data;
+              const payload = data?.data || data;
+              const arr = Array.isArray(payload) ? payload : [];
+              const filtered = includeInactive
+                ? arr
+                : arr.filter((exam) => exam?.isActive !== false);
+              cachedExamInfo = filtered;
+              cachedIncludeInactive = includeInactive;
+              lastFetchedExamInfo = Date.now();
+              if (data?.success === false)
+                throw new Error(data.message || "Failed to fetch exam info");
               return filtered;
-            }
-            if (data?.success === false)
-              throw new Error(data.message || "Failed to fetch categories");
-            return arr;
-          })
-          .finally(() => {
-            categoriesPromise = null;
-          });
+            })
+            .finally(() => {
+              examInfoPromise = null;
+            });
+        }
+        const data = await examInfoPromise;
+        setExamInfo(data);
+      } catch (err) {
+        setError(err.response?.data?.message || err.message);
+      } finally {
+        setLoading(false);
       }
-      const data = await categoriesPromise;
-      setCategories(data);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [includeInactive],
+  );
 
-  const fetchExamInfo = useCallback(async (force = false) => {
-    if (
-      !force &&
-      cachedExamInfo &&
-      Date.now() - lastFetchedExamInfo < HOOK_CACHE_TTL
-    ) {
-      setExamInfo(cachedExamInfo);
-      return;
-    }
-    if (!force) setLoading(true);
-    setError(null);
-    try {
-      if (!examInfoPromise || force) {
-        examInfoPromise = apiClient
-          .get("/exam-info")
-          .then((response) => {
-            const data = response.data;
-            const payload = data?.data || data;
-            const arr = Array.isArray(payload) ? payload : [];
-            const filtered = arr.filter((exam) => exam?.isActive !== false);
-            cachedExamInfo = filtered;
-            lastFetchedExamInfo = Date.now();
-            if (data?.success === false)
-              throw new Error(data.message || "Failed to fetch exam info");
-            return filtered;
-          })
-          .finally(() => {
-            examInfoPromise = null;
-          });
+  const fetchExams = useCallback(
+    async (force = false) => {
+      if (
+        !force &&
+        cachedIncludeInactive === includeInactive &&
+        cachedExams &&
+        Date.now() - lastFetchedExams < HOOK_CACHE_TTL
+      ) {
+        setExams(cachedExams);
+        return;
       }
-      const data = await examInfoPromise;
-      setExamInfo(data);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchExams = useCallback(async (force = false) => {
-    if (
-      !force &&
-      cachedExams &&
-      Date.now() - lastFetchedExams < HOOK_CACHE_TTL
-    ) {
-      setExams(cachedExams);
-      return;
-    }
-    if (!force) setLoading(true);
-    setError(null);
-    try {
-      if (!examsPromise || force) {
-        examsPromise = apiClient
-          .get("/exams")
-          .then((response) => {
-            const data = response.data;
-            const payload = data?.data || data;
-            const arr = Array.isArray(payload) ? payload : [];
-            const filtered = arr
-              .filter((exam) => exam?.isActive !== false)
-              .map((exam) => ({
-                ...exam,
-                id: exam.id || exam._id,
-                name: exam.name || exam.title,
-                description: exam.description || exam.fullName || "",
-                parentCategoryId: exam.parentCategoryId || exam.categoryId,
-              }));
-            cachedExams = filtered;
-            lastFetchedExams = Date.now();
-            if (data?.success === false)
-              throw new Error(data.message || "Failed to fetch exams");
-            return filtered;
-          })
-          .finally(() => {
-            examsPromise = null;
-          });
+      if (!force) setLoading(true);
+      setError(null);
+      try {
+        if (
+          !examsPromise ||
+          force ||
+          cachedIncludeInactive !== includeInactive
+        ) {
+          examsPromise = apiClient
+            .get("/admin/exams", {
+              params: { includeInactive },
+            })
+            .then((response) => {
+              const data = response.data;
+              const payload = data?.data || data;
+              const arr = Array.isArray(payload) ? payload : [];
+              const filtered = arr
+                .filter((exam) => includeInactive || exam?.isActive !== false)
+                .map((exam) => ({
+                  ...exam,
+                  id: exam.id || exam._id,
+                  name: exam.name || exam.title,
+                  description: exam.description || exam.fullName || "",
+                  parentCategoryId: exam.parentCategoryId || exam.categoryId,
+                }));
+              cachedExams = filtered;
+              cachedIncludeInactive = includeInactive;
+              lastFetchedExams = Date.now();
+              if (data?.success === false)
+                throw new Error(data.message || "Failed to fetch exams");
+              return filtered;
+            })
+            .finally(() => {
+              examsPromise = null;
+            });
+        }
+        const data = await examsPromise;
+        setExams(data);
+      } catch (err) {
+        setError(err.response?.data?.message || err.message);
+      } finally {
+        setLoading(false);
       }
-      const data = await examsPromise;
-      setExams(data);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [includeInactive],
+  );
 
   const getExamsByCategory = useCallback(
     (categoryId) => {
@@ -359,6 +422,40 @@ export function useExamCategories() {
     fetchExams();
   }, [fetchCategories, fetchExamInfo, fetchExams]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleRefresh = () => {
+      invalidateExamCategoriesCache();
+      fetchCategories(true);
+      fetchExamInfo(true);
+      fetchExams(true);
+    };
+    const handleInvalidate = (event) => {
+      const scopes = event?.detail?.scopes;
+      if (
+        !Array.isArray(scopes) ||
+        scopes.length === 0 ||
+        scopes.some((s) =>
+          [
+            "*",
+            "exam-categories",
+            "exam-info",
+            "exams",
+            "exam-seasons",
+          ].includes(s),
+        )
+      ) {
+        handleRefresh();
+      }
+    };
+    window.addEventListener("admin:refresh-data", handleRefresh);
+    window.addEventListener("admin:cache-invalidate", handleInvalidate);
+    return () => {
+      window.removeEventListener("admin:refresh-data", handleRefresh);
+      window.removeEventListener("admin:cache-invalidate", handleInvalidate);
+    };
+  }, [fetchCategories, fetchExamInfo, fetchExams]);
+
   return {
     categories,
     examInfo,
@@ -376,7 +473,9 @@ export function useExamCategories() {
     getAllExamsFromExamInfo,
     getCategoryLabel,
     getExamInfo,
+    invalidateCache: invalidateExamCategoriesCache,
     refresh: () => {
+      invalidateExamCategoriesCache();
       fetchCategories(true);
       fetchExamInfo(true);
       fetchExams(true);

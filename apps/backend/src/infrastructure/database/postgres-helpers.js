@@ -194,9 +194,15 @@ class PostgresHelpers {
       examInfo: "exam_info",
       navigationMenu: "navigation_config",
       tagConfigs: "tag_configs",
+      uiTagConfigs: "ui_tag_configs",
       media: "media",
+      assets: "assets",
       appSettings: "app_settings",
       testCategories: "test_categories",
+      testSections: "test_sections",
+      quizzes: "quizzes",
+      quizQuestions: "quiz_questions",
+      caQuizzes: "ca_quizzes",
       enrollments: "enrollments",
       results: "results",
       videos: "study_materials",
@@ -629,7 +635,8 @@ class PostgresHelpers {
       "bio",
     ];
     for (const key in row) {
-      const camelKey = key.replace(/_([a-z])/g, (g) => g[1].toUpperCase());
+      // Preserve leading underscore on system flags like _orphaned, _deleted_series_id
+      const camelKey = key.replace(/(?!^)_([a-z])/g, (g) => g[1].toUpperCase());
       let val = row[key];
       if (sensitiveColumns.includes(key) && val) {
         // *_enc columns hold ciphertext; plaintext columns must also be decrypted if they were written with encryptValue (backward compat)
@@ -768,26 +775,22 @@ class PostgresHelpers {
     return "*";
   }
 
-  async find(
-    collection,
-    query = {},
-    limit = null,
-    offset = null,
-    columns = null,
-    client = null,
-  ) {
+  async prepareFilterQuery(collection, query = {}) {
     const table = this.getTableName(collection);
-
-    // Extract includeInactive/include_inactive to support opt-out
-    const cleanQuery = { ...query };
+    const cleanQuery = query && typeof query === "object" ? { ...query } : {};
     const includeInactive =
       cleanQuery.includeInactive === true ||
       cleanQuery.include_inactive === true;
+    // Strip virtual control keys so they are never emitted as SQL column filters
     delete cleanQuery.includeInactive;
     delete cleanQuery.include_inactive;
+    delete cleanQuery.includeDeleted;
+    delete cleanQuery.include_deleted;
 
     // Default isActive: true scope if the table contains 'is_active'
-    const hasActive = await this.columnExists(table, "is_active");
+    const hasActive = await this.columnExists(table, "is_active").catch(
+      () => false,
+    );
     if (
       hasActive &&
       !includeInactive &&
@@ -796,6 +799,22 @@ class PostgresHelpers {
     ) {
       cleanQuery.is_active = true;
     }
+
+    return { table, cleanQuery };
+  }
+
+  async find(
+    collection,
+    query = {},
+    limit = null,
+    offset = null,
+    columns = null,
+    client = null,
+  ) {
+    const { table, cleanQuery } = await this.prepareFilterQuery(
+      collection,
+      query,
+    );
 
     const selectCols = await this.getSelectColumns(table, columns);
     let sql = `SELECT ${selectCols} FROM "${table}"`;
@@ -899,26 +918,10 @@ class PostgresHelpers {
     offset = null,
     columns = null,
   ) {
-    const table = this.getTableName(collection);
-
-    // Extract includeInactive/include_inactive to support opt-out
-    const cleanQuery = { ...query };
-    const includeInactive =
-      cleanQuery.includeInactive === true ||
-      cleanQuery.include_inactive === true;
-    delete cleanQuery.includeInactive;
-    delete cleanQuery.include_inactive;
-
-    // Default isActive: true scope if the table contains 'is_active'
-    const hasActive = await this.columnExists(table, "is_active");
-    if (
-      hasActive &&
-      !includeInactive &&
-      cleanQuery.isActive === undefined &&
-      cleanQuery.is_active === undefined
-    ) {
-      cleanQuery.is_active = true;
-    }
+    const { table, cleanQuery } = await this.prepareFilterQuery(
+      collection,
+      query,
+    );
 
     const selectCols = await this.getSelectColumns(table, columns);
     let sql = `SELECT ${selectCols} FROM "${table}"`;
@@ -1089,24 +1092,10 @@ class PostgresHelpers {
   }
 
   async findOne(collection, query, columns = null) {
-    const table = this.getTableName(collection);
-
-    const cleanQuery = { ...query };
-    const includeInactive =
-      cleanQuery.includeInactive === true ||
-      cleanQuery.include_inactive === true;
-    delete cleanQuery.includeInactive;
-    delete cleanQuery.include_inactive;
-
-    const hasActive = await this.columnExists(table, "is_active");
-    if (
-      hasActive &&
-      !includeInactive &&
-      cleanQuery.isActive === undefined &&
-      cleanQuery.is_active === undefined
-    ) {
-      cleanQuery.is_active = true;
-    }
+    const { table, cleanQuery } = await this.prepareFilterQuery(
+      collection,
+      query,
+    );
 
     const selectCols = await this.getSelectColumns(table, columns);
     let sql = `SELECT ${selectCols} FROM "${table}"`;
@@ -1508,27 +1497,49 @@ class PostgresHelpers {
       filterObj = table;
     }
 
-    const resolvedTable =
-      typeof tableName === "string"
-        ? this.tableMap[tableName] || tableName
-        : "bookmarks";
+    const collection = typeof tableName === "string" ? tableName : "bookmarks";
+    const { table: resolvedTable, cleanQuery } = await this.prepareFilterQuery(
+      collection,
+      filterObj,
+    );
     const quotedTable = quoteIdentifier(resolvedTable);
     const conditions = [];
     const values = [];
     let paramIndex = 1;
 
-    if (filterObj && typeof filterObj === "object") {
-      for (const [key, value] of Object.entries(filterObj)) {
-        const snakeKey =
-          typeof key === "string"
-            ? key.replace(/[A-Z]/g, (l) => `_${l.toLowerCase()}`)
-            : String(key);
-        if (value === null) {
-          conditions.push(`${quoteIdentifier(snakeKey)} IS NULL`);
+    const snakeFilter = this.toSnake(cleanQuery, collection) || {};
+    for (const [key, value] of Object.entries(snakeFilter)) {
+      if (value === null) {
+        conditions.push(`${quoteIdentifier(key)} IS NULL`);
+      } else if (typeof value !== "object") {
+        conditions.push(`${quoteIdentifier(key)} = $${paramIndex}`);
+        values.push(value);
+        paramIndex++;
+      } else if (value.$gt !== undefined) {
+        conditions.push(`${quoteIdentifier(key)} > $${paramIndex}`);
+        values.push(value.$gt);
+        paramIndex++;
+      } else if (value.$lt !== undefined) {
+        conditions.push(`${quoteIdentifier(key)} < $${paramIndex}`);
+        values.push(value.$lt);
+        paramIndex++;
+      } else if (value.$gte !== undefined) {
+        conditions.push(`${quoteIdentifier(key)} >= $${paramIndex}`);
+        values.push(value.$gte);
+        paramIndex++;
+      } else if (value.$lte !== undefined) {
+        conditions.push(`${quoteIdentifier(key)} <= $${paramIndex}`);
+        values.push(value.$lte);
+        paramIndex++;
+      } else if (Array.isArray(value.$in)) {
+        if (value.$in.length > 0) {
+          const placeholders = value.$in
+            .map(() => `$${paramIndex++}`)
+            .join(", ");
+          conditions.push(`${quoteIdentifier(key)} IN (${placeholders})`);
+          values.push(...value.$in);
         } else {
-          conditions.push(`${quoteIdentifier(snakeKey)} = $${paramIndex}`);
-          values.push(value);
-          paramIndex++;
+          conditions.push("1=0");
         }
       }
     }

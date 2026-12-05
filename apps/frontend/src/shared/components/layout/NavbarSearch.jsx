@@ -281,9 +281,35 @@ export default function NavbarSearch({ isOpen, onClose }) {
         {searchQuery && (
           <div className="max-h-80 overflow-y-auto">
             {isSearching ? (
-              <div className="p-6 text-center">
-                <div className="w-6 h-6 border-2 border-brand-start border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                <p className="text-sm text-gray-500">Searching...</p>
+              <div role="status" aria-busy="true" aria-label="Searching">
+                <span className="sr-only">Searching...</span>
+                <div className="px-4 py-2 bg-gray-50 dark:bg-gray-700/50">
+                  <div
+                    className="h-3 w-20 rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                </div>
+                {["w-3/4", "w-2/3", "w-4/5", "w-1/2"].map((widthClass, idx) => (
+                  <div
+                    key={`search-skel-${idx}`}
+                    className="w-full flex items-center gap-3 px-4 py-3 border-b border-gray-50 dark:border-gray-700/40 last:border-b-0"
+                  >
+                    <div
+                      className="w-6 h-6 rounded-md skeleton-enhanced flex-shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div
+                        className={`h-4 ${widthClass} rounded skeleton-enhanced`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div
+                      className="w-4 h-4 rounded skeleton-enhanced flex-shrink-0"
+                      aria-hidden="true"
+                    />
+                  </div>
+                ))}
               </div>
             ) : searchResults.length > 0 ? (
               <>

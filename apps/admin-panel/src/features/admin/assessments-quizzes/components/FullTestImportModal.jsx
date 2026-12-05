@@ -21,6 +21,10 @@ import { toast } from "react-hot-toast";
 import { adminAPI } from "../../../../shared/lib/dataService";
 import _sanitizeHtml from "../../../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../../../shared/components/MathRenderer";
+import {
+  formatImportDiagnostic,
+  runFullTestPreflight,
+} from "./fullTestPreflight";
 
 // Custom Checkbox Component supporting Checked, Partial, and Unchecked states
 const CustomCheckbox = ({ state, onChange }) => {
@@ -57,6 +61,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   // Data from backend after upload
   const [tests, setTests] = useState([]);
   const [schemaValidation, setSchemaValidation] = useState(null);
+  const [preflight, setPreflight] = useState(null);
+  const [preflighting, setPreflighting] = useState(false);
 
   // Selection & Tree state
   const [selectedIndices, setSelectedIndices] = useState([]);
@@ -94,6 +100,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       setFile(null);
       setTests([]);
       setSchemaValidation(null);
+      setPreflight(null);
+      setPreflighting(false);
       setSelectedIndices([]);
       setSearchQuery("");
       setExpandedNodes(new Set());
@@ -128,6 +136,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   };
 
   const handleFileChange = (e) => {
+    setUploadSessionId(null);
+    setPreflight(null);
     const selected = e.target.files?.[0] || null;
     if (selected && !validateFile(selected)) {
       e.target.value = "";
@@ -161,7 +171,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       } = res.data.data;
       setTests(loadedTests);
       setSchemaValidation(val);
-      if (sessId) setUploadSessionId(sessId);
+      setUploadSessionId(sessId ?? null);
 
       // Auto-select all by default
       setSelectedIndices(loadedTests.map((t) => t.index));
@@ -179,6 +189,32 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       );
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handlePreflight = async () => {
+    if (!file || selectedIndices.length === 0 || preflighting) return;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setPreflight(null);
+    setPreflighting(true);
+    try {
+      const results = await runFullTestPreflight({
+        file,
+        selectedTests: tests.filter(({ index }) =>
+          selectedIndices.includes(index),
+        ),
+        strict,
+        preview: adminAPI.previewFullTest,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setPreflight({ strict, results });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        toast.error(error.message || "Could not read the uploaded test file");
+      }
+    } finally {
+      if (abortControllerRef.current === controller) setPreflighting(false);
     }
   };
 
@@ -207,7 +243,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
 
       // Add all levels of subcategories
       let currentKey = `cat:${examCat}/exam:${exam}/series:${series}/stage:${stage}`;
-      if (t.categoryId) {
+      if (t.categoryId || t.category) {
         const cat = String(
           t.category || t.categoryTitle || t.categoryName || t.categoryId,
         );
@@ -308,6 +344,10 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           lastError = err;
           if (abortControllerRef.current?.signal?.aborted) {
             throw new Error("Import aborted by user");
+          }
+          const status = err.response?.status ?? err.status;
+          if (status >= 400 && status < 500 && ![408, 429].includes(status)) {
+            throw lastError;
           }
           if (attempt < maxRetries) {
             await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
@@ -440,7 +480,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         });
 
       // Add subcategories dynamically
-      if (t.categoryId)
+      if (t.categoryId || t.category)
         pathParts.push({
           type: "subcategory",
           name: String(
@@ -559,6 +599,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     setFile(null);
     setTests([]);
     setSchemaValidation(null);
+    setPreflight(null);
+    setPreflighting(false);
     setSelectedIndices([]);
     setImportResult(null);
     setPreviewTest(null);
@@ -1294,6 +1336,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                       type="checkbox"
                       id="strict-import-toggle"
                       checked={strict}
+                      disabled={preflighting}
                       onChange={(e) => setStrict(e.target.checked)}
                       className="w-3.5 h-3.5 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500 mt-0.5 cursor-pointer"
                     />
@@ -1311,6 +1354,40 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                     database.
                   </p>
                 </div>
+                {preflight?.strict === strict && (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-gray-200 dark:border-gray-700 p-3"
+                  >
+                    <h4 className="text-xs font-semibold">Dry-run results</h4>
+                    {preflight.results
+                      .filter(({ index }) => selectedIndices.includes(index))
+                      .map((item) => (
+                        <details key={item.index} className="mt-2 text-xs">
+                          <summary className="cursor-pointer">
+                            {item.title || `Test ${item.index + 1}`} —{" "}
+                            {item.errors.length} errors, {item.warnings.length}{" "}
+                            warnings
+                          </summary>
+                          <ul className="mt-1 space-y-1">
+                            {item.errors.map((error, index) => (
+                              <li
+                                key={index}
+                                className="text-rose-700 dark:text-rose-300"
+                              >
+                                {formatImportDiagnostic(error)}
+                              </li>
+                            ))}
+                            {item.warnings.map((warning, index) => (
+                              <li key={`warning-${index}`}>
+                                {formatImportDiagnostic(warning)}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1319,11 +1396,62 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           {step === 3 && (
             <div className="h-auto md:h-[55vh] flex flex-col -m-6 bg-gray-50 dark:bg-gray-950 animate-fade-in">
               {loadingPreview ? (
-                <div className="flex-1 flex flex-col items-center justify-center gap-2">
-                  <Loader2 className="w-8 h-8 text-indigo-600 dark:text-indigo-400 animate-spin" />
-                  <p className="text-sm text-gray-500 dark:text-gray-400 font-medium">
-                    Loading test structure...
-                  </p>
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label="Loading test structure"
+                  className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0"
+                >
+                  <span className="sr-only">Loading test structure...</span>
+
+                  {/* Left Sidebar Sections Skeleton */}
+                  <div
+                    aria-hidden="true"
+                    className="w-full md:w-56 bg-white dark:bg-gray-900 border-b md:border-b-0 md:border-r border-gray-200 dark:border-gray-800 p-4 flex flex-row md:flex-col gap-2 overflow-hidden shrink-0"
+                  >
+                    <div className="skeleton-enhanced h-3 w-16 rounded mb-2 hidden md:block" />
+                    {[0, 1, 2, 3].map((secIdx) => (
+                      <div
+                        key={secIdx}
+                        className="skeleton-enhanced h-9 w-28 md:w-full rounded-xl shrink-0"
+                      />
+                    ))}
+                  </div>
+
+                  {/* Right Side Questions Preview Skeleton */}
+                  <div
+                    aria-hidden="true"
+                    className="flex-1 p-4 md:p-6 space-y-5 overflow-hidden"
+                  >
+                    <div className="border-b border-gray-200 dark:border-gray-800 pb-3 flex justify-between items-center">
+                      <div className="skeleton-enhanced h-4 w-36 rounded" />
+                      <div className="skeleton-enhanced h-3.5 w-24 rounded" />
+                    </div>
+
+                    {[0, 1, 2].map((qIdx) => (
+                      <div
+                        key={qIdx}
+                        className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-5 shadow-sm space-y-4"
+                      >
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="skeleton-enhanced h-5 w-12 rounded-full" />
+                          <div className="skeleton-enhanced h-3.5 w-28 rounded" />
+                        </div>
+                        <div className="space-y-2">
+                          <div className="skeleton-enhanced h-4 w-full rounded" />
+                          <div className="skeleton-enhanced h-4 w-5/6 rounded" />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {[0, 1, 2, 3].map((optIdx) => (
+                            <div
+                              key={optIdx}
+                              className="skeleton-enhanced h-10 rounded-lg"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : previewTest ? (
                 activePreviewTab === "details" ? (
@@ -1757,8 +1885,23 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             {step === 2 && (
               <button
                 type="button"
+                onClick={handlePreflight}
+                disabled={
+                  selectedIndices.length === 0 || importing || preflighting
+                }
+                className="w-full sm:w-auto px-4 py-2 rounded-lg border border-indigo-300 text-indigo-700 dark:text-indigo-200 text-xs font-semibold disabled:opacity-50"
+              >
+                {preflighting ? "Checking selected tests…" : "Dry run selected"}
+              </button>
+            )}
+
+            {step === 2 && (
+              <button
+                type="button"
                 onClick={handleImportSelected}
-                disabled={selectedIndices.length === 0 || importing}
+                disabled={
+                  selectedIndices.length === 0 || importing || preflighting
+                }
                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 text-xs sm:text-sm font-semibold shadow-md shadow-indigo-100 dark:shadow-none transition-all text-center"
               >
                 <CheckCircle className="w-4 h-4" />

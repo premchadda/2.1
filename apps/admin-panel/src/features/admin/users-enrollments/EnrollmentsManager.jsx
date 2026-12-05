@@ -101,6 +101,7 @@ export default function EnrollmentsManager() {
   const [enrollments, setEnrollments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [totalCount, setTotalCount] = useState(null);
   const [viewMode, setViewMode] = useState("table"); // 'table' | 'cards' | 'charts'
 
@@ -125,7 +126,7 @@ export default function EnrollmentsManager() {
     if (refresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const config = { params: { limit: 5000, export: "true" } };
+      const config = { params: { limit: 500, page: 1 } };
       if (signal) config.signal = signal;
       const res = await api.get("/admin/enrollments", config);
       if (!signal?.aborted) {
@@ -266,8 +267,23 @@ export default function EnrollmentsManager() {
       .slice(0, 6);
   }, [enrollments]);
 
-  const exportCSV = useCallback(() => {
-    if (filtered.length === 0) {
+  const exportCSV = useCallback(async () => {
+    setExporting(true);
+    let exportRows;
+    try {
+      const res = await api.get("/admin/enrollments", {
+        params: { limit: 5000, export: "true" },
+      });
+      exportRows = Array.isArray(res.data?.data) ? res.data.data : [];
+    } catch (err) {
+      logger.error("Enrollments export failed:", err);
+      toast.error("Failed to export enrollments");
+      return;
+    } finally {
+      setExporting(false);
+    }
+
+    if (exportRows.length === 0) {
       toast.error("No enrollments to export");
       return;
     }
@@ -283,7 +299,7 @@ export default function EnrollmentsManager() {
         "Enrolled At",
       ],
 
-      ...filtered.map((e) => [
+      ...exportRows.map((e) => [
         e.userName,
         e.userEmail,
         e.passBadge || "Free",
@@ -314,7 +330,7 @@ export default function EnrollmentsManager() {
     a.click();
     URL.revokeObjectURL(url);
     toast.success("Enrollments list exported");
-  }, [filtered]);
+  }, []);
 
   return (
     <div className="p-3 sm:p-4 max-w-7xl mx-auto space-y-4">
@@ -344,10 +360,11 @@ export default function EnrollmentsManager() {
 
             <button
               onClick={exportCSV}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-500/20 transition-all tap-feedback"
+              disabled={exporting}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-60 disabled:cursor-wait text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-500/20 transition-all tap-feedback"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
+              <span>{exporting ? "Exporting..." : "Export CSV"}</span>
             </button>
           </div>
         }
@@ -616,11 +633,223 @@ export default function EnrollmentsManager() {
 
       {/* 4. Content Area */}
       {loading ? (
-        <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
-          <div className="w-10 h-10 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-          <p className="text-sm font-bold text-gray-700 dark:text-gray-300">
-            Loading Student Enrollments...
-          </p>
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="Loading student enrollments"
+          className="space-y-4"
+        >
+          {viewMode === "charts" ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-3">
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-4 w-44 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-3 w-64 rounded"
+                />
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-64 w-full rounded-xl"
+                />
+              </div>
+              <div className="bg-white dark:bg-gray-900 p-4 sm:p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-4">
+                <div className="space-y-2">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-40 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3 w-48 rounded"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced w-36 h-36 rounded-full mx-auto"
+                />
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-14 rounded-xl"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-14 rounded-xl"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : viewMode === "cards" ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="bg-white dark:bg-gray-900 p-4 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <div
+                        aria-hidden="true"
+                        className="skeleton-enhanced w-10 h-10 rounded-xl shrink-0"
+                      />
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-4 w-32 rounded"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-enhanced h-3 w-44 max-w-full rounded"
+                        />
+                      </div>
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-5 w-14 rounded-lg shrink-0"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-5 w-20 rounded-lg"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-5 w-24 rounded-lg"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 pt-3 border-t border-gray-100 dark:border-gray-800">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-12 rounded-xl"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-12 rounded-xl"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-12 rounded-xl"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-800">
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3.5 w-32 rounded"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="skeleton-enhanced h-3.5 w-4 rounded"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50/80 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800">
+                    <tr>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Candidate
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Status
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Pass Tier
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Test Series
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Exams
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Study Material
+                      </th>
+                      <th className="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Enrolled
+                      </th>
+                      <th className="px-4 py-3 text-right text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800/80">
+                    {Array.from({ length: 7 }).map((_, idx) => (
+                      <tr key={idx}>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              aria-hidden="true"
+                              className="skeleton-enhanced w-8 h-8 rounded-lg shrink-0"
+                            />
+                            <div className="space-y-1.5">
+                              <div
+                                aria-hidden="true"
+                                className="skeleton-enhanced h-3.5 w-28 rounded"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="skeleton-enhanced h-2.5 w-36 rounded"
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-16 rounded-lg"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-20 rounded-lg"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-24 rounded-md"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-20 rounded-md"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-5 w-20 rounded-md"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-3.5 w-20 rounded"
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div
+                            aria-hidden="true"
+                            className="skeleton-enhanced h-6 w-16 rounded-lg ml-auto"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       ) : viewMode === "charts" ? (
         /* INSIGHTS & ANALYTICS VIEW */

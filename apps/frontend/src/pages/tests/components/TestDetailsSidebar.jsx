@@ -73,15 +73,16 @@ export default function TestDetailsSidebar({
             {/* Rankings List */}
             <div className="space-y-2">
               {rankingsLoading ? (
-                [1, 2, 3].map((i) => (
+                [1, 2, 3].map((i, idx) => (
                   <div
                     key={i}
-                    className="animate-pulse flex items-center gap-3 p-2"
+                    style={{ "--card-index": idx }}
+                    className="card-enter flex items-center gap-3 p-2 rounded-lg bg-slate-50/70 dark:bg-slate-800/40"
                   >
-                    <div className="w-7 h-7 rounded-full bg-gray-200 dark:bg-gray-700" />
-                    <div className="w-8 h-8 rounded-full bg-gray-200 dark:bg-gray-700" />
-                    <div className="flex-1 h-4 bg-gray-100 dark:bg-gray-800 rounded" />
-                    <div className="w-10 h-6 bg-gray-100 dark:bg-gray-800 rounded" />
+                    <div className="w-7 h-7 rounded-full skeleton-enhanced shrink-0" />
+                    <div className="w-8 h-8 rounded-full skeleton-enhanced shrink-0" />
+                    <div className="flex-1 h-4 skeleton-enhanced" />
+                    <div className="w-10 h-6 skeleton-enhanced shrink-0" />
                   </div>
                 ))
               ) : rankings.length > 0 ? (

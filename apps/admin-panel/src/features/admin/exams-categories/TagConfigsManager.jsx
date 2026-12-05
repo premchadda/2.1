@@ -232,6 +232,7 @@ export default function TagConfigsManager() {
 
   const [formData, setFormData] = useState({
     name: "",
+    slug: "",
     label: "",
     description: "",
     icon: "Tag",
@@ -242,6 +243,14 @@ export default function TagConfigsManager() {
     displayOrder: 0,
     isActive: true,
   });
+  const [slugTouched, setSlugTouched] = useState(false);
+
+  const slugifyValue = (value = "") =>
+    String(value)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
 
   useEffect(() => {
     fetchTagConfigs();
@@ -330,22 +339,26 @@ export default function TagConfigsManager() {
       return;
     }
 
+    const derivedKey = slugifyValue(formData.label);
+    const cleanName = formData.name?.trim()
+      ? slugifyValue(formData.name)
+      : derivedKey;
+    const cleanSlug = formData.slug?.trim()
+      ? slugifyValue(formData.slug)
+      : cleanName || derivedKey;
+
     const payload = {
       ...formData,
-      name: formData.name || formData.label.toLowerCase().replace(/\s+/g, "-"),
+      name: cleanName,
+      slug: cleanSlug,
       label: formData.label.trim(),
+      route: formData.route?.trim() ? formData.route.trim() : null,
+      filterKey: formData.filterKey?.trim() ? formData.filterKey.trim() : null,
+      filterValue: formData.filterValue?.trim()
+        ? formData.filterValue.trim()
+        : null,
       displayOrder: Number(formData.displayOrder) || 0,
     };
-    if (formData.filterKey?.trim()) {
-      payload.filterKey = formData.filterKey.trim();
-    } else {
-      delete payload.filterKey;
-    }
-    if (formData.filterValue?.trim()) {
-      payload.filterValue = formData.filterValue.trim();
-    } else {
-      delete payload.filterValue;
-    }
 
     try {
       let res;
@@ -375,6 +388,7 @@ export default function TagConfigsManager() {
   const handleEdit = (item) => {
     setFormData({
       name: item.name || "",
+      slug: item.slug || item.name || "",
       label: item.label || "",
       description: item.description || "",
       icon: item.icon || "Tag",
@@ -384,20 +398,18 @@ export default function TagConfigsManager() {
       filterValue: item.filterValue || item.filter_value || "",
       displayOrder: item.displayOrder || item.display_order || 0,
       isActive:
-        item.isActive !== undefined
-          ? item.isActive
-          : item.is_active !== undefined
-            ? item.is_active
-            : true,
+        (item.isActive !== undefined ? item.isActive : item.is_active) !==
+        false,
     });
+    setSlugTouched(true);
     setEditingId(item._id || item.id);
     setShowForm(true);
   };
 
   const handleToggleActive = async (item) => {
-    const newActive = !(item.isActive !== undefined
-      ? item.isActive
-      : item.is_active);
+    const currentActive =
+      (item.isActive !== undefined ? item.isActive : item.is_active) !== false;
+    const newActive = !currentActive;
     try {
       await apiClient.put(`/admin/tag-configs/${item._id || item.id}`, {
         isActive: newActive,
@@ -406,6 +418,7 @@ export default function TagConfigsManager() {
       toast.success(`Tag ${newActive ? "activated" : "deactivated"}`);
       fetchTagConfigs();
     } catch (err) {
+      logger.error("Failed to update tag active status:", err);
       toast.error("Failed to update status");
     }
   };
@@ -437,6 +450,7 @@ export default function TagConfigsManager() {
   const resetForm = () => {
     setFormData({
       name: "",
+      slug: "",
       label: "",
       description: "",
       icon: "Tag",
@@ -447,6 +461,7 @@ export default function TagConfigsManager() {
       displayOrder: 0,
       isActive: true,
     });
+    setSlugTouched(false);
     setEditingId(null);
     setShowForm(false);
   };
@@ -460,6 +475,7 @@ export default function TagConfigsManager() {
         (t) =>
           (t.label || "").toLowerCase().includes(q) ||
           (t.name || "").toLowerCase().includes(q) ||
+          (t.slug || "").toLowerCase().includes(q) ||
           (t.description || "").toLowerCase().includes(q) ||
           (t.route || "").toLowerCase().includes(q) ||
           (t.filterKey || t.filter_key || "").toLowerCase().includes(q),
@@ -497,6 +513,17 @@ export default function TagConfigsManager() {
   const filterTags = tagConfigs.filter(
     (t) => !!(t.filterKey || t.filter_key),
   ).length;
+  const missingDefaultsCount = useMemo(() => {
+    const existingKeys = new Set(
+      tagConfigs
+        .flatMap((t) => [t.name, t.slug])
+        .filter(Boolean)
+        .map((v) => String(v).trim().toLowerCase()),
+    );
+    return DEFAULT_PRESET_TAGS.filter(
+      (p) => !existingKeys.has(p.name.toLowerCase()),
+    ).length;
+  }, [tagConfigs]);
 
   return (
     <div className="p-3 sm:p-4 max-w-7xl mx-auto space-y-3.5">
@@ -550,8 +577,10 @@ export default function TagConfigsManager() {
           {/* View Mode Toggle */}
           <div className="flex items-center bg-gray-100 dark:bg-gray-700/60 p-0.5 rounded-xl">
             <button
+              type="button"
               onClick={() => setViewMode("cards")}
-              className={`p-1.5 rounded-lg transition-all ${
+              aria-label="Cards grid view"
+              className={`p-1.5 rounded-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 viewMode === "cards"
                   ? "bg-white dark:bg-gray-800 text-indigo-600 shadow-2xs"
                   : "text-gray-400"
@@ -561,8 +590,10 @@ export default function TagConfigsManager() {
               <LayoutGrid className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
               onClick={() => setViewMode("table")}
-              className={`p-1.5 rounded-lg transition-all ${
+              aria-label="Table view"
+              className={`p-1.5 rounded-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 viewMode === "table"
                   ? "bg-white dark:bg-gray-800 text-indigo-600 shadow-2xs"
                   : "text-gray-400"
@@ -574,9 +605,10 @@ export default function TagConfigsManager() {
           </div>
 
           <button
+            type="button"
             onClick={handleRefresh}
             disabled={refreshing || loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-50 dark:bg-gray-700/70 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200/90 dark:border-gray-600/80 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 transition-all tap-feedback shrink-0"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-50 dark:bg-gray-700/70 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200/90 dark:border-gray-600/80 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 transition-all tap-feedback shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             title="Refresh Tag Configurations"
           >
             <RefreshCw
@@ -586,23 +618,34 @@ export default function TagConfigsManager() {
             <span className="hidden sm:inline">Refresh</span>
           </button>
 
-          {totalTags === 0 && (
-            <button
-              onClick={handleSeedDefaults}
-              disabled={seeding}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-bold transition-all tap-feedback shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>Seed Defaults</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleSeedDefaults}
+            disabled={seeding}
+            title={
+              missingDefaultsCount > 0
+                ? `Seed ${missingDefaultsCount} missing default tag configuration(s)`
+                : "Verify/seed standard default tag configurations"
+            }
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-bold transition-all tap-feedback shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span>
+              {seeding
+                ? "Seeding..."
+                : missingDefaultsCount > 0 && totalTags > 0
+                  ? `Seed Defaults (${missingDefaultsCount})`
+                  : "Seed Defaults"}
+            </span>
+          </button>
 
           <button
+            type="button"
             onClick={() => {
               resetForm();
               setShowForm(true);
             }}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-sm shadow-indigo-500/20 border border-indigo-500/30 transition-all tap-feedback shrink-0"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-sm shadow-indigo-500/20 border border-indigo-500/30 transition-all tap-feedback shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Tag Config</span>
@@ -701,12 +744,150 @@ export default function TagConfigsManager() {
 
       {/* 4. Tag Configs Content Display */}
       {loading ? (
-        <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
-          <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-          <p className="text-xs text-gray-500 font-bold">
-            Loading tag configurations...
-          </p>
-        </div>
+        viewMode === "cards" ? (
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"
+            role="status"
+            aria-busy="true"
+            aria-label="Loading tag configurations"
+          >
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((card) => (
+              <div
+                key={card}
+                className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 p-3.5 shadow-xs space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div
+                      className="skeleton-enhanced w-10 h-10 rounded-xl shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-28 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-2.5 w-20 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <div
+                      className="skeleton-enhanced w-6 h-6 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-6 h-6 rounded-lg"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div
+                    className="skeleton-enhanced h-3 w-full rounded"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-3 w-4/5 rounded"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+                  <div className="flex items-center justify-between">
+                    <div
+                      className="skeleton-enhanced h-3 w-12 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-3 w-24 rounded"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <div
+                      className="skeleton-enhanced h-3 w-14 rounded"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced h-5 w-16 rounded-full"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div
+            className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden"
+            role="status"
+            aria-busy="true"
+            aria-label="Loading tag configurations"
+          >
+            <div className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 px-4 py-3 grid grid-cols-6 gap-4">
+              {[0, 1, 2, 3, 4, 5].map((c) => (
+                <div
+                  key={c}
+                  className={`skeleton-enhanced h-3 w-16 rounded ${c === 5 ? "ml-auto" : ""}`}
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+            <div className="divide-y divide-gray-100 dark:divide-gray-800">
+              {[0, 1, 2, 3, 4, 5].map((row) => (
+                <div
+                  key={row}
+                  className="px-4 py-3 grid grid-cols-6 gap-4 items-center"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="skeleton-enhanced w-7 h-7 rounded-lg shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1 flex-1">
+                      <div
+                        className="skeleton-enhanced h-3.5 w-24 rounded"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="skeleton-enhanced h-2.5 w-16 rounded"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div
+                    className="skeleton-enhanced h-3.5 w-20 rounded"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-5 w-24 rounded-md"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-3.5 w-8 rounded"
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="skeleton-enhanced h-5 w-16 rounded-full"
+                    aria-hidden="true"
+                  />
+                  <div className="flex justify-end gap-1">
+                    <div
+                      className="skeleton-enhanced w-6 h-6 rounded-lg"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="skeleton-enhanced w-6 h-6 rounded-lg"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
       ) : filteredTags.length === 0 ? (
         <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 space-y-3">
           <Tag className="mx-auto h-12 w-12 text-gray-300 dark:text-gray-700" />
@@ -719,17 +900,19 @@ export default function TagConfigsManager() {
               : "Seed the standard platform tag presets or create a custom tag configuration."}
           </p>
           <div className="flex items-center justify-center gap-2 pt-2">
-            {totalTags === 0 && (
+            {(totalTags === 0 || missingDefaultsCount > 0) && (
               <button
+                type="button"
                 onClick={handleSeedDefaults}
                 disabled={seeding}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition tap-feedback inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition tap-feedback inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>Seed Standard Presets</span>
               </button>
             )}
             <button
+              type="button"
               onClick={() => {
                 resetForm();
                 setShowForm(true);
@@ -993,13 +1176,72 @@ export default function TagConfigsManager() {
                     id="tag-label"
                     type="text"
                     value={formData.label}
-                    onChange={(e) =>
-                      setFormData({ ...formData, label: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const nextLabel = e.target.value;
+                      setFormData((prev) => {
+                        const autoKey = slugifyValue(nextLabel);
+                        return {
+                          ...prev,
+                          label: nextLabel,
+                          ...(slugTouched
+                            ? {}
+                            : { name: autoKey, slug: autoKey }),
+                        };
+                      });
+                    }}
                     placeholder="e.g. Live Mock Tests"
                     className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
                     required
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="tag-name"
+                      className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1"
+                    >
+                      Tag Key (Name)
+                    </label>
+                    <input
+                      id="tag-name"
+                      type="text"
+                      value={formData.name}
+                      onChange={(e) => {
+                        setSlugTouched(true);
+                        const val = e.target.value;
+                        setFormData((prev) => ({
+                          ...prev,
+                          name: val,
+                          slug: prev.slug === prev.name ? val : prev.slug,
+                        }));
+                      }}
+                      placeholder="e.g. live-tests"
+                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-mono font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tag-slug"
+                      className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1"
+                    >
+                      URL Slug
+                    </label>
+                    <input
+                      id="tag-slug"
+                      type="text"
+                      value={formData.slug}
+                      onChange={(e) => {
+                        setSlugTouched(true);
+                        setFormData((prev) => ({
+                          ...prev,
+                          slug: e.target.value,
+                        }));
+                      }}
+                      placeholder="e.g. live-tests"
+                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-mono font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -1043,7 +1285,7 @@ export default function TagConfigsManager() {
 
                     {/* Quick Icon Chips */}
                     <div className="flex flex-wrap gap-1 mt-1.5">
-                      {QUICK_ICONS.slice(0, 6).map((iconName) => (
+                      {QUICK_ICONS.map((iconName) => (
                         <button
                           key={iconName}
                           type="button"

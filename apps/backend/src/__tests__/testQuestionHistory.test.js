@@ -1,11 +1,17 @@
 import { describe, expect, it, jest } from "@jest/globals";
 import { getTestCategoryScopeError } from "../modules/tests/categoryScope.js";
 import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
+import { reconcileQuestionOptionIds } from "../modules/questions/questionOptionIdentity.js";
+
+const resolveFreshAssetAccessUrl = jest.fn();
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    dbHelpers: { toCamel: (row) => ({ ...row }) },
+    dbHelpers: {
+      toCamel: (row) => ({ ...row }),
+      find: jest.fn(async () => []),
+    },
   }),
 );
 jest.unstable_mockModule("../services/core/index.js", () => ({
@@ -18,6 +24,7 @@ jest.unstable_mockModule(
   "../infrastructure/storage/storageProvider.js",
   () => ({
     resolveAssetAccessUrl: jest.fn(),
+    resolveFreshAssetAccessUrl,
   }),
 );
 jest.unstable_mockModule("../services/import/testContentStorage.js", () => ({
@@ -28,13 +35,110 @@ const {
   fetchAttemptSnapshotQuestions,
   fetchPinnedAttemptQuestions,
   fetchQuestionsByTestId,
+  getCorrectOption,
   getQuestionOptionIds,
+  normalizeSubmittedAnswers,
   prepareAttemptQuestions,
+  refreshPinnedQuestionImages,
   sanitizeQuestionForAttempt,
   saveAttemptQuestionSnapshots,
 } = await import("../modules/tests/test.helpers.js");
 
 describe("test question history", () => {
+  it("uses the frozen asset reference to sign a fresh URL and omits storage metadata from delivery", async () => {
+    const asset = {
+      id: 99,
+      metadata: {
+        provider: "s3",
+        versionId: "v1",
+        storageKey: "test/old-image",
+      },
+    };
+    resolveFreshAssetAccessUrl.mockResolvedValueOnce(
+      "https://example.invalid/fresh-old-image",
+    );
+    const questions = [
+      {
+        id: 40,
+        correctAnswer: 1,
+        imageAssetId: 99,
+        metadata: { versionedImageAsset: asset },
+      },
+      {
+        id: 41,
+        correctAnswer: 1,
+        imageAssetId: 99,
+        metadata: { versionedImageAsset: asset },
+      },
+    ];
+    const revised = (await refreshPinnedQuestionImages(questions)).map(
+      sanitizeQuestionForAttempt,
+    );
+    expect(resolveFreshAssetAccessUrl).toHaveBeenCalledTimes(1);
+    expect(
+      revised.every(
+        (question) =>
+          question.imageUrl === "https://example.invalid/fresh-old-image",
+      ),
+    ).toBe(true);
+    expect(revised[0]).not.toHaveProperty("metadata");
+    expect(revised[0]).not.toHaveProperty("correctAnswer");
+  });
+
+  it("uses pinned public identifiers and remaps a saved multi-answer key for shuffled delivery", async () => {
+    const [question] = prepareAttemptQuestions(
+      [
+        {
+          id: 40,
+          public_id: "pinned-public",
+          options: ["x", "y", "z", "w"],
+          type: "multi_correct",
+          question_type: "single_correct",
+          source_config: { correctAnswerValue: [0, 2] },
+        },
+      ],
+      { shuffleOptions: true },
+      "attempt-40",
+    );
+    const positions = getCorrectOption(question);
+    expect(positions.map((index) => question.options[index]).sort()).toEqual([
+      "x",
+      "z",
+    ]);
+    expect(sanitizeQuestionForAttempt(question)).toMatchObject({
+      questionType: "multi_correct",
+    });
+    await expect(
+      normalizeSubmittedAnswers(
+        [{ questionId: "pinned-public", selectedOption: false }],
+        [question],
+      ),
+    ).resolves.toEqual([{ questionId: 40, selectedOption: false }]);
+  });
+
+  it("keeps explicit identities when duplicate or bilingual choices are edited and reordered", () => {
+    const oldQuestion = { id: 2, optionsHi: ["पहला", "पहला"] };
+    const oldIds = getQuestionOptionIds(oldQuestion);
+    const edited = { ...oldQuestion, optionsHi: ["बदला हुआ", "पहला", "नया"] };
+    const submitted = [oldIds[1], oldIds[0], null];
+    const { ids } = reconcileQuestionOptionIds(oldQuestion, edited, submitted);
+    expect(ids.slice(0, 2)).toEqual(submitted.slice(0, 2));
+    expect(oldIds).not.toContain(ids[2]);
+    expect(
+      getQuestionOptionIds({
+        ...edited,
+        source_config: { questionOptionIdentity: { version: 1, ids } },
+      }),
+    ).toEqual(ids);
+    expect(
+      reconcileQuestionOptionIds(oldQuestion, edited, [
+        oldIds[0],
+        oldIds[0],
+        null,
+      ]),
+    ).toHaveProperty("error");
+  });
+
   it("gives reordered options the same IDs and remaps a shuffled multiple-choice key", () => {
     const question = {
       id: 14,

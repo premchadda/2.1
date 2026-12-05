@@ -16,6 +16,7 @@ import {
   checkIsQuiz,
   checkIsLiveExpired,
 } from "../../shared/utils/testClassification";
+import { getTestAccessType } from "../../shared/utils/entitlement";
 
 function TagPage({ tagProp }) {
   const params = useParams();
@@ -63,9 +64,15 @@ function TagPage({ tagProp }) {
           const c = configRes.data;
           setTagConfig({
             ...c,
-            title: c.title || c.label,
-            filterKey: c.filterKey || c.filterType || c.filter_type,
-            filterValue: c.filterValue || c.filter_value,
+            title: c.title || c.label || c.name,
+            label: c.label || c.title || c.name,
+            icon: c.icon || (tag === "quizzes" ? "❓" : "📋"),
+            description: c.description || "",
+            color: c.color || null,
+            bgColor: c.bgColor || c.bg_color || null,
+            filterKey: c.filterKey || c.filterType || c.filter_type || "",
+            filterValue: c.filterValue || c.filter_value || "",
+            metadata: c.metadata || {},
           });
         } else {
           // Fallback if tag config is missing or fails to load
@@ -125,7 +132,7 @@ function TagPage({ tagProp }) {
 
         // Special multi-property matching for quizzes tag
         if (tag === "quizzes") {
-          return checkIsQuiz(test);
+          return checkIsQuiz(test) || test.sourceTable === "quizzes";
         }
 
         // Dynamic filtering based on config filterKey and filterValue
@@ -173,12 +180,23 @@ function TagPage({ tagProp }) {
         const series = seriesData.find(
           (s) => String(s._id || s.id) === String(testSeriesId),
         );
+        const isQuizSource = test.sourceTable === "quizzes";
         return {
           ...test,
           id: test.id || test._id,
           _id: test._id || test.id,
           seriesId: testSeriesId,
-          seriesTitle: series?.title || test.seriesTitle,
+          seriesSlug:
+            test.seriesSlug ||
+            test.series_slug ||
+            series?.slug ||
+            (isQuizSource ? "quizzes" : undefined),
+          seriesTitle:
+            series?.title ||
+            test.seriesTitle ||
+            (isQuizSource
+              ? test.subject || test.category || "Daily Quiz"
+              : undefined),
         };
       });
   }, [testsData, seriesData, tag, tagConfig, loading]);
@@ -206,8 +224,7 @@ function TagPage({ tagProp }) {
         if (sId !== String(selectedSeries)) return false;
       }
       if (selectedType !== "all") {
-        const isFree =
-          test.isFree === true || String(test.type).toLowerCase() === "free";
+        const isFree = getTestAccessType(test) === "FREE";
         if (selectedType === "Free" && !isFree) return false;
         if (selectedType === "Pro" && isFree) return false;
       }
@@ -225,9 +242,9 @@ function TagPage({ tagProp }) {
   // Get unique series for filter - called unconditionally
   const seriesOptions = useMemo(() => {
     if (loading) return [];
-    const unique = new Set(allTests.map((t) => t.seriesId));
+    const unique = new Set(allTests.map((t) => t.seriesId).filter(Boolean));
     return Array.from(unique)
-      .map((id) => seriesData.find((s) => s._id === id))
+      .map((id) => seriesData.find((s) => String(s._id || s.id) === String(id)))
       .filter(Boolean);
   }, [allTests, seriesData, loading]);
 
@@ -247,10 +264,120 @@ function TagPage({ tagProp }) {
   // Loading state - after all hooks
   if (loading || !tagConfig) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-          <p className="text-gray-600">Loading Configuration...</p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading tests"
+      >
+        <span className="sr-only">Loading configuration...</span>
+        {/* Breadcrumb */}
+        <div className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center gap-2">
+            <div
+              className="h-3.5 w-12 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-3 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-3.5 w-28 rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* Tag Header Banner */}
+        <div className="bg-white dark:bg-gray-800/80 border-b border-gray-100 dark:border-gray-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-3">
+            <div
+              className="h-8 w-56 max-w-full rounded-lg skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-4 w-80 max-w-full rounded skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div className="flex flex-wrap gap-3 pt-1">
+              <div
+                className="h-7 w-32 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+              <div
+                className="h-7 w-24 rounded-lg skeleton-enhanced"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {/* Compact Search & Filter Tabs */}
+          <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 p-2 mb-4 flex items-center gap-2">
+            <div
+              className="h-8 flex-1 rounded-md skeleton-enhanced"
+              aria-hidden="true"
+            />
+            <div
+              className="h-8 w-28 rounded-md skeleton-enhanced shrink-0"
+              aria-hidden="true"
+            />
+            <div
+              className="hidden sm:block h-8 w-24 rounded-md skeleton-enhanced shrink-0"
+              aria-hidden="true"
+            />
+            <div
+              className="hidden md:block h-4 w-16 rounded skeleton-enhanced shrink-0"
+              aria-hidden="true"
+            />
+          </div>
+
+          {/* Test / Content Cards Skeleton */}
+          <div className="flex flex-col gap-4 mx-auto">
+            {[1, 2, 3, 4, 5].map((item) => (
+              <div
+                key={`tag-card-skel-${item}`}
+                className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="flex-1 min-w-0 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="h-5 w-16 rounded-full skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-5 w-24 rounded-full skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div
+                    className="h-5 w-3/4 max-w-md rounded skeleton-enhanced"
+                    aria-hidden="true"
+                  />
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div
+                      className="h-3.5 w-20 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-3.5 w-20 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                    <div
+                      className="h-3.5 w-20 rounded skeleton-enhanced"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+                <div
+                  className="h-10 w-full sm:w-32 rounded-xl skeleton-enhanced shrink-0"
+                  aria-hidden="true"
+                />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -287,10 +414,31 @@ function TagPage({ tagProp }) {
         subtitle={config.desc}
         compact={true}
       >
-        <div className="flex flex-wrap gap-4 mt-2">
-          <div className="flex items-center gap-2 bg-white/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold">
-            <span>{filteredTests.length} Tests Available</span>
+        <div className="flex flex-wrap gap-3 mt-2">
+          <div className="flex items-center gap-2 bg-white/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold font-mono tabular-nums">
+            <span>
+              {filteredTests.length} {tag === "quizzes" ? "Quizzes" : "Tests"}{" "}
+              Available
+            </span>
           </div>
+          {tagConfig?.badgeText ||
+          (tagConfig?.label && tagConfig.label !== config.title) ? (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white/20 text-white backdrop-blur-md"
+              style={{
+                ...(tagConfig.bgColor?.startsWith("#") ||
+                tagConfig.bgColor?.startsWith("rgb")
+                  ? { backgroundColor: tagConfig.bgColor }
+                  : {}),
+                ...(tagConfig.color?.startsWith("#") ||
+                tagConfig.color?.startsWith("rgb")
+                  ? { color: tagConfig.color }
+                  : {}),
+              }}
+            >
+              {tagConfig.badgeText || tagConfig.label}
+            </span>
+          ) : null}
           {isLiveTag && (
             <div className="flex items-center gap-2 bg-white text-rose-600 px-3 py-1.5 rounded-lg text-xs font-black animate-pulse">
               <span className="w-2 h-2 bg-rose-600 rounded-full"></span>
@@ -396,7 +544,7 @@ function TagPage({ tagProp }) {
         <div className="flex flex-col gap-4 mx-auto">
           {filteredTests.map((test) => (
             <TestCard
-              key={`${test.seriesId}-${test._id || test.id}`}
+              key={`${test.sourceTable || "test"}-${test.seriesId || "standalone"}-${test._id || test.id}`}
               test={test}
               user={user}
               showSeriesTitle={true}

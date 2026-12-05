@@ -289,12 +289,110 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
 
   if (loading && !data) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 font-medium">
-            Loading Previous Year Papers...
-          </p>
+      <div
+        className="min-h-screen bg-gray-50 dark:bg-gray-900"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading previous year papers"
+      >
+        <span className="sr-only">Loading Previous Year Papers...</span>
+
+        {/* Breadcrumb Skeleton */}
+        <div
+          aria-hidden="true"
+          className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700 py-3"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="h-4 w-44 rounded skeleton-enhanced" />
+          </div>
+        </div>
+
+        {/* Hero Skeleton */}
+        <div
+          aria-hidden="true"
+          className="bg-gradient-to-br from-indigo-900 via-indigo-800 to-slate-900 py-8"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-3">
+            <div className="h-8 w-72 max-w-full rounded-xl skeleton-enhanced opacity-35" />
+            <div className="h-4 w-56 max-w-full rounded skeleton-enhanced opacity-25" />
+            <div className="flex flex-wrap gap-2 pt-1">
+              {[1, 2, 3].map((pill) => (
+                <div
+                  key={pill}
+                  className="h-7 w-24 rounded-lg skeleton-enhanced opacity-30"
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Bar + Two-column Papers Skeleton */}
+        <div
+          aria-hidden="true"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6"
+        >
+          {/* Filter bar */}
+          <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700 shadow-sm p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {[1, 2, 3, 4, 5].map((chip) => (
+                <div
+                  key={chip}
+                  className="h-8 w-24 rounded-xl skeleton-enhanced"
+                />
+              ))}
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="h-9 w-full sm:max-w-xs rounded-xl skeleton-enhanced" />
+              <div className="h-4 w-24 rounded skeleton-enhanced" />
+            </div>
+          </div>
+
+          {/* Left Year Groups + Right Collection Panel */}
+          <div className="flex flex-col lg:flex-row gap-6 items-start">
+            <div className="flex-1 min-w-0 w-full space-y-4">
+              {[1, 2].map((group) => (
+                <div
+                  key={group}
+                  className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden bg-white dark:bg-gray-800"
+                >
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-gray-700">
+                    <div className="h-4 w-36 rounded skeleton-enhanced" />
+                    <div className="h-5 w-5 rounded skeleton-enhanced" />
+                  </div>
+                  <div className="p-4 space-y-2.5">
+                    {[1, 2, 3].map((paper) => (
+                      <div
+                        key={paper}
+                        className="p-3.5 rounded-xl border border-gray-100 dark:border-gray-700 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div className="h-4 w-3/4 max-w-sm rounded skeleton-enhanced" />
+                          <div className="flex gap-2">
+                            <div className="h-3 w-16 rounded skeleton-enhanced" />
+                            <div className="h-3 w-20 rounded skeleton-enhanced" />
+                            <div className="h-3 w-14 rounded skeleton-enhanced" />
+                          </div>
+                        </div>
+                        <div className="h-9 w-24 rounded-xl skeleton-enhanced shrink-0" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden lg:block lg:w-80 flex-shrink-0 w-full">
+              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 p-4 space-y-3">
+                <div className="h-5 w-40 rounded skeleton-enhanced" />
+                {[1, 2, 3, 4, 5].map((item) => (
+                  <div
+                    key={item}
+                    className="h-10 w-full rounded-xl skeleton-enhanced"
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -411,9 +509,21 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
           <main className="flex-1 min-w-0 w-full space-y-4">
             {/* Refreshing indicator */}
             {refreshing && (
-              <div className="flex items-center gap-2 text-xs text-indigo-600 font-medium px-1">
-                <span className="w-3.5 h-3.5 border-2 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
-                Updating papers...
+              <div
+                className="bg-white dark:bg-gray-800 rounded-xl border border-indigo-100 dark:border-indigo-900/50 p-3 space-y-2"
+                role="status"
+                aria-busy="true"
+                aria-label="Updating papers"
+              >
+                <span className="sr-only">Updating papers...</span>
+                <div
+                  aria-hidden="true"
+                  className="h-1.5 w-full rounded-full skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-14 w-full rounded-lg skeleton-enhanced"
+                />
               </div>
             )}
 

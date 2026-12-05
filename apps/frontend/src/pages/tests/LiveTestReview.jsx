@@ -7,7 +7,6 @@ import {
   ChevronRight,
   CheckCircle,
   XCircle,
-  Loader2,
 } from "lucide-react";
 import { api } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
@@ -35,10 +34,110 @@ export default function LiveTestReview() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="w-10 h-10 text-indigo-600 animate-spin mx-auto mb-4" />
-          <p className="text-slate-500">Loading review...</p>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading live test review"
+        className="min-h-screen bg-slate-50 dark:bg-slate-900 py-8 px-4"
+      >
+        <span className="sr-only">Loading review...</span>
+        <div className="max-w-5xl mx-auto space-y-6">
+          {/* Review Header Skeleton */}
+          <div className="flex items-center justify-between">
+            <div
+              aria-hidden="true"
+              className="h-5 w-32 rounded skeleton-enhanced"
+            />
+            <div
+              aria-hidden="true"
+              className="h-4 w-28 rounded skeleton-enhanced"
+            />
+          </div>
+
+          {/* Question & Solution Block Skeleton */}
+          <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm p-8 space-y-6">
+            <div className="flex items-center gap-3">
+              <div
+                aria-hidden="true"
+                className="w-12 h-12 rounded-2xl skeleton-enhanced shrink-0"
+              />
+              <div className="space-y-1.5">
+                <div
+                  aria-hidden="true"
+                  className="h-3.5 w-24 rounded skeleton-enhanced"
+                />
+                <div
+                  aria-hidden="true"
+                  className="h-6 w-44 rounded skeleton-enhanced"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div
+                aria-hidden="true"
+                className="h-5 w-full rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-5 w-5/6 rounded skeleton-enhanced"
+              />
+            </div>
+
+            <div className="space-y-2">
+              {[1, 2, 3, 4].map((opt) => (
+                <div
+                  key={opt}
+                  className="rounded-xl border-2 border-slate-200 dark:border-slate-700 px-3.5 py-3 flex items-center justify-between gap-3"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="h-4 w-2/3 rounded skeleton-enhanced"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="h-4 w-16 rounded skeleton-enhanced shrink-0"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 p-5 space-y-2.5">
+              <div
+                aria-hidden="true"
+                className="h-3 w-24 rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-full rounded skeleton-enhanced"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-4/5 rounded skeleton-enhanced"
+              />
+            </div>
+          </div>
+
+          {/* Bottom Navigator Card Skeleton */}
+          <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm p-4 flex items-center justify-between gap-4">
+            <div
+              aria-hidden="true"
+              className="h-10 w-24 rounded-2xl skeleton-enhanced shrink-0"
+            />
+            <div className="hidden sm:grid grid-cols-10 gap-2">
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="w-9 h-9 rounded-xl skeleton-enhanced"
+                />
+              ))}
+            </div>
+            <div
+              aria-hidden="true"
+              className="h-10 w-20 rounded-2xl skeleton-enhanced shrink-0"
+            />
+          </div>
         </div>
       </div>
     );

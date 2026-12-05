@@ -14,7 +14,12 @@ import {
 } from "lucide-react";
 // NOTE: dataService default-exports the shared axios instance (apiClient).
 // Import it by its canonical name so call sites read as apiClient.get(...).
-import apiClient from "../../shared/lib/dataService";
+import apiClient, { getExamYearlyData } from "../../shared/lib/dataService";
+import {
+  fetchExamSeasons,
+  mergeExamSeasonYears,
+  selectExamSeasons,
+} from "../../shared/utils/examSeasons.js";
 
 export default function ExamYear() {
   const { examId, year } = useParams();
@@ -25,7 +30,7 @@ export default function ExamYear() {
   // before starting a new fetch (retry / param change).
   const controllerRef = useRef(null);
 
-  const yearNum = parseInt(year, 10);
+  const yearNum = /^[1-9][0-9]{3}$/.test(year ?? "") ? Number(year) : NaN;
 
   useEffect(() => {
     if (isNaN(yearNum)) {
@@ -44,12 +49,48 @@ export default function ExamYear() {
     try {
       setLoading(true);
       setError(null);
-      const response = await apiClient.get(
-        `/api/exams/${encodeURIComponent(examId)}/year?year=${year}`,
-        { signal },
+      const [legacyResult, yearResult, seasonsResult] =
+        await Promise.allSettled([
+          apiClient.get(`/api/exams/${encodeURIComponent(examId)}/year`, {
+            params: { year },
+            signal,
+          }),
+          getExamYearlyData(examId),
+          fetchExamSeasons({ signal }),
+        ]);
+      if (signal.aborted) return;
+
+      const legacy =
+        legacyResult.status === "fulfilled"
+          ? legacyResult.value.data?.data
+          : null;
+      const yearData =
+        yearResult.status === "fulfilled"
+          ? yearResult.value.data?.data
+          : undefined;
+      const seasons = selectExamSeasons(
+        seasonsResult.status === "fulfilled" ? seasonsResult.value : [],
+        examId,
+        legacy?.examId,
       );
-      if (signal?.aborted) return;
-      setExamData(response.data?.data || null);
+      const saved = mergeExamSeasonYears(seasons, yearData)[year];
+      if (!saved && !legacy?.previousYearPapers?.length) {
+        if (
+          legacyResult.status === "rejected" &&
+          seasonsResult.status === "rejected"
+        ) {
+          throw legacyResult.reason;
+        }
+        setExamData(null);
+        return;
+      }
+
+      setExamData({
+        ...saved,
+        examName: saved?.title || legacy?.examName,
+        notification: saved?.notification || saved?.notificationDate,
+        previousYearPapers: legacy?.previousYearPapers || [],
+      });
     } catch (err) {
       if (
         signal?.aborted ||

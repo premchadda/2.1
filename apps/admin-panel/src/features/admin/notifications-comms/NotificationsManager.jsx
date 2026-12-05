@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -123,16 +123,18 @@ const PRIORITY_LEVELS = [
 
 export default function NotificationsManager() {
   const [notifications, setNotifications] = useState([]);
+  const [notificationCounts, setNotificationCounts] = useState(null);
+  const listRequest = useRef(0);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [sendMode, setSendMode] = useState("single"); // 'single' or 'bulk'
-  const [selectedUsers, setSelectedUsers] = useState([]);
+  const [sending, setSending] = useState(false);
   const [formData, setFormData] = useState({
     userId: "",
-    recipientGroup: "all",
+    recipientGroup: "",
     type: "system",
     title: "",
     message: "",
@@ -148,28 +150,43 @@ export default function NotificationsManager() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(15);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery]);
-
-  useEffect(() => {
-    fetchNotifications();
-    fetchUsers();
-  }, []);
-
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
+    listRequest.current += 1;
+    const request = listRequest.current;
     try {
       setLoading(true);
-      const response = await apiClient.get("/admin/notifications");
-      if (response.data?.success) {
+      const response = await apiClient.get("/admin/notifications", {
+        params: {
+          limit: pageSize,
+          offset: (currentPage - 1) * pageSize,
+          search: searchQuery,
+        },
+      });
+      if (request === listRequest.current && response.data?.success) {
+        const counts = response.data.pagination;
+        setNotificationCounts(counts);
+        const lastPage = Math.max(1, Math.ceil(counts.total / pageSize));
+        if (currentPage > lastPage) setCurrentPage(lastPage);
         setNotifications(response.data.data);
       }
     } catch (error) {
       logger.error("Failed to fetch notifications:", error);
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  };
+  }, [currentPage, pageSize, searchQuery]);
+
+  useEffect(() => {
+    const timer = setTimeout(fetchNotifications, 200);
+    return () => {
+      clearTimeout(timer);
+      listRequest.current += 1;
+    };
+  }, [fetchNotifications]);
+
+  useEffect(() => {
+    fetchUsers();
+  }, []);
 
   const fetchUsers = async (query = "") => {
     try {
@@ -213,26 +230,6 @@ export default function NotificationsManager() {
 
   const selectUserGroup = (group) => {
     setFormData((prev) => ({ ...prev, recipientGroup: group }));
-    let ids = [];
-    if (group === "all") {
-      ids = users.map((u) => String(u.id ?? u._id)).filter(Boolean);
-    } else if (group === "active") {
-      ids = users
-        .filter((u) => u.isActive !== false && !u.deletedAt)
-        .map((u) => String(u.id ?? u._id))
-        .filter(Boolean);
-    } else if (group === "inactive") {
-      ids = users
-        .filter((u) => u.isActive === false || u.deletedAt)
-        .map((u) => String(u.id ?? u._id))
-        .filter(Boolean);
-    } else if (group === "premium") {
-      ids = users
-        .filter((u) => u.isProUser || u.is_premium || u.role === "premium")
-        .map((u) => String(u.id ?? u._id))
-        .filter(Boolean);
-    }
-    setSelectedUsers(ids);
   };
 
   const isSafeUrl = (url) => {
@@ -267,10 +264,12 @@ export default function NotificationsManager() {
       toast.error("Select a recipient user");
       return;
     }
-    if (sendMode === "bulk" && selectedUsers.length === 0) {
-      toast.error("Select at least one user group/user");
+    if (sendMode === "bulk" && !formData.recipientGroup) {
+      toast.error("Select a recipient group");
       return;
     }
+    if (sending) return;
+    setSending(true);
     try {
       const notificationPayload = {
         title: formData.title.trim(),
@@ -285,23 +284,30 @@ export default function NotificationsManager() {
           ...(formData.data || {}),
         },
       };
-      if (sendMode === "bulk" && selectedUsers.length > 0) {
-        await apiClient.post("/admin/notifications/bulk", {
-          userIds: selectedUsers,
+      if (sendMode === "bulk") {
+        const { data } = await apiClient.post("/admin/notifications/bulk", {
+          recipientGroup: formData.recipientGroup,
           notification: notificationPayload,
         });
+        if (!data?.count) {
+          toast.error("No users match this recipient group");
+          return;
+        }
+        toast.success(`Notification saved for ${data.count} users`);
       } else {
         await apiClient.post("/admin/notifications", {
           ...notificationPayload,
           userId: formData.userId,
         });
       }
-      toast.success("Notification sent successfully");
+      if (sendMode === "single") toast.success("Notification saved");
       await fetchNotifications();
       resetForm();
     } catch (error) {
       logger.error("Failed to send notification:", error);
       toast.error("Failed to send notification");
+    } finally {
+      setSending(false);
     }
   };
 
@@ -325,7 +331,7 @@ export default function NotificationsManager() {
   const resetForm = () => {
     setFormData({
       userId: "",
-      recipientGroup: "all",
+      recipientGroup: "",
       type: "system",
       title: "",
       message: "",
@@ -336,7 +342,6 @@ export default function NotificationsManager() {
       scheduledAt: "",
       sentVia: ["in_app"],
     });
-    setSelectedUsers([]);
     setUserSearch("");
     setShowForm(false);
   };
@@ -345,45 +350,110 @@ export default function NotificationsManager() {
     setExpandedId(expandedId === id ? null : id);
   };
 
-  const _toggleUserSelection = (userId) => {
-    if (selectedUsers.includes(userId)) {
-      setSelectedUsers(selectedUsers.filter((id) => id !== userId));
-    } else {
-      setSelectedUsers([...selectedUsers, userId]);
-    }
-  };
-
-  const _selectAllUsers = () => {
-    if (selectedUsers.length === users.length) {
-      setSelectedUsers([]);
-    } else {
-      // Backend returns `id` (not `_id`) for sanitized users — use `id || _id`
-      // to handle both shapes and filter out any undefined values.
-      setSelectedUsers(users.map((u) => u.id || u._id).filter(Boolean));
-    }
-  };
-
-  const filteredNotifications = notifications.filter(
-    (notification) =>
-      notification.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      notification.message?.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
-
-  const totalPages = Math.ceil(filteredNotifications.length / pageSize);
-  const paginatedNotifications = filteredNotifications.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
-  );
+  const totalNotifications = notificationCounts?.total ?? 0;
+  const totalPages = Math.ceil(totalNotifications / pageSize);
 
   const getTypeConfig = (type) =>
     NOTIFICATION_TYPES.find((t) => t.value === type) || NOTIFICATION_TYPES[5];
   const getPriorityConfig = (priority) =>
     PRIORITY_LEVELS.find((p) => p.value === priority) || PRIORITY_LEVELS[1];
 
-  if (loading) {
+  if (loading && notificationCounts === null) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading notifications"
+        className="p-6"
+      >
+        {/* Header Skeleton */}
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-6 h-6 rounded-lg"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-52 rounded-lg"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="skeleton-enhanced h-4 w-56 rounded"
+            />
+          </div>
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-40 rounded-lg"
+          />
+        </div>
+
+        {/* Stats Skeleton */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+          {Array.from({ length: 4 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border dark:border-gray-700 p-4 space-y-2"
+            >
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-3.5 w-28 rounded"
+              />
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced h-7 w-16 rounded-md"
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Search Bar Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border dark:border-gray-700 p-4 mb-6">
+          <div
+            aria-hidden="true"
+            className="skeleton-enhanced h-10 w-full rounded-lg"
+          />
+        </div>
+
+        {/* Notifications List Skeleton */}
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border dark:border-gray-700 divide-y dark:divide-gray-700">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="p-4 flex items-start gap-4">
+              <div
+                aria-hidden="true"
+                className="skeleton-enhanced w-9 h-9 rounded-lg shrink-0"
+              />
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex items-center gap-2">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-4 w-48 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-5 w-16 rounded-full"
+                  />
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="skeleton-enhanced h-3.5 w-3/4 rounded"
+                />
+                <div className="flex items-center gap-4 pt-0.5">
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3 w-20 rounded"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="skeleton-enhanced h-3 w-24 rounded"
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -417,7 +487,7 @@ export default function NotificationsManager() {
             Total Notifications
           </p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white">
-            {notifications.length}
+            {totalNotifications}
           </p>
         </div>
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border p-4">
@@ -425,31 +495,20 @@ export default function NotificationsManager() {
             Created (Last 7 Days)
           </p>
           <p className="text-2xl font-bold text-green-600">
-            {
-              notifications.filter(
-                (n) =>
-                  n.createdAt &&
-                  Date.now() - new Date(n.createdAt).getTime() <=
-                    7 * 24 * 60 * 60 * 1000,
-              ).length
-            }
+            {notificationCounts?.recent ?? 0}
           </p>
         </div>
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border p-4">
           <p className="text-sm text-gray-500 dark:text-gray-400">Scheduled</p>
           <p className="text-2xl font-bold text-blue-600">
-            {notifications.filter((n) => n.scheduledAt).length}
+            {notificationCounts?.scheduled ?? 0}
           </p>
         </div>
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border p-4">
           <p className="text-sm text-gray-500 dark:text-gray-400">Read Rate</p>
           <p className="text-2xl font-bold text-purple-600">
-            {notifications.length > 0
-              ? Math.round(
-                  (notifications.filter((n) => n.isRead).length /
-                    notifications.length) *
-                    100,
-                )
+            {totalNotifications > 0
+              ? Math.round((notificationCounts.read / totalNotifications) * 100)
               : 0}
             %
           </p>
@@ -465,7 +524,10 @@ export default function NotificationsManager() {
             aria-label="Search notifications"
             placeholder="Search notifications..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
           />
         </div>
@@ -473,7 +535,7 @@ export default function NotificationsManager() {
 
       {/* Notifications List */}
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border">
-        {paginatedNotifications.map((notification) => {
+        {notifications.map((notification) => {
           const typeConfig = getTypeConfig(notification.type);
           const priorityConfig = getPriorityConfig(notification.priority);
           const TypeIcon = typeConfig.icon;
@@ -572,7 +634,7 @@ export default function NotificationsManager() {
           );
         })}
 
-        {filteredNotifications.length === 0 && (
+        {notifications.length === 0 && !loading && (
           <div className="p-8 text-center text-gray-500 dark:text-gray-400">
             <Bell className="w-12 h-12 mx-auto mb-4 text-gray-300" />
             <p>No notifications found</p>
@@ -586,9 +648,9 @@ export default function NotificationsManager() {
           <p className="text-sm text-gray-500 dark:text-gray-400">
             Showing <strong>{(currentPage - 1) * pageSize + 1}</strong>-
             <strong>
-              {Math.min(currentPage * pageSize, filteredNotifications.length)}
+              {Math.min(currentPage * pageSize, totalNotifications)}
             </strong>{" "}
-            of <strong>{filteredNotifications.length}</strong> notifications
+            of <strong>{totalNotifications}</strong> notifications
           </p>
           <div className="flex items-center gap-1">
             <button
@@ -974,11 +1036,15 @@ export default function NotificationsManager() {
                     </button>
                     <button
                       type="submit"
+                      disabled={
+                        sending ||
+                        (sendMode === "bulk" && !formData.recipientGroup)
+                      }
                       className="flex items-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"
                     >
                       <Send className="w-4 h-4" />
                       {sendMode === "bulk"
-                        ? `Send to ${selectedUsers.length} Users`
+                        ? "Send to recipient group"
                         : "Send Notification"}
                     </button>
                   </div>

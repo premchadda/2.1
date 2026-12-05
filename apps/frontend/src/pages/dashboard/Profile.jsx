@@ -784,8 +784,41 @@ function Profile({ initialTab = "personal" }) {
             <div style={{ animation: "fadeIn 0.35s ease both" }}>
               <Suspense
                 fallback={
-                  <div className="p-8 text-center text-sm text-gray-500">
-                    Loading settings…
+                  <div
+                    className="space-y-4"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading settings"
+                  >
+                    <span className="sr-only">Loading settings...</span>
+                    {[1, 2].map((card) => (
+                      <div
+                        key={card}
+                        aria-hidden="true"
+                        className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden"
+                      >
+                        <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-700">
+                          <div className="h-3 w-24 rounded skeleton-enhanced" />
+                        </div>
+                        <div className="divide-y divide-gray-100 dark:divide-gray-700">
+                          {[1, 2, 3].map((row) => (
+                            <div
+                              key={row}
+                              className="px-4 py-3.5 flex items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <div className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0" />
+                                <div className="space-y-1.5 flex-1">
+                                  <div className="h-3.5 w-32 rounded skeleton-enhanced" />
+                                  <div className="h-2.5 w-44 max-w-full rounded skeleton-enhanced" />
+                                </div>
+                              </div>
+                              <div className="w-11 h-6 rounded-full skeleton-enhanced shrink-0" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 }
               >

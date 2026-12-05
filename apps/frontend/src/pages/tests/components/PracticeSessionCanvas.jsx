@@ -742,11 +742,55 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
                 </div>
 
                 {aiLoading ? (
-                  <div className="text-center py-8 space-y-3">
-                    <Loader2 className="w-8 h-8 text-purple-600 animate-spin mx-auto" />
-                    <p className="text-xs text-slate-500">
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Loading AI Socratic hint"
+                    className="bg-purple-50/70 dark:bg-purple-950/30 p-4 rounded-2xl border border-purple-100 dark:border-purple-800/40 space-y-3"
+                  >
+                    <span className="sr-only">
                       Formulating Step {socraticStep} pedagogical hint...
-                    </p>
+                    </span>
+                    <div
+                      aria-hidden="true"
+                      className="h-4 w-3/5 rounded skeleton-enhanced"
+                    />
+                    <div className="space-y-2">
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-full rounded skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-11/12 rounded skeleton-enhanced"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-3 w-4/5 rounded skeleton-enhanced"
+                      />
+                    </div>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full skeleton-enhanced shrink-0"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="h-3 w-5/6 rounded skeleton-enhanced"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full skeleton-enhanced shrink-0"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="h-3 w-2/3 rounded skeleton-enhanced"
+                        />
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-3">

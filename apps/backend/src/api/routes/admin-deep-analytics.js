@@ -270,15 +270,15 @@ const handleGetDiagnostics = async (req, res) => {
       easy:
         totalQuestions > 0
           ? Math.round((easyCount / totalQuestions) * 1000) / 10
-          : 33.3,
+          : null,
       medium:
         totalQuestions > 0
           ? Math.round((medCount / totalQuestions) * 1000) / 10
-          : 33.4,
+          : null,
       hard:
         totalQuestions > 0
           ? Math.round((hardCount / totalQuestions) * 1000) / 10
-          : 33.3,
+          : null,
     };
 
     // 2. Reliability from recent attempts (last 100 sessions)
@@ -310,7 +310,7 @@ const handleGetDiagnostics = async (req, res) => {
       totalRecentSessions > 0
         ? Math.round((completedSessions.length / totalRecentSessions) * 1000) /
           10
-        : 100;
+        : null;
 
     const reliability = {
       completionRate,
@@ -326,16 +326,17 @@ const handleGetDiagnostics = async (req, res) => {
       user_attempt_scores AS (
         SELECT 
           a.user_id,
-          AVG(COALESCE(a.score, 0)) as avg_score,
+          AVG(a.score::numeric * 100 / NULLIF(a.total_marks, 0)) as avg_score,
           CASE WHEN up.user_id IS NOT NULL THEN true ELSE false END as has_practice
         FROM attempts a
         LEFT JOIN user_practice up ON a.user_id = up.user_id
-        WHERE a.status = 'completed' OR a.is_completed = true
+        WHERE (a.status = 'completed' OR a.is_completed = true)
+          AND a.score IS NOT NULL AND a.total_marks > 0
         GROUP BY a.user_id, (up.user_id IS NOT NULL)
       )
       SELECT 
         has_practice,
-        AVG(avg_score)::numeric(5,2) as group_avg
+        ROUND(AVG(avg_score), 2) as group_avg
       FROM user_attempt_scores
       GROUP BY has_practice
     `);
@@ -351,30 +352,14 @@ const handleGetDiagnostics = async (req, res) => {
       }
     });
 
-    // Derive score defaults from real attempt data if one cohort is empty
-    let overallAvg = 0;
-    if (practiceActiveAvgScore === null || mockOnlyAvgScore === null) {
-      try {
-        const overallRes = await dbHelpers.pool.query(
-          `SELECT AVG(COALESCE(score, 0)) as overall_avg FROM attempts WHERE status = 'completed' OR is_completed = true`,
-        );
-        overallAvg = parseFloat(overallRes.rows[0]?.overall_avg || 0);
-      } catch {
-        overallAvg = 0;
-      }
-    }
-
-    const finalPracticeScore =
-      practiceActiveAvgScore ??
-      (overallAvg > 0 ? Math.round(overallAvg * 10) / 10 : 0);
-    const finalMockScore =
-      mockOnlyAvgScore ??
-      (overallAvg > 0 ? Math.round(overallAvg * 10) / 10 : 0);
-    const delta = Math.round((finalPracticeScore - finalMockScore) * 10) / 10;
+    const delta =
+      practiceActiveAvgScore === null || mockOnlyAvgScore === null
+        ? null
+        : Math.round((practiceActiveAvgScore - mockOnlyAvgScore) * 10) / 10;
 
     const practiceBridge = {
-      practiceActiveAvgScore: finalPracticeScore,
-      mockOnlyAvgScore: finalMockScore,
+      practiceActiveAvgScore,
+      mockOnlyAvgScore,
       delta,
     };
 

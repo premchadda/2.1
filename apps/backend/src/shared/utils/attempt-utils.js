@@ -80,6 +80,56 @@ export const formatAttemptResponse = (attempt) => {
  * @returns {Promise<{attemptedTests: Object<string, number>, attemptedTestIds: Array<string|number>}>}
  */
 export const getAttemptedTestsPayload = async (userId, dbHelpers) => {
+  // Single-RTT SQL JOIN path for real Postgres pools: fetches completed attempts
+  // alongside resolved public_ids in one query instead of two sequential waves.
+  if (typeof dbHelpers?.pool?.query === "function") {
+    const numericUserId = Number(userId);
+    if (Number.isInteger(numericUserId) && numericUserId > 0) {
+      const { rows } = await dbHelpers.pool.query(
+        `SELECT a.series_id, a.test_id, a.is_reattempt,
+                COALESCE(ts.public_id, a.series_id::text) AS resolved_series_id,
+                COALESCE(t.public_id, a.test_id::text) AS resolved_test_id
+         FROM attempts a
+         LEFT JOIN test_series ts ON ts.id = a.series_id
+         LEFT JOIN tests t ON t.id = a.test_id
+         WHERE a.user_id = $1 AND a.is_completed = true`,
+        [numericUserId],
+      );
+
+      const attemptedTestsBySeries = new Map();
+      const attemptedTestIds = new Set();
+
+      for (const row of rows || []) {
+        if (row.is_reattempt === true) continue;
+        const resolvedTest = row.resolved_test_id || row.test_id;
+        const resolvedSeries = row.resolved_series_id || row.series_id;
+
+        if (resolvedSeries && row.test_id) {
+          const sKey = String(resolvedSeries);
+          if (!attemptedTestsBySeries.has(sKey)) {
+            attemptedTestsBySeries.set(sKey, new Set());
+          }
+          attemptedTestsBySeries.get(sKey).add(String(row.test_id));
+        }
+
+        if (resolvedTest) {
+          attemptedTestIds.add(String(resolvedTest));
+        }
+      }
+
+      const attemptedTests = Object.fromEntries(
+        Array.from(attemptedTestsBySeries.entries()).map(
+          ([seriesId, testIds]) => [seriesId, testIds.size],
+        ),
+      );
+
+      return {
+        attemptedTests,
+        attemptedTestIds: Array.from(attemptedTestIds),
+      };
+    }
+  }
+
   const userAttempts = await getUserAttempts(userId, dbHelpers, {
     completedOnly: true,
     columns: ["series_id", "test_id", "is_reattempt"],

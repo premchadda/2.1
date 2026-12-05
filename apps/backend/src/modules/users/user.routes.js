@@ -530,17 +530,40 @@ router.put(
 // @access  Private
 router.delete("/profile", protect, async (req, res) => {
   try {
-    // Soft delete by deactivating the account
-    await dbHelpers.updateById("users", req.user.id, {
-      isActive: false,
-      deactivatedAt: new Date().toISOString(),
-      deletionRequested: true,
-      deletionDate: new Date(
-        Date.now() + 7 * 24 * 60 * 60 * 1000,
-      ).toISOString(), // 7 days grace period
-    });
+    const [hasRequestField, hasDateField] = await Promise.all([
+      dbHelpers.columnExists("users", "deletion_requested"),
+      dbHelpers.columnExists("users", "deletion_date"),
+    ]);
+    if (!hasRequestField || !hasDateField) {
+      return res.status(503).json({
+        success: false,
+        message: "Account deletion scheduling is currently unavailable.",
+      });
+    }
 
-    // Log the user out on the client side
+    const scheduled = await dbHelpers.withTransaction(async (client) => {
+      await client.query(
+        "SELECT set_config('app.account_deletion_request', 'true', true)",
+      );
+      const { rows } = await client.query(
+        `UPDATE users
+         SET is_active = false, deletion_requested = true,
+             deletion_date = NOW() + interval '7 days'
+         WHERE id = $1 AND deletion_requested IS NOT TRUE
+         RETURNING deletion_date`,
+        [req.user.id],
+      );
+      return rows[0]?.deletion_date;
+    });
+    if (!scheduled) {
+      return res.status(503).json({
+        success: false,
+        message: "Account deletion could not be scheduled.",
+      });
+    }
+
+    await invalidateUserCache(req.user.id).catch(() => {});
+    await invalidateResponseCache("auth-me").catch(() => {});
     res.json({
       success: true,
       message:
@@ -694,6 +717,17 @@ router.post(
           "[Enroll] Error during auto-enrollment:",
           autoEnrollError,
         );
+      }
+
+      try {
+        await Promise.allSettled([
+          invalidateResponseCache("auth-me"),
+          invalidateResponseCache("user-enrolled-series"),
+          invalidateResponseCache("series-detail"),
+          invalidateResponseCache("user-stats"),
+        ]);
+      } catch {
+        // Non-fatal cache invalidation
       }
 
       const enrolledSeriesIds = await EnrollmentService.getEnrolledSeriesIds(
@@ -859,10 +893,15 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
 
     // 4. Invalidate caches for instant real-time sync
     try {
-      await invalidateResponseCache("auth-me");
-      await invalidateResponseCache("user-stats");
-      await invalidateResponseCache("dashboard");
-      await invalidateResponseCache("series-list");
+      await Promise.allSettled([
+        invalidateResponseCache("auth-me"),
+        invalidateResponseCache("user-enrolled-series"),
+        invalidateResponseCache("series-detail"),
+        invalidateResponseCache("user-analytics"),
+        invalidateResponseCache("user-stats"),
+        invalidateResponseCache("dashboard"),
+        invalidateResponseCache("series-list"),
+      ]);
     } catch (cacheErr) {
       console.error("[Unenroll] Error invalidating cache:", cacheErr);
     }
@@ -901,34 +940,80 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
 // @route   GET /api/users/enrolled-series
 // @desc    Get user's enrolled series
 // @access  Private
-router.get("/enrolled-series", protect, async (req, res) => {
-  try {
-    // Primary: get enrolled series IDs from enrollments table
-    const enrolledSeriesIds = await EnrollmentService.getEnrolledSeriesIds(
-      dbHelpers,
-      req.user.id,
-    );
+router.get(
+  "/enrolled-series",
+  protect,
+  responseCache("user-enrolled-series", 30),
+  async (req, res) => {
+    try {
+      // Primary: get enrolled series IDs from enrollments table (reuse req.user fallback)
+      const enrolledSeriesIds = await EnrollmentService.getEnrolledSeriesIds(
+        dbHelpers,
+        req.user.id,
+        req.user,
+      );
 
-    // Populate series details
-    const populatedSeries =
-      enrolledSeriesIds.length > 0
-        ? await dbHelpers.find("testSeries", {
-            id: { $in: enrolledSeriesIds },
-            isActive: true,
-          })
-        : [];
+      // Populate series details using explicit column projection
+      const populatedSeries =
+        enrolledSeriesIds.length > 0
+          ? await dbHelpers.find(
+              "testSeries",
+              {
+                id: { $in: enrolledSeriesIds },
+                isActive: true,
+              },
+              null,
+              null,
+              [
+                "id",
+                "public_id",
+                "public_id_uuid",
+                "slug",
+                "title",
+                "category",
+                "subcategory",
+                "description",
+                "image",
+                "thumbnail",
+                "icon",
+                "total_tests",
+                "free_tests",
+                "active_users",
+                "users_count",
+                "rating",
+                "tags",
+                "test_types",
+                "is_pro",
+                "price",
+                "difficulty",
+                "is_active",
+                "sections",
+                "languages",
+                "colour_hex",
+                "total_attempts",
+                "stages",
+                "is_coming_soon",
+                "order",
+                "exam_id",
+                "stage_id",
+                "exam_category_id",
+                "banner_asset_id",
+              ],
+            )
+          : [];
 
-    res.json({
-      success: true,
-      data: populatedSeries,
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
-});
+      res.json({
+        success: true,
+        data: populatedSeries,
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: sanitizeErrorMessage(error),
+      });
+    }
+  },
+);
 
 // @route   GET /api/users/analytics
 // @desc    Get user's performance analytics
@@ -939,48 +1024,34 @@ router.get(
   responseCache("user-analytics", 60),
   async (req, res) => {
     try {
-      const userAttempts = await getUserAttempts(req.user.id, dbHelpers);
+      const ANALYTICS_ATTEMPT_COLUMNS = [
+        "id",
+        "public_id",
+        "public_id_uuid",
+        "status",
+        "is_completed",
+        "score",
+        "correct",
+        "wrong",
+        "unattempted",
+        "skipped",
+        "total_questions",
+        "time_spent",
+        "total_time_spent",
+        "accuracy",
+        "test_title",
+        "submitted_at",
+        "created_at",
+      ];
 
-      // Sort all user attempts by date (newest first)
-      const allAttempts = [...userAttempts].sort(
-        (a, b) =>
-          new Date(
-            b.submitted_at || b.created_at || b.submittedAt || b.createdAt || 0,
-          ) -
-          new Date(
-            a.submitted_at || a.created_at || a.submittedAt || a.createdAt || 0,
-          ),
-      );
-
-      // Filter out completed/submitted ones for performance calculation
-      const results = allAttempts.filter((a) => {
-        const st = String(a.status || "").toLowerCase();
-        return (
-          isCompletedAttempt(a) ||
-          st === "completed" ||
-          st === "submitted" ||
-          st === "finish" ||
-          st === "finished" ||
-          a.score !== undefined
-        );
-      });
-
-      // Calculate analytics
-      const totalTests = results.length;
-      let totalQuestions = 0;
-      let totalCorrect = 0;
-      let totalWrong = 0;
-      let totalSkipped = 0;
-      let totalScore = 0;
-      let totalTimeSpent = 0;
-
-      let subjectWise = [];
-      let topicWise = [];
-
-      try {
-        // Fetch real subject-wise stats from the database by joining with questions and subjects
-        const subjectStatsRes = await dbHelpers.pool.query(
-          `
+      // Run scalar attempt list (without multi-MB JSONB answers blobs) AND subject/topic aggregations in ONE parallel wave
+      const [attemptsOutcome, subjectOutcome, topicOutcome] =
+        await Promise.allSettled([
+          getUserAttempts(req.user.id, dbHelpers, {
+            columns: ANALYTICS_ATTEMPT_COLUMNS,
+          }),
+          dbHelpers.pool.query(
+            `
         SELECT 
           s.name as name,
           COUNT(*)::int as attempted,
@@ -1014,28 +1085,10 @@ router.get(
         )
         GROUP BY s.name
       `,
-          [req.user.id],
-        );
-
-        const subjectStatsRow = subjectStatsRes.rows || [];
-        subjectWise = subjectStatsRow.map((s) => ({
-          name: s.name,
-          accuracy:
-            s.attempted > 0 ? Math.round((s.correct / s.attempted) * 100) : 0,
-          attempted: s.attempted,
-          icon: getSubjectIcon(s.name),
-        }));
-      } catch (subjErr) {
-        console.warn(
-          "[Analytics] Subject stats extraction fallback:",
-          subjErr.message,
-        );
-      }
-
-      try {
-        // Fetch topic-level analytics
-        const topicStatsRes = await dbHelpers.pool.query(
-          `
+            [req.user.id],
+          ),
+          dbHelpers.pool.query(
+            `
         SELECT 
           COALESCE(tp.name, 'Uncategorized') as topic_name,
           COALESCE(s.name, 'General') as subject_name,
@@ -1080,10 +1133,69 @@ router.get(
         ORDER BY attempted DESC
         LIMIT 20
       `,
-          [req.user.id],
-        );
+            [req.user.id],
+          ),
+        ]);
 
-        topicWise = (topicStatsRes.rows || []).map((t) => ({
+      if (attemptsOutcome.status === "rejected") {
+        throw attemptsOutcome.reason;
+      }
+      const userAttempts = attemptsOutcome.value || [];
+
+      // Sort all user attempts by date (newest first)
+      const allAttempts = [...userAttempts].sort(
+        (a, b) =>
+          new Date(
+            b.submitted_at || b.created_at || b.submittedAt || b.createdAt || 0,
+          ) -
+          new Date(
+            a.submitted_at || a.created_at || a.submittedAt || a.createdAt || 0,
+          ),
+      );
+
+      // Filter out completed/submitted ones for performance calculation
+      const results = allAttempts.filter((a) => {
+        const st = String(a.status || "").toLowerCase();
+        return (
+          isCompletedAttempt(a) ||
+          st === "completed" ||
+          st === "submitted" ||
+          st === "finish" ||
+          st === "finished" ||
+          a.score !== undefined
+        );
+      });
+
+      // Calculate analytics
+      const totalTests = results.length;
+      let totalQuestions = 0;
+      let totalCorrect = 0;
+      let totalWrong = 0;
+      let totalSkipped = 0;
+      let totalScore = 0;
+      let totalTimeSpent = 0;
+
+      let subjectWise = [];
+      let topicWise = [];
+
+      if (subjectOutcome.status === "fulfilled") {
+        const subjectStatsRow = subjectOutcome.value?.rows || [];
+        subjectWise = subjectStatsRow.map((s) => ({
+          name: s.name,
+          accuracy:
+            s.attempted > 0 ? Math.round((s.correct / s.attempted) * 100) : 0,
+          attempted: s.attempted,
+          icon: getSubjectIcon(s.name),
+        }));
+      } else {
+        console.warn(
+          "[Analytics] Subject stats extraction fallback:",
+          subjectOutcome.reason?.message,
+        );
+      }
+
+      if (topicOutcome.status === "fulfilled") {
+        topicWise = (topicOutcome.value?.rows || []).map((t) => ({
           topicName: t.topic_name,
           subjectName: t.subject_name,
           attempted: t.attempted,
@@ -1098,10 +1210,10 @@ router.get(
                 ? "medium"
                 : "hard",
         }));
-      } catch (topErr) {
+      } else {
         console.warn(
           "[Analytics] Topic stats extraction fallback:",
-          topErr.message,
+          topicOutcome.reason?.message,
         );
       }
 
@@ -1564,10 +1676,39 @@ router.get(
       // Get user ID
       const userId = Number(req.user.id);
 
-      // Get all attempts for this user directly from DB and user quizzes in parallel
+      // Get lightweight metadata projections directly from DB (omits multi-MB JSONB answers/solutions blobs)
       const [userAttempts, quizzes] = await Promise.all([
-        dbHelpers.find("attempts", { userId: userId }),
-        dbHelpers.find("quizzes", { created_by: userId }),
+        dbHelpers.find("attempts", { userId: userId }, null, null, [
+          "id",
+          "public_id",
+          "public_id_uuid",
+          "user_id",
+          "test_id",
+          "series_id",
+          "test_title",
+          "status",
+          "is_completed",
+          "score",
+          "total_marks",
+          "correct",
+          "wrong",
+          "unattempted",
+          "skipped",
+          "accuracy",
+          "rank",
+          "time_spent",
+          "total_time_spent",
+          "submitted_at",
+          "created_at",
+          "is_reattempt",
+        ]),
+        dbHelpers.find("quizzes", { created_by: userId }, null, null, [
+          "id",
+          "slug",
+          "title",
+          "question_ids",
+          "created_at",
+        ]),
       ]);
 
       // Filter completed/submitted attempts
@@ -1610,14 +1751,39 @@ router.get(
         (id) => typeof id === "string" && !/^\d+$/.test(id),
       );
 
+      const TEST_LIGHT_COLS = [
+        "id",
+        "public_id",
+        "public_id_uuid",
+        "slug",
+        "title",
+        "series_id",
+        "total_marks",
+        "is_live",
+        "category",
+        "tags",
+        "type",
+      ];
       const [numTests, strTests] = await Promise.all([
         numTestIds.length
-          ? dbHelpers.find("tests", { id: { $in: [...new Set(numTestIds)] } })
+          ? dbHelpers.find(
+              "tests",
+              { id: { $in: [...new Set(numTestIds)] } },
+              null,
+              null,
+              TEST_LIGHT_COLS,
+            )
           : Promise.resolve([]),
         strTestIds.length
-          ? dbHelpers.find("tests", {
-              public_id: { $in: [...new Set(strTestIds)] },
-            })
+          ? dbHelpers.find(
+              "tests",
+              {
+                public_id: { $in: [...new Set(strTestIds)] },
+              },
+              null,
+              null,
+              TEST_LIGHT_COLS,
+            )
           : Promise.resolve([]),
       ]);
       const tests = [...numTests, ...strTests];
@@ -1644,16 +1810,35 @@ router.get(
         (id) => typeof id === "string" && !/^\d+$/.test(id),
       );
 
+      const SERIES_LIGHT_COLS = [
+        "id",
+        "public_id",
+        "public_id_uuid",
+        "slug",
+        "title",
+      ];
       const [numSeries, strSeries] = await Promise.all([
         numSeriesIds.length
-          ? dbHelpers.find("testSeries", {
-              id: { $in: [...new Set(numSeriesIds)] },
-            })
+          ? dbHelpers.find(
+              "testSeries",
+              {
+                id: { $in: [...new Set(numSeriesIds)] },
+              },
+              null,
+              null,
+              SERIES_LIGHT_COLS,
+            )
           : Promise.resolve([]),
         strSeriesIds.length
-          ? dbHelpers.find("testSeries", {
-              public_id: { $in: [...new Set(strSeriesIds)] },
-            })
+          ? dbHelpers.find(
+              "testSeries",
+              {
+                public_id: { $in: [...new Set(strSeriesIds)] },
+              },
+              null,
+              null,
+              SERIES_LIGHT_COLS,
+            )
           : Promise.resolve([]),
       ]);
       const series = [...numSeries, ...strSeries];
