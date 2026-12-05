@@ -100,13 +100,89 @@ export function resolveQuestionMarks(question, testDefaults = {}) {
   return { positive, negative };
 }
 
+const normalizeIdList = (ids) =>
+  Array.isArray(ids)
+    ? Array.from(
+        new Set(
+          ids.filter((id) => typeof id === "string" && id.trim().length > 0),
+        ),
+      ).sort()
+    : [];
+
+const scoreChoiceSets = (
+  selArr,
+  corArr,
+  { positive = 2, negative = 0.5, allowPartial = false } = {},
+) => {
+  const corSet = new Set(corArr);
+
+  // Exact match (all correct options chosen, no wrong options)
+  if (selArr.length === corArr.length && selArr.every((v) => corSet.has(v))) {
+    return {
+      delta: positive,
+      correct: 1,
+      wrong: 0,
+      unattempted: 0,
+      isCorrect: true,
+      isWrong: false,
+    };
+  }
+
+  // Check if any wrong options were selected
+  if (selArr.some((v) => !corSet.has(v))) {
+    return {
+      delta: negative === 0 ? 0 : -negative,
+      correct: 0,
+      wrong: 1,
+      unattempted: 0,
+      isCorrect: false,
+      isWrong: true,
+    };
+  }
+
+  // Partial correctness (subset of correct options, zero wrong options)
+  if (allowPartial && corArr.length > 0) {
+    return {
+      delta: Number(((selArr.length / corArr.length) * positive).toFixed(2)),
+      correct: 1,
+      wrong: 0,
+      unattempted: 0,
+      isCorrect: true,
+      isWrong: false,
+      isPartial: true,
+    };
+  }
+
+  // Incomplete without partial credit enabled: counts as wrong with penalty
+  return {
+    delta: negative === 0 ? 0 : -negative,
+    correct: 0,
+    wrong: 1,
+    unattempted: 0,
+    isCorrect: false,
+    isWrong: true,
+  };
+};
+
 export function scoreMcqAnswer({
   selectedOption,
   correctOption,
+  selectedOptionIds,
+  correctOptionIds,
   positive = 2,
   negative = 0.5,
   allowPartial = false,
 }) {
+  const normSelectedIds = normalizeIdList(selectedOptionIds);
+  const normCorrectIds = normalizeIdList(correctOptionIds);
+  if (normSelectedIds.length && normCorrectIds.length) {
+    return scoreChoiceSets(normSelectedIds, normCorrectIds, {
+      positive,
+      negative,
+      allowPartial,
+    });
+  }
+
   const normSelected = normalizeScorerOption(selectedOption);
   const normCorrect = normalizeScorerOption(correctOption);
 
@@ -127,60 +203,11 @@ export function scoreMcqAnswer({
   if (isSelectedArray || isCorrectArray) {
     const selArr = isSelectedArray ? normSelected : [normSelected];
     const corArr = isCorrectArray ? normCorrect : [normCorrect];
-
-    const corSet = new Set(corArr);
-
-    // Exact match (all correct options chosen, no wrong options)
-    if (selArr.length === corArr.length && selArr.every((v) => corSet.has(v))) {
-      return {
-        delta: positive,
-        correct: 1,
-        wrong: 0,
-        unattempted: 0,
-        isCorrect: true,
-        isWrong: false,
-      };
-    }
-
-    // Check if any wrong options were selected
-    const hasWrongOption = selArr.some((v) => !corSet.has(v));
-
-    if (hasWrongOption) {
-      return {
-        delta: negative === 0 ? 0 : -negative,
-        correct: 0,
-        wrong: 1,
-        unattempted: 0,
-        isCorrect: false,
-        isWrong: true,
-      };
-    }
-
-    // Partial correctness (subset of correct options, zero wrong options)
-    if (allowPartial && corArr.length > 0) {
-      const partialMarks = Number(
-        ((selArr.length / corArr.length) * positive).toFixed(2),
-      );
-      return {
-        delta: partialMarks,
-        correct: 1,
-        wrong: 0,
-        unattempted: 0,
-        isCorrect: true,
-        isWrong: false,
-        isPartial: true,
-      };
-    }
-
-    // Incomplete without partial credit enabled: counts as wrong with penalty
-    return {
-      delta: negative === 0 ? 0 : -negative,
-      correct: 0,
-      wrong: 1,
-      unattempted: 0,
-      isCorrect: false,
-      isWrong: true,
-    };
+    return scoreChoiceSets(selArr, corArr, {
+      positive,
+      negative,
+      allowPartial,
+    });
   }
 
   // Single MCQ comparison
@@ -277,6 +304,8 @@ export function scoreQuestionAnswer({
   question,
   selectedOption,
   correctOption,
+  selectedOptionIds,
+  correctOptionIds,
   positive = 2,
   negative = 0.5,
   allowPartial,
@@ -286,6 +315,8 @@ export function scoreQuestionAnswer({
     return scoreMcqAnswer({
       selectedOption,
       correctOption,
+      selectedOptionIds,
+      correctOptionIds,
       positive,
       negative,
       allowPartial,

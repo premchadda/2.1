@@ -383,4 +383,179 @@ const handleGetDiagnostics = async (req, res) => {
 router.get("/diagnostics", handleGetDiagnostics);
 router.get("/deep/diagnostics", handleGetDiagnostics);
 
+const handleGetSectionPaths = async (req, res) => {
+  try {
+    const testId = Number(req.query.testId);
+    const hasTestFilter = Number.isInteger(testId) && testId > 0;
+    const { rows } = await dbHelpers.pool.query(
+      `
+      SELECT COALESCE(NULLIF(aqs.metadata->>'sectionPath', ''), aqs.section, 'General') AS path,
+             COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE aa.is_correct)::int AS correct,
+             COUNT(*) FILTER (WHERE aa.id IS NULL OR aa.is_unattempted)::int AS skipped
+      FROM attempt_question_snapshots aqs
+      JOIN attempts a ON a.id = aqs.attempt_id
+      LEFT JOIN attempt_answers aa
+        ON aa.attempt_id = aqs.attempt_id AND aa.question_id = aqs.question_id
+      WHERE (a.is_completed = true OR a.status = 'completed')
+        ${hasTestFilter ? "AND a.test_id = $1" : ""}
+      GROUP BY 1
+      ORDER BY total DESC
+      LIMIT 5000`,
+      hasTestFilter ? [testId] : [],
+    );
+
+    // Roll every full path up through its prefixes (paper / part / module),
+    // mirroring the student-side buildSectionPathRollup semantics.
+    const byPath = new Map();
+    const ensure = (path, depth) => {
+      if (!byPath.has(path)) {
+        byPath.set(path, {
+          path,
+          label: path.split(" / ")[depth],
+          depth,
+          total: 0,
+          correct: 0,
+          wrong: 0,
+          skipped: 0,
+          accuracy: 0,
+        });
+      }
+      return byPath.get(path);
+    };
+    for (const row of rows) {
+      const segments = String(row.path || "General")
+        .split(" / ")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parts = segments.length ? segments : ["General"];
+      for (let i = 0; i < parts.length; i++) {
+        const node = ensure(parts.slice(0, i + 1).join(" / "), i);
+        node.total += row.total;
+        node.correct += row.correct;
+        node.skipped += row.skipped;
+        node.wrong += Math.max(0, row.total - row.correct - row.skipped);
+      }
+    }
+    const data = [...byPath.values()].map((node) => {
+      const attempted = node.correct + node.wrong;
+      return {
+        ...node,
+        accuracy:
+          attempted > 0 ? Math.round((node.correct / attempted) * 100) : 0,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: { testId: hasTestFilter ? testId : null, rows: data },
+    });
+  } catch (error) {
+    logger.error("GET /section-paths error:", error);
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to calculate section path analytics",
+    });
+  }
+};
+
+router.get("/section-paths", handleGetSectionPaths);
+router.get("/deep/section-paths", handleGetSectionPaths);
+
+const handleGetSectionPathSubjects = async (req, res) => {
+  try {
+    const testId = Number(req.query.testId);
+    const hasTestFilter = Number.isInteger(testId) && testId > 0;
+    const { rows } = await dbHelpers.pool.query(
+      `
+      SELECT COALESCE(NULLIF(aqs.metadata->>'sectionPath', ''), aqs.section, 'General') AS path,
+             aqs.metadata->'provenance'->'taxonomy'->>'subject' AS taxonomy_subject,
+             q.subject_id AS question_subject_id,
+             s.name AS subject_name,
+             COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE aa.is_correct)::int AS correct,
+             COUNT(*) FILTER (WHERE aa.id IS NULL OR aa.is_unattempted)::int AS skipped
+      FROM attempt_question_snapshots aqs
+      JOIN attempts a ON a.id = aqs.attempt_id
+      LEFT JOIN attempt_answers aa
+        ON aa.attempt_id = aqs.attempt_id AND aa.question_id = aqs.question_id
+      LEFT JOIN questions q ON q.id = aqs.question_id
+      LEFT JOIN subjects s ON s.id = q.subject_id
+      WHERE (a.is_completed = true OR a.status = 'completed')
+        ${hasTestFilter ? "AND a.test_id = $1" : ""}
+      GROUP BY 1, 2, 3, 4
+      ORDER BY total DESC
+      LIMIT 5000`,
+      hasTestFilter ? [testId] : [],
+    );
+
+    // Roll up through path prefixes per academic subject, so assessment
+    // hierarchy (paper/part/section) and academic taxonomy (subject) read
+    // from one consistent aggregation.
+    const byKey = new Map();
+    for (const row of rows) {
+      const subjectKey = String(
+        row.taxonomy_subject ?? row.question_subject_id ?? "General",
+      );
+      const subjectName =
+        row.subject_name && String(row.question_subject_id) === subjectKey
+          ? row.subject_name
+          : subjectKey === "General"
+            ? "General"
+            : `Subject ${subjectKey}`;
+      const segments = String(row.path || "General")
+        .split(" / ")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parts = segments.length ? segments : ["General"];
+      for (let i = 0; i < parts.length; i++) {
+        const prefix = parts.slice(0, i + 1).join(" / ");
+        const key = prefix + "::" + subjectKey;
+        if (!byKey.has(key)) {
+          byKey.set(key, {
+            path: prefix,
+            label: parts[i],
+            depth: i,
+            subjectId: subjectKey,
+            subject: subjectName,
+            total: 0,
+            correct: 0,
+            wrong: 0,
+            skipped: 0,
+            accuracy: 0,
+          });
+        }
+        const node = byKey.get(key);
+        node.total += row.total;
+        node.correct += row.correct;
+        node.skipped += row.skipped;
+        node.wrong += Math.max(0, row.total - row.correct - row.skipped);
+      }
+    }
+    const data = [...byKey.values()].map((node) => {
+      const attempted = node.correct + node.wrong;
+      return {
+        ...node,
+        accuracy:
+          attempted > 0 ? Math.round((node.correct / attempted) * 100) : 0,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: { testId: hasTestFilter ? testId : null, rows: data },
+    });
+  } catch (error) {
+    logger.error("GET /section-paths/subjects error:", error);
+    res.status(500).json({
+      success: false,
+      message:
+        error?.message || "Failed to calculate section-by-subject analytics",
+    });
+  }
+};
+
+router.get("/section-paths/subjects", handleGetSectionPathSubjects);
+router.get("/deep/section-paths/subjects", handleGetSectionPathSubjects);
+
 export default router;

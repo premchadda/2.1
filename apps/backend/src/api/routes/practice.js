@@ -506,8 +506,11 @@ function toSafeQuestion(rawRow) {
   // Strip answer and explanation fields to prevent answer leaks during active sessions
   const {
     correctAnswer,
+    correct_answer,
     correct_option,
     correctOption,
+    correctOptionIds,
+    correct_option_ids,
     correct,
     answer,
     isCorrect,

@@ -261,9 +261,14 @@ const liveMockService = {
       const questions = await client.query(
         `
         SELECT q.id, q.question_text, q.options, q.marks, q.negative_marks,
-               q.difficulty, q.question_type
+               q.difficulty, q.question_type,
+               q.passage_id AS "passageId",
+               p.content AS passage,
+               p.title AS "passageTitle"
         FROM test_questions tq
         JOIN questions q ON q.id = tq.question_id
+        LEFT JOIN passages p
+          ON p.id = q.passage_id AND COALESCE(p.is_active, true)
         WHERE tq.test_id = $1
         ORDER BY tq.question_number
       `,

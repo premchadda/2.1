@@ -40,7 +40,9 @@ import questionBuilderService from "../../modules/questions/questionBuilder.serv
 import questionControllerRouter from "../../modules/questions/question.controller.js";
 import { readQuestionRelationships } from "../../modules/questions/questionRelationships.service.js";
 import {
+  getQuestionCorrectOptionIds,
   getQuestionOptionIds,
+  reconcileQuestionAnswerIds,
   reconcileQuestionOptionIds,
 } from "../../modules/questions/questionOptionIdentity.js";
 import {
@@ -323,6 +325,11 @@ const VALID_QUESTION_FIELDS = new Set([
   "question_text",
   "questionTextHi",
   "question_text_hi",
+  "directions",
+  "directions_hi",
+  "directionsHi",
+  "questionFormat",
+  "question_format",
   "explanation",
   "explanationHi",
   "explanation_hi",
@@ -330,6 +337,8 @@ const VALID_QUESTION_FIELDS = new Set([
   "options",
   "optionsHi",
   "options_hi",
+  "option_ids",
+  "correct_option_ids",
   "correctAnswer",
   "correct_answer",
   "correctOption",
@@ -548,6 +557,7 @@ const withOptionIds = (question) => {
       ? { correctOption: storedKey, correct_option: storedKey }
       : {}),
     optionIds: getQuestionOptionIds(question),
+    correctOptionIds: getQuestionCorrectOptionIds(question),
   };
 };
 
@@ -581,6 +591,7 @@ const setOptionIdentity = (previous, payload, submittedIds) => {
     );
     if (error) return error;
     source.questionOptionIdentity = { version: 1, ids };
+    payload.option_ids = ids;
     changed = true;
   }
 
@@ -638,6 +649,43 @@ const setOptionIdentity = (previous, payload, submittedIds) => {
   ) {
     delete source.correctAnswerValue;
     changed = true;
+  }
+  if (responseType === "choice") {
+    const answerSource = { ...source };
+    delete answerSource.questionAnswerIdentity;
+    const answerQuestion = {
+      ...responseQuestion,
+      correctOption:
+        payload.correct_option ??
+        previous.correctOption ??
+        previous.correct_option,
+      correctAnswer:
+        payload.correctAnswer ??
+        previous.correctAnswer ??
+        previous.correct_answer,
+      sourceConfig: answerSource,
+    };
+    const { ids: answerIds, error: answerError } = reconcileQuestionAnswerIds(
+      answerQuestion,
+      payload.correct_option_ids,
+    );
+    if (answerError) return answerError;
+    payload.correct_option_ids = answerIds.length
+      ? multiAnswer
+        ? answerIds
+        : answerIds.slice(0, 1)
+      : null;
+    if (payload.correct_option_ids) {
+      source.questionAnswerIdentity = {
+        version: 1,
+        ids: payload.correct_option_ids,
+      };
+    } else {
+      delete source.questionAnswerIdentity;
+    }
+    changed = true;
+  } else if (Object.hasOwn(payload, "correct_option_ids")) {
+    delete payload.correct_option_ids;
   }
   if (changed) payload.source_config = source;
   return null;
@@ -1582,6 +1630,19 @@ router.get("/questions/:id", async (req, res) => {
       if (subject) subjectName = subject.name || null;
     }
 
+    let passage = null;
+    const passageId = question.passageId ?? question.passage_id;
+    if (passageId) {
+      const row = await dbHelpers.findById("passages", passageId);
+      if (row && row.isActive !== false && !row.isDeleted) {
+        passage = {
+          title: row.title ?? null,
+          content: row.content ?? null,
+          contentHi: row.contentHi ?? row.content_hi ?? null,
+        };
+      }
+    }
+
     res.json({
       success: true,
       data: {
@@ -1589,6 +1650,9 @@ router.get("/questions/:id", async (req, res) => {
         imageAssetId,
         imageUrl: imageUrl || question.imageUrl || question.image_url || null,
         subjectName,
+        passage: passage?.content ?? null,
+        passageHi: passage?.contentHi ?? null,
+        passageTitle: passage?.title ?? null,
         isPractice: question.isPractice ?? question.is_practice ?? false,
       },
     });
@@ -2137,6 +2201,9 @@ router.post("/questions/:id/duplicate", async (req, res) => {
     delete cloneSource.officialQuestionId;
     delete cloneSource.officialRevision;
     delete cloneSource.questionOptionIdentity;
+    delete cloneSource.questionAnswerIdentity;
+    delete cloneSource.correct_option_ids;
+    delete cloneSource.correctOptionIds;
     clone.version = 1;
     clone.source_config = {
       ...cloneSource,
@@ -2599,12 +2666,10 @@ router.put("/tests/:id/questions/:questionId", async (req, res) => {
     });
 
     if (!updated) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Question placement not found in test",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "Question placement not found in test",
+      });
     }
     await invalidateQuestionCaches();
     res.json({ success: true, data: dbHelpers.toCamel(updated) });

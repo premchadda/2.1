@@ -11,6 +11,14 @@ import {
 } from "../../middleware/responseCache.middleware.js";
 import { invalidateCurriculumCaches } from "../../utils/cache.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import {
+  createStageSyllabus,
+  createStageVersion,
+  getStageOverview,
+  getStageVersion,
+  listStageSyllabi,
+  listStageVersions,
+} from "../../modules/stages/stageConfig.service.js";
 
 const router = express.Router();
 
@@ -573,6 +581,162 @@ router.put(
       message: `Stage categories ${operation}ed`,
       data: { ...updated, categoryIds: newCategoryIds },
     });
+  }),
+);
+
+// ===== Stage Configuration workspace =====
+
+const parseStageParam = (value) => {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+};
+
+// GET /stages/:id/config - aggregated configuration for one stage
+router.get(
+  "/stages/:id/config",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    const overview = await getStageOverview(pool, stageId);
+    if (!overview) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Stage not found" });
+    }
+    res.json({ success: true, data: overview });
+  }),
+);
+
+// GET /stages/:id/versions - version history
+router.get(
+  "/stages/:id/versions",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    const versions = await listStageVersions(pool, stageId);
+    res.json({ success: true, data: versions });
+  }),
+);
+
+// POST /stages/:id/versions - snapshot the current configuration
+router.post(
+  "/stages/:id/versions",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    try {
+      const version = await createStageVersion(
+        pool,
+        stageId,
+        req.body || {},
+        req.user?.id ?? null,
+      );
+      if (!version) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Stage not found" });
+      }
+      res.status(201).json({ success: true, data: version });
+    } catch (error) {
+      if (error.status) {
+        return res
+          .status(error.status)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
+    }
+  }),
+);
+
+// GET /stages/:id/versions/:versionId - full stored snapshot
+router.get(
+  "/stages/:id/versions/:versionId",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    const version = await getStageVersion(pool, stageId, req.params.versionId);
+    if (!version) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Version not found" });
+    }
+    res.json({ success: true, data: version });
+  }),
+);
+
+// GET /stages/:id/syllabus - per-stage syllabus entries (latest per subject)
+router.get(
+  "/stages/:id/syllabus",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    const syllabi = await listStageSyllabi(pool, stageId, {
+      year: req.query.year,
+      examId: req.query.examId,
+      history: req.query.history === "true",
+    });
+    res.json({ success: true, data: syllabi });
+  }),
+);
+
+// POST /stages/:id/syllabus - add a new version of a stage syllabus entry
+router.post(
+  "/stages/:id/syllabus",
+  protect,
+  admin,
+  asyncHandler(async (req, res) => {
+    const stageId = parseStageParam(req.params.id);
+    if (!stageId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid stage ID" });
+    }
+    try {
+      const entry = await createStageSyllabus(
+        pool,
+        stageId,
+        req.body || {},
+        req.user?.id ?? null,
+      );
+      res.status(201).json({ success: true, data: entry });
+    } catch (error) {
+      if (error.status) {
+        return res
+          .status(error.status)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
+    }
   }),
 );
 

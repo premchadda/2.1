@@ -141,9 +141,19 @@ describe("Admin Categories Contract & Normalization Tests", () => {
   it("POST /test-categories preserves all camelCase fields through normalizeFields", async () => {
     const base = await startServer();
 
-    // Mock parent category so level and parentId are verified
-    mockFindById.mockResolvedValue({ id: 12, name: "Parent Mock", level: 1 });
-    mockFind.mockResolvedValue([{ id: 12, name: "Parent Mock", level: 1 }]);
+    // Mock parent category chain so level and parentId are verified.
+    // Levels are derived from the parent's real depth in the graph:
+    // root (0) -> parent (1) -> new category (2).
+    mockFindById.mockResolvedValue({
+      id: 12,
+      name: "Parent Mock",
+      parentId: 11,
+      level: 1,
+    });
+    mockFind.mockResolvedValue([
+      { id: 11, name: "Root Mock", parentId: null, level: 0 },
+      { id: 12, name: "Parent Mock", parentId: 11, level: 1 },
+    ]);
 
     const payload = {
       name: "SSC CGL Tier 1",
@@ -173,7 +183,7 @@ describe("Admin Categories Contract & Normalization Tests", () => {
         name: "SSC CGL Tier 1",
         slug: "ssc-cgl-tier-1",
         parentId: 12,
-        level: 2, // (parent.level 1 + 1)
+        level: 2, // real depth: root(0) -> parent(1) -> new category(2)
         examCategoryId: "3",
         stageIds: [4, 5],
         displayOrder: 7,
@@ -338,8 +348,11 @@ describe("Admin Categories Contract & Normalization Tests", () => {
   it("PUT /test-categories/:id recalculates descendant levels when reparented", async () => {
     const base = await startServer();
 
+    // Real-depth chain: Root(0) -> New Parent(1); Moved Node(0) -> Child(1)
+    // -> Grandchild(2). Moving Moved Node under New Parent makes them 2/3/4.
     mockFind.mockResolvedValue([
-      { id: 1, name: "New Parent", level: 1, parentId: null },
+      { id: 100, name: "Root", level: 0, parentId: null },
+      { id: 1, name: "New Parent", level: 1, parentId: 100 },
       { id: 5, name: "Moved Node", level: 0, parentId: null },
       { id: 6, name: "Child", level: 1, parentId: 5 },
       { id: 7, name: "Grandchild", level: 2, parentId: 6 },
@@ -357,16 +370,13 @@ describe("Admin Categories Contract & Normalization Tests", () => {
       "5",
       expect.objectContaining({ parentId: 1, level: 2 }),
     );
-    expect(mockUpdateById).toHaveBeenCalledWith(
-      "testCategories",
-      6,
-      expect.objectContaining({ level: 3 }),
+    // Descendant levels are applied with one set-based UPDATE.
+    const levelUpdate = mockPoolQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE test_categories"),
     );
-    expect(mockUpdateById).toHaveBeenCalledWith(
-      "testCategories",
-      7,
-      expect.objectContaining({ level: 4 }),
-    );
+    expect(levelUpdate).toBeTruthy();
+    expect(levelUpdate[1][0]).toEqual([5, 6, 7]);
+    expect(levelUpdate[1][1]).toEqual([2, 3, 4]);
   });
 
   it("DELETE /exam-categories/:id runs inside transaction and invalidates admin-test-series-list", async () => {

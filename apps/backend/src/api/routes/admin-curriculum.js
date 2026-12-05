@@ -34,6 +34,78 @@ const computeWordCount = (text) =>
     .split(/\s+/)
     .filter(Boolean).length;
 
+// Cloze blank identities: {{blank:N}} tokens in passage content are mirrored
+// into passage_blanks so blanks have stable, queryable identities (P-06).
+const extractPassageBlankKeys = (...texts) => {
+  const keys = [];
+  const seen = new Set();
+  for (const text of texts) {
+    if (typeof text !== "string" || !text) continue;
+    for (const match of text.matchAll(/\{\{blank:([0-9]+)\}\}/g)) {
+      if (!seen.has(match[1])) {
+        seen.add(match[1]);
+        keys.push(match[1]);
+      }
+    }
+  }
+  return keys;
+};
+
+const syncPassageBlanks = async (passageId, ...texts) => {
+  const id = Number(passageId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const keys = extractPassageBlankKeys(...texts);
+  if (keys.length) {
+    await dbHelpers.pool.query(
+      `INSERT INTO passage_blanks (passage_id, blank_key)
+       VALUES ${keys.map((_, i) => `($1, $${i + 2})`).join(", ")}
+       ON CONFLICT (passage_id, blank_key) DO NOTHING`,
+      [id, ...keys],
+    );
+    await dbHelpers.pool.query(
+      `DELETE FROM passage_blanks
+       WHERE passage_id = $1 AND blank_key <> ALL($2::text[])`,
+      [id, keys],
+    );
+  } else {
+    await dbHelpers.pool.query(
+      "DELETE FROM passage_blanks WHERE passage_id = $1",
+      [id],
+    );
+  }
+};
+
+// Immutable history for shared passage content. The live row stays the
+// current version; every create/update appends a snapshot.
+const recordPassageVersion = async (passage, changedBy = null) => {
+  const passageId = passage?.id ?? passage?._id;
+  if (!passageId) return;
+  const { rows } = await dbHelpers.pool.query(
+    `SELECT COALESCE(MAX(version_number), 0) + 1 AS next
+     FROM passage_versions WHERE passage_id = $1`,
+    [passageId],
+  );
+  const nextVersion = Number(rows?.[0]?.next ?? 1);
+  await dbHelpers.pool.query(
+    `INSERT INTO passage_versions
+       (passage_id, version_number, title, content, metadata, changed_by)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      passageId,
+      nextVersion,
+      passage.title ?? null,
+      passage.content,
+      {
+        ...(passage.metadata && typeof passage.metadata === "object"
+          ? passage.metadata
+          : {}),
+        contentHi: passage.contentHi ?? passage.content_hi ?? null,
+      },
+      changedBy,
+    ],
+  );
+};
+
 const makeUniqueSlug = (base, fallbackPrefix = "item") => {
   const clean = String(base || "")
     .toLowerCase()
@@ -907,7 +979,18 @@ router.get(
         .json({ success: false, message: "Passage not found" });
     }
 
-    res.json({ success: true, data: dbHelpers.toCamel(rows[0]) });
+    const blanksRes = await dbHelpers.pool.query(
+      `SELECT blank_key FROM passage_blanks
+       WHERE passage_id = $1 ORDER BY blank_key::int`,
+      [passageId],
+    );
+    res.json({
+      success: true,
+      data: {
+        ...dbHelpers.toCamel(rows[0]),
+        blanks: blanksRes.rows.map((row) => row.blank_key),
+      },
+    });
   }),
 );
 
@@ -932,9 +1015,16 @@ router.post(
         ? Math.max(0, parseInt(rawWordCount, 10))
         : computeWordCount(content);
 
+    const contentHiRaw = b.contentHi ?? b.content_hi;
+    const contentHi =
+      typeof contentHiRaw === "string" && contentHiRaw.trim()
+        ? contentHiRaw.trim()
+        : null;
+
     const payload = {
       title: title || null,
       content,
+      content_hi: contentHi,
       subject_id: parseOptionalInt(b.subjectId ?? b.subject_id) ?? null,
       chapter_id: parseOptionalInt(b.chapterId ?? b.chapter_id) ?? null,
       topic_id: parseOptionalInt(b.topicId ?? b.topic_id) ?? null,
@@ -961,6 +1051,8 @@ router.post(
     };
 
     const created = await dbHelpers.insertOne("passages", payload);
+    await syncPassageBlanks(created.id ?? created._id, content, contentHi);
+    await recordPassageVersion(created, req.user?.id ?? null);
     await invalidateCurriculumCaches();
     res.status(201).json({ success: true, data: created });
   }),
@@ -993,6 +1085,11 @@ router.put(
       if (b.wordCount === undefined && b.word_count === undefined) {
         updateData.word_count = computeWordCount(content);
       }
+    }
+    if (b.contentHi !== undefined || b.content_hi !== undefined) {
+      const rawHi = b.contentHi ?? b.content_hi;
+      const hi = typeof rawHi === "string" ? rawHi.trim() : "";
+      updateData.content_hi = hi ? hi : null;
     }
     if (b.wordCount !== undefined || b.word_count !== undefined) {
       const rawWc = b.wordCount ?? b.word_count;
@@ -1042,6 +1139,15 @@ router.put(
         .json({ success: false, message: "Passage not found" });
     }
 
+    await syncPassageBlanks(
+      updated.id ?? updated._id ?? req.params.id,
+      updateData.content ?? existing.content,
+      updateData.content_hi ??
+        existing.content_hi ??
+        existing.contentHi ??
+        null,
+    );
+    await recordPassageVersion(updated, req.user?.id ?? null);
     await invalidateCurriculumCaches();
     res.json({ success: true, data: updated });
   }),

@@ -14,6 +14,56 @@ import {
   isMultipleChoiceKey,
   normalizeBooleanResponse,
 } from "../../shared/utils/scoreAttempt.js";
+import {
+  getQuestionCorrectOptionIds,
+  reconcileQuestionOptionIds,
+} from "../../modules/questions/questionOptionIdentity.js";
+import {
+  isSectionalTiming,
+  normalizeTimingPolicy,
+} from "../../shared/utils/timingPolicy.js";
+
+/**
+ * Stable option identities for an imported question. Valid identities
+ * supplied by the file are preserved; otherwise UUIDs are generated so the
+ * imported question gets the same identity treatment as admin-authored ones.
+ */
+export const buildImportedQuestionIdentity = (
+  q,
+  sourceConfig,
+  correctOption,
+) => {
+  const options = Array.isArray(q.options) ? q.options : [];
+  const optionsHi = q.optionsHi ?? q.options_hi ?? null;
+  const displayedLength = options.length
+    ? options.length
+    : Array.isArray(optionsHi)
+      ? optionsHi.length
+      : 0;
+  const submitted =
+    Array.isArray(q.optionIds) &&
+    q.optionIds.length === displayedLength &&
+    displayedLength > 0 &&
+    new Set(q.optionIds).size === q.optionIds.length &&
+    q.optionIds.every((id) => typeof id === "string" && id.length > 0)
+      ? q.optionIds
+      : null;
+  const optionIds =
+    submitted ??
+    reconcileQuestionOptionIds(
+      {},
+      { options, optionsHi, correctOption, sourceConfig },
+      undefined,
+    ).ids;
+  const correctOptionIds = getQuestionCorrectOptionIds({
+    options,
+    optionsHi,
+    correctOption,
+    sourceConfig,
+    optionIds,
+  });
+  return { optionIds, correctOptionIds };
+};
 
 // ─── Slug → ID resolution helpers (with upsert) ─────────────────────────────
 
@@ -870,6 +920,26 @@ export function preflightFullTestImport(input) {
     return errors;
   }
 
+  const passageKeys = new Set();
+  if (test.passages !== undefined) {
+    if (!Array.isArray(test.passages)) {
+      add("passages", "Expected an array of shared passages");
+    } else {
+      for (const [pIdx, passage] of test.passages.entries()) {
+        const pPath = `passages[${pIdx}]`;
+        if (
+          !isRecord(passage) ||
+          typeof passage.content !== "string" ||
+          !passage.content.trim()
+        ) {
+          add(pPath, "Expected a passage with text content");
+        }
+        const key = passage?.id ?? passage?.key;
+        if (key != null) passageKeys.add(String(key));
+      }
+    }
+  }
+
   for (const [sectionIndex, section] of test.sections.entries()) {
     const sectionPath = `sections[${sectionIndex}]`;
     if (!isRecord(section) || !Array.isArray(section.questions)) {
@@ -933,6 +1003,13 @@ export function preflightFullTestImport(input) {
           path,
           "Expected at least two choices and a valid choice answer key",
         );
+      }
+      if (
+        q.passageKey != null &&
+        passageKeys.size > 0 &&
+        !passageKeys.has(String(q.passageKey))
+      ) {
+        add(path, `Unknown passageKey "${q.passageKey}"`);
       }
       if (
         responseType === "numeric" &&
@@ -1269,7 +1346,15 @@ export async function importFullTest(input, config = {}) {
         bookmark: json.allowBookmark ?? true,
         reportIssue: json.allowReportIssue ?? true,
       }),
-      timing_config: JSON.stringify(json.timingConfig || {}),
+      timing_config: JSON.stringify(
+        (() => {
+          const policy = normalizeTimingPolicy({
+            ...(json.timingConfig || {}),
+            ...(json.timingPolicy || {}),
+          });
+          return { ...policy, hasSectionalTiming: isSectionalTiming(policy) };
+        })(),
+      ),
       optional_section_config: JSON.stringify(json.optionalSectionConfig || {}),
       attempt_rules: JSON.stringify(json.attemptRules || {}),
       analysis_config: JSON.stringify(json.analysisConfig || {}),
@@ -1483,11 +1568,62 @@ export async function importFullTest(input, config = {}) {
       return result;
     }
 
+    // ── 2b. Shared passages ──────────────────────────────────────────────
+    // Top-level passages are created once and referenced by key from
+    // questions; inline question passages are deduped by content hash.
+    const passageKeyToId = new Map();
+    const passageContentToId = new Map();
+    let syntheticPassageId = -1000;
+    let passagesCreatedCount = 0;
+    const ensureImportedPassage = async (raw) => {
+      const content = typeof raw?.content === "string" ? raw.content : null;
+      if (!content) return null;
+      const hash = createHash("sha256").update(content).digest("hex");
+      if (passageContentToId.has(hash)) return passageContentToId.get(hash);
+      const contentHi = raw.contentHi ?? raw.content_hi ?? null;
+      let dbId;
+      if (dryRun) {
+        dbId = syntheticPassageId--;
+      } else {
+        const inserted = await client.query(
+          `INSERT INTO passages (title, content, content_hi)
+           VALUES ($1, $2, $3) RETURNING id`,
+          [raw.title || null, content, contentHi],
+        );
+        dbId = inserted.rows[0].id;
+        const blankKeys = [
+          ...new Set(
+            [...content.matchAll(/\{\{blank:([0-9]+)\}\}/g)].map((m) => m[1]),
+          ),
+        ];
+        if (blankKeys.length) {
+          await client.query(
+            `INSERT INTO passage_blanks (passage_id, blank_key)
+             VALUES ${blankKeys.map((_, i) => `($1, $${i + 2})`).join(", ")}
+             ON CONFLICT DO NOTHING`,
+            [dbId, ...blankKeys],
+          );
+        }
+      }
+      passageContentToId.set(hash, dbId);
+      passagesCreatedCount++;
+      return dbId;
+    };
+    for (const passage of json.passages || []) {
+      const dbId = await ensureImportedPassage(passage);
+      const key = passage?.id ?? passage?.key;
+      if (dbId != null && key != null) {
+        passageKeyToId.set(String(key), dbId);
+      }
+    }
+    result.passagesCreated = passagesCreatedCount;
+
     // ── 3. Process sections ────────────────────────────────────────────────
 
     const sections = json.sections || [];
     let globalQuestionNumber = 0;
     const seenExternalIds = new Set();
+    const createdSections = [];
 
     for (let sIdx = 0; sIdx < sections.length; sIdx++) {
       const section = sections[sIdx];
@@ -1523,6 +1659,8 @@ export async function importFullTest(input, config = {}) {
         shuffle_questions: section.shuffleQuestions ?? false,
         instructions: JSON.stringify(section.instructions || []),
         section_code: section.id || null,
+        component_level: section.componentLevel || section.level || "section",
+        code: section.code || null,
         is_active: true,
       };
 
@@ -1544,6 +1682,11 @@ export async function importFullTest(input, config = {}) {
 
       const sectionDbId = sectionResult.rows[0].id;
       result.sectionsCreated++;
+      createdSections.push({
+        dbId: sectionDbId,
+        name: sectionRow.name,
+        raw: section,
+      });
 
       // ── 4. Process questions in this section (Batch Multi-Row Insert) ───
 
@@ -1625,11 +1768,83 @@ export async function importFullTest(input, config = {}) {
             seenExternalIds.add(externalQId);
           }
 
+          // ── Shared passage resolution ──
+          let passageDbId = null;
+          if (
+            q.passageKey != null &&
+            passageKeyToId.has(String(q.passageKey))
+          ) {
+            passageDbId = passageKeyToId.get(String(q.passageKey));
+          } else if (typeof q.passage === "string" && q.passage.trim()) {
+            passageDbId = await ensureImportedPassage({
+              title: q.passageTitle || null,
+              content: q.passage,
+              contentHi: q.passageHi ?? q.passage_hi ?? null,
+            });
+          } else if (q.passageId != null && q.passageId !== "") {
+            const existingPassageId = Number(q.passageId);
+            if (Number.isInteger(existingPassageId) && existingPassageId > 0) {
+              if (dryRun) {
+                passageDbId = existingPassageId;
+              } else {
+                const found = await client.query(
+                  "SELECT id FROM passages WHERE id = $1",
+                  [existingPassageId],
+                );
+                if (found.rows.length) passageDbId = existingPassageId;
+              }
+            }
+          }
+
+          const sourceConfig = {
+            ...(q.source &&
+            typeof q.source === "object" &&
+            !Array.isArray(q.source)
+              ? q.source
+              : {}),
+            ...(!isChoice || Array.isArray(correctOption)
+              ? { correctAnswerValue: correctOption }
+              : {}),
+            ...(officialPaperId
+              ? {
+                  officialPaperId,
+                  officialQuestionId: externalQId,
+                  officialRevision: result.revision,
+                }
+              : {}),
+          };
+          const { optionIds, correctOptionIds } = buildImportedQuestionIdentity(
+            q,
+            sourceConfig,
+            correctOption,
+          );
+          if (optionIds.length) {
+            sourceConfig.questionOptionIdentity = {
+              version: 1,
+              ids: optionIds,
+            };
+          }
+          if (correctOptionIds.length) {
+            sourceConfig.questionAnswerIdentity = {
+              version: 1,
+              ids: correctOptionIds,
+            };
+          }
+
           const qRow = {
             question_text: questionText || questionTextHi || "",
             question_text_hi: questionTextHi,
             options,
             options_hi: optionsHi || [],
+            passage_id: passageDbId,
+            option_ids: optionIds.length ? optionIds : null,
+            correct_option_ids: correctOptionIds.length
+              ? correctOptionIds
+              : null,
+            directions: q.directions || null,
+            directions_hi: q.directionsHi || q.directions_hi || null,
+            question_format:
+              q.questionFormat || q.question_format || q.format || null,
             correct_option:
               Number.isInteger(correctOption) &&
               correctOption >= -2147483648 &&
@@ -1653,23 +1868,7 @@ export async function importFullTest(input, config = {}) {
             estimated_time: q.estimatedTime || null,
             language: (q.languages || ["en"])[0] || "en",
             languages: q.languages || ["en"],
-            source_config: {
-              ...(q.source &&
-              typeof q.source === "object" &&
-              !Array.isArray(q.source)
-                ? q.source
-                : {}),
-              ...(!isChoice || Array.isArray(correctOption)
-                ? { correctAnswerValue: correctOption }
-                : {}),
-              ...(officialPaperId
-                ? {
-                    officialPaperId,
-                    officialQuestionId: externalQId,
-                    officialRevision: result.revision,
-                  }
-                : {}),
-            },
+            source_config: sourceConfig,
             exam_category_ids:
               q.examCategoryIds && q.examCategoryIds.length > 0
                 ? q.examCategoryIds
@@ -1878,6 +2077,59 @@ export async function importFullTest(input, config = {}) {
       }
     }
 
+    // ── 4b. Section hierarchy (second pass) ─────────────────────────────
+    if (!dryRun && createdSections.length) {
+      const byName = new Map(
+        createdSections.map((entry) => [entry.name.toLowerCase(), entry]),
+      );
+      const resolveParentEntry = (raw) => {
+        if (!raw) return null;
+        const byNameRef =
+          raw.parentName ?? raw.parent_name ?? raw.parentSection;
+        if (byNameRef)
+          return byName.get(String(byNameRef).toLowerCase()) || null;
+        if (Number.isInteger(raw.parentIndex)) {
+          return createdSections[raw.parentIndex] || null;
+        }
+        const pid = Number(raw.parentId ?? raw.parent_id);
+        if (Number.isInteger(pid) && pid > 0) {
+          return (
+            createdSections.find((e) => e.dbId === pid) || {
+              dbId: pid,
+              name: null,
+              raw: null,
+            }
+          );
+        }
+        return null;
+      };
+      const pathOfEntry = async (entry, seen = new Set()) => {
+        if (!entry || seen.has(entry.dbId)) return entry?.name || "";
+        seen.add(entry.dbId);
+        const parent = resolveParentEntry(entry.raw);
+        if (!parent) return entry.name;
+        let parentPath = "";
+        if (parent.name) {
+          parentPath = await pathOfEntry(parent, seen);
+        } else if (parent.dbId) {
+          const found = await client.query(
+            "SELECT name, path FROM test_sections WHERE id = $1",
+            [parent.dbId],
+          );
+          parentPath = found.rows[0]?.path || found.rows[0]?.name || "";
+        }
+        return parentPath ? `${parentPath} / ${entry.name}` : entry.name;
+      };
+      for (const entry of createdSections) {
+        const parent = resolveParentEntry(entry.raw);
+        if (!parent || !parent.dbId || parent.dbId === entry.dbId) continue;
+        const path = await pathOfEntry(entry);
+        await client.query(
+          `UPDATE test_sections SET parent_id = $1, path = $2, updated_at = NOW() WHERE id = $3`,
+          [parent.dbId, path, entry.dbId],
+        );
+      }
+    }
     // ── 5. Update test totals ──────────────────────────────────────────────
 
     if (!dryRun && (result.errors.length || result.questionsSkipped)) {

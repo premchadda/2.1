@@ -14,7 +14,11 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import Question from "../../data/models/question/Question.js";
 import { isValidDifficulty, DIFFICULTY_KEYS } from "./difficultyConfig.js";
-import { getQuestionOptionIds } from "./questionOptionIdentity.js";
+import {
+  getQuestionCorrectOptionIds,
+  getQuestionOptionIds,
+  reconcileQuestionOptionIds,
+} from "./questionOptionIdentity.js";
 import {
   getQuestionResponseType,
   getQuestionType,
@@ -48,6 +52,9 @@ const questionBuilderService = {
         data.answer ??
         0,
       explanation: data.explanation || null,
+      directions: data.directions || null,
+      directionsHi: data.directionsHi || data.directions_hi || null,
+      questionFormat: data.questionFormat || data.question_format || null,
       marks: data.marks || 1,
       negativeMarks: data.negativeMarks ?? data.negative_marks ?? 0.5,
       difficulty: data.difficulty || "medium",
@@ -69,6 +76,21 @@ const questionBuilderService = {
       source: data.source || null,
       isActive: data.isActive !== undefined ? data.isActive : true,
     };
+
+    const optionIds = reconcileQuestionOptionIds(
+      {},
+      {
+        options: questionData.options,
+        optionsHi: questionData.optionsHi,
+        correctOption: questionData.correctOption,
+        sourceConfig: data.sourceConfig ?? data.source_config,
+      },
+    ).ids;
+    questionData.option_ids = optionIds;
+    questionData.correct_option_ids = getQuestionCorrectOptionIds({
+      ...questionData,
+      optionIds,
+    });
 
     const created = await Question.create(questionData);
     return { ...created, quality: this.assessQuality(data) };
@@ -105,6 +127,39 @@ const questionBuilderService = {
             continue;
           }
 
+          const bulkOptionIds = reconcileQuestionOptionIds(
+            {},
+            {
+              options: question.options || [],
+              optionsHi: question.optionsHi || question.options_hi,
+              correctOption:
+                question.correctOption ??
+                question.correct_option ??
+                question.correctAnswer ??
+                question.correct_answer ??
+                question.correct_option_id ??
+                question.correctOptionId ??
+                question.correct ??
+                question.answer,
+              sourceConfig: question.sourceConfig ?? question.source_config,
+            },
+          ).ids;
+          const bulkAnswerIds = getQuestionCorrectOptionIds({
+            options: question.options || [],
+            optionsHi: question.optionsHi || question.options_hi,
+            correctOption:
+              question.correctOption ??
+              question.correct_option ??
+              question.correctAnswer ??
+              question.correct_answer ??
+              question.correct_option_id ??
+              question.correctOptionId ??
+              question.correct ??
+              question.answer,
+            sourceConfig: question.sourceConfig ?? question.source_config,
+            optionIds: bulkOptionIds,
+          });
+
           const result = await client.query(
             `INSERT INTO questions (
               question_text, question_text_hi, options, options_hi,
@@ -112,14 +167,15 @@ const questionBuilderService = {
               difficulty, question_type, section, subject, chapter,
               topic_id, subtopic_id, chapter_id, test_id, section_id,
               series_id, category_id, image_url, solution_image_url,
-              language, source, is_active, created_at, updated_at
+              language, source, is_active, option_ids, correct_option_ids,
+              created_at, updated_at
             ) VALUES (
               $1, $2, $3, $4,
               $5, $6, $7, $8,
               $9, $10, $11, $12, $13,
               $14, $15, $16, $17, $18,
               $19, $20, $21, $22,
-              $23, $24, $25, NOW(), NOW()
+              $23, $24, $25, $26, $27, NOW(), NOW()
             ) RETURNING id`,
             [
               question.questionText || question.question_text,
@@ -155,6 +211,8 @@ const questionBuilderService = {
               question.language || "en",
               question.source || null,
               true,
+              bulkOptionIds,
+              bulkAnswerIds,
             ],
           );
 
@@ -291,6 +349,7 @@ const questionBuilderService = {
         explanation_hi:
           questionData.explanationHi ?? questionData.explanation_hi ?? null,
         option_ids: getQuestionOptionIds(questionData),
+        answer_option_ids: getQuestionCorrectOptionIds(questionData),
       };
 
       await client.query(
@@ -571,6 +630,23 @@ const questionBuilderService = {
             ? rawOptionsHi
             : JSON.stringify(rawOptionsHi);
 
+      const restoredOptionIds = Array.isArray(versionMeta.option_ids)
+        ? versionMeta.option_ids
+        : null;
+      const restoredAnswerIds =
+        restoredOptionIds &&
+        Array.isArray(versionMeta.answer_option_ids) &&
+        versionMeta.answer_option_ids.every((id) =>
+          restoredOptionIds.includes(id),
+        )
+          ? versionMeta.answer_option_ids
+          : restoredOptionIds &&
+              isChoice &&
+              Number.isInteger(storedAnswer) &&
+              restoredOptionIds[storedAnswer]
+            ? [restoredOptionIds[storedAnswer]]
+            : null;
+
       const restored = await client.query(
         `UPDATE questions SET
            question_text = $1,
@@ -584,6 +660,8 @@ const questionBuilderService = {
            difficulty = $9,
            question_type = $10,
            source_config = $12,
+           option_ids = $13,
+           correct_option_ids = $14,
            updated_at = NOW()
          WHERE id = $11
          RETURNING *`,
@@ -608,6 +686,8 @@ const questionBuilderService = {
           version.question_type,
           questionId,
           JSON.stringify(source),
+          restoredOptionIds,
+          restoredAnswerIds,
         ],
       );
 

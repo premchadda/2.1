@@ -15,6 +15,7 @@ import {
   getStoredResponseKey,
   normalizeScorerOption,
 } from "../../shared/utils/scoreAttempt.js";
+import { getQuestionCorrectOptionIds } from "../questions/questionOptionIdentity.js";
 
 const repo = new AttemptRepository();
 const testRepo = new TestRepository();
@@ -183,10 +184,22 @@ export const attemptService = {
       );
       const questionType = getQuestionType(question);
 
+      const selectedOptionIds = Array.isArray(answer?.selectedOptionIds)
+        ? answer.selectedOptionIds
+        : typeof answer?.selectedOptionId === "string"
+          ? [answer.selectedOptionId]
+          : undefined;
+      const correctOptionIds =
+        getQuestionResponseType(question) === "choice"
+          ? getQuestionCorrectOptionIds(question)
+          : undefined;
+
       const scored = scoreQuestionAnswer({
         question,
         selectedOption,
         correctOption,
+        selectedOptionIds,
+        correctOptionIds,
         positive: qMarks,
         negative: qNegMarks,
         allowPartial: ["msq", "multi_correct", "multiple_correct"].includes(

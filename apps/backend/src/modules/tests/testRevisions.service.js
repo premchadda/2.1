@@ -1,0 +1,213 @@
+/**
+ * Immutable published test revisions.
+ *
+ * Publishing a test freezes its full configuration (pattern inputs, timing,
+ * marking fields, section hierarchy and question placements) into
+ * test_revisions.snapshot. Later edits to the live test never rewrite a
+ * published revision, and attempts record the revision they started from.
+ * Question *content* itself is already pinned per attempt by
+ * attempt_question_snapshots (Phase 1), so revisions preserve placement and
+ * configuration around that content.
+ */
+
+const PLACEMENT_SELECT = `
+  SELECT tq.question_id, tq.section_id, tq.question_number, tq.order_index,
+         tq.marks, tq.negative_marks,
+         q.question_text, q.question_text_hi, q.options, q.options_hi,
+         q.explanation, q.explanation_hi, q.difficulty, q.type,
+         q.question_type, q.question_format, q.directions, q.directions_hi,
+         q.option_ids, q.correct_option_ids, q.correct_option,
+         q.correct_answer, q.passage_id, q.version,
+         q.image_asset_id, q.image_url, q.subject_id, q.chapter_id,
+         q.topic_id, q.subtopic_id,
+         qv.id AS question_version_id,
+         pv.id AS passage_version_id,
+         pv.version_number AS passage_version_number,
+         p.title AS passage_title, p.content AS passage_content,
+         p.content_hi AS passage_content_hi
+  FROM test_questions tq
+  JOIN questions q ON q.id = tq.question_id
+  LEFT JOIN LATERAL (
+    SELECT id FROM question_versions
+    WHERE question_id = q.id AND is_current = true
+    ORDER BY version_number DESC LIMIT 1
+  ) qv ON true
+  LEFT JOIN passages p ON p.id = q.passage_id
+  LEFT JOIN LATERAL (
+    SELECT id, version_number FROM passage_versions
+    WHERE passage_id = q.passage_id
+    ORDER BY created_at DESC, version_number DESC LIMIT 1
+  ) pv ON q.passage_id IS NOT NULL
+  WHERE tq.test_id = $1
+    AND COALESCE(tq.is_active, true)
+    AND COALESCE(tq.is_deleted, false) = false
+    AND q.is_active = true
+    AND COALESCE(q.is_deleted, false) = false
+  ORDER BY tq.order_index NULLS LAST, tq.question_number NULLS LAST, tq.id
+`;
+
+/** Volatile fields excluded from the frozen test config. */
+import { createHash } from "node:crypto";
+
+const VOLATILE_TEST_FIELDS = new Set([
+  "created_at",
+  "updated_at",
+  "published_at",
+  "started_at",
+  "last_activity_at",
+  "attempt_count",
+  "total_attempts",
+]);
+
+const passageHashOf = (p) =>
+  p?.passage_id == null && !p?.passage_content
+    ? null
+    : createHash("sha256")
+        .update(
+          JSON.stringify([
+            p.passage_title ?? null,
+            p.passage_content ?? null,
+            p.passage_content_hi ?? null,
+          ]),
+        )
+        .digest("hex");
+
+export const buildTestRevisionSnapshot = ({
+  test,
+  sections = [],
+  placements = [],
+  source = "publish",
+}) => {
+  const testConfig = {};
+  for (const [key, value] of Object.entries(test || {})) {
+    if (!VOLATILE_TEST_FIELDS.has(key)) testConfig[key] = value;
+  }
+  return {
+    format: 2,
+    source,
+    publishedAt: new Date().toISOString(),
+    test: testConfig,
+    sections: sections.map((s) => ({ ...s })),
+    placements: placements.map((p) => ({
+      ...p,
+      passage_hash: passageHashOf(p),
+    })),
+  };
+};
+
+export const publishTestRevision = async (
+  client,
+  testId,
+  userId = null,
+  { source = "publish" } = {},
+) => {
+  try {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('test_revision:' || $1::text))",
+      [testId],
+    );
+  } catch {
+    // Advisory lock is a concurrency hardening aid; proceed without it if
+    // the surrounding context does not support it.
+  }
+  const { rows: testRows } = await client.query(
+    "SELECT * FROM tests WHERE id = $1",
+    [testId],
+  );
+  if (!testRows[0]) return null;
+
+  const [{ rows: sections }, { rows: placements }, { rows: versionRows }] =
+    await Promise.all([
+      client.query(
+        `SELECT * FROM test_sections WHERE test_id = $1
+         ORDER BY display_order NULLS LAST, id`,
+        [testId],
+      ),
+      client.query(PLACEMENT_SELECT, [testId]),
+      client.query(
+        `SELECT COALESCE(MAX(version_number), 0) + 1 AS next
+         FROM test_revisions WHERE test_id = $1`,
+        [testId],
+      ),
+    ]);
+
+  const snapshot = buildTestRevisionSnapshot({
+    test: testRows[0],
+    sections,
+    placements,
+    source,
+  });
+  const versionNumber = Number(versionRows[0]?.next) || 1;
+
+  await client.query(
+    `UPDATE test_revisions SET status = 'superseded'
+     WHERE test_id = $1 AND status = 'published'`,
+    [testId],
+  );
+  const { rows } = await client.query(
+    `INSERT INTO test_revisions (test_id, version_number, status, snapshot, changed_by)
+     VALUES ($1, $2, 'published', $3, $4)
+     RETURNING id, test_id, version_number, status, created_at`,
+    [testId, versionNumber, JSON.stringify(snapshot), userId],
+  );
+  return rows[0];
+};
+
+export const getLatestPublishedRevision = async (client, testId) => {
+  const { rows } = await client.query(
+    `SELECT id, test_id, version_number, status, created_at
+     FROM test_revisions
+     WHERE test_id = $1 AND status = 'published'
+     ORDER BY version_number DESC LIMIT 1`,
+    [testId],
+  );
+  return rows[0] || null;
+};
+
+export const listTestRevisions = async (client, testId) => {
+  const { rows } = await client.query(
+    `SELECT id, test_id, version_number, status, changed_by, created_at,
+            jsonb_array_length(COALESCE(snapshot->'placements', '[]'::jsonb)) AS placement_count
+     FROM test_revisions
+     WHERE test_id = $1
+     ORDER BY version_number DESC`,
+    [testId],
+  );
+  return rows;
+};
+
+export const getTestRevision = async (client, testId, revisionId) => {
+  const { rows } = await client.query(
+    "SELECT * FROM test_revisions WHERE id = $1 AND test_id = $2",
+    [revisionId, testId],
+  );
+  return rows[0] || null;
+};
+
+/**
+ * Backward-compatible initialization: published tests that predate
+ * revisions get a baseline revision (source "backfill") from their current
+ * published configuration the first time one is requested. Unpublished
+ * tests return null and keep using live config.
+ */
+export const ensureInitialRevision = async (client, testId, userId = null) => {
+  const latest = await getLatestPublishedRevision(client, testId);
+  if (latest) return latest;
+  const { rows } = await client.query(
+    "SELECT id, status FROM tests WHERE id = $1",
+    [testId],
+  );
+  if (!rows[0] || String(rows[0].status || "").toLowerCase() !== "published") {
+    return null;
+  }
+  return publishTestRevision(client, testId, userId, { source: "backfill" });
+};
+
+export const getTestRevisionById = async (client, revisionId) => {
+  if (!revisionId) return null;
+  const { rows } = await client.query(
+    "SELECT * FROM test_revisions WHERE id = $1",
+    [revisionId],
+  );
+  return rows[0] || null;
+};

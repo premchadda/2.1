@@ -26,13 +26,23 @@ import {
 } from "./questionPlacements.js";
 
 import {
+  getQuestionCorrectOptionIds,
   getQuestionOptionIds,
   getQuestionOptions,
   getQuestionSourceIdentity,
   sanitizeOptions,
 } from "../questions/questionOptionIdentity.js";
+import {
+  getSectionAllotments,
+  resolveTimingPolicy,
+} from "../../shared/utils/timingPolicy.js";
 
-export { getQuestionOptionIds, getQuestionOptions, sanitizeOptions };
+export {
+  getQuestionCorrectOptionIds,
+  getQuestionOptionIds,
+  getQuestionOptions,
+  sanitizeOptions,
+};
 
 const { resolveAssetAccessUrl } = assetStorage;
 
@@ -86,10 +96,19 @@ export const buildSectionTimeLimits = (sections) => {
 // Fetch the authoritative per-section config for a test from test_sections.
 export const fetchTestSectionLimits = async (testId) => {
   const result = await dbHelpers.query(
-    `SELECT name, duration, time_limit FROM test_sections WHERE test_id = $1`,
+    `SELECT id, name, parent_id, component_level, duration, time_limit
+     FROM test_sections WHERE test_id = $1`,
     [testId],
   );
-  return buildSectionTimeLimits(result?.rows || []);
+  const rows = result?.rows || [];
+  const { allotments } = getSectionAllotments(rows, 0, "sectional");
+  const configured = Object.fromEntries(
+    Object.entries(allotments).filter(([, seconds]) => Number(seconds) > 0),
+  );
+  // Fall back to the legacy name-mapped limits when no hierarchy/time exists.
+  return Object.keys(configured).length
+    ? configured
+    : buildSectionTimeLimits(rows);
 };
 
 // Fetch questions for a specific test from DB directly (avoids full-table scan)
@@ -104,9 +123,16 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
             COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
             ts.name AS section_name,
             ts.display_order AS section_order,
-            version.id AS question_version_id
+            ts.path AS section_path,
+            ts.component_level AS section_level,
+            version.id AS question_version_id,
+            p.content AS passage_content,
+            p.content_hi AS passage_content_hi,
+            p.title AS passage_title
      FROM questions q
      ${testQuestionPlacementJoin}
+     LEFT JOIN passages p
+       ON p.id = q.passage_id AND COALESCE(p.is_active, true)
      LEFT JOIN test_sections ts
        ON ts.id = ${sectionId} AND (ts.test_id IS NULL OR ts.test_id = $1)
      LEFT JOIN LATERAL (
@@ -123,6 +149,22 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
     const camel = dbHelpers.toCamel(row);
     if (row.section_name) camel.section = row.section_name;
     else if (String(row.test_id) !== String(testId)) camel.section = null;
+    if (row.section_path) {
+      camel.sectionPath = row.section_path;
+      camel.section_path = row.section_path;
+    }
+    if (row.section_level) {
+      camel.sectionLevel = row.section_level;
+      camel.section_level = row.section_level;
+    }
+    if (row.passage_content) {
+      camel.passage = row.passage_content;
+      camel.passageTitle = row.passage_title;
+    }
+    if (row.passage_content_hi) {
+      camel.passageHi = row.passage_content_hi;
+      camel.passage_hi = row.passage_content_hi;
+    }
     return camel;
   });
 };
@@ -137,8 +179,37 @@ export const fetchQuestionsFromJsonFile = async (test) => {
   }
   const content = await readTestContentByPath(contentPath);
   const questions = [];
+  // Shared passages keyed by import-local key (parity with DB-backed tests).
+  const passageByKey = new Map();
+  for (const p of content.passages || []) {
+    const key = p?.id ?? p?.key;
+    if (key != null && typeof p?.content === "string") {
+      passageByKey.set(String(key), p);
+    }
+  }
   for (const section of content.sections || []) {
+    const sectionPassage =
+      typeof section.passage === "string" && section.passage.trim()
+        ? {
+            content: section.passage,
+            contentHi: section.passageHi ?? section.passage_hi ?? null,
+            title: section.passageTitle || null,
+          }
+        : section.passageKey != null
+          ? passageByKey.get(String(section.passageKey)) || null
+          : null;
     for (const q of section.questions || []) {
+      const qPassage =
+        (q.passageKey != null
+          ? passageByKey.get(String(q.passageKey))
+          : null) ||
+        (typeof q.passage === "string" && q.passage.trim()
+          ? {
+              content: q.passage,
+              contentHi: q.passageHi ?? q.passage_hi ?? null,
+              title: q.passageTitle || null,
+            }
+          : sectionPassage);
       questions.push({
         id: q.id,
         externalQuestionId: q.externalQuestionId,
@@ -176,6 +247,24 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         explanation: q.explanation,
         explanationHi: q.explanationHi,
         explanation_hi: q.explanationHi,
+        directions: q.directions || null,
+        directionsHi: q.directionsHi ?? q.directions_hi ?? null,
+        directions_hi: q.directionsHi ?? q.directions_hi ?? null,
+        questionFormat:
+          q.questionFormat ?? q.question_format ?? q.format ?? null,
+        question_format:
+          q.questionFormat ?? q.question_format ?? q.format ?? null,
+        passage: qPassage?.content ?? null,
+        passageText: qPassage?.content ?? null,
+        passageHi: qPassage?.contentHi ?? qPassage?.content_hi ?? null,
+        passage_hi: qPassage?.contentHi ?? qPassage?.content_hi ?? null,
+        passageTitle: qPassage?.title ?? null,
+        passageId:
+          Number.isInteger(Number(q.passageId)) && q.passageId != null
+            ? Number(q.passageId)
+            : null,
+        optionIds: q.optionIds ?? q.option_ids ?? null,
+        option_ids: q.optionIds ?? q.option_ids ?? null,
         difficulty: q.difficulty,
         marks: q.marks,
         negativeMarks: q.negativeMarks,
@@ -229,13 +318,98 @@ export const fetchAttemptSnapshotQuestions = async (
               q.public_id_uuid,
               q.question_text_hi,
               q.options_hi,
-              q.explanation_hi
+              q.explanation_hi,
+              p.content AS live_passage_content,
+              p.content_hi AS live_passage_content_hi,
+              p.title AS live_passage_title
        FROM attempt_question_snapshots aqs
        LEFT JOIN questions q ON q.id = aqs.question_id
+       LEFT JOIN passages p
+         ON p.id = q.passage_id AND COALESCE(p.is_active, true)
        WHERE aqs.attempt_id = $1
        ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`,
       [attemptId],
     );
+    const passageSnapshotRes = await db.query(
+      `SELECT passage_key, passage_id, passage_version_id, title, content, content_hi
+       FROM attempt_passage_snapshots WHERE attempt_id = $1`,
+      [attemptId],
+    );
+    const passageSnapshotRows = passageSnapshotRes?.rows ?? [];
+    const passageSnapshots = new Map(
+      passageSnapshotRows.map((p) => [p.passage_key, p]),
+    );
+
+    // Historical passage compatibility: attempts pinned before passage
+    // snapshots existed reconstruct the passage version contemporary with
+    // the snapshot instead of silently serving today's edited content.
+    const reconstructedPassages = new Map();
+    {
+      const parseMeta = (raw) => {
+        if (typeof raw === "string") {
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return {};
+          }
+        }
+        return raw || {};
+      };
+      const earliestByPassage = new Map();
+      for (const row of rows || []) {
+        const m = parseMeta(row.metadata);
+        const pid = m.passageId ?? row.passage_id ?? null;
+        if (pid == null) continue;
+        if (passageSnapshots.has(`p:${pid}`)) continue;
+        const when = row.created_at ? new Date(row.created_at) : null;
+        const prev = earliestByPassage.get(Number(pid));
+        if (prev === undefined || (when && when < prev)) {
+          earliestByPassage.set(Number(pid), when);
+        }
+      }
+      for (const [pid, when] of earliestByPassage) {
+        try {
+          let versionRow = null;
+          if (when) {
+            // Only a version that existed at snapshot time may be served.
+            // Anything later is a revision, not the original passage.
+            const res = await db.query(
+              `SELECT id, title, content, metadata FROM passage_versions
+               WHERE passage_id = $1 AND created_at <= $2
+               ORDER BY created_at DESC LIMIT 1`,
+              [pid, when.toISOString()],
+            );
+            versionRow = res?.rows?.[0] || null;
+          } else {
+            const res2 = await db.query(
+              `SELECT id, title, content, metadata FROM passage_versions
+               WHERE passage_id = $1 ORDER BY created_at ASC LIMIT 1`,
+              [pid],
+            );
+            versionRow = res2?.rows?.[0] || null;
+          }
+          if (versionRow) {
+            const vMeta =
+              typeof versionRow.metadata === "string"
+                ? (() => {
+                    try {
+                      return JSON.parse(versionRow.metadata);
+                    } catch {
+                      return {};
+                    }
+                  })()
+                : versionRow.metadata || {};
+            reconstructedPassages.set(pid, {
+              ...versionRow,
+              contentHi: vMeta.contentHi ?? vMeta.content_hi ?? null,
+            });
+          }
+        } catch {
+          // Reconstruction failures leave the passage unavailable below
+          // rather than substituting current live content.
+        }
+      }
+    }
     if (rows && rows.length > 0) {
       return rows.map((r) => {
         const meta =
@@ -294,6 +468,15 @@ export const fetchAttemptSnapshotQuestions = async (
         }
 
         const answerKey = pinned ? meta.answerKey : r.correct_answer;
+        const passageKey =
+          meta.passageKey ??
+          (meta.passageId != null ? `p:${meta.passageId}` : null);
+        const passageSnapshot =
+          (passageKey && passageSnapshots.get(passageKey)) || null;
+        const reconstructedPassage = passageSnapshot
+          ? null
+          : reconstructedPassages.get(Number(meta.passageId ?? r.passage_id)) ||
+            null;
         return {
           id: r.question_id || meta.sourceQuestionId || r.id,
           publicId: meta.publicQuestionId ?? r.public_id,
@@ -312,6 +495,61 @@ export const fetchAttemptSnapshotQuestions = async (
           correct_answer: answerKey,
           correct_option: answerKey,
           optionIds: meta.optionIds,
+          correctOptionIds: meta.answerOptionIds,
+          correct_option_ids: meta.answerOptionIds,
+          passage:
+            passageSnapshot?.content ??
+            reconstructedPassage?.content ??
+            meta.passage ??
+            // Never silently substitute today's edited passage for a known
+            // passage whose original content cannot be recovered.
+            (meta.passageId != null || passageKey
+              ? null
+              : (r.live_passage_content ?? null)),
+          passageTitle:
+            passageSnapshot?.title ??
+            reconstructedPassage?.title ??
+            meta.passageTitle ??
+            (meta.passageId != null || passageKey
+              ? null
+              : (r.live_passage_title ?? null)),
+          passageProvenance: passageSnapshot
+            ? "pinned"
+            : reconstructedPassage
+              ? "reconstructed"
+              : meta.passage
+                ? "pinned"
+                : meta.passageId != null || passageKey
+                  ? "unavailable"
+                  : r.live_passage_content
+                    ? "live"
+                    : null,
+          passageUnavailable: Boolean(
+            (meta.passageId != null || passageKey) &&
+            !passageSnapshot &&
+            !reconstructedPassage &&
+            !meta.passage,
+          ),
+          passageHi:
+            passageSnapshot?.content_hi ??
+            meta.passageContentHi ??
+            reconstructedPassage?.contentHi ??
+            null,
+          passage_hi:
+            passageSnapshot?.content_hi ??
+            meta.passageContentHi ??
+            reconstructedPassage?.contentHi ??
+            null,
+          directions: meta.directions ?? null,
+          directionsHi: meta.directionsHi ?? null,
+          directions_hi: meta.directionsHi ?? null,
+          questionFormat: meta.questionFormat ?? null,
+          question_format: meta.questionFormat ?? null,
+          passageId: meta.passageId ?? r.passage_id ?? null,
+          passageVersionId:
+            passageSnapshot?.passage_version_id ??
+            reconstructedPassage?.id ??
+            null,
           questionVersionId: r.question_version_id,
           questionRevisionId: meta.questionRevisionId,
           answerKeyRevisionId: meta.answerKeyRevisionId,
@@ -328,6 +566,7 @@ export const fetchAttemptSnapshotQuestions = async (
           questionType: r.question_type,
           question_type: r.question_type,
           section: r.section,
+          sectionPath: meta.sectionPath ?? r.section ?? null,
           sectionId: r.section_id,
           section_id: r.section_id,
           orderIndex: r.order_index,
@@ -417,17 +656,30 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
   }));
   let ordered = revisions;
   if (test.shuffleQuestions ?? test.shuffle_questions) {
-    const sections = new Map();
+    // Passage-linked questions must stay together and in source order.
+    // Groups are shuffled; the members of a group are not.
+    const groups = new Map();
     for (const question of revisions) {
-      const key =
+      const section =
         question.sectionId ?? question.section_id ?? question.section ?? null;
-      if (!sections.has(key)) sections.set(key, []);
-      sections.get(key).push(question);
+      const passage =
+        question.passageId ??
+        question.passage_id ??
+        question.passage ??
+        question.comprehensionId ??
+        question.comprehension_id ??
+        question.comprehension ??
+        null;
+      const key =
+        passage != null
+          ? `${section}::passage:${String(passage).slice(0, 60)}`
+          : `${section}::question:${getQuestionId(question)}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(question);
     }
-    ordered = [...sections.entries()].flatMap(([key, group]) =>
-      orderedIndices(group.length, [attemptId, "questions", key]).map(
-        (index) => group[index],
-      ),
+    const keys = [...groups.keys()];
+    ordered = orderedIndices(keys.length, [attemptId, "questions"]).flatMap(
+      (index) => groups.get(keys[index]),
     );
   }
 
@@ -460,6 +712,7 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
     const correctOption = Array.isArray(normalized) ? answerKey : answerKey[0];
     const optionsHi = hi?.length ? order.map((index) => hi[index]) : hi;
     const optionIds = getQuestionOptionIds(question);
+    const correctOptionIds = getQuestionCorrectOptionIds(question);
     const source = question.sourceConfig ?? question.source_config;
     return {
       ...question,
@@ -471,6 +724,8 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
         ? { sourceConfig: { ...source, correctAnswerValue: correctOption } }
         : {}),
       optionIds: order.map((index) => optionIds[index]),
+      correctOptionIds,
+      correct_option_ids: correctOptionIds,
     };
   });
 };
@@ -508,6 +763,19 @@ export const saveAttemptQuestionSnapshots = async (
     );
     for (const asset of rows) imageVersions.set(Number(asset.id), asset);
   }
+
+  const passageKeyFor = (question) => {
+    const passageId = question.passageId ?? question.passage_id ?? null;
+    if (passageId != null) return `p:${passageId}`;
+    const content =
+      question.passage ??
+      question.passageText ??
+      question.comprehension ??
+      null;
+    return content
+      ? `t:${createHash("sha256").update(String(content)).digest("hex").slice(0, 16)}`
+      : null;
+  };
 
   // Keep one statement as well as one transaction, even for multi-question papers.
   const snapshotRows = questions.map((q, index) => {
@@ -569,6 +837,17 @@ export const saveAttemptQuestionSnapshots = async (
         },
         answerKey,
         optionIds: getQuestionOptionIds(q),
+        answerOptionIds: getQuestionCorrectOptionIds(q),
+        passageId: q.passageId ?? q.passage_id ?? null,
+        passageTitle: q.passageTitle ?? q.passage_title ?? null,
+        passageKey: passageKeyFor(q),
+        passageContentHi:
+          q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
+        directions: q.directions ?? null,
+        directionsHi: q.directionsHi ?? q.directions_hi ?? null,
+        questionFormat: q.questionFormat ?? q.question_format ?? null,
+        sectionPath: q.sectionPath ?? q.section_path ?? null,
+        sectionLevel: q.sectionLevel ?? q.section_level ?? null,
         questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
         optionsHi: q.optionsHi ?? q.options_hi ?? null,
         explanationHi: q.explanationHi ?? q.explanation_hi ?? null,
@@ -607,6 +886,38 @@ export const saveAttemptQuestionSnapshots = async (
   );
   if (!persisted.rows?.length) {
     throw new Error("The attempt snapshot marker could not be saved");
+  }
+
+  const passageRows = [];
+  const seenPassages = new Set();
+  for (const q of questions) {
+    const passageKey = passageKeyFor(q);
+    if (!passageKey || seenPassages.has(passageKey)) continue;
+    const content = q.passage ?? q.passageText ?? q.comprehension ?? null;
+    if (!content) continue;
+    seenPassages.add(passageKey);
+    passageRows.push({
+      passage_id: q.passageId ?? q.passage_id ?? null,
+      passage_version_id: q.passageVersionId ?? q.passage_version_id ?? null,
+      passage_key: passageKey,
+      title: q.passageTitle ?? q.passage_title ?? null,
+      content,
+      content_hi: q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
+      metadata: { source: "attempt" },
+    });
+  }
+  if (passageRows.length) {
+    await client.query(
+      `INSERT INTO attempt_passage_snapshots
+        (attempt_id, passage_id, passage_version_id, passage_key, title, content, content_hi, metadata)
+       SELECT $1, p.passage_id, p.passage_version_id, p.passage_key, p.title, p.content, p.content_hi, p.metadata
+       FROM jsonb_to_recordset($2::jsonb) AS p(
+         passage_id int, passage_version_id uuid, passage_key text,
+         title text, content text, content_hi text, metadata jsonb
+       )
+       ON CONFLICT (attempt_id, passage_key) DO NOTHING`,
+      [attemptId, JSON.stringify(passageRows)],
+    );
   }
 };
 
@@ -820,6 +1131,8 @@ export const sanitizeQuestionForAttempt = (question) => {
     correct_answer,
     correctOptionId,
     correct_option_id,
+    correctOptionIds,
+    correct_option_ids,
     correct,
     answer,
     isCorrect,
@@ -1529,6 +1842,14 @@ export const buildResultPayload = (
       questionNumber: q.questionNumber ?? q.question_number ?? idx + 1,
       questionType: getQuestionType(q),
       optionIds: getQuestionOptionIds(q),
+      correctOptionIds: getQuestionCorrectOptionIds(q),
+      passage: q.passage ?? q.passageText ?? q.comprehension ?? null,
+      passageHi: q.passageHi ?? q.passage_hi ?? null,
+      passageTitle: q.passageTitle ?? null,
+      passageId: q.passageId ?? q.passage_id ?? null,
+      directions: q.directions ?? null,
+      directionsHi: q.directionsHi ?? q.directions_hi ?? null,
+      questionFormat: q.questionFormat ?? q.question_format ?? null,
       options: getQuestionOptions(q),
       correctOption: resolvedCorrect,
       correctAnswer: resolvedCorrect,
@@ -1536,6 +1857,7 @@ export const buildResultPayload = (
       correct: resolvedCorrect,
       userAnswer,
       section: q.section || q.subject || "General",
+      sectionPath: q.sectionPath ?? q.section_path ?? null,
       subject: q.subject || q.section || "General",
       topic: q.topic || q.topicName || null,
       chapter: q.chapter || q.chapterName || null,
@@ -1784,6 +2106,10 @@ export function toPublicTestDTO(test) {
     icon: test.icon || null,
     banner: test.banner || null,
     sections: Array.isArray(test.sections) ? test.sections : [],
+    timingPolicy: resolveTimingPolicy(
+      test,
+      Array.isArray(test.sections) ? test.sections : [],
+    ),
     createdAt: test.createdAt || test.created_at || null,
     updatedAt: test.updatedAt || test.updated_at || null,
   };

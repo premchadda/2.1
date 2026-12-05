@@ -20,8 +20,12 @@ jest.unstable_mockModule(
   }),
 );
 
-const { importFullTest, preflightFullTestImport, validateJsonSchema } =
-  await import("../services/import/fullTestImporter.js");
+const {
+  importFullTest,
+  preflightFullTestImport,
+  validateJsonSchema,
+  buildImportedQuestionIdentity,
+} = await import("../services/import/fullTestImporter.js");
 
 it("reports later malformed occurrences in both preview and commit without connecting", async () => {
   const paper = {
@@ -419,5 +423,78 @@ describe("Question Import & Bulk Validation Engine", () => {
       expect(validation.errors[2].row).toBe(3);
       expect(validation.errors[2].errors).toContain("Missing correct answer");
     });
+  });
+});
+
+describe("full test import passages and identity", () => {
+  const validQuestion = {
+    questionText: "What is the theme?",
+    options: ["A", "B"],
+    correctAnswer: 0,
+  };
+
+  it("flags malformed top-level passages in preflight", () => {
+    const errors = preflightFullTestImport({
+      passages: [{ id: "p1" }],
+      sections: [{ questions: [validQuestion] }],
+    });
+    expect(errors.map(({ path }) => path)).toContain("passages[0]");
+  });
+
+  it("flags dangling passageKey references", () => {
+    const errors = preflightFullTestImport({
+      passages: [{ id: "p1", content: "Shared text" }],
+      sections: [{ questions: [{ ...validQuestion, passageKey: "missing" }] }],
+    });
+    expect(
+      errors.some(
+        ({ path, message }) =>
+          path === "sections[0].questions[0]" && message.includes("passageKey"),
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts inline passage text without top-level passages", () => {
+    const errors = preflightFullTestImport({
+      sections: [
+        {
+          questions: [{ ...validQuestion, passage: "Inline passage" }],
+        },
+      ],
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it("generates stable option identities and maps the answer key", () => {
+    const q = { options: ["A", "B", "C", "D"] };
+    const { optionIds, correctOptionIds } = buildImportedQuestionIdentity(
+      q,
+      {},
+      1,
+    );
+    expect(optionIds).toHaveLength(4);
+    expect(new Set(optionIds).size).toBe(4);
+    expect(
+      optionIds.every((id) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          id,
+        ),
+      ),
+    ).toBe(true);
+    expect(correctOptionIds).toEqual([optionIds[1]]);
+  });
+
+  it("preserves valid supplied option ids and multi-answer keys", () => {
+    const q = {
+      options: ["A", "B", "C"],
+      optionIds: ["id-a", "id-b", "id-c"],
+    };
+    const { optionIds, correctOptionIds } = buildImportedQuestionIdentity(
+      q,
+      {},
+      [0, 2],
+    );
+    expect(optionIds).toEqual(["id-a", "id-b", "id-c"]);
+    expect(correctOptionIds).toEqual(["id-a", "id-c"]);
   });
 });

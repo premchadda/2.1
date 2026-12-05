@@ -104,13 +104,37 @@ router.get("/", optionalAuth, async (req, res) => {
       [...params, parsedLimit, offset],
     );
 
+    // Attach shared passage context without joining inside the filtered query
+    // (passages and questions share column names such as difficulty/is_active).
+    const passageIds = [
+      ...new Set(
+        questionsRes.rows
+          .map((row) => row.passage_id)
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    ];
+    const passageMap = new Map();
+    if (passageIds.length) {
+      const passageRes = await pool.query(
+        `SELECT id, title, content FROM passages
+         WHERE id = ANY($1::int[]) AND COALESCE(is_active, true)`,
+        [passageIds],
+      );
+      for (const passage of passageRes.rows) {
+        passageMap.set(passage.id, passage);
+      }
+    }
+
     // Strip answer fields for practice mode
     const sanitized = questionsRes.rows.map((row) => {
       const q = dbHelpers.toCamel(row);
       const {
         correctAnswer,
+        correct_answer,
         correct_option,
         correctOption,
+        correctOptionIds,
+        correct_option_ids,
         correct,
         answer,
         isCorrect,
@@ -118,7 +142,14 @@ router.get("/", optionalAuth, async (req, res) => {
         explanation,
         ...safe
       } = q;
-      return safe;
+      const passage = passageMap.get(row.passage_id);
+      return passage
+        ? {
+            ...safe,
+            passage: passage.content,
+            passageTitle: passage.title,
+          }
+        : safe;
     });
 
     res.json({

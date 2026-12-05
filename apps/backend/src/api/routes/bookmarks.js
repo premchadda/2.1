@@ -96,6 +96,8 @@ const stripAnswerKeys = (row) => {
     correct_answer,
     correctOption,
     correct_option,
+    correctOptionIds,
+    correct_option_ids,
     correct,
     answer,
     isCorrect,
@@ -121,7 +123,12 @@ const resolveBookmarkEntity = async (itemType, itemId) => {
       if (found) return stripAnswerKeys(found);
       try {
         const qRes = await dbHelpers.pool.query(
-          `SELECT id, question_text, options, correct_answer, explanation, subject, topic, chapter, difficulty, marks, negative_marks, tags FROM questions WHERE id::text = $1 OR public_id = $1 LIMIT 1`,
+          `SELECT q.id, q.question_text, q.options, q.correct_answer, q.explanation, q.subject, q.topic, q.chapter, q.difficulty, q.marks, q.negative_marks, q.tags,
+                  q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title
+           FROM questions q
+           LEFT JOIN passages p
+             ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+           WHERE q.id::text = $1 OR q.public_id = $1 LIMIT 1`,
           [String(itemId)],
         );
         if (qRes.rows.length > 0)
@@ -173,11 +180,14 @@ const batchResolveBookmarkEntities = async (bookmarks = []) => {
           const allStringLookups = [...new Set([...stringIds, ...cleanUuids])];
 
           const qRes = await dbHelpers.pool.query(
-            `SELECT id, public_id, question_text, question_text_hi, options, options_hi, correct_answer, explanation, explanation_hi,
-                    subject, topic, chapter, difficulty, marks, negative_marks, tags
-             FROM questions
-             WHERE (id = ANY($1::int[]) OR public_id = ANY($2::text[]))
-               AND (is_deleted = false OR is_deleted IS NULL)`,
+            `SELECT q.id, q.public_id, q.question_text, q.question_text_hi, q.options, q.options_hi, q.correct_answer, q.explanation, q.explanation_hi,
+                    q.subject, q.topic, q.chapter, q.difficulty, q.marks, q.negative_marks, q.tags,
+                    q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title
+             FROM questions q
+             LEFT JOIN passages p
+               ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+             WHERE (q.id = ANY($1::int[]) OR q.public_id = ANY($2::text[]))
+               AND (q.is_deleted = false OR q.is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], allStringLookups],
           );
 

@@ -3,6 +3,7 @@ import {
   normalizeSeasonSeries,
   previewSeasonRollover,
 } from "./seasonRolloverPlan.js";
+import { createStageVersion } from "../stages/stageConfig.service.js";
 
 const COLUMNS = `id, exam_id, season_slug, year, title, notification_date,
   application_start_date, application_end_date, exam_date, result_date, vacancy_total,
@@ -452,6 +453,38 @@ export async function materializeSeasonRollover(
     testIds: materializedTests.map((t) => t.id),
     scopeCount,
   };
+
+  // Snapshot each involved stage's configuration under the target year so the
+  // new season starts from a versioned, revisable baseline. Failures are
+  // recorded as warnings and never block the rollover itself.
+  const stageConfigVersions = [];
+  const involvedStageIds = [
+    ...new Set(plan.seriesPlans.flatMap((p) => p.stageIds || [])),
+  ];
+  for (const stageId of involvedStageIds) {
+    try {
+      const version = await createStageVersion(client, stageId, {
+        examYear: targetYear,
+        status: "draft",
+        note: `Season rollover materialization for ${season.season_slug || season.id}`,
+      });
+      if (version) {
+        stageConfigVersions.push({
+          stageId,
+          versionId: version.id,
+          versionNumber: version.version_number,
+        });
+      }
+    } catch (error) {
+      materializationSummary.stageConfigVersionWarnings = [
+        ...(materializationSummary.stageConfigVersionWarnings || []),
+        `Stage ${stageId}: ${error.message}`,
+      ];
+    }
+  }
+  if (stageConfigVersions.length) {
+    materializationSummary.stageConfigVersions = stageConfigVersions;
+  }
 
   const { rows: updatedRows } = await client.query(
     `UPDATE exam_seasons

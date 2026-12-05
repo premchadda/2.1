@@ -9,6 +9,15 @@ import {
 } from "../../modules/tests/questionPlacements.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
 import {
+  isSectionalTiming,
+  normalizeTimingPolicy,
+} from "../../shared/utils/timingPolicy.js";
+import {
+  getTestRevision,
+  listTestRevisions,
+  publishTestRevision,
+} from "../../modules/tests/testRevisions.service.js";
+import {
   getQuestionResponseType,
   getStoredResponseKey,
 } from "../../shared/utils/scoreAttempt.js";
@@ -533,38 +542,76 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
     payload.availability = existingAvailability;
   }
 
-  // Handle Sectional Timing: store in timing_config JSONB column to avoid non-existent top-level column error
-  if (
+  // Timing policy lives in timing_config JSONB (the only timing column).
+  // Accept a policy object and/or the legacy boolean and normalize both.
+  const timingPolicyInput =
+    payload.timingPolicy ??
+    payload.timing_policy ??
+    (typeof payload.timingConfig === "object" && payload.timingConfig
+      ? payload.timingConfig
+      : undefined);
+  const hasTimingInput =
+    timingPolicyInput !== undefined ||
     payload.hasSectionalTiming !== undefined ||
     payload.has_sectional_timing !== undefined ||
-    payload.sectionalTiming !== undefined
-  ) {
-    const hasSecTiming = Boolean(
-      payload.hasSectionalTiming ??
-      payload.has_sectional_timing ??
-      payload.sectionalTiming,
-    );
-    delete payload.hasSectionalTiming;
-    delete payload.has_sectional_timing;
-    delete payload.sectionalTiming;
-
-    let existingTimingConfig = {};
-    if (
-      typeof payload.timing_config === "object" &&
-      payload.timing_config !== null
-    ) {
-      existingTimingConfig = payload.timing_config;
-    } else if (
-      typeof payload.timingConfig === "object" &&
-      payload.timingConfig !== null
-    ) {
-      existingTimingConfig = payload.timingConfig;
-    }
+    payload.sectionalTiming !== undefined ||
+    payload.navigationMode !== undefined ||
+    payload.autoSubmit !== undefined ||
+    payload.autoMoveNextSection !== undefined ||
+    payload.sectionTimeShared !== undefined;
+  if (hasTimingInput) {
+    const existingTimingConfig =
+      typeof payload.timing_config === "object" && payload.timing_config
+        ? payload.timing_config
+        : {};
+    const merged = normalizeTimingPolicy({
+      ...existingTimingConfig,
+      ...(timingPolicyInput && typeof timingPolicyInput === "object"
+        ? timingPolicyInput
+        : {}),
+      ...(payload.hasSectionalTiming !== undefined ||
+      payload.has_sectional_timing !== undefined ||
+      payload.sectionalTiming !== undefined
+        ? {
+            hasSectionalTiming: Boolean(
+              payload.hasSectionalTiming ??
+              payload.has_sectional_timing ??
+              payload.sectionalTiming,
+            ),
+          }
+        : {}),
+      ...(payload.navigationMode !== undefined
+        ? { navigationMode: payload.navigationMode }
+        : {}),
+      ...(payload.autoSubmit !== undefined
+        ? { autoSubmit: payload.autoSubmit }
+        : {}),
+      ...(payload.autoMoveNextSection !== undefined
+        ? { autoMoveNextSection: payload.autoMoveNextSection }
+        : {}),
+      ...(payload.sectionTimeShared !== undefined
+        ? { sectionTimeShared: payload.sectionTimeShared }
+        : {}),
+    });
     payload.timing_config = {
       ...existingTimingConfig,
-      hasSectionalTiming: hasSecTiming,
+      ...merged,
+      hasSectionalTiming: isSectionalTiming(merged),
     };
-    delete payload.timingConfig;
+    for (const key of [
+      "timingPolicy",
+      "timing_policy",
+      "timingConfig",
+      "hasSectionalTiming",
+      "has_sectional_timing",
+      "sectionalTiming",
+      "navigationMode",
+      "autoSubmit",
+      "autoMoveNextSection",
+      "sectionTimeShared",
+    ]) {
+      delete payload[key];
+    }
   }
 
   // Handle year & pyq_year normalization
@@ -695,6 +742,7 @@ const withTestSeriesAliases = (test) => {
     scheduled_end: scheduledEnd,
     hasSectionalTiming,
     has_sectional_timing: hasSectionalTiming,
+    timingPolicy: normalizeTimingPolicy(test.timing_config),
   };
 };
 
@@ -2139,6 +2187,72 @@ const getPublicationValidation = async (
 };
 
 // POST /api/admin/tests/:id/publish - Publish test (validate then mark as ready)
+// GET /api/admin/tests/:id/revisions - list immutable published revisions
+router.get("/tests/:id/revisions", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const revisions = await listTestRevisions(pool, test.id);
+    res.json({ success: true, data: revisions });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// GET /api/admin/tests/:id/revisions/:revisionId - full frozen snapshot
+router.get("/tests/:id/revisions/:revisionId", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const revision = await getTestRevision(
+      pool,
+      test.id,
+      req.params.revisionId,
+    );
+    if (!revision) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Revision not found" });
+    }
+    res.json({ success: true, data: revision });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// POST /api/admin/tests/:id/revisions - freeze current config as a new revision
+router.post("/tests/:id/revisions", async (req, res) => {
+  try {
+    const test = await Test.findByIdentifier(req.params.id);
+    if (!test) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    const revision = await publishTestRevision(
+      pool,
+      test.id,
+      req.user?.id ?? null,
+    );
+    res.status(201).json({ success: true, data: revision });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
 router.post("/tests/:id/publish", async (req, res) => {
   try {
     const test = await Test.findByIdentifier(req.params.id);
@@ -2197,11 +2311,18 @@ router.post("/tests/:id/publish", async (req, res) => {
     const liveTouched =
       explicitIsLive !== undefined || Boolean(test.isLive ?? test.is_live);
 
+    let publishedRevision = null;
     const updated = await runInTransaction(async (client) => {
       const updatedRow = await dbHelpers.updateById(
         "tests",
         test.id,
         publishPayload,
+      );
+      // Freeze an immutable revision of the just-published configuration.
+      publishedRevision = await publishTestRevision(
+        client,
+        test.id,
+        req.user?.id ?? null,
       );
       if (liveTouched) {
         await syncLiveTestRow(client, {
@@ -2223,6 +2344,8 @@ router.post("/tests/:id/publish", async (req, res) => {
         ...updated,
         status: "published",
         version: nextVersion,
+        revisionId: publishedRevision?.id ?? null,
+        revisionVersion: publishedRevision?.version_number ?? null,
         total_questions: questionCount,
         total_marks: totalMarks,
       },

@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  getStoredResponseKey,
+  normalizeScorerOption,
+} from "../../shared/utils/scoreAttempt.js";
 
 export const getQuestionOptions = (question) => {
   if (Array.isArray(question?.options)) return question.options;
@@ -56,7 +60,8 @@ export const getStoredQuestionOptionIds = (question) => {
 
 export const getQuestionOptionIds = (question) => {
   const displayed = getDisplayedOptions(question);
-  if (validIds(question.optionIds, displayed.length)) return question.optionIds;
+  const persistedIds = question.optionIds ?? question.option_ids;
+  if (validIds(persistedIds, displayed.length)) return persistedIds;
   const storedIds = getStoredQuestionOptionIds(question);
   if (storedIds) return storedIds;
 
@@ -71,6 +76,62 @@ export const getQuestionOptionIds = (question) => {
       .update(JSON.stringify([questionIdentity, content, occurrence]))
       .digest("hex");
   });
+};
+
+const validAnswerIds = (ids, optionIds) =>
+  Array.isArray(ids) &&
+  ids.length > 0 &&
+  ids.length <= optionIds.length &&
+  ids.every((id) => typeof id === "string" && optionIds.includes(id)) &&
+  new Set(ids).size === ids.length;
+
+// Identity of the correct option(s). The index-based answer key remains the
+// legacy fallback; whenever identities are available they are authoritative.
+export const getQuestionCorrectOptionIds = (question) => {
+  const optionIds = getQuestionOptionIds(question);
+  if (!optionIds.length) return [];
+
+  const persisted = question.correctOptionIds ?? question.correct_option_ids;
+  if (validAnswerIds(persisted, optionIds)) return persisted;
+
+  const source = question.sourceConfig ?? question.source_config;
+  const stored =
+    source?.questionAnswerIdentity?.ids ?? source?.correctOptionIds;
+  if (validAnswerIds(stored, optionIds)) return stored;
+
+  const rawId = question.correctOptionId ?? question.correct_option_id;
+  const rawIds = Array.isArray(rawId) ? rawId : rawId != null ? [rawId] : [];
+  if (validAnswerIds(rawIds, optionIds)) return rawIds;
+
+  const answer = normalizeScorerOption(
+    getStoredResponseKey(question) ??
+      question.correctOption ??
+      question.correct_option ??
+      question.correctAnswer ??
+      question.correct_answer ??
+      question.correct,
+  );
+  const positions = Array.isArray(answer) ? answer : [answer];
+  if (
+    !positions.length ||
+    !positions.every((index) => Number.isInteger(index) && optionIds[index])
+  ) {
+    return [];
+  }
+  return positions.map((index) => optionIds[index]);
+};
+
+// Validate an explicitly submitted answer identity against the saved options.
+export const reconcileQuestionAnswerIds = (next, submittedIds) => {
+  const optionIds = getQuestionOptionIds(next);
+  if (!optionIds.length) return { ids: [] };
+  if (submittedIds === undefined) {
+    return { ids: getQuestionCorrectOptionIds(next) };
+  }
+  if (!validAnswerIds(submittedIds, optionIds)) {
+    return { error: "Answer option IDs must match the saved options" };
+  }
+  return { ids: submittedIds };
 };
 
 export function reconcileQuestionOptionIds(previous, next, submittedIds) {

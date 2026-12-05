@@ -24,6 +24,200 @@ import {
   testQuestionPlacementJoin,
   testQuestionSectionId,
 } from "./questionPlacements.js";
+import {
+  isSectionalTiming,
+  normalizeTimingPolicy,
+} from "../../shared/utils/timingPolicy.js";
+
+// Merge any accepted timing input shape (timingPolicy / timing_config /
+// legacy hasSectionalTiming boolean) into one stored timing_config.
+const resolveTimingConfig = (data = {}, existing = {}) => {
+  const base =
+    existing && typeof existing === "object" && !Array.isArray(existing)
+      ? existing
+      : {};
+  const incoming =
+    data.timingPolicy ??
+    data.timing_policy ??
+    data.timingConfig ??
+    data.timing_config ??
+    {};
+  const merged = normalizeTimingPolicy({
+    ...base,
+    ...(incoming && typeof incoming === "object" ? incoming : {}),
+    ...(data.hasSectionalTiming !== undefined ||
+    data.has_sectional_timing !== undefined ||
+    data.sectionalTiming !== undefined
+      ? {
+          hasSectionalTiming: Boolean(
+            data.hasSectionalTiming ??
+            data.has_sectional_timing ??
+            data.sectionalTiming,
+          ),
+        }
+      : {}),
+  });
+  return {
+    ...base,
+    ...merged,
+    hasSectionalTiming: isSectionalTiming(merged),
+  };
+};
+
+const hasTimingInput = (data = {}) =>
+  data.timingPolicy !== undefined ||
+  data.timing_policy !== undefined ||
+  data.timingConfig !== undefined ||
+  data.timing_config !== undefined ||
+  data.hasSectionalTiming !== undefined ||
+  data.has_sectional_timing !== undefined ||
+  data.sectionalTiming !== undefined;
+
+// Section columns this builder is allowed to write. Filtered against the
+// live schema at runtime so older databases degrade gracefully.
+const SECTION_WRITE_COLUMNS = [
+  "name",
+  "test_id",
+  "category_id",
+  "parent_id",
+  "component_level",
+  "code",
+  "path",
+  "description",
+  "duration",
+  "time_limit",
+  "passing_marks",
+  "marks_per_question",
+  "negative_marks",
+  "total_marks",
+  "total_questions",
+  "expected_questions",
+  "instructions",
+  "difficulty",
+  "is_active",
+  "is_locked",
+  "allow_navigation",
+  "shuffle_questions",
+  "shuffle_options",
+  "section_code",
+  "exam_stage",
+  "paper",
+  "session",
+  "is_qualifying",
+  "subject_id",
+  "display_order",
+];
+
+let sectionColumnsCache = null;
+async function getSectionWriteColumns(client) {
+  if (sectionColumnsCache) return sectionColumnsCache;
+  const { rows } = await client.query(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'test_sections'`,
+  );
+  const available = new Set(rows.map((row) => row.column_name));
+  sectionColumnsCache = SECTION_WRITE_COLUMNS.filter((c) => available.has(c));
+  return sectionColumnsCache;
+}
+
+function buildSectionRow(client, testId, section, fallbackOrder) {
+  return getSectionWriteColumns(client).then((columns) => {
+    const values = {
+      name: section.name,
+      test_id: testId,
+      category_id: section.categoryId ?? section.category_id ?? null,
+      parent_id: null,
+      component_level:
+        section.componentLevel ?? section.component_level ?? "section",
+      code: section.code ?? null,
+      path: section.name,
+      description: section.description || null,
+      duration: section.duration ?? 60,
+      time_limit:
+        section.timeLimit ??
+        section.time_limit ??
+        (section.duration ? section.duration * 60 : null),
+      passing_marks: section.passingMarks ?? section.passing_marks ?? 0,
+      marks_per_question:
+        section.marksPerQuestion ?? section.marks_per_question ?? 2,
+      negative_marks: section.negativeMarks ?? section.negative_marks ?? 0,
+      total_marks: section.totalMarks ?? section.total_marks ?? 0,
+      total_questions: section.totalQuestions ?? section.total_questions ?? 0,
+      expected_questions:
+        section.expectedQuestions ?? section.expected_questions ?? 0,
+      instructions: section.instructions || null,
+      difficulty: section.difficulty || null,
+      is_active: true,
+      is_locked: section.isLocked ?? section.is_locked ?? false,
+      allow_navigation:
+        section.allowNavigation ?? section.allow_navigation ?? true,
+      shuffle_questions:
+        section.shuffleQuestions ?? section.shuffle_questions ?? false,
+      shuffle_options:
+        section.shuffleOptions ?? section.shuffle_options ?? false,
+      section_code: section.sectionCode ?? section.section_code ?? null,
+      exam_stage: section.examStage ?? section.exam_stage ?? null,
+      paper: section.paper ?? null,
+      session: section.session ?? null,
+      is_qualifying: section.isQualifying ?? section.is_qualifying ?? false,
+      subject_id: section.subjectId ?? section.subject_id ?? null,
+      display_order:
+        section.displayOrder ?? section.display_order ?? fallbackOrder,
+    };
+    const cols = columns.filter((c) => c in values);
+    return { cols, vals: cols.map((c) => values[c]) };
+  });
+}
+
+// Second pass: link parents (by existing id, batch index, or batch name)
+// and write denormalized paths now that every section row exists.
+async function linkSectionHierarchy(client, created) {
+  const byIndex = new Map(created.map((entry, i) => [i, entry]));
+  const byName = new Map(
+    created.map((entry) => [entry.name.toLowerCase(), entry]),
+  );
+  const resolveParent = (raw) => {
+    if (!raw) return null;
+    if (raw.parentId ?? raw.parent_id) {
+      const pid = Number(raw.parentId ?? raw.parent_id);
+      if (Number.isInteger(pid) && pid > 0) return { dbId: pid, name: null };
+    }
+    if (Number.isInteger(raw.parentIndex)) {
+      return byIndex.get(raw.parentIndex) || null;
+    }
+    const parentName = raw.parentName ?? raw.parent_name ?? raw.parentSection;
+    if (parentName) {
+      return byName.get(String(parentName).toLowerCase()) || null;
+    }
+    return null;
+  };
+  const pathOf = (entry, seen = new Set()) => {
+    if (!entry || seen.has(entry.dbId)) return entry?.name || "";
+    seen.add(entry.dbId);
+    const parent = resolveParent(entry.raw);
+    if (
+      !parent?.name &&
+      !(parent && "dbId" in parent && parent.name === null)
+    ) {
+      return entry.name;
+    }
+    const parentPath = parent.name ? pathOf(parent, seen) : "";
+    return parentPath ? `${parentPath} / ${entry.name}` : entry.name;
+  };
+  for (const entry of created) {
+    const parent = resolveParent(entry.raw);
+    if (!parent) continue;
+    const parentDbId = parent.dbId;
+    if (!parentDbId || parentDbId === entry.dbId) continue;
+    const path = pathOf(entry);
+    await client.query(
+      `UPDATE test_sections
+       SET parent_id = $1, path = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [parentDbId, path, entry.dbId],
+    );
+  }
+}
 
 const testBuilderService = {
   /**
@@ -69,14 +263,34 @@ const testBuilderService = {
       maxAttempts: data.maxAttempts || data.max_attempts || 0,
       aiExplanationEnabled:
         data.aiExplanationEnabled ?? data.ai_explanation_enabled ?? true,
+      timing_config: resolveTimingConfig(data),
     };
 
     const test = await Test.create(testData);
 
-    // Create sections if provided
+    // Create sections if provided (two-pass so nested hierarchies link
+    // regardless of declaration order)
     if (data.sections && Array.isArray(data.sections)) {
+      const createdSections = [];
       for (const section of data.sections) {
-        await this.createSection(test.id, section);
+        const row = await this.createSection(test.id, section);
+        if (row?.id) {
+          createdSections.push({
+            dbId: row.id,
+            name: section.name,
+            raw: section,
+          });
+        }
+      }
+      if (createdSections.length) {
+        const { pool } =
+          await import("../../infrastructure/database/postgres-helpers.js");
+        const client = await pool.connect();
+        try {
+          await linkSectionHierarchy(client, createdSections);
+        } finally {
+          client.release();
+        }
       }
     }
 
@@ -113,6 +327,15 @@ const testBuilderService = {
       examId: data.examId || data.exam_id || template.examId || null,
       shuffleQuestions: config.shuffleQuestions || false,
       shuffleOptions: config.shuffleOptions || false,
+      testCategoryId:
+        data.testCategoryId ||
+        data.test_category_id ||
+        template.testCategoryId ||
+        template.test_category_id ||
+        null,
+      timingConfig: config.timingConfig || config.timing_config || null,
+      hasSectionalTiming:
+        config.hasSectionalTiming ?? config.timingConfig?.hasSectionalTiming,
       sections: config.sections || [],
     };
 
@@ -158,7 +381,7 @@ const testBuilderService = {
     try {
       // Get sections
       const sections = await client.query(
-        `SELECT id, name, category_id, description, duration, passing_marks, is_active, display_order, created_at, updated_at FROM test_sections WHERE test_id = $1 ORDER BY display_order`,
+        `SELECT id, name, category_id, parent_id, component_level, code, path, description, duration, time_limit, passing_marks, marks_per_question, negative_marks, total_marks, total_questions, expected_questions, instructions, difficulty, is_active, is_locked, allow_navigation, shuffle_questions, shuffle_options, section_code, exam_stage, paper, session, is_qualifying, subject_id, display_order, created_at, updated_at FROM test_sections WHERE test_id = $1 ORDER BY display_order`,
         [test.id],
       );
 
@@ -220,6 +443,13 @@ const testBuilderService = {
       maxAttempts: data.maxAttempts || data.max_attempts,
       aiExplanationEnabled:
         data.aiExplanationEnabled || data.ai_explanation_enabled,
+      ...(hasTimingInput(data)
+        ? {
+            timing_config: resolveTimingConfig(data, {
+              ...(existing.timingConfig || existing.timing_config || {}),
+            }),
+          }
+        : {}),
     };
 
     // Filter out undefined values
@@ -248,31 +478,52 @@ const testBuilderService = {
     const client = await pool.connect();
 
     try {
-      const result = await client.query(
-        `INSERT INTO test_sections (
-          name, test_id, category_id, description, duration,
-          passing_marks, negative_marks, total_marks, total_questions,
-          is_active, display_order, created_at, updated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5,
-          $6, $7, $8, $9,
-          true, $10, NOW(), NOW()
-        ) RETURNING *`,
-        [
-          data.name,
-          testId,
-          data.categoryId || data.category_id || null,
-          data.description || null,
-          data.duration || 60,
-          data.passingMarks ?? data.passing_marks ?? 0,
-          data.negativeMarks ?? data.negative_marks ?? 0,
-          data.totalMarks ?? data.total_marks ?? 0,
-          data.totalQuestions ?? data.total_questions ?? 0,
-          data.displayOrder ?? data.display_order ?? 0,
-        ],
+      const { cols, vals } = await buildSectionRow(
+        client,
+        testId,
+        data,
+        data.displayOrder ?? data.display_order ?? 0,
       );
+      const placeholders = cols.map((_, i) => `$${i + 1}`);
+      const result = await client.query(
+        `INSERT INTO test_sections (${cols
+          .map((c) => `"${c}"`)
+          .join(", ")}) VALUES (${placeholders.join(", ")}) RETURNING *`,
+        vals,
+      );
+      const created = result.rows[0];
 
-      return result.rows[0];
+      // Optional parent within the same test (by id or by name).
+      const parentRef =
+        data.parentName ?? data.parent_name ?? data.parentSection ?? null;
+      let parentId = data.parentId ?? data.parent_id ?? null;
+      if (!parentId && parentRef) {
+        const parentRes = await client.query(
+          `SELECT id, name, path FROM test_sections
+           WHERE test_id = $1 AND LOWER(name) = LOWER($2)
+           ORDER BY display_order NULLS LAST, id LIMIT 1`,
+          [testId, parentRef],
+        );
+        if (parentRes.rows.length) parentId = parentRes.rows[0].id;
+      }
+      if (parentId && created?.id) {
+        const parentRes = await client.query(
+          `SELECT name, path FROM test_sections WHERE id = $1`,
+          [parentId],
+        );
+        const parentPath =
+          parentRes.rows[0]?.path || parentRes.rows[0]?.name || "";
+        const path = parentPath
+          ? `${parentPath} / ${created.name}`
+          : created.name;
+        await client.query(
+          `UPDATE test_sections SET parent_id = $1, path = $2, updated_at = NOW() WHERE id = $3 RETURNING *`,
+          [parentId, path, created.id],
+        );
+        return { ...created, parent_id: parentId, path };
+      }
+
+      return created;
     } finally {
       client.release();
     }
@@ -294,33 +545,34 @@ const testBuilderService = {
         testId,
       ]);
 
-      // Create new sections
+      // Create new sections, then link parents in a second pass so nested
+      // hierarchies work regardless of declaration order.
+      const created = [];
       for (let i = 0; i < sections.length; i++) {
         const section = sections[i];
-        await client.query(
-          `INSERT INTO test_sections (
-            name, test_id, category_id, description, duration,
-            passing_marks, negative_marks, total_marks, total_questions,
-            is_active, display_order, created_at, updated_at
-          ) VALUES (
-            $1, $2, $3, $4, $5,
-            $6, $7, $8, $9,
-            true, $10, NOW(), NOW()
-          )`,
-          [
-            section.name,
-            testId,
-            section.categoryId || section.category_id || null,
-            section.description || null,
-            section.duration || 60,
-            section.passingMarks ?? section.passing_marks ?? 0,
-            section.negativeMarks ?? section.negative_marks ?? 0,
-            section.totalMarks ?? section.total_marks ?? 0,
-            section.totalQuestions ?? section.total_questions ?? 0,
-            section.displayOrder ?? section.display_order ?? i + 1,
-          ],
+        const { cols, vals } = await buildSectionRow(
+          client,
+          testId,
+          section,
+          i + 1,
         );
+        const placeholders = cols.map((_, idx) => `$${idx + 1}`);
+        const result = await client.query(
+          `INSERT INTO test_sections (${cols
+            .map((c) => `"${c}"`)
+            .join(
+              ", ",
+            )}) VALUES (${placeholders.join(", ")}) RETURNING id, name`,
+          vals,
+        );
+        created.push({
+          dbId: result.rows[0].id,
+          name: section.name,
+          raw: section,
+        });
       }
+
+      await linkSectionHierarchy(client, created);
 
       await client.query("COMMIT");
     } catch (err) {
@@ -410,8 +662,11 @@ const testBuilderService = {
       aiExplanationEnabled: existing.aiExplanationEnabled,
       seriesId: existing.seriesId,
       stageId: existing.stageId,
+      stageIds: existing.stageIds || existing.stage_ids || [],
       subjectId: existing.subjectId,
       examId: existing.examId,
+      testCategoryId: existing.testCategoryId || existing.test_category_id,
+      timingConfig: existing.timingConfig || existing.timing_config || null,
       sections: existing.sections,
       status: "draft",
     };

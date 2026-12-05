@@ -6,6 +6,15 @@ import {
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { validateSeriesStageScopes } from "../../modules/tests/categoryScope.js";
+import {
+  CategoryHierarchyError,
+  assertNoCycle,
+  assertParentAvailable,
+  assertSubtreeDepth,
+  buildCategoryTree,
+  deriveCategoryLevel,
+  normalizeCategoryParentId,
+} from "../../modules/categories/categoryHierarchy.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
   responseCache,
@@ -29,6 +38,78 @@ const runInTransaction = (fn) => {
     return dbHelpers.withTransaction(fn);
   }
   return fn(pool);
+};
+
+// The hierarchy is small (tens of rows), so mutations load it once and run
+// every ancestor/descendant/level check in memory. This replaces the old
+// per-descendant updateById loop with a single set-based query.
+const CATEGORY_GRAPH_LIMIT = 10000;
+
+const loadCategoryGraph = (client = null) =>
+  dbHelpers.find(
+    "testCategories",
+    { includeInactive: true },
+    CATEGORY_GRAPH_LIMIT,
+    null,
+    null,
+    client,
+  );
+
+const hierarchyFailure = (error) => {
+  if (error instanceof CategoryHierarchyError) {
+    return {
+      status: error.status || 400,
+      error: error.message,
+      code: error.code,
+    };
+  }
+  throw error;
+};
+
+const validateNewCategoryParent = (categories, parentId) => {
+  try {
+    const parent =
+      parentId === null ? null : assertParentAvailable(categories, parentId);
+    return { parent, level: deriveCategoryLevel(parent, { categories }) };
+  } catch (error) {
+    return hierarchyFailure(error);
+  }
+};
+
+const validateCategoryReparent = (categories, id, parentId) => {
+  try {
+    assertNoCycle(categories, id, parentId);
+    const parent =
+      parentId === null ? null : assertParentAvailable(categories, parentId);
+    const level = deriveCategoryLevel(parent, { categories });
+    const subtree = assertSubtreeDepth(categories, id, level);
+    return { parent, level, subtree };
+  } catch (error) {
+    return hierarchyFailure(error);
+  }
+};
+
+// One UPDATE for the whole subtree instead of one round-trip per descendant.
+const applySubtreeLevels = async (levels, updatedAt) => {
+  const ids = [];
+  const nextLevels = [];
+  for (const entry of levels) {
+    const rawId = entry.node?.id ?? entry.node?._id ?? entry.id;
+    const numericId = Number(rawId);
+    if (!Number.isInteger(numericId) || numericId <= 0) continue;
+    ids.push(numericId);
+    nextLevels.push(entry.level);
+  }
+  if (ids.length === 0) return 0;
+
+  const { rowCount } = await pool.query(
+    `UPDATE test_categories AS tc
+     SET level = subtree.level, updated_at = $3
+     FROM unnest($1::int[], $2::int[]) AS subtree(id, level)
+     WHERE tc.id = subtree.id AND tc.level IS DISTINCT FROM subtree.level`,
+    [ids, nextLevels, updatedAt],
+  );
+  return rowCount || 0;
 };
 
 const router = express.Router();
@@ -58,6 +139,283 @@ const validateScopeInput = async (body) => {
 };
 
 // ===== TEST CATEGORIES MANAGEMENT (Hierarchical) =====
+// ===== Category templates (reusable subtrees) =====
+
+router.get(
+  "/test-categories/templates",
+  asyncHandler(async (req, res) => {
+    const { rows } = await pool.query(
+      `SELECT id, name, description, created_at, updated_at
+       FROM category_templates ORDER BY created_at DESC`,
+    );
+    res.json({ success: true, data: rows });
+  }),
+);
+
+router.post(
+  "/test-categories/templates",
+  asyncHandler(async (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    if (!name) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Template name is required" });
+    }
+    const rootId = req.body?.rootId ?? req.body?.root_id ?? null;
+    const graph = await loadCategoryGraph();
+    const forest = buildCategoryTree(graph);
+    let rootNode = null;
+    const findNode = (nodes) => {
+      for (const node of nodes) {
+        if (rootId != null && String(node.id ?? node._id) === String(rootId)) {
+          rootNode = node;
+          return true;
+        }
+        if (findNode(node.children || [])) return true;
+      }
+      return false;
+    };
+    findNode(forest);
+    rootNode = rootNode || forest[0] || null;
+    if (!rootNode) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "No category tree found to save as template",
+        });
+    }
+    const serialize = (node) => ({
+      name: node.name,
+      slug: node.slug || null,
+      icon: node.icon || "",
+      description: node.description || "",
+      children: (node.children || []).map(serialize),
+    });
+    const { rows } = await pool.query(
+      `INSERT INTO category_templates (name, description, tree, created_by)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [
+        name,
+        req.body?.description ? String(req.body.description) : null,
+        JSON.stringify(serialize(rootNode)),
+        req.user?.id ?? null,
+      ],
+    );
+    res.status(201).json({ success: true, data: rows[0] });
+  }),
+);
+
+router.post(
+  "/test-categories/templates/:id/apply",
+  asyncHandler(async (req, res) => {
+    const client = await pool.connect();
+    let settled = false;
+    const settle = async (commit) => {
+      if (settled) return;
+      settled = true;
+      try {
+        await client.query(commit ? "COMMIT" : "ROLLBACK");
+      } finally {
+        client.release();
+      }
+    };
+    try {
+      const templateId = req.params.id;
+      const { rows: templateRows } = await client.query(
+        "SELECT * FROM category_templates WHERE id = $1",
+        [templateId],
+      );
+      if (!templateRows.length) {
+        await settle(false);
+        return res
+          .status(404)
+          .json({ success: false, message: "Template not found" });
+      }
+      const tree =
+        typeof templateRows[0].tree === "string"
+          ? JSON.parse(templateRows[0].tree)
+          : templateRows[0].tree;
+      const parentIdRaw = req.body?.parentId ?? req.body?.parent_id ?? null;
+      const parentId =
+        parentIdRaw === null || parentIdRaw === "" ? null : Number(parentIdRaw);
+      const stageIds = Array.isArray(req.body?.stageIds)
+        ? req.body.stageIds
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+      const scopes =
+        req.body?.seriesStageScopes ?? req.body?.series_stage_scopes ?? null;
+      const conflictMode = ["skip", "overwrite", "fail"].includes(
+        req.body?.conflictMode,
+      )
+        ? req.body.conflictMode
+        : "skip";
+
+      let baseLevel = -1;
+      if (parentId != null) {
+        const graph = await loadCategoryGraph(client);
+        const parent = graph.find(
+          (c) => String(c.id ?? c._id) === String(parentId),
+        );
+        if (!parent) {
+          await settle(false);
+          return res
+            .status(400)
+            .json({ success: false, message: "Parent category not found" });
+        }
+        baseLevel = Number(parent.level ?? 0);
+      }
+
+      await client.query("BEGIN");
+      let createdCount = 0;
+      let skippedCount = 0;
+      let updatedCount = 0;
+      const warnings = [];
+      const applyNode = async (node, currentParentId, depth) => {
+        let nodeId = null;
+        if (node.slug) {
+          const existing = await client.query(
+            `SELECT id FROM test_categories
+           WHERE parent_id IS NOT DISTINCT FROM $1 AND slug = $2
+             AND NOT COALESCE(is_deleted, false) LIMIT 1`,
+            [currentParentId, node.slug],
+          );
+          if (existing.rows.length) {
+            if (conflictMode === "fail") {
+              const conflictErr = new Error(
+                `Category slug ${node.slug} already exists under the target parent`,
+              );
+              conflictErr.status = 409;
+              conflictErr.code = "TEMPLATE_CONFLICT";
+              throw conflictErr;
+            }
+            nodeId = existing.rows[0].id;
+            if (conflictMode === "overwrite") {
+              await dbHelpers.updateById(
+                "testCategories",
+                nodeId,
+                {
+                  name: node.name,
+                  icon: node.icon || "",
+                  description: node.description || "",
+                  ...(stageIds.length ? { stageIds } : {}),
+                  ...(scopes
+                    ? { seriesStageScopes: JSON.stringify(scopes) }
+                    : {}),
+                },
+                client,
+              );
+              updatedCount++;
+            } else {
+              skippedCount++;
+            }
+          }
+        }
+        if (!nodeId) {
+          try {
+            const created = await dbHelpers.insertOne(
+              "testCategories",
+              {
+                name: node.name,
+                slug: node.slug || undefined,
+                icon: node.icon || "",
+                description: node.description || "",
+                parentId: currentParentId,
+                level: baseLevel + 1 + depth,
+                stageIds,
+                ...(scopes
+                  ? { seriesStageScopes: JSON.stringify(scopes) }
+                  : {}),
+              },
+              client,
+            );
+            nodeId = created?.id ?? created?._id;
+            createdCount++;
+          } catch (err) {
+            if (conflictMode === "fail") throw err;
+            warnings.push(`${node.name}: ${err.message}`);
+            return;
+          }
+        }
+        for (const child of node.children || []) {
+          await applyNode(child, nodeId, depth + 1);
+        }
+      };
+      await applyNode(tree, parentId, 0);
+      await settle(true);
+
+      await invalidateCategoryCaches();
+      res.json({
+        success: true,
+        data: {
+          createdCount,
+          skippedCount,
+          updatedCount,
+          warnings,
+          conflictMode,
+        },
+      });
+    } catch (error) {
+      await settle(false).catch(() => {});
+      if (error.status) {
+        return res.status(error.status).json({
+          success: false,
+          message: error.message,
+          code: error.code || "TEMPLATE_APPLY_FAILED",
+        });
+      }
+      throw error;
+    } finally {
+      await settle(false).catch(() => {});
+    }
+  }),
+);
+
+router.post(
+  "/test-categories/templates/:id/clone",
+  asyncHandler(async (req, res) => {
+    const { rows } = await pool.query(
+      "SELECT * FROM category_templates WHERE id = $1",
+      [req.params.id],
+    );
+    if (!rows.length) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Template not found" });
+    }
+    const source = rows[0];
+    const name = String(req.body?.name || `${source.name} (Copy)`).trim();
+    const { rows: inserted } = await pool.query(
+      `INSERT INTO category_templates (name, description, tree, created_by)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [
+        name,
+        source.description,
+        JSON.stringify(source.tree),
+        req.user?.id ?? null,
+      ],
+    );
+    res.status(201).json({ success: true, data: inserted[0] });
+  }),
+);
+
+router.delete(
+  "/test-categories/templates/:id",
+  asyncHandler(async (req, res) => {
+    const { rowCount } = await pool.query(
+      "DELETE FROM category_templates WHERE id = $1",
+      [req.params.id],
+    );
+    if (!rowCount) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Template not found" });
+    }
+    res.json({ success: true, message: "Template deleted" });
+  }),
+);
+
 router.get(
   "/test-categories",
   responseCache("admin-test-categories", 60),
@@ -130,20 +488,24 @@ router.post(
         .json({ success: false, message: scope.error });
     }
     const parentId =
-      req.body.parentId !== undefined
-        ? req.body.parentId
-        : req.body.parent_id !== undefined
-          ? req.body.parent_id
-          : null;
+      normalizeCategoryParentId(
+        req.body.parentId !== undefined
+          ? req.body.parentId
+          : req.body.parent_id,
+      ) ?? null;
 
-    let parent = null;
-    if (parentId) {
-      parent = await dbHelpers.findById("testCategories", parentId);
-      if (!parent) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Parent category not found" });
+    let level = 0;
+    if (parentId !== null) {
+      const categories = await loadCategoryGraph();
+      const validation = validateNewCategoryParent(categories, parentId);
+      if (validation.error) {
+        return res.status(validation.status).json({
+          success: false,
+          message: validation.error,
+          error: { code: validation.code },
+        });
       }
+      level = validation.level;
     }
 
     const name = (req.body.name || req.body.label || "").trim();
@@ -198,8 +560,6 @@ router.post(
           .map(Number)
       : [];
 
-    const level = parent ? (parent.level || 0) + 1 : 0;
-
     let testSeriesId = [];
     const testSeriesInput =
       req.body.testSeriesId ?? req.body.test_series_id ?? req.body.series_id;
@@ -238,7 +598,7 @@ router.post(
       slug,
       icon: req.body.icon || "",
       description: req.body.description || "",
-      parentId: parentId || null,
+      parentId: parentId ?? null,
       level,
       examCategoryId,
       stageIds,
@@ -324,7 +684,8 @@ router.put(
       }
     }
 
-    // Server-side circular reference check & level recomputation
+    // Server-side hierarchy validation: no cycles, an existing active parent,
+    // and a level derived from the parent's real depth.
     const requestedParentId =
       updateData.parentId !== undefined
         ? updateData.parentId
@@ -332,73 +693,27 @@ router.put(
           ? updateData.parent_id
           : undefined;
 
-    let allCategoriesForReparent = null;
+    let reparentedSubtree = null;
     if (requestedParentId !== undefined) {
-      allCategoriesForReparent = await dbHelpers.find("testCategories", {
-        includeInactive: true,
-      });
-
-      const cleanParentId =
-        requestedParentId === null ||
-        requestedParentId === "" ||
-        requestedParentId === "null"
-          ? null
-          : requestedParentId;
-
-      if (cleanParentId !== null) {
-        if (String(cleanParentId) === String(id)) {
-          return res.status(400).json({
-            success: false,
-            message: "Cannot set a category as its own parent",
-          });
-        }
-
-        const collectDescendantIds = (parentId, visited = new Set()) => {
-          const ids = new Set();
-          if (visited.has(String(parentId))) return ids;
-          visited.add(String(parentId));
-          const children = allCategoriesForReparent.filter(
-            (c) => String(c.parentId || c.parent_id) === String(parentId),
-          );
-          for (const child of children) {
-            const cid = String(child._id || child.id);
-            if (!visited.has(cid)) {
-              ids.add(cid);
-              for (const descId of collectDescendantIds(cid, visited)) {
-                ids.add(String(descId));
-              }
-            }
-          }
-          return ids;
-        };
-
-        const descendantIds = collectDescendantIds(id);
-        if (descendantIds.has(String(cleanParentId))) {
-          return res.status(400).json({
-            success: false,
-            message:
-              "Cannot set a descendant category as parent (circular reference)",
-          });
-        }
-
-        const parent = allCategoriesForReparent.find(
-          (c) => String(c._id || c.id) === String(cleanParentId),
-        );
-        if (!parent) {
-          return res.status(400).json({
-            success: false,
-            message: "Parent category not found",
-          });
-        }
-
-        updateData.parentId = cleanParentId;
-        updateData.parent_id = cleanParentId;
-        updateData.level = (parent.level || 0) + 1;
-      } else {
-        updateData.parentId = null;
-        updateData.parent_id = null;
-        updateData.level = 0;
+      const allCategoriesForReparent = await loadCategoryGraph();
+      const cleanParentId = normalizeCategoryParentId(requestedParentId);
+      const validation = validateCategoryReparent(
+        allCategoriesForReparent,
+        id,
+        cleanParentId,
+      );
+      if (validation.error) {
+        return res.status(validation.status).json({
+          success: false,
+          message: validation.error,
+          error: { code: validation.code },
+        });
       }
+
+      updateData.parentId = cleanParentId;
+      updateData.parent_id = cleanParentId;
+      updateData.level = validation.level;
+      reparentedSubtree = validation.subtree;
     }
 
     const rawExamCatId =
@@ -506,33 +821,11 @@ router.put(
         .json({ success: false, message: "Category not found" });
     }
 
-    // Recalculate descendant levels when reparented
-    if (
-      requestedParentId !== undefined &&
-      Array.isArray(allCategoriesForReparent)
-    ) {
-      const baseLevel = Number(updateData.level) || 0;
-      const visited = new Set([String(id)]);
-      const queue = [{ parentId: String(id), level: baseLevel + 1 }];
-      while (queue.length > 0) {
-        const { parentId: curParentId, level: childLevel } = queue.shift();
-        const children = allCategoriesForReparent.filter(
-          (c) =>
-            String(c.parentId ?? c.parent_id ?? "") === String(curParentId),
-        );
-        for (const child of children) {
-          const cid = child._id || child.id;
-          if (visited.has(String(cid))) continue;
-          visited.add(String(cid));
-          if (Number(child.level ?? 0) !== childLevel) {
-            await dbHelpers.updateById("testCategories", cid, {
-              level: childLevel,
-              updatedAt: updateData.updatedAt,
-            });
-          }
-          queue.push({ parentId: String(cid), level: childLevel + 1 });
-        }
-      }
+    // Recalculate descendant levels when reparented (single set-based UPDATE
+    // using the levels computed during validation; the root row was already
+    // updated above, so only descendants actually change here).
+    if (requestedParentId !== undefined && Array.isArray(reparentedSubtree)) {
+      await applySubtreeLevels(reparentedSubtree, updateData.updatedAt);
     }
 
     if (testSeriesIdArray !== null) {

@@ -6,6 +6,13 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { buildScopedSections } from "../../shared/utils/sectionScope.js";
+import {
+  SECTION_COMPONENT_LEVELS,
+  buildSectionTree,
+  createsSectionCycle,
+  joinSectionPath,
+  sectionScopeMismatch,
+} from "../../shared/utils/sectionHierarchy.js";
 import logger from "../../infrastructure/logger/logger.js";
 import {
   responseCache,
@@ -231,7 +238,117 @@ function validateSectionInput(body, isUpdate = false) {
     }
   }
 
+  const componentLevel = body.component_level ?? body.componentLevel;
+  if (
+    componentLevel !== undefined &&
+    componentLevel !== null &&
+    componentLevel !== "" &&
+    !SECTION_COMPONENT_LEVELS.includes(String(componentLevel))
+  ) {
+    errors.push(
+      `component_level must be one of: ${SECTION_COMPONENT_LEVELS.join(", ")}`,
+    );
+  }
+
   return errors;
+}
+
+const parseHierarchyId = (value) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+// Validates parent scope, prevents cycles and returns the parent path.
+async function resolveSectionHierarchy(body, currentId = null) {
+  const parentRaw = body.parent_id ?? body.parentId;
+  const parentId = parseHierarchyId(parentRaw);
+  if (parentId === undefined) return {};
+
+  const scope = {
+    test_id: parseHierarchyId(body.test_id ?? body.testId),
+    test_series_id: parseHierarchyId(body.test_series_id ?? body.testSeriesId),
+    stage_id: parseHierarchyId(body.stage_id ?? body.stageId),
+  };
+
+  if (parentId === null) {
+    return {
+      parent_id: null,
+      ...(body.name ? { path: String(body.name) } : {}),
+    };
+  }
+
+  const { rows } = await pool.query(
+    `WITH RECURSIVE ancestors AS (
+       SELECT id, parent_id, name, test_id, test_series_id, stage_id
+       FROM test_sections WHERE id = $1
+       UNION ALL
+       SELECT s.id, s.parent_id, s.name, s.test_id, s.test_series_id, s.stage_id
+       FROM test_sections s
+       JOIN ancestors a ON s.id = a.parent_id
+     )
+     SELECT id, name, test_id, test_series_id, stage_id FROM ancestors`,
+    [parentId],
+  );
+  if (!rows.length) {
+    throw Object.assign(new Error("Parent section not found"), {
+      status: 400,
+    });
+  }
+  if (createsSectionCycle(rows, currentId)) {
+    throw Object.assign(new Error("Section hierarchy cannot contain a cycle"), {
+      status: 400,
+    });
+  }
+  const parent = rows[0];
+  if (sectionScopeMismatch(parent, scope)) {
+    throw Object.assign(
+      new Error(
+        "Parent section must belong to the same test, series and stage",
+      ),
+      { status: 400 },
+    );
+  }
+
+  const parentPath = joinSectionPath(rows);
+  return {
+    parent_id: parentId,
+    ...(body.name
+      ? { path: [parentPath, String(body.name)].filter(Boolean).join(" / ") }
+      : {}),
+  };
+}
+
+// Recomputes the denormalized path of every section in one scope.
+async function refreshSectionPaths(scope = {}) {
+  const params = [];
+  const where = [];
+  for (const field of ["test_id", "test_series_id", "stage_id"]) {
+    const value = scope[field];
+    if (value === undefined || value === null) {
+      where.push(`${field} IS NULL`);
+    } else {
+      params.push(value);
+      where.push(`${field} = $${params.length}`);
+    }
+  }
+  await pool.query(
+    `WITH RECURSIVE tree AS (
+       SELECT id, name::text AS computed_path
+       FROM test_sections
+       WHERE parent_id IS NULL AND ${where.join(" AND ")}
+       UNION ALL
+       SELECT s.id, t.computed_path || ' / ' || s.name
+       FROM test_sections s
+       JOIN tree t ON s.parent_id = t.id
+     )
+     UPDATE test_sections ts
+     SET path = tree.computed_path
+     FROM tree
+     WHERE ts.id = tree.id AND ts.path IS DISTINCT FROM tree.computed_path`,
+    params,
+  );
 }
 
 async function resolveSectionIds(body) {
@@ -1306,6 +1423,38 @@ router.get("/resolve/:name", protect, admin, async (req, res) => {
 });
 
 // GET /:id — single section by ID (MUST be after /aliases, /for-test, /preset, /dedup, /seed-templates, /resolve)
+// GET /tree — nested paper/session/section/part/module hierarchy
+// MUST be before /:id to avoid being caught by the param route
+router.get("/tree", protect, admin, async (req, res) => {
+  try {
+    const params = [];
+    const where = [];
+    for (const field of ["test_id", "test_series_id", "stage_id"]) {
+      const queryKey = {
+        test_id: "testId",
+        test_series_id: "testSeriesId",
+        stage_id: "stageId",
+      }[field];
+      const value = req.query[queryKey];
+      if (value === undefined || value === "") continue;
+      if (/^\d+$/.test(String(value))) {
+        params.push(Number(value));
+        where.push(`${field} = $${params.length}`);
+      }
+    }
+    const { rows } = await pool.query(
+      `SELECT * FROM test_sections
+       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY display_order NULLS LAST, id`,
+      params,
+    );
+    res.json({ success: true, data: buildSectionTree(rows) });
+  } catch (error) {
+    logger.error("[Sections] Tree error:", error);
+    res.status(500).json({ success: false, message: "Internal server error" });
+  }
+});
+
 router.get("/:id", protect, admin, async (req, res) => {
   try {
     const { id } = req.params;
@@ -1347,6 +1496,17 @@ router.post("/", protect, admin, async (req, res) => {
     }
 
     const resolved = await resolveSectionIds(req.body);
+    let hierarchy = {};
+    try {
+      hierarchy = await resolveSectionHierarchy(resolved);
+    } catch (error) {
+      if (error.status) {
+        return res
+          .status(error.status)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
+    }
 
     const {
       name,
@@ -1407,6 +1567,10 @@ router.post("/", protect, admin, async (req, res) => {
       "section_code",
       "is_qualifying",
       "exam_alias",
+      "parent_id",
+      "component_level",
+      "code",
+      "path",
     ];
     const insertVals = [
       name,
@@ -1436,6 +1600,10 @@ router.post("/", protect, admin, async (req, res) => {
       section_code || null,
       is_qualifying || false,
       exam_alias || null,
+      hierarchy.parent_id ?? null,
+      resolved.component_level ?? "section",
+      resolved.code || null,
+      hierarchy.path ?? name,
     ];
     const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(", ");
 
@@ -1470,6 +1638,17 @@ router.put("/:id", protect, admin, async (req, res) => {
 
     const resolved = await resolveSectionIds(req.body);
     const includeExamCategoryId = await hasExamCategoryIdColumn();
+    let hierarchy = {};
+    try {
+      hierarchy = await resolveSectionHierarchy(req.body, id);
+    } catch (error) {
+      if (error.status) {
+        return res
+          .status(error.status)
+          .json({ success: false, message: error.message });
+      }
+      throw error;
+    }
 
     const nullableTextFields = new Set([
       "description",
@@ -1514,6 +1693,9 @@ router.put("/:id", protect, admin, async (req, res) => {
       "section_code",
       "is_qualifying",
       "exam_alias",
+      "parent_id",
+      "component_level",
+      "code",
     ];
 
     const setClauses = [];
@@ -1530,6 +1712,10 @@ router.put("/:id", protect, admin, async (req, res) => {
       }
       values.push(val);
       setClauses.push(`${field} = $${values.length}`);
+    }
+    if (hierarchy.path !== undefined) {
+      values.push(hierarchy.path);
+      setClauses.push(`path = $${values.length}`);
     }
     setClauses.push("updated_at = NOW()");
     values.push(id);
@@ -1550,6 +1736,11 @@ router.put("/:id", protect, admin, async (req, res) => {
         .json({ success: false, message: "Section not found" });
     }
 
+    await refreshSectionPaths({
+      test_id: rows[0].test_id,
+      test_series_id: rows[0].test_series_id,
+      stage_id: rows[0].stage_id,
+    });
     await invalidateSectionCaches();
     res.json({ success: true, data: rows[0] });
   } catch (error) {
