@@ -119,6 +119,12 @@ export const ALLOWED_TAGS = [
   "blockquote",
   "sub",
   "sup",
+  // Authoring formatting (underline, highlight, strikethrough)
+  "u",
+  "mark",
+  "s",
+  "del",
+  "ins",
   // KaTeX / MathML / SVG
   "math",
   "mrow",
@@ -164,6 +170,9 @@ export const ALLOWED_ATTR = [
   "title",
   "target",
   "rel",
+  "colspan",
+  "rowspan",
+  "start",
   "aria-hidden",
   "aria-label",
   "role",

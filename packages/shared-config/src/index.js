@@ -612,3 +612,11 @@ export default {
   hasLegacyEnrolledSeriesIds,
   isSeriesEnrolled,
 };
+
+export {
+  CLOZE_BLANK_PATTERN,
+  clozeBlankToken,
+  extractClozeBlankKeys,
+  nextClozeBlankKey,
+  renderClozeBlanks,
+} from "./clozeBlanks.js";
