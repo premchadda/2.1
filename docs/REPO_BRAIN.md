@@ -2,9 +2,9 @@
 
 > **Document Type:** Live Architectural Bible & System Encyclopedia  
 > **Repository:** `trstprep-monorepo` v2.1.0 (Turborepo + pnpm workspaces)  
-> **Current HEAD:** <span data-brain="head">2241a63</span>  
+> **Current HEAD:** <span data-brain="head">62f00cc</span>  
 > **Last Refreshed:** <span data-brain="refreshed">6 Dec 2026</span>  
-> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">11039</span> Nodes · <span data-brain="graph_edges">24475</span> Edges · <span data-brain="graph_communities">629</span> Communities  
+> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">11154</span> Nodes · <span data-brain="graph_edges">25839</span> Edges · <span data-brain="graph_communities">576</span> Communities  
 > **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">165</span> Database Migrations
 
 ---
@@ -30,11 +30,11 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 
 | Metric Category           | Observable Signal             | Live Count / Marker                                              | Architectural Verification Source                     |
 | :------------------------ | :---------------------------- | :--------------------------------------------------------------- | :---------------------------------------------------- |
-| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">2241a63</span>                           | `git rev-parse --short HEAD`                          |
+| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">62f00cc</span>                           | `git rev-parse --short HEAD`                          |
 | **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">6 Dec 2026</span>                   | Automatic commit timestamp                            |
-| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">11039</span> nodes                | `graphify-out/graph.json`                             |
-| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">24475</span> edges                | `graphify-out/graph.json`                             |
-| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">629</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
+| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">11154</span> nodes                | `graphify-out/graph.json`                             |
+| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">25839</span> edges                | `graphify-out/graph.json`                             |
+| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">576</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
 | **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">625</span> source files     | `apps/backend/src` tree walk                          |
 | **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">86</span> route files     | `apps/backend/src/api/routes`                         |
 | **Module Route Handlers** | Domain Micro-Routes           | <span data-brain="backend_module_route_files">32</span> files    | `apps/backend/src/modules/**/*.routes.js`             |
@@ -47,11 +47,11 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 | **Maintenance Scripts**   | CLI, Audits, Sync Tools       | <span data-brain="scripts_files">227</span> scripts              | `scripts/` directory                                  |
 | **Core God-Node: App**    | Composition Root Centrality   | <span data-brain="node_app_port5001">294</span> edges            | `apps/backend/src/app-port5001.js`                    |
 | **Core God-Node: DB**     | `dbHelpers` Utility Edges     | <span data-brain="node_dbhelpers">137</span> edges               | `infrastructure/database/postgres-helpers.js`         |
-| **Core God-Node: Auth**   | `protect()` Authentication    | <span data-brain="node_protect">124</span> edges                 | `middleware/auth.middleware.js`                       |
+| **Core God-Node: Auth**   | `protect()` Authentication    | <span data-brain="node_protect">145</span> edges                 | `middleware/auth.middleware.js`                       |
 | **Core God-Node: Pool**   | Connection Pool Hub           | <span data-brain="node_pool">92</span> edges                     | `infrastructure/database/postgres-helpers.js`         |
-| **Core God-Node: Admin**  | `admin()` Guard Middleware    | <span data-brain="node_admin">84</span> edges                    | `middleware/auth.middleware.js`                       |
+| **Core God-Node: Admin**  | `admin()` Guard Middleware    | <span data-brain="node_admin">101</span> edges                   | `middleware/auth.middleware.js`                       |
 | **Core God-Node: Client** | `DataService` Frontend API    | <span data-brain="node_dataservice">22</span> edges              | `frontend/src/shared/lib/dataService.js`              |
-| **Core God-Node: Redis**  | `getRedisClient()` Cache Hub  | <span data-brain="node_getredisclient">53</span> edges           | `cache/redisClient.js`                                |
+| **Core God-Node: Redis**  | `getRedisClient()` Cache Hub  | <span data-brain="node_getredisclient">58</span> edges           | `cache/redisClient.js`                                |
 
 ---
 
