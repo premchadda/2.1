@@ -91,7 +91,7 @@ const pinoInstance = pino({
           options: {
             colorize: true,
             translateTime: "SYS:standard",
-            ignore: "pid,hostname",
+            ignore: "pid,hostname,service",
           },
         },
       }),

@@ -9,6 +9,7 @@ import {
   isRedisReady,
   getRedisClient,
 } from "../infrastructure/cache/redisClient.js";
+import { SLOW_REQUEST_MS } from "../infrastructure/logger/requestLogFormat.js";
 
 // In-memory fallback metrics storage
 const memoryMetrics = {
@@ -177,8 +178,12 @@ export const monitoringMiddleware = (req, res, next) => {
     // Decrease active connections
     memoryMetrics.activeConnections--;
 
-    // Log slow requests (> 1 second) (ignore internal background warmup requests)
-    if (duration > 1000 && req.headers["x-request-id"] !== "warmup") {
+    // Development access logs already flag slow requests on the same line.
+    if (
+      process.env.NODE_ENV === "production" &&
+      duration > SLOW_REQUEST_MS &&
+      req.headers["x-request-id"] !== "warmup"
+    ) {
       console.warn(
         `[SLOW REQUEST] ${method} ${requestPath} - ${duration}ms - ${status}`,
       );

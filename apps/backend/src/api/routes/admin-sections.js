@@ -56,6 +56,26 @@ const ensureSchema = async () => {
   if (!schemaEnsuringPromise) {
     schemaEnsuringPromise = (async () => {
       try {
+        // Under restricted runtime roles (DATABASE_APP_URL), skip DDL when
+        // migrations have already created section_aliases and test_sections columns.
+        const checkRes = await pool
+          .query(
+            `SELECT
+               to_regclass('public.section_aliases') IS NOT NULL AS aliases_exists,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'test_sections' AND column_name = 'exam_alias'
+               ) AS has_cols`,
+          )
+          .catch(() => null);
+        if (
+          checkRes?.rows?.[0]?.aliases_exists &&
+          checkRes?.rows?.[0]?.has_cols
+        ) {
+          schemaEnsured = true;
+          return;
+        }
+
         await ensureTestSectionsSchema();
 
         await pool

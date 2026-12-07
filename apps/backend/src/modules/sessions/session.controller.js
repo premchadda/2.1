@@ -37,6 +37,26 @@ export const parseUserAgent = (ua = "") => {
 const ensureUserSessionsTable = async () => {
   if (process.env.NODE_ENV === "test") return;
   try {
+    // Under restricted runtime roles (DATABASE_APP_URL), skip DDL when the
+    // table and latest columns are already provisioned by migrations.
+    const existing = await pool
+      .query(
+        `SELECT
+           to_regclass('public.user_sessions') IS NOT NULL AS table_exists,
+           EXISTS (
+             SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'user_sessions' AND column_name = 'refresh_token_hash'
+           ) AS has_hash_col`,
+      )
+      .catch(() => null);
+    if (
+      existing?.rows?.[0]?.table_exists &&
+      existing?.rows?.[0]?.has_hash_col
+    ) {
+      console.log("[Sessions] user_sessions table ready ✓");
+      return;
+    }
+
     // Note: id is VARCHAR not SERIAL — captureSession generates explicit
     // string ids like 'sess_<timestamp>_<random>'. If the table already
     // exists with SERIAL id, migrate it to VARCHAR.

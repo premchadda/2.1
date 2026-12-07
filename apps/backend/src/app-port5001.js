@@ -12,6 +12,7 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 import helmet from "helmet";
 import morgan from "morgan";
+import { formatDevelopmentRequest } from "./infrastructure/logger/requestLogFormat.js";
 import compressionMiddleware from "./middleware/compression.js";
 import { drainEmailQueue } from "./infrastructure/email/emailService.js";
 // NOTE: no app-level responseCache import — route-level caching is authoritative.
@@ -36,6 +37,7 @@ import {
 import {
   warmPools,
   verifyRuntimeDatabaseRoles,
+  getServicePool,
 } from "../config/database-replicas.js";
 import {
   errorHandler,
@@ -614,7 +616,9 @@ morgan.token("url-sanitize", (req) => {
   }
 });
 
-const morganFormat = ":method :url-sanitize :status :response-time ms";
+const morganFormat = isProduction
+  ? ":method :url-sanitize :status :response-time ms"
+  : formatDevelopmentRequest;
 app.use(morgan(morganFormat));
 app.use(monitoringMiddleware);
 app.use(publicIdResponseMiddleware);
@@ -1367,21 +1371,23 @@ const HOT_PRIME_TABLES = [
 ];
 
 const primeHotTables = async () => {
-  for (const [collection, label] of HOT_PRIME_TABLES) {
-    if (process.env.PRIME_DB_OFF) return;
-    const t = Date.now();
-    try {
-      await Promise.race([
-        dbHelpers.findReadOnly(collection, { isActive: true }, 50),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("prime timeout")), 5000),
-        ),
-      ]);
-      logger.info(`Hot table primed (${label}) in ${Date.now() - t}ms`);
-    } catch (e) {
-      logger.warn(`Hot table priming skipped (${label}): ${e.message}`);
-    }
-  }
+  if (process.env.PRIME_DB_OFF) return;
+  await Promise.allSettled(
+    HOT_PRIME_TABLES.map(async ([collection, label]) => {
+      const t = Date.now();
+      try {
+        await Promise.race([
+          dbHelpers.findReadOnly(collection, { isActive: true }, 50),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("prime timeout")), 5000),
+          ),
+        ]);
+        logger.info(`Hot table primed (${label}) in ${Date.now() - t}ms`);
+      } catch (e) {
+        logger.warn(`Hot table priming skipped (${label}): ${e.message}`);
+      }
+    }),
+  );
 };
 
 /**
@@ -1425,14 +1431,16 @@ const startServer = async () => {
     //   RUN_MIGRATIONS_AT_BOOT unset  -> apply in production, SKIP in development
     //   RUN_MIGRATIONS_AT_BOOT=true   -> always apply
     //   RUN_MIGRATIONS_AT_BOOT=false  -> never apply (preview only)
+    const migrationPool =
+      typeof getServicePool === "function" ? getServicePool() : pool;
     const migrateAtBoot = resolveMigrateAtBoot();
     if (migrateAtBoot) {
       logger.info("Verifying and applying database migrations...");
-      await runMigrations(pool, {
+      await runMigrations(migrationPool, {
         afterMigrations: () => dbHelpers.clearColumnExistsCache(),
       });
     } else {
-      const preview = await previewMigrations(pool);
+      const preview = await previewMigrations(migrationPool);
       logger.warn(
         `Migrations NOT applied at boot (development default). ` +
           (preview.pending.length
@@ -1475,10 +1483,18 @@ const startServer = async () => {
     server.headersTimeout = 31000;
 
     logger.info("Priming hot-path database queries...");
-    try {
-      await primeHotTables();
-    } catch (e) {
-      logger.warn(`Hot-table priming failed (non-fatal): ${e.message}`);
+    if (isDevelopment) {
+      // In development, warm hot caches in parallel without blocking the HTTP listener
+      // so Vite frontend/admin dev servers don't wait an extra 5-35s on remote DB RTT.
+      primeHotTables().catch((e) => {
+        logger.warn(`Hot-table priming failed (non-fatal): ${e.message}`);
+      });
+    } else {
+      try {
+        await primeHotTables();
+      } catch (e) {
+        logger.warn(`Hot-table priming failed (non-fatal): ${e.message}`);
+      }
     }
 
     logger.info("Starting server listener...");

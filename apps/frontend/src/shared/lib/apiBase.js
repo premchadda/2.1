@@ -3,8 +3,8 @@
  * Normalizes hostnames and handles with or without trailing /api cleanly.
  *
  * In production, defaults to same-origin relative `/api` (proxied securely via Vercel rewrites),
- * avoiding leaking the backend Render URL to client browsers.
- * If VITE_API_URL is explicitly provided, it will normalize and use that origin instead.
+ * so browsers can use first-party session cookies. Custom API origins can
+ * still be configured explicitly.
  */
 export const API_BASE_URL = (() => {
   let url =
@@ -14,13 +14,19 @@ export const API_BASE_URL = (() => {
     url = process.env.VITE_API_URL || process.env.API_URL || "";
   }
 
-  // If explicitly set, strip trailing /api or trailing slashes
-  if (url) {
-    return url.replace(/\/api\/?$/, "").replace(/\/+$/, "");
+  const baseURL = url.replace(/\/+$/, "").replace(/\/api$/, "");
+
+  // Existing deployments may still set VITE_API_URL to the exact upstream
+  // in vercel.json. Going directly to Render makes the session cookie
+  // third-party and causes browsers such as Safari to drop it at login.
+  if (
+    import.meta.env?.PROD &&
+    baseURL === "https://trstprep-v-1.onrender.com"
+  ) {
+    return "";
   }
 
-  // By default, return empty string for same-origin relative URLs (/api)
-  return "";
+  return baseURL;
 })();
 
 /** Convenience: full /api prefix URL */
