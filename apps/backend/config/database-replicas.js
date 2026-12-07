@@ -81,7 +81,9 @@ if (isProduction && !appConnectionUrl) {
 }
 const writeConnectionUrl = appConnectionUrl || ownerConnectionUrl;
 const readConnectionUrl = sanitizeDatabaseUrl(
-  (process.env.NODE_ENV === "production" ? process.env.DATABASE_APP_READ_URL : process.env.DATABASE_READ_URL) ||
+  (process.env.NODE_ENV === "production"
+    ? process.env.DATABASE_APP_READ_URL
+    : process.env.DATABASE_READ_URL) ||
     process.env.DATABASE_APP_URL ||
     process.env.DATABASE_URL,
 );
@@ -120,32 +122,33 @@ const writePool = new Pool({
 
 // Read replica pool - separate connection for read-heavy operations
 // Falls back to primary if DATABASE_READ_URL is not configured
-const readPool = readConnectionUrl !== writeConnectionUrl
-  ? new Pool({
-      connectionString: readConnectionUrl,
-      ssl: sslConfig,
-      options: vectorSessionOptions,
-      connectionTimeoutMillis: parsePositiveInt(
-        process.env.PG_CONNECTION_TIMEOUT_MS,
-        20000,
-      ),
-      idleTimeoutMillis: parsePositiveInt(
-        process.env.PG_IDLE_TIMEOUT_MS,
-        60000,
-      ),
-      query_timeout: parsePositiveInt(
-        process.env.PG_QUERY_TIMEOUT_MS,
-        defaultQueryTimeout,
-      ),
-      max: parsePositiveInt(process.env.PG_READ_POOL_MAX, 12),
-      keepAlive: true,
-      application_name: "trstprep-backend-read",
-      statement_timeout: parsePositiveInt(
-        process.env.PG_STATEMENT_TIMEOUT_MS,
-        defaultStatementTimeout,
-      ),
-    })
-  : writePool;
+const readPool =
+  readConnectionUrl !== writeConnectionUrl
+    ? new Pool({
+        connectionString: readConnectionUrl,
+        ssl: sslConfig,
+        options: vectorSessionOptions,
+        connectionTimeoutMillis: parsePositiveInt(
+          process.env.PG_CONNECTION_TIMEOUT_MS,
+          20000,
+        ),
+        idleTimeoutMillis: parsePositiveInt(
+          process.env.PG_IDLE_TIMEOUT_MS,
+          60000,
+        ),
+        query_timeout: parsePositiveInt(
+          process.env.PG_QUERY_TIMEOUT_MS,
+          defaultQueryTimeout,
+        ),
+        max: parsePositiveInt(process.env.PG_READ_POOL_MAX, 12),
+        keepAlive: true,
+        application_name: "trstprep-backend-read",
+        statement_timeout: parsePositiveInt(
+          process.env.PG_STATEMENT_TIMEOUT_MS,
+          defaultStatementTimeout,
+        ),
+      })
+    : writePool;
 
 // Surface background pool errors instead of unhandled promise rejections
 writePool.on("error", (err) => {
@@ -309,7 +312,9 @@ export const getWritePool = () => writePool;
 // Dedicated service/owner pool for background workers (accountPurgeWorker,
 // outboxPoller) when DATABASE_APP_URL restricts runtime pools via RLS.
 const servicePool =
-  appConnectionUrl && ownerConnectionUrl && appConnectionUrl !== ownerConnectionUrl
+  appConnectionUrl &&
+  ownerConnectionUrl &&
+  appConnectionUrl !== ownerConnectionUrl
     ? new Pool({
         connectionString: ownerConnectionUrl,
         ssl: sslConfig,
@@ -421,7 +426,8 @@ export const checkPoolsHealth = async () => {
 // it is a loud warning so an existing deployment keeps running.
 async function verifyRuntimeRole(pool) {
   if (!isProduction) return null;
-  const { rows } = await pool.query(`SELECT current_user, COALESCE(rolbypassrls, false) AS bypassrls,
+  const { rows } =
+    await pool.query(`SELECT current_user, COALESCE(rolbypassrls, false) AS bypassrls,
     (current_user = 'trstprep_app' AND NOT rolsuper AND NOT rolbypassrls
       AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
         AND relkind IN ('r','p') AND pg_has_role(relowner, 'USAGE'))) AS restricted

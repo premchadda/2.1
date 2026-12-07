@@ -54,11 +54,26 @@ export function validateSectionInput(body, isUpdate = false) {
 }
 
 const WRITABLE_FIELDS = new Set([
-  "name", "description", "duration", "passing_marks", "display_order",
-  "marks_per_question", "negative_marks", "time_limit", "is_locked",
-  "instructions", "difficulty", "shuffle_questions", "shuffle_options",
-  "expected_questions", "total_marks", "exam_stage", "paper", "session",
-  "section_code", "is_qualifying",
+  "name",
+  "description",
+  "duration",
+  "passing_marks",
+  "display_order",
+  "marks_per_question",
+  "negative_marks",
+  "time_limit",
+  "is_locked",
+  "instructions",
+  "difficulty",
+  "shuffle_questions",
+  "shuffle_options",
+  "expected_questions",
+  "total_marks",
+  "exam_stage",
+  "paper",
+  "session",
+  "section_code",
+  "is_qualifying",
 ]);
 
 export function normalizeStandaloneSection(body, isUpdate) {
@@ -72,5 +87,8 @@ export function normalizeStandaloneSection(body, isUpdate) {
       normalized[field] = value;
     }
   }
-  return { data: normalized, errors: [...errors, ...validateSectionInput(normalized, isUpdate)] };
+  return {
+    data: normalized,
+    errors: [...errors, ...validateSectionInput(normalized, isUpdate)],
+  };
 }

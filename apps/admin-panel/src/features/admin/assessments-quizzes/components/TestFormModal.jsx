@@ -1,4 +1,7 @@
-import { AssessmentDetailsFields, AssessmentDifficultyField } from "./AssessmentDetailsFields";
+import {
+  AssessmentDetailsFields,
+  AssessmentDifficultyField,
+} from "./AssessmentDetailsFields";
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -690,10 +693,7 @@ export default function TestFormModal({
                             const keepStage =
                               !previous.stageId ||
                               nextStageOptions.some((stage) =>
-                                idsEqual(
-                                  getEntityId(stage),
-                                  previous.stageId,
-                                ),
+                                idsEqual(getEntityId(stage), previous.stageId),
                               );
                             return {
                               ...previous,
@@ -775,7 +775,9 @@ export default function TestFormModal({
                         return {
                           ...previous,
                           title,
-                          slug: isAutoSlug ? normalizeKey(title) : previous.slug,
+                          slug: isAutoSlug
+                            ? normalizeKey(title)
+                            : previous.slug,
                         };
                       })
                     }

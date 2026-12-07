@@ -27,7 +27,8 @@ export const sectionService = {
       isLocked: data.is_locked || data.isLocked || false,
       instructions: data.instructions || "",
       difficulty: data.difficulty || "medium",
-      shuffleQuestions: data.shuffle_questions || data.shuffleQuestions || false,
+      shuffleQuestions:
+        data.shuffle_questions || data.shuffleQuestions || false,
       shuffleOptions: data.shuffle_options || data.shuffleOptions || false,
       expectedQuestions: data.expected_questions || data.expectedQuestions || 0,
       totalMarks: data.total_marks || data.totalMarks || 0,

@@ -158,7 +158,7 @@ export default function SeriesWorkspaceModal({
               onClick={() => {
                 onClose?.();
                 setSelectedTest?.(null);
-                    }}
+              }}
               aria-label="Close modal"
               className="p-2 rounded-xl border transition shrink-0 cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"
             >

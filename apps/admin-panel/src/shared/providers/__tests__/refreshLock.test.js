@@ -52,15 +52,21 @@ describe("withRefreshLock (cross-tab refresh single-flight)", () => {
     const order = [];
     const gate = deferred();
 
-    const first = withRefreshLock(async () => {
-      order.push("first:start");
-      await gate.promise;
-      order.push("first:end");
-    }, { locks });
+    const first = withRefreshLock(
+      async () => {
+        order.push("first:start");
+        await gate.promise;
+        order.push("first:end");
+      },
+      { locks },
+    );
 
-    const second = withRefreshLock(async () => {
-      order.push("second:start");
-    }, { locks });
+    const second = withRefreshLock(
+      async () => {
+        order.push("second:start");
+      },
+      { locks },
+    );
 
     await tick();
     expect(order).toEqual(["first:start"]);
@@ -73,10 +79,13 @@ describe("withRefreshLock (cross-tab refresh single-flight)", () => {
   test("falls back to the localStorage lease when navigator.locks is unavailable", async () => {
     // How a browser without navigator.locks resolves the default: no locks.
     let leaseWhileHeld = null;
-    const result = await withRefreshLock(async () => {
-      leaseWhileHeld = JSON.parse(localStorage.getItem(REFRESH_LEASE_KEY));
-      return "fallback";
-    }, { locks: null, pollMs: 1 });
+    const result = await withRefreshLock(
+      async () => {
+        leaseWhileHeld = JSON.parse(localStorage.getItem(REFRESH_LEASE_KEY));
+        return "fallback";
+      },
+      { locks: null, pollMs: 1 },
+    );
 
     expect(result).toBe("fallback");
     expect(leaseWhileHeld.owner).toEqual(expect.any(String));
@@ -92,20 +101,26 @@ describe("withRefreshLock (cross-tab refresh single-flight)", () => {
     const observed = [];
     const gate = deferred();
 
-    const first = withRefreshLock(async () => {
-      order.push("first:start");
-      await gate.promise;
-      // Simulate the server rotating the refresh token while tab A holds
-      // the lock (tab B's pre-lock read would be stale from here on).
-      localStorage.setItem(sharedTokenKey, "token-2");
-      order.push("first:end");
-    }, { locks: null, pollMs: 1 });
+    const first = withRefreshLock(
+      async () => {
+        order.push("first:start");
+        await gate.promise;
+        // Simulate the server rotating the refresh token while tab A holds
+        // the lock (tab B's pre-lock read would be stale from here on).
+        localStorage.setItem(sharedTokenKey, "token-2");
+        order.push("first:end");
+      },
+      { locks: null, pollMs: 1 },
+    );
 
-    const second = withRefreshLock(async () => {
-      // The token MUST be read inside the locked task.
-      observed.push(localStorage.getItem(sharedTokenKey));
-      order.push("second:start");
-    }, { locks: null, pollMs: 1 });
+    const second = withRefreshLock(
+      async () => {
+        // The token MUST be read inside the locked task.
+        observed.push(localStorage.getItem(sharedTokenKey));
+        order.push("second:start");
+      },
+      { locks: null, pollMs: 1 },
+    );
 
     await tick(20);
     expect(order).toEqual(["first:start"]);
@@ -147,10 +162,13 @@ describe("withRefreshLock (cross-tab refresh single-flight)", () => {
   test("never removes a lease owned by another tab", async () => {
     const otherLease = { owner: "other-tab", expiresAt: Date.now() + 5000 };
 
-    await withRefreshLock(async () => {
-      // Simulate our lease expiring and another tab taking over mid-task.
-      localStorage.setItem(REFRESH_LEASE_KEY, JSON.stringify(otherLease));
-    }, { locks: null, renewMs: 0 });
+    await withRefreshLock(
+      async () => {
+        // Simulate our lease expiring and another tab taking over mid-task.
+        localStorage.setItem(REFRESH_LEASE_KEY, JSON.stringify(otherLease));
+      },
+      { locks: null, renewMs: 0 },
+    );
 
     expect(JSON.parse(localStorage.getItem(REFRESH_LEASE_KEY))).toEqual(
       otherLease,
