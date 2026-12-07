@@ -110,6 +110,33 @@ function suppressProxyErrors() {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const backendUrl = env.VITE_BACKEND_URL || "http://localhost:5001";
+  // Shared by the dev server and `vite preview` so the production bundle can
+  // be exercised against the real API during browser audits.
+  const apiProxy = {
+    "/api": {
+      target: backendUrl,
+      changeOrigin: true,
+      configure: configureResilientProxy,
+      selfHandleResponse: false,
+    },
+    "/socket.io": {
+      target: backendUrl,
+      ws: true,
+      changeOrigin: true,
+      configure: configureResilientProxy,
+    },
+    "/assets/avatar": {
+      target: backendUrl,
+      changeOrigin: true,
+      configure: configureResilientProxy,
+      selfHandleResponse: false,
+    },
+    "/uploads": {
+      target: backendUrl,
+      changeOrigin: true,
+      configure: configureResilientProxy,
+    },
+  };
 
   return {
     clearScreen: false,
@@ -132,6 +159,11 @@ export default defineConfig(({ mode }) => {
         // "prompt" surfaces the update through the prompt component so the author's
         // active-test guard can decide when it is safe to reload.
         registerType: "prompt",
+        // Registration is owned by src/shared/hooks/usePwaUpdate.js, which
+        // imports virtual:pwa-register/react to expose the update state to the
+        // UI. Letting the plugin inject registerSW.js as well would register
+        // the same worker twice.
+        injectRegister: null,
         includeAssets: ["favicon.svg"],
         manifest: {
           id: "/",
@@ -261,7 +293,7 @@ export default defineConfig(({ mode }) => {
             // 4. Public Catalog & Study Material (StaleWhileRevalidate)
             {
               urlPattern:
-                /\/api\/(test-series|exam-categories|subscription-plans|current-affairs|study-materials).*/i,
+                /\/api\/(series|test-series|exams|exam-categories|test-categories|pyps\/categories|public-stats|settings\/public|subscriptions\/plans|subscription-plans|current-affairs|study|study-materials|testimonials|faqs|blogs|tests\/tag).*/i,
               handler: "StaleWhileRevalidate",
               options: {
                 cacheName: "api-public-catalog-v2",
@@ -305,31 +337,12 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 3000,
       host: true,
-      proxy: {
-        "/api": {
-          target: backendUrl,
-          changeOrigin: true,
-          configure: configureResilientProxy,
-          selfHandleResponse: false,
-        },
-        "/socket.io": {
-          target: backendUrl,
-          ws: true,
-          changeOrigin: true,
-          configure: configureResilientProxy,
-        },
-        "/assets/avatar": {
-          target: backendUrl,
-          changeOrigin: true,
-          configure: configureResilientProxy,
-          selfHandleResponse: false,
-        },
-        "/uploads": {
-          target: backendUrl,
-          changeOrigin: true,
-          configure: configureResilientProxy,
-        },
-      },
+      proxy: apiProxy,
+    },
+    preview: {
+      port: 4173,
+      host: true,
+      proxy: apiProxy,
     },
     build: {
       outDir: "dist",

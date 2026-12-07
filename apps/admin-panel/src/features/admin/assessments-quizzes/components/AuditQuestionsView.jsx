@@ -9,7 +9,7 @@ import {
   AlertCircle,
   Info,
 } from "lucide-react";
-import Badge from "./Badge";
+import Badge from "../../../../shared/components/ui/Badge";
 import {
   AUDIT_FILTER_TABS,
   AUDIT_ISSUE_SEVERITY,

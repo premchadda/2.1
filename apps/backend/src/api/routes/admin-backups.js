@@ -3,10 +3,21 @@ import path from "path";
 import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..", "..", "..");
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
-import { protect, admin } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  protect,
+  admin,
+  clearAuthCaches,
+} from "../../middleware/auth.middleware.js";
+import { invalidateAdminPermissionsCache } from "../../middleware/admin-permission.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
 
@@ -446,6 +457,26 @@ router.post("/:id/restore", rejectOnServerless, admin, async (req, res) => {
         );
       });
     }
+
+    // Post-restore security hardening:
+    // 1. Revoke all pre-snapshot active sessions so users/admins must re-authenticate
+    //    against the restored database state.
+    try {
+      await pool.query(
+        "UPDATE user_sessions SET is_active = false WHERE is_active = true",
+      );
+    } catch (sessionErr) {
+      logger.warn(
+        { err: sessionErr },
+        "[Backups] Failed to revoke pre-snapshot user_sessions after restore",
+      );
+    }
+
+    // 2. Clear all L1 + Redis auth, RBAC, and response caches so stale
+    //    pre-restore identities, permissions, and payloads are never served.
+    clearAuthCaches(true);
+    invalidateAdminPermissionsCache();
+    await invalidateResponseCache("").catch(() => {});
 
     // Log restore action
     await dbHelpers.insertOne("activityLogs", {

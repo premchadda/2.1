@@ -15,21 +15,27 @@ ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 ENV VITE_SUPPORT_EMAIL=${VITE_SUPPORT_EMAIL}
 ENV VITE_SITE_URL=${VITE_SITE_URL}
 
-RUN npm install -g pnpm
+RUN npm install -g pnpm@11.25.0
 
-COPY package*.json pnpm-lock.yaml* ./
-# --ignore-scripts avoids running `prepare: husky install` which fails without .git/
-RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else npm ci --ignore-scripts; fi
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/frontend/package.json apps/frontend/package.json
+COPY apps/admin-panel/package.json apps/admin-panel/package.json
+COPY apps/backend/package.json apps/backend/package.json
+COPY packages/shared-config/package.json packages/shared-config/package.json
+COPY packages/shared-hooks/package.json packages/shared-hooks/package.json
+RUN CI=true pnpm --filter trstprep-frontend... install --frozen-lockfile
 
-COPY . .
-RUN if [ -f pnpm-lock.yaml ]; then pnpm run build; else npm run build; fi
+COPY apps/frontend apps/frontend
+COPY packages/shared-config packages/shared-config
+COPY packages/shared-hooks packages/shared-hooks
+RUN pnpm --filter trstprep-frontend run build
 
 # Pin nginx to a specific minor + digest for reproducible builds
 FROM nginx:1.27.3-alpine
 
 # nginx.conf is a full nginx.conf (with http{} wrapper), mount as /etc/nginx/nginx.conf
-COPY nginx.conf /etc/nginx/nginx.conf
-COPY --from=builder /app/dist /usr/share/nginx/html
+COPY apps/frontend/nginx.conf /etc/nginx/nginx.conf
+COPY --from=builder /app/apps/frontend/dist /usr/share/nginx/html
 
 RUN chown -R nginx:nginx /usr/share/nginx/html && \
     chown -R nginx:nginx /var/cache/nginx && \

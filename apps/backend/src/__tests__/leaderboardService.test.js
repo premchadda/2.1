@@ -88,6 +88,20 @@ describe("LeaderboardService", () => {
         "LOWER(a.status) IN ('completed', 'submitted')",
       );
       expect(firstQuery).toContain("a.submitted_at IS NOT NULL");
+      // Never-submitted attempts (cleaner/expiry/revoke) must never rank.
+      expect(firstQuery).toContain(
+        "NOT IN ('abandoned', 'expired', 'revoked')",
+      );
+    });
+
+    it("excludes learners who opted out of leaderboards", async () => {
+      mockPoolQuery.mockResolvedValue({ rows: [] });
+
+      await leaderboardService.getLeaderboard({ type: "overall" });
+
+      const [sql] = mockPoolQuery.mock.calls[0];
+      expect(sql).toContain("showOnLeaderboard");
+      expect(sql).toContain("<> 'false'");
     });
 
     it("returns empty entries when no testId given for test type", async () => {

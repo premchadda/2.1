@@ -69,9 +69,10 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
   // held on a dedicated client for the whole run and released in `finally`.
   // Other instances block here until the holder finishes, then see the
   // migrations as already applied.
-  const lockClient = await pool.connect();
+  let lockClient;
   let acquired = false;
   try {
+    lockClient = await pool.connect();
     console.log("[Migrations] Acquiring advisory lock...");
     for (let attempt = 1; attempt <= 10; attempt++) {
       const res = await lockClient.query("SELECT pg_try_advisory_lock($1)", [
@@ -111,7 +112,7 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
         );
       }
     }
-    lockClient.release();
+    if (lockClient) lockClient.release();
   }
 }
 
@@ -202,8 +203,9 @@ async function runMigrationsLocked(
     const filePath = path.join(migrationsDir, file);
     const sql = fs.readFileSync(filePath, "utf8");
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       // Prefer DB_ENCRYPTION_KEY (canonical) then PGCRYPTO_KEY (legacy alias); never use JWT_SECRET
       const cryptoKey =
         process.env.DB_ENCRYPTION_KEY ||
@@ -248,7 +250,7 @@ async function runMigrationsLocked(
       const trimmedSql = sql.trim();
       const { hasTransaction, isConcurrent } =
         sniffMigrationStatements(trimmedSql);
-      if (!hasTransaction && !isConcurrent) {
+      if (client && !hasTransaction && !isConcurrent) {
         try {
           await client.query("ROLLBACK");
         } catch (rollbackError) {
@@ -259,7 +261,7 @@ async function runMigrationsLocked(
       console.error(error);
       throw error; // halt backend startup on migration failure
     } finally {
-      client.release();
+      if (client) client.release();
     }
   }
 

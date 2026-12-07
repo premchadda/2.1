@@ -1,10 +1,36 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
+import { checkTokenBudget, estimateTokens } from "./aiMentor.routes.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import embeddingService from "./embeddingService.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+const adminGuard = [
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  loadAdminPermissions,
+  requireAdminPermission,
+  (req, res, next) => {
+    if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+      return next();
+    }
+    return auditMiddleware({ includeBody: true })(req, res, next);
+  },
+];
 
 /**
  * POST /api/embeddings/search
@@ -18,10 +44,23 @@ router.post("/search", protect, aiRateLimiter, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Query is required" });
     }
+    if (!(await checkTokenBudget(req.user.id, estimateTokens(query)))) {
+      return res
+        .status(429)
+        .json({ success: false, error: "Daily token budget exceeded." });
+    }
+
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 50);
+    const parsedThreshold = parseFloat(threshold);
+    const safeThreshold = Number.isFinite(parsedThreshold)
+      ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+      : 0.6;
 
     const results = await embeddingService.searchSimilar(query, contentType, {
-      limit: parseInt(limit) || 10,
-      threshold: parseFloat(threshold) || 0.6,
+      limit: safeLimit,
+      threshold: safeThreshold,
+      canAccessPro: EntitlementService.isPro(req.user),
+      isAdmin: req.user?.role === "admin",
     });
     res.json({ success: true, data: results });
   } catch (error) {
@@ -35,7 +74,7 @@ router.post("/search", protect, aiRateLimiter, async (req, res) => {
  * POST /api/embeddings/index
  * Index content (admin only)
  */
-router.post("/index", protect, admin, aiRateLimiter, async (req, res) => {
+router.post("/index", ...adminGuard, aiRateLimiter, async (req, res) => {
   try {
     const { contentType, contentId, text } = req.body;
     if (!contentType || !contentId) {
@@ -62,7 +101,7 @@ router.post("/index", protect, admin, aiRateLimiter, async (req, res) => {
  * POST /api/embeddings/index/batch
  * Index multiple content items (admin only)
  */
-router.post("/index/batch", protect, admin, aiRateLimiter, async (req, res) => {
+router.post("/index/batch", ...adminGuard, aiRateLimiter, async (req, res) => {
   try {
     const { items } = req.body;
     if (!items || !Array.isArray(items)) {
@@ -90,8 +129,7 @@ router.post("/index/batch", protect, admin, aiRateLimiter, async (req, res) => {
  */
 router.post(
   "/index/all-unindexed",
-  protect,
-  admin,
+  ...adminGuard,
   aiRateLimiter,
   async (req, res) => {
     try {
@@ -122,7 +160,7 @@ router.post(
  * GET /api/embeddings/stats
  * Get embedding statistics (admin only)
  */
-router.get("/stats", protect, admin, aiRateLimiter, async (req, res) => {
+router.get("/stats", ...adminGuard, aiRateLimiter, async (req, res) => {
   try {
     const stats = await embeddingService.getStats();
     const hasPgvector = await embeddingService.checkPgvector();
@@ -140,8 +178,7 @@ router.get("/stats", protect, admin, aiRateLimiter, async (req, res) => {
  */
 router.delete(
   "/:contentType/:contentId",
-  protect,
-  admin,
+  ...adminGuard,
   aiRateLimiter,
   async (req, res) => {
     try {
@@ -162,8 +199,7 @@ router.delete(
  */
 router.get(
   "/:contentType/:contentId",
-  protect,
-  admin,
+  ...adminGuard,
   aiRateLimiter,
   async (req, res) => {
     try {

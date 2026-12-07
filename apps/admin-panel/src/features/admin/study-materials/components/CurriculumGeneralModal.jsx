@@ -12,7 +12,6 @@ const slugifyCurriculumName = (value) =>
 export default function CurriculumGeneralModal({
   modalConfig,
   setModalConfig,
-  activeTab,
   formData,
   setFormData,
   handleSave,
@@ -28,11 +27,7 @@ export default function CurriculumGeneralModal({
   slugError = "",
   onSlugBlur,
 }) {
-  if (
-    !modalConfig ||
-    activeTab === "hierarchy" ||
-    typeof document === "undefined"
-  ) {
+  if (!modalConfig || typeof document === "undefined") {
     return null;
   }
 
@@ -74,9 +69,23 @@ export default function CurriculumGeneralModal({
         )
       : safeParts;
 
+  const blockedSubjectIds = new Set();
+  if (modalConfig.tabId === "subjects" && modalConfig.item) {
+    const pending = [String(getEntityId(modalConfig.item))];
+    for (const id of pending) {
+      if (blockedSubjectIds.has(id)) continue;
+      blockedSubjectIds.add(id);
+      for (const subject of subjects) {
+        if (String(subject.parentId ?? subject.parent_id ?? "") === id) {
+          pending.push(String(getEntityId(subject)));
+        }
+      }
+    }
+  }
+
   return createPortal(
     <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
-      <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full overflow-hidden">
+      <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto">
         <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
           <h3 className="font-bold text-gray-900 dark:text-white capitalize flex items-center gap-2">
             <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -96,6 +105,53 @@ export default function CurriculumGeneralModal({
         </div>
         <form onSubmit={handleSave} className="p-5 space-y-4">
           {/* Parent Dropdowns based on activeTab */}
+
+          {modalConfig.tabId === "subjects" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-sm font-medium">
+                Parent Subject
+                <select
+                  value={formData.parentId}
+                  onChange={(event) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      parentId: event.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
+                >
+                  <option value="">Root subject</option>
+                  {subjects
+                    .filter(
+                      (row) => !blockedSubjectIds.has(String(getEntityId(row))),
+                    )
+                    .map((row) => (
+                      <option key={getEntityId(row)} value={getEntityId(row)}>
+                        {row.name || row.title}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="text-sm font-medium">
+                Subject Color
+                <input
+                  type="color"
+                  value={
+                    /^#[0-9a-f]{6}$/i.test(formData.color)
+                      ? formData.color
+                      : "#667eea"
+                  }
+                  onChange={(event) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      color: event.target.value,
+                    }))
+                  }
+                  className="mt-1 block h-10 w-full rounded-lg border bg-white dark:bg-gray-800"
+                />
+              </label>
+            </div>
+          )}
 
           {modalConfig.tabId === "parts" && (
             <div>
@@ -240,29 +296,63 @@ export default function CurriculumGeneralModal({
           )}
 
           {modalConfig.tabId === "topics" && (
-            <div>
-              <label
-                htmlFor="assign-to-chapter"
-                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-              >
-                Assign to Chapter *
-              </label>
-              <select
-                id="assign-to-chapter"
-                required
-                value={formData.parentId}
-                onChange={(e) =>
-                  setFormData((f) => ({ ...f, parentId: e.target.value }))
-                }
-                className="w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
-              >
-                <option value="">-- Select Chapter --</option>
-                {chapters.map((c) => (
-                  <option key={getEntityId(c)} value={getEntityId(c)}>
-                    {c.title || c.name}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="topic-subject"
+                  className="block text-sm font-medium mb-1"
+                >
+                  Subject
+                </label>
+                <select
+                  id="topic-subject"
+                  value={formData.subjectId || ""}
+                  onChange={(event) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      subjectId: event.target.value,
+                      parentId: "",
+                    }))
+                  }
+                  className="w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
+                >
+                  <option value="">Select a subject</option>
+                  {subjects.map((row) => (
+                    <option key={getEntityId(row)} value={getEntityId(row)}>
+                      {row.name || row.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="assign-to-chapter"
+                  className="block text-sm font-medium mb-1"
+                >
+                  Assign to Chapter
+                </label>
+                <select
+                  id="assign-to-chapter"
+                  value={formData.parentId}
+                  onChange={(event) =>
+                    setFormData((previous) => ({
+                      ...previous,
+                      parentId: event.target.value,
+                    }))
+                  }
+                  className="w-full border rounded-lg px-3 py-2 bg-white dark:bg-gray-800"
+                >
+                  <option value="">No chapter</option>
+                  {chapters.map((chapter) => (
+                    <option
+                      key={getEntityId(chapter)}
+                      value={getEntityId(chapter)}
+                    >
+                      {chapter.title || chapter.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 

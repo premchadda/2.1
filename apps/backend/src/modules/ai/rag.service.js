@@ -33,8 +33,9 @@ export const ragService = {
     if (chunks.length === 0)
       return { success: false, message: "No content to index" };
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       // Delete existing chunks for same document to prevent duplicates
@@ -71,11 +72,13 @@ export const ragService = {
       );
       return { success: true, chunksCount: chunks.length };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       logger.error({ err: error }, "[RAG] Indexing failed");
       throw error;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -100,8 +103,9 @@ export const ragService = {
         [dict, query, limit],
       );
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       // Find matching chunks using standard plainto_tsquery and ts_rank
       let result = null;
       for (const dict of ["english", "simple", "hindi"]) {
@@ -146,7 +150,7 @@ export const ragService = {
       }
       return "";
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

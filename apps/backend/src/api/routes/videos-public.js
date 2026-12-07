@@ -5,12 +5,18 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
+import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 
 const router = express.Router();
 
+// Admin-configured availability gate (SettingsService coming-soon config).
+router.use(requireFeatureAvailable("videos"));
+
 // @route   GET /api/videos
-router.get("/", async (req, res) => {
+router.get("/", optionalAuth, async (req, res) => {
   try {
+    const canAccessPro = req.user ? EntitlementService.isPro(req.user) : false;
     let videos = await dbHelpers.find("videos", { isActive: true });
     if (!videos || videos.length === 0) {
       videos = await dbHelpers.find("studyMaterials", {
@@ -18,7 +24,23 @@ router.get("/", async (req, res) => {
         type: "video",
       });
     }
-    res.json({ success: true, data: videos, count: videos.length });
+    const sanitized = (videos || []).map((v) => {
+      const isPro = Boolean(v.isPro ?? v.is_pro);
+      if (isPro && !canAccessPro) {
+        return {
+          ...v,
+          videoUrl: null,
+          video_url: null,
+          url: null,
+          fortspyId: null,
+          fortspy_id: null,
+          isLocked: true,
+          requiresPro: true,
+        };
+      }
+      return v;
+    });
+    res.json({ success: true, data: sanitized, count: sanitized.length });
   } catch (error) {
     console.error("Get videos error:", error);
     res
@@ -28,7 +50,7 @@ router.get("/", async (req, res) => {
 });
 
 // @route   GET /api/videos/:id   (id may be the integer PK or the vid_ UUID public_id)
-router.get("/:id", async (req, res) => {
+router.get("/:id", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -74,6 +96,10 @@ router.get("/:id", async (req, res) => {
         .json({ success: false, message: "Video not found" });
     }
 
+    const isPro = Boolean(video.is_pro ?? video.isPro ?? false);
+    const canAccessPro = req.user ? EntitlementService.isPro(req.user) : false;
+    const isLocked = isPro && !canAccessPro;
+
     const normalized = {
       id: video.public_id || video.id,
       _id: video.public_id || video.id,
@@ -83,8 +109,10 @@ router.get("/:id", async (req, res) => {
       description: video.description,
       thumbnail: video.thumbnail,
       duration: video.duration,
-      isPro: video.is_pro ?? video.isPro ?? false,
-      isFree: !(video.is_pro ?? video.isPro ?? false),
+      isPro,
+      isFree: !isPro,
+      isLocked,
+      requiresPro: isLocked,
       instructor: "Expert Faculty",
       views: video.views ?? 0,
       createdAt: video.created_at ?? video.createdAt,
@@ -98,12 +126,14 @@ router.get("/:id", async (req, res) => {
       subjectSlug: video.subject_slug || "",
       chapterTitle: video.chapter_title || "",
       chapterSlug: video.chapter_slug || "",
-      videoUrl,
-      url: videoUrl,
+      videoUrl: isLocked ? null : videoUrl,
+      url: isLocked ? null : videoUrl,
       // FortSpy encrypted playback (migration 141). NOTE: fortspy_key is
       // NEVER exposed — /api/fortspy/generate-stream-token resolves it
       // server-side from fortspy_id.
-      fortspyId: video.fortspy_id ?? video.fortspyId ?? null,
+      fortspyId: isLocked
+        ? null
+        : (video.fortspy_id ?? video.fortspyId ?? null),
       isEncrypted: video.is_encrypted ?? video.isEncrypted ?? false,
       encryptionType:
         video.encryption_type ?? video.encryptionType ?? "AES-256-CTR",

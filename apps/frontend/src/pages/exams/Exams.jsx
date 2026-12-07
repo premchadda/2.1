@@ -908,7 +908,7 @@ function Exams() {
                 [
                   "📰",
                   "Current Affairs",
-                  "March 2025",
+                  "News and monthly PDFs",
                   "from-orange-500 to-red-500",
                   "/current-affairs",
                 ],

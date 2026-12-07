@@ -1,9 +1,33 @@
 import express from "express";
+import { normalizeFields } from "../../middleware/normalize-fields.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
+import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import testBuilderService from "./testBuilder.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+// Enforce canonical admin security pipeline even when mounted standalone at /api/test-builder
+router.use(normalizeFields({ methods: ["POST", "PUT", "PATCH"] }));
+router.use(restrictAdminOrigin);
+router.use(validateAdminApiKey);
+router.use(protect);
+router.use(admin);
+router.use(adminLimiter);
+router.use(validateCsrfToken);
+router.use(loadAdminPermissions);
+router.use(requireAdminPermission);
+router.use(auditMiddleware({ includeBody: true }));
 
 router.get("/", protect, admin, async (req, res) => {
   try {

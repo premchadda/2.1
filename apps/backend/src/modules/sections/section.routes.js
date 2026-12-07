@@ -1,4 +1,5 @@
 import express from "express";
+import { normalizeStandaloneSection } from "./section.validation.js";
 import { sectionService } from "./section.service.js";
 import {
   restrictAdminOrigin,
@@ -57,7 +58,12 @@ router.get("/:id", ...adminAuth, async (req, res) => {
 
 router.post("/", ...adminAuth, async (req, res) => {
   try {
-    const section = await sectionService.create(req.body);
+    const { data, errors } = normalizeStandaloneSection(req.body, false);
+    if (errors.length)
+      return res
+        .status(400)
+        .json({ success: false, message: errors.join("; ") });
+    const section = await sectionService.create(data);
     res.status(201).json({ success: true, data: section });
   } catch (error) {
     res
@@ -68,7 +74,16 @@ router.post("/", ...adminAuth, async (req, res) => {
 
 router.put("/:id", ...adminAuth, async (req, res) => {
   try {
-    const updated = await sectionService.update(req.params.id, req.body);
+    const { data, errors } = normalizeStandaloneSection(req.body, true);
+    if (errors.length || !Object.keys(data).length) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: errors.join("; ") || "No writable fields",
+        });
+    }
+    const updated = await sectionService.update(req.params.id, data);
     if (!updated)
       return res
         .status(404)

@@ -10,6 +10,11 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 const router = express.Router();
 const testReviewLimiter = createRateLimiter("moderate");
 
+// Restrict /api/tests/managed entirely to authenticated admins; student
+// test listing, questions, and results are served through test.routes.js
+// with full EntitlementService, lifecycle, and live-contest guards.
+router.use(protect, admin);
+
 router.get("/", protect, async (req, res) => {
   try {
     const tests = await testService.list();
@@ -130,7 +135,19 @@ router.get("/:testId/questions", protect, async (req, res) => {
   try {
     const questions = await testService.getQuestions(req.params.testId);
     const sanitized = questions.map((q) => {
-      const { correct_answer, correct_option, correctAnswer, ...safe } = q;
+      const {
+        correct_answer,
+        correct_option,
+        correctAnswer,
+        correct_option_ids,
+        correctOptionIds,
+        explanation,
+        explanation_hi,
+        explanationHi,
+        source_config,
+        sourceConfig,
+        ...safe
+      } = q;
       return safe;
     });
     res.json({ success: true, data: sanitized });
@@ -154,6 +171,17 @@ router.get("/:testId/result/:attemptId", protect, async (req, res) => {
       req.user.role !== "admin"
     ) {
       return res.status(403).json({ success: false, message: "Unauthorized" });
+    }
+    if (String(attempt.testId) !== String(testId)) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Attempt not found for this test" });
+    }
+    if (!attempt.isCompleted && req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Attempt must be completed before viewing solutions",
+      });
     }
 
     const questions = await testService.getQuestions(testId);

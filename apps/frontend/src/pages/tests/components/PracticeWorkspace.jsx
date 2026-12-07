@@ -5,6 +5,7 @@ import sanitizeHtml from "../../../shared/lib/sanitizeHtml.js";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import KnowledgeVaultModal from "./KnowledgeVaultModal";
 import { useAuth } from "../../../shared/providers/AuthContext";
+import { getAccountStorageKey } from "../../../shared/lib/accountStorage";
 import {
   CheckCircle,
   XCircle,
@@ -42,6 +43,7 @@ export default function PracticeWorkspace({
   onLaunchTopicSession,
   onToggleCanvasMode,
 }) {
+  const { user } = useAuth();
   const [showSocraticModal, setShowSocraticModal] = useState(false);
   const [questionCache, setQuestionCache] = useState(() => {
     const map = {};
@@ -269,8 +271,12 @@ export default function PracticeWorkspace({
   const [preferredLang, setPreferredLang] = useState(() => {
     try {
       return (
-        localStorage.getItem("trstprep_practice_lang") ||
-        (localStorage.getItem("test_language")?.toLowerCase() === "hi"
+        localStorage.getItem(
+          getAccountStorageKey("trstprep_practice_lang", user),
+        ) ||
+        (localStorage
+          .getItem(getAccountStorageKey("test_language", user))
+          ?.toLowerCase() === "hi"
           ? "hi"
           : "en") ||
         "en"
@@ -280,10 +286,25 @@ export default function PracticeWorkspace({
     }
   });
 
+  useEffect(() => {
+    try {
+      setPreferredLang(
+        localStorage.getItem(
+          getAccountStorageKey("trstprep_practice_lang", user),
+        ) || "en",
+      );
+    } catch {
+      setPreferredLang("en");
+    }
+  }, [user?.id, user?._id, user?.email]);
+
   const handleSetLang = (newLang) => {
     setPreferredLang(newLang);
     try {
-      localStorage.setItem("trstprep_practice_lang", newLang);
+      localStorage.setItem(
+        getAccountStorageKey("trstprep_practice_lang", user),
+        newLang,
+      );
     } catch {
       // ignore
     }
@@ -462,7 +483,6 @@ export default function PracticeWorkspace({
     if (onExit) onExit();
   }, [exitFullscreenSafely, onExit]);
 
-  const { user } = useAuth();
   const userName = user?.name || user?.fullName || "Candidate";
   const userInitials = (user?.name || user?.fullName || "U")
     .split(" ")

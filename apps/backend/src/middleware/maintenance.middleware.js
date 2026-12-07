@@ -4,7 +4,6 @@ import { pool } from "../infrastructure/database/postgres-helpers.js";
 
 // Whitelisted paths that must ALWAYS be reachable during maintenance
 const WHITELIST_PATH_PATTERNS = [
-  /^\/api\/admin(\/.*)?$/,
   /^\/api\/settings\/public$/,
   /^\/api\/site-settings(\/public)?$/,
   /^\/api\/health$/,
@@ -34,7 +33,7 @@ export const maintenanceMiddleware = async (req, res, next) => {
   }
 
   try {
-    const publicSettings = await getPublicSettings();
+    const publicSettings = await getPublicSettings({ strict: true });
     const maintenance = publicSettings.maintenance || {};
 
     if (!maintenance.enabled) {
@@ -104,13 +103,15 @@ export const maintenanceMiddleware = async (req, res, next) => {
       estimatedDowntime: maintenance.estimatedDowntime || "30 minutes",
     });
   } catch (settingsErr) {
-    // L7: fail-open here is intentional (avoid cascading outages), but a
-    // settings-lookup failure must be visible — alert before passing through.
     console.error(
-      "[Maintenance] settings lookup failed, failing open:",
+      "[Maintenance] settings lookup failed:",
       settingsErr?.message || settingsErr,
     );
-    // If settings lookup fails, fail open to avoid cascading outages
-    return next();
+    return res.status(503).json({
+      success: false,
+      code: "MAINTENANCE_MODE",
+      message:
+        "The service is temporarily unavailable. Please try again shortly.",
+    });
   }
 };

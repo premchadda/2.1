@@ -22,14 +22,15 @@ import {
   FileText,
   BookOpen,
   TestTube2,
-  Download,
   ExternalLink,
   Check,
   ArrowUp,
   ArrowDown,
 } from "lucide-react";
+import { ExportActions } from "../../../shared/components/common/ImportExportPanel";
+import { downloadText } from "../../../shared/utils/downloadText";
 import { apiClient } from "../../../shared/lib/dataService.js";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { toast as hotToast } from "react-hot-toast";
 import ChapterPageModal from "./components/ChapterPageModal.jsx";
@@ -101,6 +102,7 @@ const getPartSubjectId = (part) => part?.subjectId ?? part?.subject_id;
 const getUnitPartId = (unit) => unit?.partId ?? unit?.part_id;
 const getUnitSubjectId = (unit) =>
   unit?.subjectId ?? unit?.subject_id ?? unit?.subject;
+const getSubjectParentId = (subject) => subject?.parentId ?? subject?.parent_id;
 const getChapterUnitId = (chapter) => chapter?.unitId ?? chapter?.unit_id;
 const getChapterSubjectId = (chapter) =>
   chapter?.subjectId ??
@@ -216,6 +218,7 @@ const includesAny = (text, patterns) => patterns.some((p) => text.includes(p));
 
 function CurriculumBuilder({ initialTab = "chapters" }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState({
     subjects: [],
     parts: [],
@@ -487,10 +490,15 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
         .filter(Boolean)
         .forEach((v) => chapterIdSet.add(normalizeId(v)));
     });
-    return data.topics.filter((t) =>
-      chapterIdSet.has(normalizeId(getTopicChapterId(t))),
+    return data.topics.filter(
+      (topic) =>
+        chapterIdSet.has(normalizeId(getTopicChapterId(topic))) ||
+        (!getTopicChapterId(topic) &&
+          selectedSubjectIdSet.has(
+            normalizeId(topic.subjectId ?? topic.subject_id ?? topic.subject),
+          )),
     );
-  }, [data.topics, filteredChapters, selectedSubjectId]);
+  }, [data.topics, filteredChapters, selectedSubjectId, selectedSubjectIdSet]);
 
   const filteredSubtopics = useMemo(() => {
     if (!selectedSubjectId) return data.subtopics;
@@ -880,10 +888,17 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
   }, [chapterView.open]);
 
   // Handle form actions
-  const handleAction = (tabId, existingItem = null) => {
+  const handleAction = (
+    tabId,
+    existingItem = null,
+    { parentId: linkedParent = "", chapterId: linkedChapter = "" } = {},
+  ) => {
     let defaultParent = "";
     let defaultPartId = "";
+    let subjectId = "";
     if (existingItem) {
+      if (tabId === "subjects")
+        defaultParent = getSubjectParentId(existingItem);
       if (tabId === "parts") defaultParent = getPartSubjectId(existingItem);
       if (tabId === "units") {
         defaultParent = getUnitSubjectId(existingItem) || "";
@@ -892,15 +907,31 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       if (tabId === "chapters")
         defaultParent =
           getChapterUnitId(existingItem) || getChapterSubjectId(existingItem);
-      if (tabId === "topics") defaultParent = getTopicChapterId(existingItem);
+      if (tabId === "topics") {
+        defaultParent = getTopicChapterId(existingItem);
+        subjectId =
+          existingItem.subjectId ??
+          existingItem.subject_id ??
+          existingItem.subject ??
+          "";
+      }
       if (tabId === "subtopics")
-        defaultParent = getSubtopicTopicId(existingItem);
+        defaultParent =
+          getSubtopicTopicId(existingItem) ??
+          existingItem.parentTopic ??
+          existingItem.parentId;
     } else {
       // New item, set default parent if applicable
       if (selectedSubjectId) {
         if (tabId === "parts" || tabId === "units" || tabId === "chapters")
           defaultParent = selectedSubjectId;
       }
+      if (tabId === "topics") {
+        subjectId = linkedParent || selectedSubjectId;
+        defaultParent = linkedChapter;
+      }
+      if (tabId === "subjects" || tabId === "subtopics")
+        defaultParent = linkedParent;
     }
 
     setFormData({
@@ -908,8 +939,10 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       slug: existingItem?.slug || "",
       description: existingItem?.description || "",
       icon: existingItem?.icon || "",
+      color: existingItem?.color || "",
       parentId: defaultParent ? String(defaultParent) : "",
       partId: defaultPartId ? String(defaultPartId) : "",
+      subjectId: String(subjectId),
       order: getOrderIndex(existingItem) || 0,
       isActive: existingItem
         ? (existingItem.isActive ?? existingItem.is_active ?? true) !== false
@@ -917,6 +950,38 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     });
     setModalConfig({ tabId, item: existingItem });
   };
+
+  useEffect(() => {
+    const entity = searchParams.get("entity");
+    const record = searchParams.get("record");
+    const create = searchParams.get("create") === "true";
+    if (
+      loading ||
+      searchParams.get("tab") !== "curriculum" ||
+      !["subjects", "topics", "subtopics"].includes(entity) ||
+      (!record && !create)
+    )
+      return;
+
+    const item = record
+      ? data[entity].find((row) => entityMatchesOwnId(row, record))
+      : null;
+    if (record && !item) {
+      showToast("This curriculum record could not be found.", "error");
+    } else {
+      setActiveTab(entity);
+      handleAction(entity, item, {
+        parentId: searchParams.get("parentId") ?? "",
+        chapterId: searchParams.get("chapterId") ?? "",
+      });
+    }
+    const next = new URLSearchParams(searchParams);
+    for (const key of ["entity", "record", "create", "parentId", "chapterId"])
+      next.delete(key);
+    setSearchParams(next, { replace: true });
+    // Consume a deep link only after the curriculum records have loaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, loading, searchParams, setSearchParams, showToast]);
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -961,6 +1026,8 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       url = "/admin/subjects";
       payload.name = formData.name;
       payload.sortOrder = normalizedOrder;
+      payload.parentId = formData.parentId || null;
+      if (formData.color) payload.color = formData.color;
     } else if (tabId === "parts") {
       url = "/admin/subject-parts";
       payload.name = formData.name;
@@ -1055,9 +1122,20 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     } else if (tabId === "topics") {
       url = "/admin/topics";
       payload.name = formData.name;
-      payload.chapterId = formData.parentId;
-      if (!payload.chapterId) {
-        showToast("Please select a Chapter.", "error");
+      payload.chapterId = formData.parentId || null;
+      const chapter = data.chapters.find((row) =>
+        entityMatchesOwnId(row, formData.parentId),
+      );
+      const unit = data.units.find((row) =>
+        entityMatchesOwnId(row, getChapterUnitId(chapter)),
+      );
+      payload.subjectId =
+        getChapterSubjectId(chapter) ||
+        getUnitSubjectId(unit) ||
+        formData.subjectId ||
+        null;
+      if (!payload.chapterId && !payload.subjectId) {
+        showToast("Please select a Subject or Chapter.", "error");
         return;
       }
     } else if (tabId === "subtopics") {
@@ -1796,6 +1874,20 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     return tags;
   };
 
+  const renderTreeEdit = (entity, record) => (
+    <button
+      type="button"
+      aria-label={`Edit ${record.name || record.title}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        handleAction(entity, record);
+      }}
+      className="ml-2 shrink-0 rounded p-1 text-gray-600 hover:bg-black/5 dark:text-gray-300 dark:hover:bg-white/10"
+    >
+      <Edit2 className="h-3.5 w-3.5" />
+    </button>
+  );
+
   const renderHierarchyView = () => {
     const exportJSON = () => {
       const dataToExport = {
@@ -1803,17 +1895,11 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
         hierarchy: hierarchyTree,
         exportedAt: new Date().toISOString(),
       };
-      const blob = new Blob([JSON.stringify(dataToExport, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${selectedSubject?.slug || "hierarchy"}_curriculum.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadText(
+        `${selectedSubject?.slug || "hierarchy"}_curriculum.json`,
+        JSON.stringify(dataToExport, null, 2),
+        "application/json",
+      );
     };
 
     const exportHTML = () => {
@@ -1827,10 +1913,17 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                 .meta { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
             `;
 
+      const escapeText = (value) => {
+        const element = document.createElement("span");
+        element.textContent = String(value ?? "");
+        return element.innerHTML;
+      };
+      const subjectName = escapeText(selectedSubject?.name);
+
       const renderNode = (type, item, children = "") => `
                 <div class="node">
-                    <div><span class="type">${type}</span><span class="node-title">${item.name || item.title}</span></div>
-                    <div class="meta">ID: ${getEntityId(item)} | Slug: ${item.slug || "N/A"}</div>
+                    <div><span class="type">${type}</span><span class="node-title">${escapeText(item.name || item.title)}</span></div>
+                    <div class="meta">ID: ${escapeText(getEntityId(item))} | Slug: ${escapeText(item.slug || "N/A")}</div>
                     ${children}
                 </div>
             `;
@@ -1839,12 +1932,12 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                 <!DOCTYPE html>
                 <html>
                 <head>
-                    <title>Curriculum Export - ${selectedSubject?.name}</title>
+                    <title>Curriculum Export - ${subjectName}</title>
                     <style>${style}</style>
                 </head>
                 <body>
                     <div class="card">
-                        <h1>${selectedSubject?.name}</h1>
+                        <h1>${subjectName}</h1>
                         <p>Hierarchy Export | Generated: ${new Date().toLocaleString()}</p>
                     </div>
                     ${hierarchyTree.units
@@ -1897,15 +1990,11 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                 </html>
             `;
 
-      const blob = new Blob([htmlContent], { type: "text/html" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${selectedSubject?.slug || "hierarchy"}_view.html`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadText(
+        `${selectedSubject?.slug || "hierarchy"}_view.html`,
+        htmlContent,
+        "text/html",
+      );
     };
 
     if (!selectedSubjectId) {
@@ -1939,22 +2028,20 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
               {selectedSubject?.name} Structure
             </span>
           </div>
-          <div className="flex gap-2">
-            <button
-              onClick={exportJSON}
-              className="flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900 text-xs font-bold transition-all shadow-sm"
-              title="Download raw curriculum data as JSON"
-            >
-              <Download className="w-3.5 h-3.5" /> Export JSON
-            </button>
-            <button
-              onClick={exportHTML}
-              className="flex items-center gap-2 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 text-indigo-700 dark:text-indigo-400 rounded-lg hover:bg-indigo-100 dark:bg-indigo-900/30 text-xs font-bold transition-all shadow-sm"
-              title="Download formatted hierarchy view as HTML"
-            >
-              <Download className="w-3.5 h-3.5" /> Export View (HTML)
-            </button>
-          </div>
+          <ExportActions
+            actions={[
+              {
+                label: "Export JSON",
+                description: "Download raw curriculum data as JSON",
+                onExport: exportJSON,
+              },
+              {
+                label: "Export View (HTML)",
+                description: "Download formatted hierarchy view as HTML",
+                onExport: exportHTML,
+              },
+            ]}
+          />
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -2050,6 +2137,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                     </div>
                     <div className="text-xs text-blue-700 dark:text-blue-400 bg-white dark:bg-gray-800 border border-blue-100 rounded-full px-2 py-0.5">
                       {unit.chapters.length} chapters
+                      {renderTreeEdit("units", unit)}
                     </div>
                   </div>
                   {isUnitOpen && (
@@ -2095,6 +2183,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                               </div>
                               <div className="text-xs text-emerald-700 dark:text-emerald-400 bg-white dark:bg-gray-800 border border-emerald-100 rounded-full px-2 py-0.5">
                                 {chapter.topics.length} topics
+                                {renderTreeEdit("chapters", chapter)}
                               </div>
                             </div>
                             {isChapOpen && (
@@ -2143,6 +2232,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                                         </div>
                                         <div className="text-xs text-amber-700 dark:text-amber-400 bg-white dark:bg-gray-800 border border-amber-100 rounded-full px-2 py-0.5">
                                           {topic.subtopics.length} subtopics
+                                          {renderTreeEdit("topics", topic)}
                                         </div>
                                       </div>
                                       {isTopicOpen && (
@@ -2173,6 +2263,10 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                                                     {subtopic.name ||
                                                       subtopic.title}
                                                   </span>
+                                                  {renderTreeEdit(
+                                                    "subtopics",
+                                                    subtopic,
+                                                  )}
                                                 </div>
                                               );
                                             },
@@ -2232,6 +2326,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
                               <div className="flex items-center gap-2">
                                 <span>{getLevelEmoji("chapters")}</span>
                                 <span>{chapter.title || chapter.name}</span>
+                                {renderTreeEdit("chapters", chapter)}
                               </div>
                             </div>
                             <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -2800,7 +2895,6 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       <CurriculumGeneralModal
         modalConfig={modalConfig}
         setModalConfig={setModalConfig}
-        activeTab={activeTab}
         formData={formData}
         setFormData={setFormData}
         handleSave={handleSave}

@@ -91,6 +91,37 @@ const getAiCache = async () => {
 // Redis daily key (ai:tokenbudget:<user>:<date>) during audits; any drift
 // means a replica served while Redis was unreachable.
 const userTokenUsage = new Map();
+const MAX_HISTORY_TURNS = 20;
+const MAX_HISTORY_CHARS = 16000;
+
+export async function resolveBudgetRedis() {
+  try {
+    const { getRedisClient } =
+      await import("../../infrastructure/cache/redisClient.js");
+    const client = getRedisClient();
+    if (client && client.status === "ready") return client;
+  } catch {
+    /* fall through to fallback */
+  }
+  return global.redis || null;
+}
+
+export async function debitTokenBudget(userId, tokens = 0) {
+  const delta = Math.max(0, Math.floor(Number(tokens) || 0));
+  if (!userId || delta <= 0) return;
+  const todayStr = new Date().toDateString();
+  const redis = await resolveBudgetRedis();
+  if (redis) {
+    try {
+      const key = `ai:tokenbudget:${userId}:${todayStr}`;
+      await redis.incrby(key, delta);
+      await redis.expire(key, 36 * 3600);
+    } catch {
+      /* fallback to in-memory map below */
+    }
+  }
+  recordTokenUsage(userId, delta);
+}
 
 function recordTokenUsage(userId, tokensUsed) {
   const daily = userTokenUsage.get(userId) || {
@@ -526,11 +557,13 @@ Keep it under 100 words.
   // chat(): multi-turn conversation path. Route-layer checks (auth, hourly
   // aiRateLimiter, minute burst guard, token budget, conversation ownership)
   // are REQUIRED upstream — this service method assumes they already ran.
-  async chat(userId, message, conversationId = null) {
+  async chat(userId, message, conversationId = null, options = {}) {
     let activeConversationId = conversationId;
+    const { preChargedTokens = 0 } = options || {};
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       if (!activeConversationId) {
@@ -545,12 +578,30 @@ Keep it under 100 words.
         activeConversationId = convResult.rows[0].id;
       }
 
-      // Fetch history from DB if conversation exists
+      // Fetch bounded recent history from DB if conversation exists
       const msgsResult = await client.query(
-        "SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY created_at ASC",
-        [activeConversationId],
+        `SELECT role, content FROM (
+           SELECT role, content, created_at
+           FROM ai_messages
+           WHERE conversation_id = $1
+           ORDER BY created_at DESC
+           LIMIT $2
+         ) recent
+         ORDER BY created_at ASC`,
+        [activeConversationId, MAX_HISTORY_TURNS],
       );
-      const history = msgsResult.rows;
+      const history = [];
+      let historyChars = 0;
+      for (let i = msgsResult.rows.length - 1; i >= 0; i--) {
+        const row = msgsResult.rows[i];
+        const sanitized = sanitizeForPrompt(String(row.content ?? ""));
+        if (historyChars + sanitized.length > MAX_HISTORY_CHARS) break;
+        historyChars += sanitized.length;
+        history.unshift({
+          role: row.role === "assistant" ? "assistant" : "user",
+          content: sanitized,
+        });
+      }
 
       // Save user message to database
       await client.query(
@@ -568,12 +619,8 @@ Keep it under 100 words.
 
       const messages = [
         { role: "system", content: promptTemplate.systemPrompt },
-        // Stored history is replayed verbatim by default — sanitize it so a
-        // persisted injection can't steer every later turn of the thread.
-        ...history.map((h) => ({
-          role: h.role === "assistant" ? "assistant" : "user",
-          content: sanitizeForPrompt(String(h.content ?? "")),
-        })),
+        // Stored history is bounded and sanitized above.
+        ...history,
         { role: "user", content: sanitizeForPrompt(message) },
       ];
 
@@ -584,6 +631,13 @@ Keep it under 100 words.
         skipCache: true,
         templateVersion: promptTemplate.version,
       });
+
+      const actualTokens =
+        (aiResult.tokensInput || 0) + (aiResult.tokensOutput || 0);
+      const deltaTokens = Math.max(0, actualTokens - preChargedTokens);
+      if (deltaTokens > 0) {
+        await debitTokenBudget(userId, deltaTokens);
+      }
 
       // Save assistant response to database
       await pool.query(
@@ -618,10 +672,12 @@ Keep it under 100 words.
         model: aiResult.model,
       };
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

@@ -5,7 +5,10 @@ import {
   validateAdminApiKey,
 } from "../../middleware/origin.middleware.js";
 import { auditMiddleware } from "../../middleware/audit.middleware.js";
-import { loadAdminPermissions } from "../../middleware/admin-permission.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
 import Stage from "../../data/models/Stage.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -23,6 +26,7 @@ const adminMutation = [
   protect,
   admin,
   loadAdminPermissions,
+  requireAdminPermission,
   auditMiddleware({ includeBody: true }),
 ];
 

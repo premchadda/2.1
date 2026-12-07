@@ -2,7 +2,9 @@ import dns from "dns";
 // Force IPv4-first DNS resolution globally across database connection pools
 try {
   dns.setDefaultResultOrder("ipv4first");
-} catch (e) {}
+} catch {
+  // Ignore on runtimes without dns.setDefaultResultOrder
+}
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool } from "pg";
@@ -17,12 +19,18 @@ const parsePositiveInt = (value, fallback) => {
 
 const isDev =
   process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
+const isProduction = process.env.NODE_ENV === "production";
 
-// For Supabase, Neon, and cloud PostgreSQL providers, rejectUnauthorized: false ensures reliable TLS handshake
-const sslConfig =
-  process.env.PG_SSL_REJECT_UNAUTHORIZED === "true"
-    ? { rejectUnauthorized: true }
-    : { rejectUnauthorized: false };
+// Validate TLS certificates in production by default unless explicitly opted out
+// via PG_SSL_REJECT_UNAUTHORIZED=false. In dev/test, keep false unless set to 'true'.
+const rejectUnauthorized =
+  process.env.PG_SSL_REJECT_UNAUTHORIZED === "false"
+    ? false
+    : process.env.PG_SSL_REJECT_UNAUTHORIZED === "true" || !isDev;
+const sslConfig = {
+  rejectUnauthorized,
+  ...(process.env.PG_SSL_CA ? { ca: process.env.PG_SSL_CA } : {}),
+};
 
 function sanitizeDatabaseUrl(rawUrl) {
   if (!rawUrl) return rawUrl;
@@ -48,9 +56,32 @@ const ownerConnectionUrl = sanitizeDatabaseUrl(process.env.DATABASE_URL);
 // today's owner connection (policies evaluate but do not restrict).
 const appConnectionUrl =
   sanitizeDatabaseUrl(process.env.DATABASE_APP_URL) || null;
+// Hard-fail switch for the RLS posture checks. Default (unset/false) is
+// warn-only so an existing owner-role deployment keeps booting; set
+// REQUIRE_RLS_APP_ROLE=true once DATABASE_APP_URL is provisioned and verified.
+const requireRlsAppRole = process.env.REQUIRE_RLS_APP_ROLE === "true";
+if (isProduction && !appConnectionUrl) {
+  // No credentials here: only the posture and the remediation.
+  console.warn(
+    "[DB][SECURITY][RLS] " +
+      JSON.stringify({
+        event: "rls_app_role_missing",
+        message:
+          "DATABASE_APP_URL is not set; runtime pools use the owner connection, so RLS policies evaluate but do not restrict.",
+        remediation:
+          "Activate the trstprep_app role (migration 147) and set DATABASE_APP_URL. Set REQUIRE_RLS_APP_ROLE=true to make this fatal.",
+        requireRlsAppRole,
+      }),
+  );
+  if (requireRlsAppRole) {
+    throw new Error(
+      "DATABASE_APP_URL is required when REQUIRE_RLS_APP_ROLE=true (owner-role fallback leaves RLS non-restrictive)",
+    );
+  }
+}
 const writeConnectionUrl = appConnectionUrl || ownerConnectionUrl;
 const readConnectionUrl = sanitizeDatabaseUrl(
-  process.env.DATABASE_READ_URL ||
+  (process.env.NODE_ENV === "production" ? process.env.DATABASE_APP_READ_URL : process.env.DATABASE_READ_URL) ||
     process.env.DATABASE_APP_URL ||
     process.env.DATABASE_URL,
 );
@@ -89,7 +120,7 @@ const writePool = new Pool({
 
 // Read replica pool - separate connection for read-heavy operations
 // Falls back to primary if DATABASE_READ_URL is not configured
-const readPool = process.env.DATABASE_READ_URL
+const readPool = readConnectionUrl !== writeConnectionUrl
   ? new Pool({
       connectionString: readConnectionUrl,
       ssl: sslConfig,
@@ -228,7 +259,8 @@ const wrapClientForIdentity = (client) => {
       try {
         await applyIdentityGucs(client);
       } catch (err) {
-        console.warn("[DB] applyIdentityGucs on BEGIN failed:", err.message);
+        await rawQuery("ROLLBACK");
+        throw err;
       }
       return res;
     }
@@ -273,6 +305,60 @@ export const getReadPool = () => readPool;
  * Returns the primary pool for write (and transaction) operations.
  */
 export const getWritePool = () => writePool;
+
+// Dedicated service/owner pool for background workers (accountPurgeWorker,
+// outboxPoller) when DATABASE_APP_URL restricts runtime pools via RLS.
+const servicePool =
+  appConnectionUrl && ownerConnectionUrl && appConnectionUrl !== ownerConnectionUrl
+    ? new Pool({
+        connectionString: ownerConnectionUrl,
+        ssl: sslConfig,
+        options: vectorSessionOptions,
+        connectionTimeoutMillis: parsePositiveInt(
+          process.env.PG_CONNECTION_TIMEOUT_MS,
+          20000,
+        ),
+        idleTimeoutMillis: parsePositiveInt(
+          process.env.PG_IDLE_TIMEOUT_MS,
+          60000,
+        ),
+        query_timeout: parsePositiveInt(
+          process.env.PG_QUERY_TIMEOUT_MS,
+          defaultQueryTimeout,
+        ),
+        max: parsePositiveInt(process.env.PG_SERVICE_POOL_MAX, 4),
+        keepAlive: true,
+        application_name: "trstprep-backend-service",
+        statement_timeout: parsePositiveInt(
+          process.env.PG_STATEMENT_TIMEOUT_MS,
+          defaultStatementTimeout,
+        ),
+      })
+    : writePool;
+
+if (servicePool !== writePool) {
+  servicePool.on("error", (err) => {
+    console.error("[DB servicePool background error]:", err.message);
+  });
+}
+
+/**
+ * Returns the owner/service-role pool for trusted background workers.
+ */
+export const getServicePool = () => servicePool;
+
+/**
+ * Sets transaction-local service-role GUCs on a worker transaction client so
+ * RLS policies checking is_service_role() or current_is_admin() allow worker
+ * operations even under FORCE ROW LEVEL SECURITY.
+ */
+export const applyServiceGucs = async (client) => {
+  const pgcryptoKey = process.env.DB_ENCRYPTION_KEY || "";
+  await client.query(
+    "SELECT set_config('app.is_admin', 'true', true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.pgcrypto_key', $1, true)",
+    [pgcryptoKey],
+  );
+};
 
 /**
  * Helper to execute read queries using the replica pool when available
@@ -326,6 +412,69 @@ export const checkPoolsHealth = async () => {
   return result;
 };
 
+// Lightweight runtime RLS posture check (production only). Reports which role
+// the pools actually connected as and whether that role can bypass RLS; it
+// never logs connection strings or credentials. The first two columns are the
+// canonical role check; `restricted` additionally catches a role that owns
+// public tables (RLS is bypassed for owners unless the table has FORCE RLS).
+// With REQUIRE_RLS_APP_ROLE=true a non-restrictive posture is fatal; otherwise
+// it is a loud warning so an existing deployment keeps running.
+async function verifyRuntimeRole(pool) {
+  if (!isProduction) return null;
+  const { rows } = await pool.query(`SELECT current_user, COALESCE(rolbypassrls, false) AS bypassrls,
+    (current_user = 'trstprep_app' AND NOT rolsuper AND NOT rolbypassrls
+      AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+        AND relkind IN ('r','p') AND pg_has_role(relowner, 'USAGE'))) AS restricted
+    FROM pg_roles WHERE rolname = current_user`);
+  const {
+    current_user: currentUser = "unknown",
+    bypassrls = false,
+    restricted = false,
+  } = rows[0] ?? {};
+  const appRoleConfigured = Boolean(appConnectionUrl);
+  const rlsRestricts = appRoleConfigured && restricted === true;
+  const report = {
+    event: "rls_runtime_role_check",
+    currentUser,
+    bypassrls,
+    appRoleConfigured,
+    rlsRestricts,
+  };
+  const line = "[DB][SECURITY][RLS] " + JSON.stringify(report);
+  if (rlsRestricts) console.log(line);
+  else console.warn(line);
+  if (!rlsRestricts && requireRlsAppRole) {
+    throw Object.assign(
+      new Error(
+        `RLS is not enforced at runtime (current_user=${currentUser}, bypassrls=${bypassrls}, DATABASE_APP_URL ${appRoleConfigured ? "is set" : "is missing"}). Set DATABASE_APP_URL to the restricted trstprep_app role or unset REQUIRE_RLS_APP_ROLE.`,
+      ),
+      { code: "RLS_NOT_ENFORCED" },
+    );
+  }
+  return report;
+}
+
+export async function verifyRuntimeDatabaseRoles() {
+  const reports = [];
+  for (const pool of [...new Set([writePool, readPool])]) {
+    try {
+      reports.push(await verifyRuntimeRole(pool));
+    } catch (err) {
+      if (err.code === "RLS_NOT_ENFORCED") throw err;
+      // A pool/query failure must not take startup down in warn-only mode.
+      console.warn(
+        "[DB][SECURITY][RLS] runtime role check could not complete:",
+        err.message,
+      );
+      reports.push({
+        event: "rls_runtime_role_check_failed",
+        error: err.message,
+      });
+    }
+  }
+  return reports;
+}
+
 /**
  * Pre-warms pool connections so the first user request doesn't pay
  * the cold-connection establishment latency.
@@ -357,12 +506,14 @@ export const warmPools = async () => {
     }
     await Promise.all(promises);
     console.log("[DB] Connection pools warmed successfully.");
-    return { writeWarmed, readWarmed };
   } catch (err) {
     console.warn(
       "[DB] Pool pre-warming encountered an issue (non-fatal):",
       err.message,
     );
-    return { writeWarmed, readWarmed };
   }
+  // Verify the RLS posture once the pools exist. Warn-only by default; with
+  // REQUIRE_RLS_APP_ROLE=true a non-restrictive role throws here.
+  await verifyRuntimeDatabaseRoles();
+  return { writeWarmed, readWarmed };
 };

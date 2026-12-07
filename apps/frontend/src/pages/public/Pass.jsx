@@ -105,13 +105,20 @@ function Pass() {
     fetchPlatformStats();
     fetchPlans(false, controller.signal);
 
+    // Plan catalog changes rarely: poll once a minute, skip hidden tabs,
+    // and never overlap a slow request with the next tick.
+    let polling = false;
     const interval = setInterval(() => {
+      if (polling || (typeof document !== "undefined" && document.hidden))
+        return;
+      polling = true;
       const tickController = new AbortController();
       pollControllers.add(tickController);
       fetchPlans(true, tickController.signal).finally(() => {
+        polling = false;
         pollControllers.delete(tickController);
       });
-    }, 10000);
+    }, 60000);
 
     return () => {
       controller.abort();
@@ -153,13 +160,13 @@ function Pass() {
         const merged = hasFree ? processedPlans : processedPlans;
         setPlans(merged);
       } else {
-        setPlans([]);
+        if (!isBackground) setPlans([]);
       }
     } catch (error) {
       if (signal?.aborted) return;
       if (!isBackground)
         logger.error("Failed to fetch subscription plans:", error?.message);
-      setPlans([]);
+      if (!isBackground) setPlans([]);
     } finally {
       setLoading(false);
     }

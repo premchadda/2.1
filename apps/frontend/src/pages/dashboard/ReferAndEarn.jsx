@@ -81,8 +81,21 @@ export default function ReferAndEarn() {
     copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
+  const { data: referralConfig } = useQuery({
+    queryKey: ["referral-config"],
+    queryFn: async () => {
+      const res = await apiClient.get("/api/referrals/config");
+      return res.data?.data;
+    },
+    staleTime: 1000 * 60 * 30,
+    retry: false,
+  });
+
+  const rewards = referralConfig?.rewards || DEFAULT_REWARDS;
+  const friendDiscount = rewards?.[0]?.discount || "configured reward";
+
   const handleShare = (platform) => {
-    const text = `Join Trstprep and get 20% off on all test series! Use my referral code: ${referralCode}`;
+    const text = `Join Trstprep and get ${friendDiscount} off on qualifying plans! Use my referral code: ${referralCode}`;
     const _url = window.location.origin;
 
     if (platform === "whatsapp") {
@@ -108,18 +121,6 @@ export default function ReferAndEarn() {
       if (newWindow) newWindow.opener = null;
     }
   };
-
-  const { data: referralConfig } = useQuery({
-    queryKey: ["referral-config"],
-    queryFn: async () => {
-      const res = await apiClient.get("/api/referrals/config");
-      return res.data?.data;
-    },
-    staleTime: 1000 * 60 * 30,
-    retry: false,
-  });
-
-  const rewards = referralConfig?.rewards || DEFAULT_REWARDS;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-950 py-6 sm:py-8 pb-24 md:pb-10">
@@ -188,13 +189,13 @@ export default function ReferAndEarn() {
                 icon: Trophy,
                 color: "text-yellow-600 dark:text-amber-400",
                 value: stats.pendingRewards,
-                label: "Pending Rewards",
+                label: "Pending Referrals",
               },
               {
                 icon: CheckCircle,
                 color: "text-blue-600 dark:text-blue-400",
                 value: stats.usedDiscount,
-                label: "Discount Used",
+                label: "Successful Referrals",
               },
             ].map((stat, idx) => (
               <div

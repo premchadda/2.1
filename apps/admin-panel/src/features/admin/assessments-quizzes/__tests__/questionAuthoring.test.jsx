@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
+import QuestionForm from "../components/QuestionForm";
 import { OptionEditor } from "../components/OptionEditor";
 import RichQuestionField from "../components/RichQuestionField";
 import { quizTaxonomyOptions } from "../components/quizTaxonomy";
 import {
   alignOptionTranslations,
   editOptionOrder,
+  getEditorAnswer,
 } from "../components/questionOptionEdits";
 
 const bilingual = {
@@ -112,4 +114,57 @@ it("scopes quiz chapter and topic choices to the selected subject and chapter", 
   expect(
     quizTaxonomyOptions(subjects, chapters, topics, "2", "Saved label").topics,
   ).toEqual([]);
+});
+
+it("hydrates persisted answer identities before legacy positions", () => {
+  expect(
+    getEditorAnswer({
+      ...bilingual,
+      type: "mcq",
+      correctOptionIds: ["id-3"],
+    }),
+  ).toBe(2);
+  expect(
+    getEditorAnswer({
+      ...bilingual,
+      type: "msq",
+      correct_option_ids: ["id-1", "id-3"],
+    }),
+  ).toEqual([0, 2]);
+  expect(getEditorAnswer({ type: "mcq", correct_option: "0" })).toBe(0);
+  expect(getEditorAnswer({ type: "mcq" })).toBeNull();
+  expect(getEditorAnswer({ type: "numeric", correctOption: "1.5-2.0" })).toBe(
+    "1.5-2.0",
+  );
+});
+
+it("uses the shared editor to save practice drafts and publish without changing choice identity", () => {
+  const onSubmit = vi.fn();
+  const question = {
+    ...bilingual,
+    category: "practice",
+    subject: "Mathematics",
+    subjectId: 1,
+    questionText: "What is two plus two?",
+    type: "mcq",
+  };
+  render(
+    <QuestionForm
+      practice
+      isOpen
+      onClose={vi.fn()}
+      onSubmit={onSubmit}
+      formData={question}
+      setFormData={vi.fn()}
+      subjects={[{ id: 1, name: "Mathematics" }]}
+      chapters={[]}
+      topics={[]}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save as Draft" }));
+  fireEvent.click(screen.getByRole("button", { name: "Publish Question" }));
+  expect(onSubmit.mock.calls).toEqual([
+    [question, "draft"],
+    [question, "active"],
+  ]);
 });

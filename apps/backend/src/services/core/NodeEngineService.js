@@ -238,8 +238,9 @@ export class NodeEngineService {
     }
     nodeId = numericNodeId;
 
-    const client = await this.db.connect();
+    let client;
     try {
+      client = await this.db.connect();
       await client.query("BEGIN");
 
       // Verify the node EXISTS before writing anything. user_node_skill has
@@ -299,35 +300,11 @@ export class NodeEngineService {
         );
       }
 
-      // Update node difficulty signal in ai_meta (nodeRes fetched above)
-      {
-        const aiMeta =
-          typeof nodeRes.rows[0].ai_meta === "string"
-            ? JSON.parse(nodeRes.rows[0].ai_meta || "{}")
-            : nodeRes.rows[0].ai_meta || {};
-
-        const nodeAttempts = (aiMeta.attempt_count || 0) + 1;
-        const nodeCorrect = (aiMeta.correct_count || 0) + (isCorrect ? 1 : 0);
-        const correctRate = nodeCorrect / nodeAttempts;
-        const difficultyScore = Number((1 - correctRate).toFixed(4));
-
-        const updatedMeta = {
-          ...aiMeta,
-          attempt_count: nodeAttempts,
-          correct_count: nodeCorrect,
-          correct_rate: Number(correctRate.toFixed(4)),
-          difficulty_score: difficultyScore,
-        };
-
-        await client.query(
-          `UPDATE nodes SET ai_meta = $1, updated_at = NOW() WHERE id = $2`,
-          [JSON.stringify(updatedMeta), nodeId],
-        );
-      }
-
+      // Self-reported practice affects only this learner's mastery.
+      // Shared node difficulty requires trusted, aggregated assessment results.
       await client.query("COMMIT");
       logger.info(
-        `[NodeEngine] Updated skill & node difficulty for user ${userId}, node ${nodeId} (mastery: ${newMastery})`,
+        `[NodeEngine] Updated learner skill for user ${userId}, node ${nodeId} (mastery: ${newMastery})`,
       );
 
       return {
@@ -337,11 +314,11 @@ export class NodeEngineService {
         correctCount,
       };
     } catch (err) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
       logger.error(`[NodeEngine] Error recording attempt:`, err.message);
       throw err;
     } finally {
-      client.release();
+      client?.release();
     }
   }
 }

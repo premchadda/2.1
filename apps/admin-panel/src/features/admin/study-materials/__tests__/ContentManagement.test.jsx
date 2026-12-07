@@ -39,6 +39,7 @@ it("separates colliding subject and material IDs when browsing or saving content
   const videos = [
     { id: 21, title: "Chemical reactions", study_material_id: 7 },
     { id: 22, title: "Linear equations", study_material_id: 12 },
+    { id: 23, title: "Algebra overview", subject_id: 7 },
   ];
   const rowsByUrl = {
     "/admin/subjects": subjects,
@@ -47,7 +48,7 @@ it("separates colliding subject and material IDs when browsing or saving content
     "/admin/chapters?subjectId=7": [{ id: 30, title: "Equations" }],
     "/admin/chapters?studyMaterialId=7": [{ id: 31, title: "Reactions" }],
     "/admin/subject-videos": videos,
-    "/admin/subject-videos?subjectId=7": [videos[1]],
+    "/admin/subject-videos?subjectId=7": [videos[1], videos[2]],
     "/admin/subject-videos?studyMaterialId=7": [videos[0]],
   };
   get.mockImplementation(async (url) => ({
@@ -56,25 +57,31 @@ it("separates colliding subject and material IDs when browsing or saving content
   post.mockResolvedValue({ data: { success: true } });
 
   render(<ContentManagement />);
-  const scope = await screen.findByRole("combobox", {
-    name: "Subject or study material",
+  const subjectScope = await screen.findByRole("combobox", { name: "Subject" });
+  const materialScope = screen.getByRole("combobox", {
+    name: "Study material scope",
   });
-  expect(screen.getByRole("option", { name: "Algebra" }).value).toBe(
-    "subject:7",
-  );
-  expect(screen.getByRole("option", { name: "Chemistry material" }).value).toBe(
-    "material:7",
-  );
+  expect(
+    within(subjectScope).getByRole("option", { name: "Algebra" }),
+  ).toHaveValue("7");
+  expect(
+    within(subjectScope).queryByRole("option", { name: "Chemistry material" }),
+  ).toBeNull();
+  expect(
+    within(materialScope).getByRole("option", { name: "Chemistry material" }),
+  ).toHaveValue("7");
 
-  fireEvent.change(scope, { target: { value: "subject:7" } });
+  fireEvent.change(subjectScope, { target: { value: "7" } });
   await screen.findByRole("option", { name: "Equations" });
   await screen.findByText("Linear equations");
+  expect(screen.getByText("Algebra overview")).toBeInTheDocument();
   expect(screen.queryByText("Chemical reactions")).not.toBeInTheDocument();
   expect(
     get.mock.calls.some(([url]) => url.includes("studyMaterialId=7")),
   ).toBe(false);
 
-  fireEvent.change(scope, { target: { value: "material:7" } });
+  fireEvent.change(materialScope, { target: { value: "7" } });
+  expect(subjectScope).toHaveValue("");
   await screen.findByRole("option", { name: "Reactions" });
   await screen.findByText("Chemical reactions");
   expect(screen.queryByText("Linear equations")).not.toBeInTheDocument();
@@ -86,7 +93,7 @@ it("separates colliding subject and material IDs when browsing or saving content
 
   fireEvent.click(screen.getByRole("button", { name: "Add Videos" }));
   const materialPicker = screen.getByRole("combobox", {
-    name: /Study Material/,
+    name: /^Study Material \*/,
   });
   expect(materialPicker).toHaveValue("7");
   expect(

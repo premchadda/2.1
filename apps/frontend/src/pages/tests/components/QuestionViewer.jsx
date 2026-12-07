@@ -923,6 +923,35 @@ export default function QuestionViewer({
           </div>
         )}
 
+      {reviewMode &&
+        (!isReattemptActive || hasReattemptedCurrentQ) &&
+        [
+          currentQ?.speedTip,
+          currentQ?.predictedWeight,
+          currentQ?.method,
+          currentQ?.trap,
+        ].some(
+          (value) => typeof value === "string" || typeof value === "number",
+        ) && (
+          <aside
+            className="rounded-lg border p-3 my-3"
+            aria-label="Speed review guidance"
+          >
+            {[
+              ["Speed tip", currentQ.speedTip],
+              ["Predicted weight", currentQ.predictedWeight],
+              ["Method", currentQ.method],
+              ["Trap", currentQ.trap],
+            ].map(([label, value]) =>
+              typeof value === "string" || typeof value === "number" ? (
+                <p key={label}>
+                  <strong>{label}: </strong>
+                  {String(value)}
+                </p>
+              ) : null,
+            )}
+          </aside>
+        )}
       {/* Solution / Explanation Content */}
       {reviewMode &&
         (currentQ?.explanation ||

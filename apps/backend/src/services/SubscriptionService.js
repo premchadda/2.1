@@ -231,8 +231,9 @@ class SubscriptionService {
     // Compute expiry server-side: max(now, +plan days), hard-capped at 366
     // days out (lifetime plans excepted). Any client expiryDate is ignored.
     const cappedDays = planType === "pro_lifetime" ? days : Math.min(days, 366);
-    const client = await getPool().connect();
+    let client;
     try {
+      client = await getPool().connect();
       await client.query("BEGIN");
 
       // MED createSubscription max: extend from existing expiry (no lost days).
@@ -279,10 +280,12 @@ class SubscriptionService {
       await client.query("COMMIT");
       return result.rows[0];
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK");
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   }
 
@@ -341,27 +344,44 @@ class SubscriptionService {
     return result.rows;
   }
 
-  async createReattempt(parentAttemptId, reattemptType) {
+  async createReattempt(userId, parentAttemptId, reattemptType) {
+    if (!userId) {
+      const err = new Error("User authentication is required");
+      err.status = 401;
+      throw err;
+    }
     if (!parentAttemptId) {
-      throw new Error("Parent attempt ID is required");
+      const err = new Error("Parent attempt ID is required");
+      err.status = 400;
+      throw err;
     }
 
     const { attemptService } =
       await import("../modules/attempts/attempt.service.js");
-    // Primary pool: this existence check gates a write (attempt creation) —
+    // Primary pool: this existence/ownership check gates a write (attempt creation) —
     // replica lag must not influence it.
     const parentAttempt = await getPool().query(
       `SELECT user_id FROM attempts WHERE id = $1`,
       [parentAttemptId],
     );
     if (!parentAttempt.rows[0]) {
-      throw new Error(
+      const err = new Error(
         `Parent attempt not found with ID: ${parentAttemptId}. Please ensure the attempt exists and try again.`,
       );
+      err.status = 404;
+      throw err;
+    }
+    if (String(parentAttempt.rows[0].user_id) !== String(userId)) {
+      const err = new Error(
+        "You do not have permission to reattempt this attempt",
+      );
+      err.status = 403;
+      err.code = "FORBIDDEN";
+      throw err;
     }
 
     const res = await attemptService.createReattempt(
-      parentAttempt.rows[0].user_id,
+      userId,
       parentAttemptId,
       reattemptType,
     );

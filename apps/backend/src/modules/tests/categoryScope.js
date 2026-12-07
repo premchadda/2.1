@@ -31,6 +31,8 @@ export const getTestCategoryScopeError = async (
        WHERE parent.id <> ALL(lineage.visited)
      )
      SELECT selected.stage_ids, selected.scopes AS series_stage_scopes,
+            (SELECT jsonb_agg(jsonb_build_object('stageId', stage_id, 'visible', is_visible))
+             FROM series_stage_categories WHERE category_id = selected.id AND series_id = $2) AS assignments,
             ARRAY(SELECT test_series_id FROM test_category_series WHERE test_category_id = selected.id) AS series_ids,
             COALESCE((SELECT jsonb_agg(scopes) FROM lineage WHERE depth > 0), '[]') AS ancestor_scopes,
             EXISTS (
@@ -38,7 +40,7 @@ export const getTestCategoryScopeError = async (
               WHERE NOT available OR parent_id = ANY(visited)
             ) AS blocked_ancestry
      FROM lineage selected WHERE selected.depth = 0`,
-    [categoryId],
+    [categoryId, seriesId || null],
   );
   const scope = rows[0];
   if (!scope || scope.blocked_ancestry)
@@ -59,6 +61,15 @@ export const getTestCategoryScopeError = async (
   const ancestorScopes = (scope.ancestor_scopes ?? []).filter(Array.isArray);
   if (ancestorScopes.some((pairs) => !matchesPair(pairs))) {
     return "A parent category is unavailable for this series and stage combination";
+  }
+  if (Array.isArray(scope.assignments) && scope.assignments.length) {
+    return matchesPair(
+      scope.assignments
+        .filter((item) => item.visible)
+        .map((item) => ({ ...item, seriesId })),
+    )
+      ? null
+      : "The selected category is unavailable in the assigned series-stage tree";
   }
   if (Array.isArray(scope.series_stage_scopes)) {
     return matchesPair(scope.series_stage_scopes)
@@ -121,10 +132,16 @@ export const validateSeriesStageScopes = async (db, value) => {
      LEFT JOIN stages st ON st.id = pair."stageId"
      WHERE s.id IS NULL OR st.id IS NULL
        OR to_jsonb(s)->>'is_deleted' = 'true' OR to_jsonb(st)->>'is_deleted' = 'true'
+       OR s.is_active IS FALSE OR st.is_active IS FALSE
+       OR s.exam_id IS DISTINCT FROM st.exam_id
+       OR NOT (st.id = COALESCE(s.stage_id,0) OR st.id = ANY(COALESCE(s.stages,'{}'::int[])))
      LIMIT 1`,
     [JSON.stringify(scopes)],
   );
   return rows.length
-    ? { error: "A selected test series or stage does not exist" }
+    ? {
+        error:
+          "A selected stage is unavailable or does not belong to its test series",
+      }
     : { scopes };
 };

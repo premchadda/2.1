@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useEffect, useRef, useMemo } from "react";
 import { twMerge } from "tailwind-merge";
 
 /**
@@ -21,7 +21,6 @@ function AnimatedHero({
   overlay: _overlay = true,
 }) {
   const canvasRef = useRef(null);
-  const [_mousePosition, setMousePosition] = useState({ x: 0, y: 0 });
   const containerRef = useRef(null);
 
   // Page-specific animation configurations
@@ -265,22 +264,6 @@ function AnimatedHero({
 
   const config = pageConfigs[pageType] || pageConfigs.default;
 
-  // Handle mouse movement for parallax effects
-  useEffect(() => {
-    const handleMouseMove = (e) => {
-      if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      setMousePosition({
-        x: (e.clientX - rect.left) / rect.width,
-        y: (e.clientY - rect.top) / rect.height,
-      });
-    };
-
-    const container = containerRef.current;
-    container?.addEventListener("mousemove", handleMouseMove);
-    return () => container?.removeEventListener("mousemove", handleMouseMove);
-  }, []);
-
   // Particle animation with canvas
   useEffect(() => {
     if (!canvasRef.current || config.particles.count === 0) return;
@@ -288,7 +271,6 @@ function AnimatedHero({
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    let animationId;
     let particles = [];
 
     const resize = () => {
@@ -318,12 +300,7 @@ function AnimatedHero({
       "(prefers-reduced-motion: reduce)",
     ).matches;
 
-    const animate = () => {
-      if (document.hidden || prefersReducedMotion) {
-        animationId = requestAnimationFrame(animate);
-        return;
-      }
-
+    const drawFrame = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       particles.forEach((p) => {
@@ -350,15 +327,52 @@ function AnimatedHero({
         }
         ctx.fill();
       });
+    };
 
-      animationId = requestAnimationFrame(animate);
+    let particleFrameId = 0;
+    const animate = () => {
+      // visibilitychange restarts the loop; don't wake the CPU while hidden.
+      if (document.hidden) return;
+      drawFrame();
+      particleFrameId = requestAnimationFrame(animate);
     };
 
     initParticles();
-    animate();
+
+    if (prefersReducedMotion) {
+      drawFrame();
+      return () => window.removeEventListener("resize", resize);
+    }
+
+    // Start after the first idle period: the hero is usually the LCP element,
+    // so the decorative loop must not compete with the initial render.
+    // schedule() is idempotent: whichever of idle/visibility fires last wins
+    // and there is never more than one animation loop.
+    const schedule = () => {
+      cancelAnimationFrame(particleFrameId);
+      particleFrameId = requestAnimationFrame(animate);
+    };
+    let idleId = null;
+    let timeoutId = null;
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(schedule, { timeout: 1000 });
+    } else {
+      timeoutId = setTimeout(schedule, 250);
+    }
+
+    const handleVisibility = () => {
+      cancelAnimationFrame(particleFrameId);
+      if (!document.hidden) schedule();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      cancelAnimationFrame(animationId);
+      cancelAnimationFrame(particleFrameId);
+      if (idleId !== null && window.cancelIdleCallback) {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("resize", resize);
     };
   }, [config]);

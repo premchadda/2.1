@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { adminAPI } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
+import { useAuth } from "../../../shared/providers/AuthContext";
+import { canAccessResource } from "../../../shared/lib/rbac";
 
 // FIX C6: ResultsManager now has working Export CSV, View Details modal, and Analytics buttons
 const formatAnswerDisplay = (
@@ -64,8 +66,28 @@ const formatAnswerDisplay = (
 };
 
 export default function ResultsManager() {
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+  const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  const canViewRankings = canAccessResource(
+    permissions,
+    "analytics",
+    permissions.includes("*"),
+  );
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedType = searchParams.get("assessmentType");
+  const assessmentType = ["quiz", "test", "catalog-quiz"].includes(
+    requestedType,
+  )
+    ? requestedType
+    : "all";
+  const catalogResults = assessmentType === "catalog-quiz";
+  const resultTitle = catalogResults
+    ? "Catalog Quiz Results"
+    : assessmentType === "quiz"
+      ? "Quiz Results"
+      : assessmentType === "test"
+        ? "Test Results"
+        : "Assessment Results";
 
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -85,6 +107,43 @@ export default function ResultsManager() {
     () => searchParams.get("from") || "",
   );
   const [toDate, setToDate] = useState(() => searchParams.get("to") || "");
+  const [scopeFilters, setScopeFilters] = useState(() =>
+    Object.fromEntries(
+      ["examId", "stageId", "seasonId"].map((key) => [
+        key,
+        searchParams.get(key) || "all",
+      ]),
+    ),
+  );
+  const [scopeOptions, setScopeOptions] = useState({
+    examId: [],
+    stageId: [],
+    seasonId: [],
+  });
+  useEffect(() => {
+    let active = true;
+    Promise.all(
+      [
+        ["examId", "getExams"],
+        ["stageId", "getStages"],
+        ["seasonId", "getExamSeasons"],
+      ].map(async ([key, method]) => {
+        if (typeof adminAPI[method] !== "function") return;
+        try {
+          const response = await adminAPI[method]();
+          const data = response?.data?.data ?? response?.data ?? [];
+          if (active && Array.isArray(data))
+            setScopeOptions((previous) => ({ ...previous, [key]: data }));
+        } catch {
+          if (active)
+            toast.error(`Unable to load ${key.replace("Id", "")} filters`);
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
   const [testsList, setTestsList] = useState([]);
   const [seriesList, setSeriesList] = useState([]);
   const [selectedResult, setSelectedResult] = useState(null);
@@ -95,11 +154,20 @@ export default function ResultsManager() {
   const [detailError, setDetailError] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(15);
-  const filterMountedRef = useRef(false);
+  const resultRequest = useRef(0);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filter, testIdFilter, seriesIdFilter, fromDate, toDate]);
+  }, [
+    assessmentType,
+    searchTerm,
+    filter,
+    testIdFilter,
+    seriesIdFilter,
+    scopeFilters,
+    fromDate,
+    toDate,
+  ]);
 
   // Parse "85%"-style strings as well as numbers.
   const pctOf = (v) => {
@@ -119,59 +187,79 @@ export default function ResultsManager() {
     return pctOf(r?.percentage) >= 50;
   };
 
-  const fetchResults = useCallback(
-    async (overrideParams) => {
-      try {
-        const pageLimit = 500;
-        const filterParams = overrideParams ?? {
-          ...(testIdFilter !== "all" ? { testId: testIdFilter } : {}),
-          ...(seriesIdFilter !== "all" ? { seriesId: seriesIdFilter } : {}),
-          ...(filter !== "all" ? { status: filter } : {}),
-          ...(searchTerm.trim() ? { search: searchTerm.trim() } : {}),
-          ...(fromDate ? { from: fromDate } : {}),
-          ...(toDate ? { to: toDate } : {}),
-        };
-        const firstRes = await adminAPI.getResults({
-          page: 1,
-          limit: pageLimit,
-          ...filterParams,
-        });
-        if (!firstRes) return;
-        if (firstRes.data?.success) {
-          let allRows = firstRes.data.data || [];
-          const totalPagesCount = firstRes.data?.pagination?.totalPages || 1;
-          const maxPages = Math.min(totalPagesCount, 10);
-          if (maxPages > 1) {
-            const rest = await Promise.all(
-              Array.from({ length: maxPages - 1 }, (_, i) =>
-                adminAPI.getResults({
-                  page: i + 2,
-                  limit: pageLimit,
-                  ...filterParams,
-                }),
+  const fetchResults = useCallback(async () => {
+    const request = ++resultRequest.current;
+    try {
+      const pageLimit = 500;
+      const filterParams = {
+        ...(!catalogResults
+          ? Object.fromEntries(
+              Object.entries(scopeFilters).filter(
+                ([, value]) => value !== "all",
               ),
-            );
-            for (const r of rest) {
-              if (r?.data?.success && Array.isArray(r.data.data)) {
-                allRows = allRows.concat(r.data.data);
-              }
+            )
+          : {}),
+        ...(assessmentType !== "all" ? { assessmentType } : {}),
+        ...(!catalogResults && testIdFilter !== "all"
+          ? { testId: testIdFilter }
+          : {}),
+        ...(!catalogResults && seriesIdFilter !== "all"
+          ? { seriesId: seriesIdFilter }
+          : {}),
+        ...(filter !== "all" ? { status: filter } : {}),
+        ...(searchTerm.trim() ? { search: searchTerm.trim() } : {}),
+        ...(fromDate ? { from: fromDate } : {}),
+        ...(toDate ? { to: toDate } : {}),
+      };
+      const firstRes = await adminAPI.getResults({
+        page: 1,
+        limit: pageLimit,
+        ...filterParams,
+      });
+      if (!firstRes || request !== resultRequest.current) return;
+      if (firstRes.data?.success) {
+        let allRows = firstRes.data.data || [];
+        const totalPagesCount = firstRes.data?.pagination?.totalPages || 1;
+        const maxPages = Math.min(totalPagesCount, 10);
+        if (maxPages > 1) {
+          const rest = await Promise.all(
+            Array.from({ length: maxPages - 1 }, (_, i) =>
+              adminAPI.getResults({
+                page: i + 2,
+                limit: pageLimit,
+                ...filterParams,
+              }),
+            ),
+          );
+          for (const r of rest) {
+            if (r?.data?.success && Array.isArray(r.data.data)) {
+              allRows = allRows.concat(r.data.data);
             }
           }
-          setResults(allRows);
         }
-      } catch (error) {
-        logger.error("Failed to fetch results:", error);
-        toast.error("Failed to load results");
-        setResults([]);
-      } finally {
-        setLoading(false);
+        if (request === resultRequest.current) setResults(allRows);
       }
-    },
-    [testIdFilter, seriesIdFilter, filter, searchTerm, fromDate, toDate],
-  );
+    } catch (error) {
+      if (request !== resultRequest.current) return;
+      logger.error("Failed to fetch results:", error);
+      toast.error("Failed to load results");
+      setResults([]);
+    } finally {
+      if (request === resultRequest.current) setLoading(false);
+    }
+  }, [
+    assessmentType,
+    catalogResults,
+    testIdFilter,
+    seriesIdFilter,
+    scopeFilters,
+    filter,
+    searchTerm,
+    fromDate,
+    toDate,
+  ]);
 
   useEffect(() => {
-    fetchResults({});
     // Load filter dropdown metadata when available
     if (typeof adminAPI.getTests === "function") {
       Promise.resolve(adminAPI.getTests({ limit: 200 }))
@@ -189,18 +277,14 @@ export default function ResultsManager() {
         })
         .catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!filterMountedRef.current) {
-      filterMountedRef.current = true;
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      fetchResults();
-    }, 250);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(fetchResults, 250);
+    return () => {
+      clearTimeout(timer);
+      resultRequest.current += 1;
+    };
   }, [fetchResults]);
 
   // FIX C6: Export CSV handler (exports the FILTERED set, CSV-sanitized)
@@ -318,6 +402,8 @@ export default function ResultsManager() {
   }, [showAnalytics]);
 
   const filteredResults = results.filter((r) => {
+    if (assessmentType !== "all" && r.assessmentType !== assessmentType)
+      return false;
     const search = searchTerm.toLowerCase();
     const matchesSearch =
       !search ||
@@ -331,8 +417,11 @@ export default function ResultsManager() {
       (filter === "passed" && passed) ||
       (filter === "failed" && !passed);
     const matchesTest =
-      testIdFilter === "all" || String(r.testId ?? "") === String(testIdFilter);
+      catalogResults ||
+      testIdFilter === "all" ||
+      String(r.testId ?? "") === String(testIdFilter);
     const matchesSeries =
+      catalogResults ||
       seriesIdFilter === "all" ||
       String(r.seriesId ?? "") === String(seriesIdFilter);
     const attemptedTs = r.attemptedAt
@@ -546,22 +635,28 @@ export default function ResultsManager() {
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-            Test Results
+            {resultTitle}
           </h1>
           <p className="text-gray-600 dark:text-gray-400">
-            View and analyze all test results
+            {assessmentType === "quiz"
+              ? "Quiz attempts recorded by the test runner"
+              : "View and analyze assessment attempts"}
           </p>
         </div>
         {/* Header Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate("/admin/leaderboards")}
-            className="flex items-center gap-2 px-4 py-2 border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-sm font-semibold transition"
-          >
-            <Trophy className="w-4 h-4" />
-            Leaderboards
-          </button>
+          {canViewRankings && !catalogResults && (
+            <Link
+              to={
+                testIdFilter === "all"
+                  ? "/admin/leaderboards"
+                  : `/admin/leaderboards?testId=${encodeURIComponent(testIdFilter)}`
+              }
+              className="flex items-center gap-2 px-4 py-2 border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-sm font-semibold transition"
+            >
+              <Trophy className="w-4 h-4" /> Leaderboards
+            </Link>
+          )}
           <button
             type="button"
             onClick={handleExportCSV}
@@ -605,6 +700,37 @@ export default function ResultsManager() {
         </div>
       </div>
 
+      <nav
+        aria-label="Assessment result type"
+        className="mb-4 flex flex-wrap gap-2"
+      >
+        {[
+          ["all", "All Results"],
+          ["test", "Test Results"],
+          ["quiz", "Quiz Results"],
+          ["catalog-quiz", "Catalog Quiz Results"],
+        ].map(([type, label]) => (
+          <button
+            key={type}
+            type="button"
+            aria-pressed={type === assessmentType}
+            onClick={() => {
+              const next = new URLSearchParams(searchParams);
+              if (type === "all") next.delete("assessmentType");
+              else next.set("assessmentType", type);
+              setSearchParams(next);
+            }}
+            className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+              type === assessmentType
+                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
       {/* Filters */}
       <div className="bg-white dark:bg-gray-800 p-3 sm:p-4 rounded-xl border border-gray-200 dark:border-gray-700 mb-6 space-y-3">
         <div className="flex flex-col sm:flex-row gap-3">
@@ -632,39 +758,73 @@ export default function ResultsManager() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <select
-            aria-label="Filter by test series"
-            value={seriesIdFilter}
-            onChange={(e) => setSeriesIdFilter(e.target.value)}
-            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-          >
-            <option value="all">All Test Series</option>
-            {seriesList.map((s) => {
-              const sid = s.id ?? s._id;
-              return (
-                <option key={sid} value={sid}>
-                  {s.title || s.name || `Series #${sid}`}
-                </option>
-              );
-            })}
-          </select>
+          {!catalogResults && (
+            <>
+              {[
+                ["examId", "Exam"],
+                ["stageId", "Stage"],
+                ["seasonId", "Cycle"],
+              ].map(([key, label]) => (
+                <select
+                  key={key}
+                  aria-label={`Filter by ${label.toLowerCase()}`}
+                  value={scopeFilters[key]}
+                  onChange={(event) => {
+                    setScopeFilters((previous) => ({
+                      ...previous,
+                      [key]: event.target.value,
+                    }));
+                    setCurrentPage(1);
+                  }}
+                  className="px-3 py-2 bg-white dark:bg-gray-900 border rounded-lg text-sm"
+                >
+                  <option value="all">All {label}s</option>
+                  {scopeOptions[key].map((item) => (
+                    <option
+                      key={item.id ?? item._id}
+                      value={item.id ?? item._id}
+                    >
+                      {item.name || item.title || item.label || item.year}
+                    </option>
+                  ))}
+                </select>
+              ))}
 
-          <select
-            aria-label="Filter by test"
-            value={testIdFilter}
-            onChange={(e) => setTestIdFilter(e.target.value)}
-            className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-          >
-            <option value="all">All Tests</option>
-            {testsList.map((t) => {
-              const tid = t.id ?? t._id;
-              return (
-                <option key={tid} value={tid}>
-                  {t.title || t.name || `Test #${tid}`}
-                </option>
-              );
-            })}
-          </select>
+              <select
+                aria-label="Filter by test series"
+                value={seriesIdFilter}
+                onChange={(e) => setSeriesIdFilter(e.target.value)}
+                className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">All Test Series</option>
+                {seriesList.map((s) => {
+                  const sid = s.id ?? s._id;
+                  return (
+                    <option key={sid} value={sid}>
+                      {s.title || s.name || `Series #${sid}`}
+                    </option>
+                  );
+                })}
+              </select>
+
+              <select
+                aria-label="Filter by test"
+                value={testIdFilter}
+                onChange={(e) => setTestIdFilter(e.target.value)}
+                className="px-3 py-2 bg-white dark:bg-gray-900 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">All Tests</option>
+                {testsList.map((t) => {
+                  const tid = t.id ?? t._id;
+                  return (
+                    <option key={tid} value={tid}>
+                      {t.title || t.name || `Test #${tid}`}
+                    </option>
+                  );
+                })}
+              </select>
+            </>
+          )}
 
           <input
             type="date"

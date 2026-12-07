@@ -35,6 +35,10 @@ vi.mock("react-router-dom", () => ({
   useSearchParams: () => [new URLSearchParams(), vi.fn()],
 }));
 
+vi.mock("../../../shared/providers/AuthContext", () => ({
+  useAuth: () => ({ user: { permissions: ["audit:view"] } }),
+}));
+
 vi.mock("react-hot-toast", () => ({
   default: mockToast,
   toast: mockToast,
@@ -266,7 +270,7 @@ describe("Group 4 Admin Fixes", () => {
     );
     fireEvent.click(screen.getAllByText(/Create New Quiz/i)[0]);
 
-    fireEvent.change(document.getElementById("quiz-title"), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Quiz Title" }), {
       target: { value: "Math Quiz" },
     });
 
@@ -281,11 +285,11 @@ describe("Group 4 Admin Fixes", () => {
     // Numeric subject in Question Picker must not crash filter
     fireEvent.click(screen.getByText(/2\. Questions/i));
     fireEvent.click(screen.getByText(/Browse Question Bank/i));
-    const pickerInput = screen.getByPlaceholderText(
-      /Filter questions by text or subject/i,
-    );
+    const pickerInput = screen.getByRole("searchbox", {
+      name: "Search bank questions",
+    });
     fireEvent.change(pickerInput, { target: { value: "123" } });
-    expect(screen.getByText("2+2=?")).toBeInTheDocument();
+    expect(await screen.findByText("2+2=?")).toBeInTheDocument();
   });
 
   it("ResultsManager labels skipped '-' answers as Skipped instead of Wrong", async () => {

@@ -155,6 +155,13 @@ async function shouldDeliverNow(userId, frequency) {
   }
 }
 
+const isUnavailableUser = (user) =>
+  user.isDeleted === true ||
+  user.is_deleted === true ||
+  Boolean(user.deletedAt || user.deleted_at) ||
+  user.isActive === false ||
+  user.is_active === false;
+
 export const dispatchNotification = async (
   userId,
   {
@@ -170,6 +177,12 @@ export const dispatchNotification = async (
 ) => {
   const user = preloadedUser || (await dbHelpers.findById("users", userId));
   if (!user) return { success: false, reason: "user_not_found" };
+  if (isUnavailableUser(user)) {
+    console.warn(
+      `[NotificationService] Skipped notification for unavailable (soft-deleted/inactive) user ${userId}`,
+    );
+    return { success: false, reason: "user_unavailable" };
+  }
 
   // Respect admin notification toggles — previously these settings were persisted
   // but never read, so toggling them had no effect. Also respect
@@ -394,7 +407,7 @@ export const sendScheduledReminders = async ({ inactivityHours = 24 } = {}) => {
        FROM test_attempts
        GROUP BY user_id
      ) a ON a.user_id = u.id
-     WHERE u.is_active = true
+     WHERE u.is_active = true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL
        AND (a.last_activity IS NULL
             OR a.last_activity <= NOW() - ($1 * INTERVAL '1 hour'))`,
     [inactivityHours],

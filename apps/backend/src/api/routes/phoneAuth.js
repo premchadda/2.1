@@ -1,5 +1,7 @@
 import express from "express";
+import jwt from "jsonwebtoken";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import { getRuntimeSecuritySettings } from "../../services/SettingsService.js";
 import { auth } from "../../middleware/auth.middleware.js";
 import crypto from "crypto";
 import SmsService from "../../services/SmsService.js";
@@ -364,16 +366,63 @@ router.post(
         );
       }
 
-      // Capture session for per-device revocation (was missing — phone-authed
-      // users couldn't be logged out). Falls back gracefully if session capture fails.
-      let sessionId = null;
-      try {
-        sessionId = await captureSession(req, userId, "phone");
-      } catch (sessErr) {
-        logger.error(
-          "[Phone Auth] Session capture failed (non-fatal):",
-          sessErr.message,
-        );
+      // ── 2FA GATE (Phone OTP) ────────────────────────────────────────────
+      // Existing users with TOTP 2FA enabled must complete second-factor
+      // verification via /api/auth/login/2fa before receiving session tokens.
+      if (!isNewUser) {
+        try {
+          const twoFaRow = await pool.query(
+            "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
+            [String(userId)],
+          );
+          const securitySettings = await getRuntimeSecuritySettings();
+          if (
+            securitySettings.twoFactorAuth &&
+            twoFaRow.rows.length > 0 &&
+            twoFaRow.rows[0].enabled === true
+          ) {
+            const phoneRole2fa = userResult.rows[0]?.role || "user";
+            const tempToken = jwt.sign(
+              {
+                userId,
+                role: phoneRole2fa,
+                type: "2fa-pending",
+                rememberMe: true,
+              },
+              process.env.JWT_2FA_SECRET || process.env.JWT_SECRET,
+              { expiresIn: "5m" },
+            );
+            return res.status(200).json({
+              success: true,
+              requires2FA: true,
+              message: "Two-factor authentication required",
+              data: { tempToken },
+            });
+          }
+        } catch (twoFaErr) {
+          logger.error(
+            "[Phone Auth] 2FA check failed (fail-closed):",
+            twoFaErr.message,
+          );
+          return res.status(401).json({
+            success: false,
+            code: "TWOFA_CHECK_UNAVAILABLE",
+            error:
+              "Two-factor verification is currently unavailable. Please try again later.",
+          });
+        }
+      }
+      // ── END 2FA GATE ──────────────────────────────────────────────────
+
+      // Capture session for per-device revocation. Fail closed if session
+      // capture fails so sessionless JWTs are never issued.
+      const sessionId = await captureSession(req, userId, "phone");
+      if (!sessionId) {
+        return res.status(503).json({
+          success: false,
+          code: "SESSION_CREATION_FAILED",
+          error: "Unable to establish a secure session. Please try again.",
+        });
       }
 
       // Enforce session limit (admin unlimited) — same policy as email/Google login
@@ -400,8 +449,9 @@ router.post(
           }
           const phoneLimitNum = Number(phoneSessionLimit);
           if (Number.isFinite(phoneLimitNum)) {
-            const client = await pool.connect();
+            let client;
             try {
+              client = await pool.connect();
               await client.query("BEGIN");
               await client.query(
                 `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
@@ -435,10 +485,10 @@ router.post(
                 await client.query("COMMIT");
               }
             } catch (err) {
-              await client.query("ROLLBACK");
+              await client?.query("ROLLBACK");
               throw err;
             } finally {
-              client.release();
+              client?.release();
             }
           }
         } catch (limitErr) {

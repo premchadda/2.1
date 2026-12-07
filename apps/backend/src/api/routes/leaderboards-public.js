@@ -12,6 +12,29 @@ import { parseNumericId } from "../../shared/utils/db-utils.js";
 
 const router = express.Router();
 
+// Users can opt out of leaderboards in Settings -> Privacy
+// (users.privacy.showOnLeaderboard). Legacy/missing values stay visible.
+const LEADERBOARD_VISIBLE_SQL = `COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard', 'true') <> 'false'`;
+
+const getOptedOutUserIds = async (userIds) => {
+  const numericIds = [
+    ...new Set(
+      (userIds || [])
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value > 0),
+    ),
+  ];
+  if (numericIds.length === 0) return new Set();
+
+  const { rows } = await pool.query(
+    `SELECT id FROM users
+     WHERE id = ANY($1::int[])
+       AND COALESCE(to_jsonb(users)->'privacy'->>'showOnLeaderboard', 'true') = 'false'`,
+    [numericIds],
+  );
+  return new Set(rows.map((row) => String(row.id)));
+};
+
 // SEC-08: Public leaderboards endpoint - anonymize user data to prevent PII exposure
 // @route   GET /api/leaderboards
 router.get("/", optionalAuth, async (req, res) => {
@@ -67,13 +90,20 @@ router.get("/", optionalAuth, async (req, res) => {
 
         if (configRows.length > 0 && Array.isArray(configRows[0].rankings)) {
           const rawRankings = configRows[0].rankings;
-          const anonymizedRankings = [...rawRankings]
+          const optedOutUserIds = await getOptedOutUserIds(
+            rawRankings.map((r) => r.userId ?? r.user_id),
+          );
+          const visibleRankings = rawRankings.filter(
+            (r) => !optedOutUserIds.has(String(r.userId ?? r.user_id)),
+          );
+          const anonymizedRankings = [...visibleRankings]
             .sort((a, b) => (a.rank || 0) - (b.rank || 0))
             .slice(0, parsedLimit)
             .map((r, idx) => {
               const rank = r.rank || idx + 1;
               const isCurrentUser = Boolean(
-                currentUserId && String(r.userId) === currentUserId,
+                currentUserId &&
+                String(r.userId ?? r.user_id) === currentUserId,
               );
               return {
                 rank,
@@ -91,7 +121,7 @@ router.get("/", optionalAuth, async (req, res) => {
             success: true,
             data: anonymizedRankings,
             count: anonymizedRankings.length,
-            totalParticipants: rawRankings.length,
+            totalParticipants: visibleRankings.length,
             source: "curated",
           });
         }
@@ -104,6 +134,7 @@ router.get("/", optionalAuth, async (req, res) => {
     // (avoids heavy `results` view, JSONB `answers` blobs, and N+1 user lookups).
     const conditions = [
       `(a.is_completed = true OR a.submitted_at IS NOT NULL OR a.status IN ('completed', 'submitted', 'Completed', 'Submitted'))`,
+      LEADERBOARD_VISIBLE_SQL,
     ];
     const params = [];
 
@@ -229,7 +260,7 @@ router.get("/", optionalAuth, async (req, res) => {
 });
 
 // @route   GET /api/leaderboards/:id
-router.get("/:id", async (req, res) => {
+router.get("/:id", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { page = 1, limit = 50 } = req.query;
@@ -249,14 +280,41 @@ router.get("/:id", async (req, res) => {
         .json({ success: false, message: "Leaderboard not found" });
     }
 
+    const currentUserId = req.user ? String(req.user.id) : null;
     const rankings = leaderboard.rankings || [];
+    const optedOutUserIds = await getOptedOutUserIds(
+      rankings.map((r) => r.userId ?? r.user_id),
+    );
+    const visibleRankings = rankings.filter(
+      (r) => !optedOutUserIds.has(String(r.userId ?? r.user_id)),
+    );
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(Math.max(1, parseInt(limit, 10) || 50), 200);
     const startIndex = (pageNum - 1) * limitNum;
     const endIndex = startIndex + limitNum;
-    const paginatedRankings = [...rankings]
+    const paginatedRankings = [...visibleRankings]
       .sort((a, b) => (a.rank || 0) - (b.rank || 0))
-      .slice(startIndex, endIndex);
+      .slice(startIndex, endIndex)
+      .map((entry, index) => {
+        const rank = entry.rank || startIndex + index + 1;
+        const isCurrentUser = Boolean(
+          currentUserId &&
+          String(entry.userId ?? entry.user_id) === currentUserId,
+        );
+        const safeEntry = { ...entry };
+        // Public detail view: never expose internal ids, emails or avatars.
+        delete safeEntry.userId;
+        delete safeEntry.user_id;
+        delete safeEntry.email;
+        delete safeEntry.avatarUrl;
+        delete safeEntry.avatar_url;
+        return {
+          ...safeEntry,
+          rank,
+          name: isCurrentUser && entry.name ? entry.name : `Student #${rank}`,
+          isCurrentUser,
+        };
+      });
 
     return res.json({
       success: true,
@@ -266,8 +324,8 @@ router.get("/:id", async (req, res) => {
         pagination: {
           page: pageNum,
           limit: limitNum,
-          total: rankings.length,
-          totalPages: Math.ceil(rankings.length / limitNum),
+          total: visibleRankings.length,
+          totalPages: Math.ceil(visibleRankings.length / limitNum),
         },
       },
     });

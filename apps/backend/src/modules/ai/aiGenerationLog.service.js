@@ -40,8 +40,9 @@ const aiGenerationLogService = {
   async getUsageByPeriod(start, end) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       // Physical columns are snake_case (tokens_input/tokens_output/cost_usd)
       // — the old camelCase identifiers 500'd this endpoint on Postgres.
       const result = await client.query(
@@ -64,7 +65,7 @@ const aiGenerationLogService = {
       );
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

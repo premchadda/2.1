@@ -54,7 +54,7 @@ function extractYear(json) {
 
 const importUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 150 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
     const ext = file.originalname
       .toLowerCase()
@@ -223,7 +223,7 @@ router.post(
 
 const fullTestUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 150 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
     if (!file.originalname.toLowerCase().endsWith(".json")) {
       return cb(new Error("Only JSON files are accepted for full-test import"));
@@ -237,7 +237,7 @@ const handleFullTestUploadError = (err, req, res, next) => {
     if (err.code === "LIMIT_FILE_SIZE") {
       return res.status(400).json({
         success: false,
-        message: "File too large. Maximum size is 150 MB.",
+        message: "File too large. Maximum size is 50 MB.",
       });
     }
     return res
@@ -478,13 +478,27 @@ router.post(
       // Save the file to an isolated temp location on disk keyed by user + sessionId
       const tempDir = path.join(process.cwd(), "uploads", "test-imports");
       await fs.mkdir(tempDir, { recursive: true });
+      // Best-effort TTL sweep of abandoned temp uploads (> 1 hour old)
+      try {
+        const entries = await fs.readdir(tempDir);
+        const cutoff = Date.now() - 60 * 60 * 1000;
+        for (const entry of entries) {
+          if (!entry.startsWith("temp-") || !entry.endsWith(".json")) continue;
+          const entryPath = path.join(tempDir, entry);
+          const stat = await fs.stat(entryPath).catch(() => null);
+          if (stat && stat.mtimeMs < cutoff) {
+            await fs.unlink(entryPath).catch(() => {});
+          }
+        }
+      } catch {
+        // non-fatal
+      }
       const sessionPath = path.join(
         tempDir,
         `temp-${req.user.id}_${uploadSessionId}.json`,
       );
-      const legacyPath = path.join(tempDir, `temp-${req.user.id}.json`);
       await fs.writeFile(sessionPath, req.file.buffer);
-      await fs.writeFile(legacyPath, req.file.buffer);
+      req.file.buffer = null;
 
       // Analyze the JSON
       const isArray = Array.isArray(json);
@@ -638,6 +652,8 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     "StorageMode:",
     req.body?.storageMode,
   );
+  let sessionPath = null;
+  let legacyPath = null;
   try {
     const { indices, strict } = req.body;
     if (!Array.isArray(indices) || indices.length === 0) {
@@ -659,7 +675,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
           .replace(/[^a-zA-Z0-9_-]/g, "")
           .slice(0, 64)
       : null;
-    const sessionPath = uploadSessionId
+    sessionPath = uploadSessionId
       ? path.join(
           process.cwd(),
           "uploads",
@@ -667,7 +683,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
           `temp-${req.user.id}_${uploadSessionId}.json`,
         )
       : null;
-    const legacyPath = path.join(
+    legacyPath = path.join(
       process.cwd(),
       "uploads",
       "test-imports",
@@ -787,6 +803,9 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
+  } finally {
+    if (sessionPath) await fs.unlink(sessionPath).catch(() => {});
+    if (legacyPath) await fs.unlink(legacyPath).catch(() => {});
   }
 });
 

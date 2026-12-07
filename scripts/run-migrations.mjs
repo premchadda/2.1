@@ -12,7 +12,7 @@
  * `DATABASE_URL` and turns failures into a non-zero exit code so CI stays honest.
  *
  * USAGE
- *   DATABASE_URL=postgresql://user:pass@host:5432/db node scripts/run-migrations.mjs
+ *   DATABASE_URL=postgresql://user:YOUR_PASSWORD@host:5432/db node scripts/run-migrations.mjs
  *
  * ENV
  *   DATABASE_URL                 required (postgres:// or postgresql://)

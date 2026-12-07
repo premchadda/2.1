@@ -22,6 +22,32 @@ export const USER_CACHE_KEY = "trstprep_user_profile";
  * for the authoritative `/api/auth/me` before rendering protected content.
  */
 export const SESSION_HINT_KEY = "trstprep_has_session";
+export const EXPLICIT_SIGNOUT_KEY = "trstprep_explicit_signout";
+
+export const markExplicitSignOut = () => {
+  try {
+    sessionStorage.setItem(EXPLICIT_SIGNOUT_KEY, "1");
+    localStorage.setItem(EXPLICIT_SIGNOUT_KEY, "1");
+  } catch {}
+};
+
+export const clearExplicitSignOut = () => {
+  try {
+    sessionStorage.removeItem(EXPLICIT_SIGNOUT_KEY);
+    localStorage.removeItem(EXPLICIT_SIGNOUT_KEY);
+  } catch {}
+};
+
+export const hasExplicitSignOut = () => {
+  try {
+    return (
+      sessionStorage.getItem(EXPLICIT_SIGNOUT_KEY) === "1" ||
+      localStorage.getItem(EXPLICIT_SIGNOUT_KEY) === "1"
+    );
+  } catch {
+    return false;
+  }
+};
 
 export const markSessionHint = () => {
   try {
@@ -113,13 +139,13 @@ export const saveUserCache = (frontendUser, rememberMe = false) => {
       // SEC-CLIENT-03: Strip sensitive PII before writing to persistent localStorage
       // under Remember-Me (compliance with DPDP Act 2023 & OWASP ASVS V8.3 on shared devices).
       const {
-        phone,
-        mobile,
-        dob,
-        dateOfBirth,
-        date_of_birth,
-        location,
-        education,
+        phone: _phone,
+        mobile: _mobile,
+        dob: _dob,
+        dateOfBirth: _dateOfBirth,
+        date_of_birth: _date_of_birth,
+        location: _location,
+        education: _education,
         ...safeUser
       } = frontendUser;
       localStorage.setItem(USER_CACHE_KEY, JSON.stringify(safeUser));

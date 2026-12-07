@@ -64,7 +64,6 @@ export default function SeriesWorkspaceModal({
   workspaceTests = [],
   selectedTest = null,
   setSelectedTest,
-  resetTestForm,
   openCreateTestForm,
   openEditTestForm,
   handleTestPreview,
@@ -127,7 +126,6 @@ export default function SeriesWorkspaceModal({
         onClick={() => {
           onClose?.();
           setSelectedTest?.(null);
-          resetTestForm?.();
         }}
       />
 
@@ -160,8 +158,7 @@ export default function SeriesWorkspaceModal({
               onClick={() => {
                 onClose?.();
                 setSelectedTest?.(null);
-                resetTestForm?.();
-              }}
+                    }}
               aria-label="Close modal"
               className="p-2 rounded-xl border transition shrink-0 cursor-pointer bg-gray-50 dark:bg-gray-800 border-gray-200/80 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"
             >
@@ -718,7 +715,6 @@ SeriesWorkspaceModal.propTypes = {
   workspaceTests: PropTypes.array,
   selectedTest: PropTypes.object,
   setSelectedTest: PropTypes.func,
-  resetTestForm: PropTypes.func,
   openCreateTestForm: PropTypes.func,
   openEditTestForm: PropTypes.func,
   handleTestPreview: PropTypes.func,

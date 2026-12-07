@@ -103,6 +103,8 @@ export default function BlogDetail() {
               <LazyImage
                 src={blog.imageUrl}
                 alt={blog.title}
+                width={1200}
+                height={600}
                 className="w-full h-full object-cover"
               />
             </div>

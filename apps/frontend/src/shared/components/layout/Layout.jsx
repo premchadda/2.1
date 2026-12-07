@@ -88,6 +88,9 @@ function Layout() {
     return (
       typeof window !== "undefined" &&
       (location.pathname.startsWith("/practice/session") ||
+        location.pathname.startsWith("/live-tests/") ||
+        location.pathname.startsWith("/live-test/") ||
+        location.pathname.includes("/tests/") ||
         document.body.classList.contains("practice-session-active") ||
         document.body.classList.contains("practice-mode-active"))
     );
@@ -97,6 +100,9 @@ function Layout() {
     const checkPractice = () => {
       const active =
         location.pathname.startsWith("/practice/session") ||
+        location.pathname.startsWith("/live-tests/") ||
+        location.pathname.startsWith("/live-test/") ||
+        location.pathname.includes("/tests/") ||
         (typeof document !== "undefined" &&
           (document.body.classList.contains("practice-session-active") ||
             document.body.classList.contains("practice-mode-active")));
@@ -133,7 +139,7 @@ function Layout() {
 
   return (
     <div
-      className={`min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 w-full max-w-full ${isLeftNavMode ? "desktop-left-nav-mode" : ""}`}
+      className={`min-h-screen bg-[#F5F7FB] dark:bg-slate-950 text-gray-900 dark:text-gray-100 w-full max-w-full ${isLeftNavMode ? "desktop-left-nav-mode" : ""}`}
     >
       {/* Skip to main content */}
       <a
@@ -187,7 +193,7 @@ function Layout() {
            ${!isPracticeMode && isLeftNavMode ? "lg:ml-[260px]" : ""}
          `}
       >
-        <PageTransition className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <PageTransition className="min-h-screen bg-[#F5F7FB] dark:bg-slate-950 dot-matrix-surface">
           <Outlet />
         </PageTransition>
       </main>

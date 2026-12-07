@@ -24,7 +24,11 @@ import {
 } from "lucide-react";
 import { useAuth } from "../providers/AuthContext";
 import { useTheme } from "../context/ThemeContext";
-import adminNavConfig, { getFlatNavItems } from "../config/adminNavConfig";
+import adminNavConfig, {
+  getNavItemByPath,
+  getSearchNavItems,
+  matchesNavPath,
+} from "../config/adminNavConfig";
 import { Logo, PageTransition } from "./index.jsx";
 // Heavy shell extras split out so the initial admin bundle stays lean:
 // CommandPalette (~search + nav index) and AdminBottomNav load on demand.
@@ -32,7 +36,11 @@ import { Logo, PageTransition } from "./index.jsx";
 const CommandPalette = lazy(() => import("./common/CommandPalette.jsx"));
 const AdminBottomNav = lazy(() => import("./AdminBottomNav.jsx"));
 import { filterAndRank, getHighlightedParts } from "../utils/searchUtils";
-import { canAccessResource, getResourceFromSegment } from "../lib/rbac";
+import {
+  canAccessResource,
+  getResourceFromPath,
+  hasPermission,
+} from "../lib/rbac";
 import { isSafeImageUrl } from "../lib/sanitizeHtml";
 import { DEV_FALLBACK_URL } from "../lib/apiBase.js";
 import { getAssetUrl } from "@trstprep/shared-config";
@@ -151,33 +159,12 @@ export default function AdminLayout() {
     };
   }, []);
 
-  const isActive = useCallback(
-    (path) => {
-      if (path === "/admin" || path === "/admin/") {
-        return (
-          location.pathname === "/admin" || location.pathname === "/admin/"
-        );
-      }
-      const cleanPath = path.endsWith("/") ? path.slice(0, -1) : path;
-      const cleanLoc =
-        location.pathname.endsWith("/") && location.pathname.length > 1
-          ? location.pathname.slice(0, -1)
-          : location.pathname;
-      return cleanLoc === cleanPath || cleanLoc.startsWith(cleanPath + "/");
-    },
-    [location.pathname],
-  );
+  const currentPage = getNavItemByPath(location.pathname);
+  const currentPageId = currentPage?.id;
 
-  // Get current page info
-  const currentPage = useMemo(() => {
-    return getFlatNavItems().find((item) => isActive(item.path));
-  }, [isActive]);
-
-  // Auto-expand section containing current path (functional setState to
-  // avoid stale expandedSections closure)
   useEffect(() => {
-    const currentCategory = adminNavConfig.categories.find((cat) =>
-      cat.items.some((item) => isActive(item.path)),
+    const currentCategory = adminNavConfig.categories.find((category) =>
+      category.items.some((item) => item.id === currentPageId),
     );
     if (currentCategory) {
       setExpandedSections((prev) =>
@@ -186,44 +173,68 @@ export default function AdminLayout() {
           : { ...prev, [currentCategory.id]: true },
       );
     }
-  }, [isActive]);
+  }, [currentPageId]);
 
   const canViewItem = useCallback(
-    (item) => {
-      const isSuper = (user?.permissions || []).includes("*");
-      if (isSuper) return true;
-      const permissions =
-        Array.isArray(user?.permissions) && user.permissions.length > 0
-          ? user.permissions
-          : [];
-      if (permissions.includes("*")) return true;
-      const segments = item.path.split("/").filter(Boolean);
-      const segment = segments.length <= 1 ? "dashboard" : segments[1];
-      const resource = getResourceFromSegment(segment);
-      return canAccessResource(permissions, resource, false);
+    ({ path }) => {
+      const permissions = Array.isArray(user?.permissions)
+        ? user.permissions
+        : [];
+      const resource = getResourceFromPath(path);
+      if (!canAccessResource(permissions, resource, false)) return false;
+
+      const guardedPaths = [
+        "/admin/audit-trail",
+        "/admin/live-monitor",
+        "/admin/live-proctoring",
+        "/admin/logs",
+        "/admin/backups",
+        "/admin/two-factor",
+        "/admin/payments",
+        "/admin/moderation",
+      ];
+      if (!guardedPaths.includes(path)) return true;
+      return hasPermission(permissions, `${resource}:view`);
     },
     [user],
+  );
+
+  const accessibleCategories = useMemo(
+    () =>
+      adminNavConfig.categories.map((category) => ({
+        ...category,
+        items: category.items.flatMap((item) => {
+          const allowedViews = item.views.filter(canViewItem);
+          const destination = item.views.length ? allowedViews[0] : item;
+          return destination && canViewItem(destination)
+            ? [{ ...item, path: destination.path, views: allowedViews }]
+            : [];
+        }),
+      })),
+    [canViewItem],
   );
 
   // Filter navigation based on permissions and search
   const filteredNav = useMemo(() => {
     const query = searchQuery.trim();
     if (!query) {
-      return adminNavConfig.categories
-        .map((category) => ({
-          ...category,
-          items: category.items.filter((item) => canViewItem(item)),
-        }))
-        .filter((category) => category.items.length > 0);
+      return accessibleCategories.filter(
+        (category) => category.items.length > 0,
+      );
     }
 
-    return adminNavConfig.categories
+    return accessibleCategories
       .map((category) => {
-        const allowedItems = category.items.filter((item) => canViewItem(item));
+        const allowedItems = category.items;
         const rankedItems = filterAndRank(
           allowedItems,
           query,
-          (item) => [item.name, item.description, item.id],
+          (item) => [
+            item.name,
+            item.description,
+            item.id,
+            ...item.views.map((view) => view.name),
+          ],
           { threshold: 18 },
         );
         return {
@@ -232,7 +243,7 @@ export default function AdminLayout() {
         };
       })
       .filter((category) => category.items.length > 0);
-  }, [searchQuery, canViewItem]);
+  }, [searchQuery, accessibleCategories]);
 
   // Search results for top bar dropdown - fixed category field (was categoryName mismatch).
   // Gated on searchOpen so the (permission-filtered) ranking only runs when
@@ -241,7 +252,7 @@ export default function AdminLayout() {
     if (!searchOpen) return [];
     const cleanQuery = searchQuery.trim();
     if (!cleanQuery) return [];
-    const allowed = getFlatNavItems().filter((item) => canViewItem(item));
+    const allowed = getSearchNavItems().filter((item) => canViewItem(item));
     return filterAndRank(
       allowed,
       cleanQuery,
@@ -268,8 +279,10 @@ export default function AdminLayout() {
     }));
   };
 
+  const workspaceViews = currentPage?.views.filter(canViewItem) ?? [];
+
   const renderNavItem = (item, _categoryColor) => {
-    const active = isActive(item.path);
+    const active = item.id === currentPageId;
 
     return (
       <Link
@@ -313,7 +326,9 @@ export default function AdminLayout() {
       );
     }
     const isExpanded = expandedSections[category.id];
-    const hasActiveChild = category.items.some((item) => isActive(item.path));
+    const hasActiveChild = category.items.some(
+      (item) => item.id === currentPageId,
+    );
 
     return (
       <div key={category.id} className="mb-1.5">
@@ -373,6 +388,7 @@ export default function AdminLayout() {
       {/* Command Palette (lazy) */}
       <Suspense fallback={null}>
         <CommandPalette
+          canViewItem={canViewItem}
           isOpen={commandPaletteOpen}
           onClose={() => setCommandPaletteOpen(false)}
         />
@@ -399,13 +415,13 @@ export default function AdminLayout() {
         className={`
         hidden md:flex flex-col
         ${sidebarOpen ? "w-64 lg:w-72" : "w-20"}
-        bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800
+        bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800 dot-matrix-surface
         transition-all duration-300 border-r shrink-0
       `}
       >
         {/* Logo */}
         <div
-          className={`h-14 md:h-16 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
+          className={`dot-matrix-surface h-14 md:h-16 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
         >
           {sidebarOpen && (
             <div className="flex items-center gap-2">
@@ -445,13 +461,13 @@ export default function AdminLayout() {
       <aside
         className={`
         fixed inset-y-0 left-0 z-50 w-72 sm:w-80 transform transition-transform duration-300 ease-out md:hidden border-r shadow-2xl
-        bg-white text-gray-900 border-gray-200 dark:bg-gray-900 dark:text-white dark:border-gray-800 flex flex-col
+        bg-white text-gray-900 border-gray-200 dark:bg-gray-900 dark:text-white dark:border-gray-800 dot-matrix-surface flex flex-col
         ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}
       `}
       >
         {/* Logo */}
         <div
-          className={`h-14 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
+          className={`dot-matrix-surface h-14 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
         >
           <div className="flex items-center gap-2">
             <Logo
@@ -485,7 +501,7 @@ export default function AdminLayout() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top Bar */}
         <header
-          className={`h-14 md:h-16 flex-shrink-0 border-b flex items-center justify-between px-3 sm:px-4 md:px-6 transition-colors duration-200 bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800`}
+          className={`dot-matrix-surface h-14 md:h-16 flex-shrink-0 border-b flex items-center justify-between px-3 sm:px-4 md:px-6 transition-colors duration-200 bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800`}
         >
           {/* Left Section - Breadcrumbs / Page Title */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -820,9 +836,33 @@ export default function AdminLayout() {
         {/* Page Content with fluid transitive animations */}
         <main
           id="main-content"
-          className={`flex-1 overflow-y-auto pb-10 md:pb-6 bg-gray-50 dark:bg-gray-950`}
+          className={`flex-1 overflow-y-auto pb-10 md:pb-6 bg-[#F5F7FB] dark:bg-slate-950 dot-matrix-surface`}
           tabIndex={-1}
         >
+          {workspaceViews.length > 1 && (
+            <nav
+              aria-label={`${currentPage.name} views`}
+              className="flex flex-wrap gap-2 border-b border-gray-200 bg-white px-4 py-2 dark:border-gray-800 dark:bg-gray-900"
+            >
+              {workspaceViews.map((view) => {
+                const selected = matchesNavPath(view.path, location.pathname);
+                return (
+                  <Link
+                    key={view.id}
+                    to={view.path}
+                    aria-current={selected ? "page" : undefined}
+                    className={`rounded-lg px-3 py-2 text-sm font-medium ${
+                      selected
+                        ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                        : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+                    }`}
+                  >
+                    {view.name}
+                  </Link>
+                );
+              })}
+            </nav>
+          )}
           <PageTransition key={`${location.pathname}-${refreshKey}`}>
             <Outlet
               key={refreshKey}
@@ -837,7 +877,12 @@ export default function AdminLayout() {
       </div>
 
       <Suspense fallback={null}>
-        <AdminBottomNav onMenuClick={() => setMobileMenuOpen(true)} />
+        <AdminBottomNav
+          currentPageId={currentPageId}
+          workspaces={accessibleCategories.flatMap(
+            (category) => category.items,
+          )}
+        />
       </Suspense>
     </div>
   );

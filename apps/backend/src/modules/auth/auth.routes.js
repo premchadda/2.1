@@ -7,6 +7,7 @@ import {
 } from "../../middleware/csrf.middleware.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { authController } from "./auth.controller.js";
+import { resolveUserPermissions } from "./adminPermissions.js";
 import {
   authRateLimiter,
   protect,
@@ -209,100 +210,11 @@ router.get(
           message: "User not found",
         });
       }
-      // Load permissions for admin users
+      // Admin permissions come only from explicit RBAC assignments. There is
+      // no implicit full-access tier; wildcard ("*") assignments are kept.
       let permissions = user.permissions || [];
       if ((user.role === "admin" || user.isAdmin) && permissions.length === 0) {
-        try {
-          const { rows: permRows } = await dbHelpers.pool.query(
-            `SELECT DISTINCT p.name
-           FROM user_roles ur
-           JOIN role_permissions rp ON rp.role_id = ur.role_id
-           JOIN permissions p ON p.id = rp.permission_id
-           WHERE ur.user_id = $1`,
-            [user.id],
-          );
-          if (permRows.length > 0) {
-            permissions = permRows.map((r) => r.name);
-          } else {
-            permissions = [
-              "users:view",
-              "users:create",
-              "users:edit",
-              "users:delete",
-              "tests:view",
-              "tests:create",
-              "tests:edit",
-              "tests:delete",
-              "content:view",
-              "content:create",
-              "content:edit",
-              "content:delete",
-              "settings:view",
-              "settings:create",
-              "settings:edit",
-              "settings:delete",
-              "monetization:view",
-              "monetization:create",
-              "monetization:edit",
-              "monetization:delete",
-              "communications:view",
-              "communications:create",
-              "communications:edit",
-              "communications:delete",
-              "moderation:view",
-              "moderation:create",
-              "moderation:edit",
-              "moderation:delete",
-              "audit:view",
-              "audit:create",
-              "audit:edit",
-              "audit:delete",
-              "analytics:view",
-              "analytics:create",
-              "analytics:edit",
-              "analytics:delete",
-            ];
-          }
-        } catch {
-          permissions = [
-            "users:view",
-            "users:create",
-            "users:edit",
-            "users:delete",
-            "tests:view",
-            "tests:create",
-            "tests:edit",
-            "tests:delete",
-            "content:view",
-            "content:create",
-            "content:edit",
-            "content:delete",
-            "settings:view",
-            "settings:create",
-            "settings:edit",
-            "settings:delete",
-            "monetization:view",
-            "monetization:create",
-            "monetization:edit",
-            "monetization:delete",
-            "communications:view",
-            "communications:create",
-            "communications:edit",
-            "communications:delete",
-            "moderation:view",
-            "moderation:create",
-            "moderation:edit",
-            "moderation:delete",
-            "audit:view",
-            "audit:create",
-            "audit:edit",
-            "audit:delete",
-            "analytics:view",
-            "analytics:create",
-            "analytics:edit",
-            "analytics:delete",
-          ];
-        }
+        permissions = await resolveUserPermissions(user);
       }
       // NOTE: console.time() removed here — labels are process-global and
       // concurrent /auth/me requests collided ("Label already exists").

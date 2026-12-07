@@ -1,6 +1,6 @@
 import { jest } from "@jest/globals";
 import jwt from "jsonwebtoken";
-import { getKey } from "../shared/utils/piiCrypto.js";
+import { getKey, encryptPii, decryptPii } from "../shared/utils/piiCrypto.js";
 import { requireAdminPermission } from "../middleware/admin-permission.middleware.js";
 import {
   pool,
@@ -8,6 +8,7 @@ import {
 } from "../infrastructure/database/postgres-helpers.js";
 import { protect } from "../middleware/auth.middleware.js";
 import adminRolesRouter from "../api/routes/admin-roles.js";
+import adminUsersRouter from "../api/routes/admin-users.js";
 
 function createMockRes() {
   const res = {
@@ -181,29 +182,136 @@ describe("Security Re-Audit Regression Suite", () => {
       expect(res.body?.error).toMatch(/do not hold/i);
       expect(mockClient.release).toHaveBeenCalledTimes(1);
     });
+
+    function getPutUserRoleHandler() {
+      const layer = adminUsersRouter.stack.find(
+        (l) => l.route?.path === "/users/:id/role" && l.route?.methods?.put,
+      );
+      expect(layer).toBeDefined();
+      return layer.route.stack[layer.route.stack.length - 1].handle;
+    }
+
+    test("PUT /users/:id/role blocks a users:edit-only admin from promoting another user", async () => {
+      const handler = getPutUserRoleHandler();
+      jest.spyOn(dbHelpers, "findById").mockResolvedValue({
+        id: 55,
+        role: "user",
+        email: "target@example.com",
+      });
+      const insertOne = jest
+        .spyOn(dbHelpers, "insertOne")
+        .mockResolvedValue({});
+
+      const req = {
+        params: { id: "55" },
+        body: { role: "admin" },
+        headers: { "user-agent": "jest" },
+        ip: "127.0.0.1",
+        method: "PUT",
+        originalUrl: "/api/admin/users/55/role",
+        user: {
+          id: 7,
+          role: "admin",
+          isAdmin: true,
+          email: "editor@example.com",
+          name: "Editor",
+          permissions: ["users:view", "users:edit"],
+        },
+      };
+      const res = createMockRes();
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body?.message).toMatch(/wildcard|roles management/i);
+      expect(insertOne).toHaveBeenCalledWith(
+        "audit_logs",
+        expect.objectContaining({ action: "privilege_escalation_attempt" }),
+      );
+    });
   });
 
   describe("DB-03: Fail-closed PII encryption key in production", () => {
-    test("getKey() throws in production when DB_ENCRYPTION_KEY and PGCRYPTO_KEY are missing or short", () => {
-      const prevNodeEnv = process.env.NODE_ENV;
-      const prevDbKey = process.env.DB_ENCRYPTION_KEY;
-      const prevPgKey = process.env.PGCRYPTO_KEY;
-
-      try {
-        process.env.NODE_ENV = "production";
-        delete process.env.DB_ENCRYPTION_KEY;
-        delete process.env.PGCRYPTO_KEY;
-        expect(() => getKey()).toThrow(/DB_ENCRYPTION_KEY/i);
-
-        process.env.DB_ENCRYPTION_KEY = "too-short";
-        expect(() => getKey()).toThrow(/DB_ENCRYPTION_KEY/i);
-      } finally {
-        process.env.NODE_ENV = prevNodeEnv;
-        if (prevDbKey !== undefined) process.env.DB_ENCRYPTION_KEY = prevDbKey;
-        else delete process.env.DB_ENCRYPTION_KEY;
-        if (prevPgKey !== undefined) process.env.PGCRYPTO_KEY = prevPgKey;
-        else delete process.env.PGCRYPTO_KEY;
+    const withEnv = (env, fn) => {
+      const saved = {};
+      for (const [k, v] of Object.entries(env)) {
+        saved[k] = process.env[k];
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
       }
+      try {
+        return fn();
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    };
+
+    test("getKey() throws in production when DB_ENCRYPTION_KEY and PGCRYPTO_KEY are missing or short", () => {
+      withEnv(
+        {
+          NODE_ENV: "production",
+          DB_ENCRYPTION_KEY: undefined,
+          PGCRYPTO_KEY: undefined,
+        },
+        () => {
+          expect(() => getKey()).toThrow(/DB_ENCRYPTION_KEY/i);
+
+          process.env.DB_ENCRYPTION_KEY = "too-short";
+          expect(() => getKey()).toThrow(/DB_ENCRYPTION_KEY/i);
+        },
+      );
+    });
+
+    test("encryptPii() throws in production instead of emitting reversible dev: data", () => {
+      withEnv(
+        {
+          NODE_ENV: "production",
+          DB_ENCRYPTION_KEY: undefined,
+          PGCRYPTO_KEY: undefined,
+        },
+        () => {
+          expect(() => encryptPii("9876543210")).toThrow(/DB_ENCRYPTION_KEY/i);
+          try {
+            encryptPii("9876543210");
+          } catch (err) {
+            expect(err.code).toBe("PII_ENCRYPTION_KEY_MISSING");
+          }
+        },
+      );
+    });
+
+    test("production encryptPii() roundtrips when a key is configured", () => {
+      withEnv(
+        {
+          NODE_ENV: "production",
+          DB_ENCRYPTION_KEY: "test-production-key-32-characters",
+        },
+        () => {
+          const enc = encryptPii("9876543210");
+          expect(enc).toContain("::");
+          expect(decryptPii(enc)).toBe("9876543210");
+        },
+      );
+    });
+
+    test("dev/test keeps the local fallback and still decrypts legacy dev: payloads", () => {
+      withEnv(
+        {
+          NODE_ENV: "test",
+          DB_ENCRYPTION_KEY: undefined,
+          PGCRYPTO_KEY: undefined,
+        },
+        () => {
+          const enc = encryptPii("9876543210");
+          expect(decryptPii(enc)).toBe("9876543210");
+          expect(
+            decryptPii("dev:" + Buffer.from("9876543210").toString("base64")),
+          ).toBe("9876543210");
+        },
+      );
     });
   });
 

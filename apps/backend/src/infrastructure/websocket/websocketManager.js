@@ -219,10 +219,16 @@ export const initWebSocket = async (server) => {
       if (decoded.type && !["session", "web", "phone"].includes(decoded.type)) {
         return next(new Error("Invalid authentication token type"));
       }
+      // Fail closed on sessionless tokens (same rule as protect()): without a
+      // sessionId there is no server-side session row to revoke, so a stolen
+      // token would survive logout/password reset for its full JWT lifetime.
+      if (!decoded.sessionId) {
+        return next(new Error("A valid device session is required"));
+      }
       socket.isAuthenticated = true;
       socket.userId = decoded.id;
       socket.userRole = decoded.role;
-      socket.sessionId = decoded.sessionId || null;
+      socket.sessionId = decoded.sessionId;
 
       // Attach minimal user info to socket
       socket.user = {
@@ -547,13 +553,40 @@ export const initWebSocket = async (server) => {
       acknowledge?.({ success: true });
     });
 
-    // Study Groups chat room management
+    // Study Groups chat room management.
+    // Room membership must be authorized: without these checks any socket
+    // (even an anonymous one) could join any group's chat room and receive
+    // every message broadcast to it.
     socket.on("study-groups:join", async (data = {}, acknowledge) => {
       const groupId = data?.groupId || data?.id;
       if (!groupId) {
         return acknowledge?.({
           success: false,
           message: "Valid groupId is required",
+        });
+      }
+      if (!socket.isAuthenticated || !socket.userId) {
+        return acknowledge?.({
+          success: false,
+          message: "Authentication required",
+        });
+      }
+      const { authorizeStudyGroupRoom } =
+        await import("./studyGroupRoomAccess.js");
+      // Run under the caller's identity so RLS-scoped membership reads see the
+      // same user as the HTTP routes.
+      const access = await runWithRequestIdentity(
+        { userId: socket.userId },
+        () =>
+          authorizeStudyGroupRoom({
+            groupId,
+            userId: socket.userId,
+          }),
+      );
+      if (!access.ok) {
+        return acknowledge?.({
+          success: false,
+          message: access.message,
         });
       }
       const room = `study-group:${groupId}`;

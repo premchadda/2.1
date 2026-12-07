@@ -5,21 +5,55 @@ import { X, Download, ExternalLink } from "lucide-react";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+function isSafeUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("\\/")
+  ) {
+    return false;
+  }
+  if (trimmed.startsWith("/") || trimmed.startsWith("./")) return true;
+  try {
+    const parsed = new URL(
+      trimmed,
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "http://localhost",
+    );
+    return ["http:", "https:", "blob:"].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
 function getEmbedUrl(url) {
-  if (!url) return null;
+  if (!isSafeUrl(url)) return null;
   const driveMatch = url.match(/drive\.google\.com\/file\/d\/([^/]+)/);
   if (driveMatch)
     return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
   // Convert absolute localhost URLs to relative paths so the Vite proxy serves them
   try {
-    const parsed = new URL(url);
-    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
-      return parsed.pathname;
+    const parsed = new URL(
+      url,
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "http://localhost",
+    );
+    if (
+      import.meta.env.DEV &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return parsed.pathname + parsed.search + parsed.hash;
     }
+    return parsed.href;
   } catch {
-    // Not an absolute URL — already relative, use as-is
+    // Not an absolute URL — already relative, use as-is if safe
+    return url.startsWith("/") || url.startsWith("./") ? url : null;
   }
-  return url;
 }
 
 export default function PDFViewer({ isOpen, onClose, pdfData }) {
@@ -57,12 +91,14 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
 
   const rawUrl = pdfData?.url || null;
   const src = rawUrl ? getEmbedUrl(rawUrl) : null;
+  const safeHref = src || (isSafeUrl(rawUrl) ? rawUrl : null);
 
   const handleDownload = () => {
-    if (rawUrl) {
+    if (safeHref) {
       const link = document.createElement("a");
-      link.href = src || rawUrl;
+      link.href = safeHref;
       link.download = pdfData.fileName || "document.pdf";
+      link.rel = "noopener noreferrer";
       link.click();
     }
   };
@@ -104,34 +140,39 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <a
-            href={src || rawUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Open
-          </a>
-          <button
-            onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs font-medium rounded-lg transition-colors"
-            aria-label="Download PDF"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download
-          </button>
+          {safeHref && (
+            <>
+              <a
+                href={safeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open
+              </a>
+              <button
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs font-medium rounded-lg transition-colors"
+                aria-label="Download PDF"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* PDF Viewer — native browser (Edge/Chrome) PDF renderer */}
       <div className="flex-1 bg-gray-800">
-        {src ? (
+        {src && /^(https?:|blob:|\/|\.)/i.test(src) ? (
           <iframe
             src={src}
             className="w-full h-full border-0"
             title={pdfData?.title || "PDF"}
             allow="fullscreen"
+            sandbox="allow-same-origin allow-popups"
           />
         ) : (
           <div className="flex flex-col items-center justify-center h-full text-white/60 gap-3">

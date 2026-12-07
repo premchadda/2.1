@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import RecordHistoryDrawer from "../../../shared/components/common/RecordHistoryDrawer";
+import AuditHistoryButton from "../../../shared/components/common/AuditHistoryButton";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
 import {
   BookOpen,
@@ -56,8 +59,13 @@ const EmptyState = ({ children }) => (
 
 export default function StageConfiguration() {
   const [stages, setStages] = useState([]);
-  const [stageId, setStageId] = useState("");
-  const [config, setConfig] = useState(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedStageId = searchParams.get("stageId");
+  const stageId = requestedStageId ?? String(stages[0]?.id ?? "");
+  const [loadedConfig, setLoadedConfig] = useState(null);
+  const config = loadedConfig?.stageId === stageId ? loadedConfig.data : null;
+  const request = useRef(null);
+  const selectedStage = useRef(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState("overview");
   const [saving, setSaving] = useState(false);
@@ -66,6 +74,27 @@ export default function StageConfiguration() {
     note: "",
     status: "published",
   });
+  const [openVersion, setOpenVersion] = useState(null);
+  const [versionResult, setVersionResult] = useState(null);
+  const activeVersion = openVersion?.stageId === stageId ? openVersion : null;
+  useEffect(() => {
+    if (!activeVersion) return;
+    const controller = new AbortController();
+    apiClient
+      .get(
+        `/admin/stages/${encodeURIComponent(stageId)}/versions/${encodeURIComponent(activeVersion.id)}`,
+        { signal: controller.signal },
+      )
+      .then(({ data }) => {
+        if (!controller.signal.aborted)
+          setVersionResult({ request: activeVersion, data: data?.data });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setVersionResult({ request: activeVersion, error: true });
+      });
+    return () => controller.abort();
+  }, [activeVersion, stageId]);
   const [templates, setTemplates] = useState([]);
   const [syllabusForm, setSyllabusForm] = useState({
     subject: "",
@@ -158,7 +187,6 @@ export default function StageConfiguration() {
           ? response.data.data
           : response.data || [];
         setStages(rows);
-        if (rows.length) setStageId(String(rows[0].id));
       } catch (error) {
         logger.error("Failed to load stages:", error);
         toast.error("Failed to load stages");
@@ -170,23 +198,41 @@ export default function StageConfiguration() {
   }, []);
 
   const loadConfig = useCallback(async (id) => {
+    if (selectedStage.current !== id) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     try {
-      const response = await apiClient.get(`/admin/stages/${id}/config`);
-      setConfig(response.data?.data || null);
+      const response = await apiClient.get(
+        `/admin/stages/${encodeURIComponent(id)}/config`,
+        {
+          signal: controller.signal,
+        },
+      );
+      if (!controller.signal.aborted) {
+        setLoadedConfig({ stageId: id, data: response.data?.data ?? null });
+      }
     } catch (error) {
+      if (controller.signal.aborted) return;
       logger.error("Failed to load stage configuration:", error);
       toast.error(
         error.response?.data?.message || "Failed to load stage configuration",
       );
-      setConfig(null);
+      setLoadedConfig(null);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    selectedStage.current = stageId;
     if (stageId) loadConfig(stageId);
+    else setLoading(false);
+    return () => {
+      selectedStage.current = null;
+      request.current?.abort();
+    };
   }, [stageId, loadConfig]);
 
   const summary = useMemo(
@@ -237,10 +283,19 @@ export default function StageConfiguration() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <AuditHistoryButton
+            entityType="stages"
+            recordId={stageId || null}
+            label={config?.stage?.name}
+          />
           <select
             aria-label="Select stage"
             value={stageId}
-            onChange={(event) => setStageId(event.target.value)}
+            onChange={(event) => {
+              const next = new URLSearchParams(searchParams);
+              next.set("stageId", event.target.value);
+              setSearchParams(next);
+            }}
             className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-slate-900 dark:text-white"
           >
             <option value="">Select stage</option>
@@ -712,6 +767,13 @@ export default function StageConfiguration() {
                           {version.note}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        className="text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                        onClick={() => setOpenVersion({ ...version, stageId })}
+                      >
+                        View snapshot
+                      </button>
                       <span className="ml-auto text-xs text-slate-400 dark:text-gray-500">
                         {new Date(version.created_at).toLocaleString()}
                       </span>
@@ -727,6 +789,23 @@ export default function StageConfiguration() {
             )}
           </div>
         </>
+      )}
+      {activeVersion && (
+        <RecordHistoryDrawer
+          title={`Stage Version ${activeVersion.version_number}`}
+          description={activeVersion.note}
+          onClose={() => setOpenVersion(null)}
+        >
+          {versionResult?.request !== activeVersion ? (
+            <p role="status">Loading snapshot?</p>
+          ) : versionResult.error || !versionResult.data?.config ? (
+            <EmptyState>Snapshot unavailable.</EmptyState>
+          ) : (
+            <pre className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-xs dark:bg-gray-800">
+              {JSON.stringify(versionResult.data.config, null, 2)}
+            </pre>
+          )}
+        </RecordHistoryDrawer>
       )}
     </div>
   );

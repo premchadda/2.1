@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Helmet } from "react-helmet-async";
 import { useParams, useNavigate } from "react-router-dom";
-import { api } from "../../shared/lib/dataService";
+import { api, isCancel } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../shared/components/MathRenderer";
 import { toast } from "react-hot-toast";
@@ -25,9 +25,17 @@ const CurrentAffairsDetail = () => {
   const [showQuiz, setShowQuiz] = useState(false);
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizUnavailableForId, setQuizUnavailableForId] = useState(null);
+  const [error, setError] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  // Declared before quizUnavailable: const bindings are in the temporal dead
+  // zone until this line, so reading articleId earlier threw on every render.
+  const articleId = article?.id || article?._id || caId;
   const quizUnavailable = quizUnavailableForId === articleId;
 
   useEffect(() => {
+    setLoading(true);
+    setError(null);
     const controller = new AbortController();
     const fetchArticle = async () => {
       try {
@@ -53,9 +61,14 @@ const CurrentAffairsDetail = () => {
           description: a.description || a.content || "",
           date: a.date || a.published_at || a.created_at,
         });
-      } catch (error) {
-        if (api.isCancel(error)) return;
-        logger.error("Error fetching article:", error);
+      } catch (err) {
+        if (isCancel(err)) return;
+        logger.error("Error fetching article:", err);
+        // A 404 is a genuine "not found"; anything else is a load failure and
+        // must not be presented as a missing article.
+        if (getErrorStatus(err) !== 404) {
+          setError("Failed to load article");
+        }
       } finally {
         setLoading(false);
       }
@@ -63,9 +76,7 @@ const CurrentAffairsDetail = () => {
 
     fetchArticle();
     return () => controller.abort();
-  }, [caId]);
-
-  const articleId = article?.id || article?._id || caId;
+  }, [caId, reloadKey]);
 
   const fetchQuiz = async () => {
     if (!isAuthenticated) {
@@ -233,6 +244,23 @@ const CurrentAffairsDetail = () => {
               />
             </div>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="ca-detail-error" role="alert">
+        <div className="text-center">
+          <p className="mb-4">Something went wrong: {error}</p>
+          <button
+            type="button"
+            className="ca-detail-back"
+            onClick={() => setReloadKey((key) => key + 1)}
+          >
+            Retry
+          </button>
         </div>
       </div>
     );

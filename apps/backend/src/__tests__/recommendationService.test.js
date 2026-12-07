@@ -100,8 +100,13 @@ const routeQuery = (sql) => {
       ],
     };
   }
-  if (/SELECT DISTINCT user_id FROM attempts WHERE test_id/i.test(sql)) {
-    return { rows: [{ user_id: 7 }, { user_id: 8 }] };
+  if (/SELECT DISTINCT a\.user_id/i.test(sql)) {
+    return {
+      rows: [
+        { user_id: 7, eligible: true },
+        { user_id: 8, eligible: true },
+      ],
+    };
   }
   if (/UPDATE user_recommendations/i.test(sql)) {
     return { rows: [], rowCount: 1 };
@@ -209,12 +214,55 @@ describe("recommendationService explainability + growth fixes", () => {
     it("reads distinct users from the canonical attempts table, not test_attempts", async () => {
       const result = await refreshRecommendationsFromEvent({ testId: 42 });
       const userQueryCall = mockPool.query.mock.calls.find(([sql]) =>
-        /SELECT DISTINCT user_id FROM attempts WHERE test_id/i.test(sql),
+        /SELECT DISTINCT a\.user_id/i.test(sql),
       );
       expect(userQueryCall).toBeDefined();
       expect(userQueryCall[0]).not.toContain("test_attempts");
       expect(userQueryCall[1]).toEqual([42]);
       expect(result.refreshed).toBe(2);
+    });
+
+    it("skips soft-deleted or inactive users when fanning out a recalculation", async () => {
+      mockPool.query.mockImplementation(async (sql) => {
+        if (/SELECT DISTINCT a\.user_id/i.test(sql)) {
+          return {
+            rows: [
+              { user_id: 7, eligible: true },
+              { user_id: 8, eligible: false },
+              { user_id: 9, eligible: false },
+            ],
+          };
+        }
+        if (/SELECT DISTINCT test_id FROM attempts/i.test(sql)) {
+          return { rows: [] };
+        }
+        if (
+          /SELECT id, title, category, sub_category, tags, created_at\s+FROM tests/i.test(
+            sql,
+          )
+        ) {
+          return { rows: TESTS };
+        }
+        if (/SELECT id, name, subject\s+FROM subject_topics/i.test(sql)) {
+          return { rows: [] };
+        }
+        return { rows: [] };
+      });
+
+      const result = await refreshRecommendationsFromEvent({ testId: 42 });
+
+      expect(result.refreshed).toBe(1);
+      const recommendationUpdates = mockPool.query.mock.calls.filter(
+        ([sql, params]) =>
+          /UPDATE\s+user_recommendations/i.test(sql) && params?.[0] === 7,
+      );
+      expect(recommendationUpdates.length).toBeGreaterThan(0);
+      const skippedUpdates = mockPool.query.mock.calls.filter(
+        ([sql, params]) =>
+          /UPDATE\s+user_recommendations/i.test(sql) &&
+          (params?.[0] === 8 || params?.[0] === 9),
+      );
+      expect(skippedUpdates).toHaveLength(0);
     });
 
     it("returns 0 when neither userId nor testId is provided", async () => {

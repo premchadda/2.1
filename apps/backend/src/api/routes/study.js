@@ -64,7 +64,7 @@ registerStudyCacheReset(() => {
   _studyListCacheExpires = 0;
 });
 
-function redactStudyMaterialForUser(item, canAccessPro) {
+export function redactStudyMaterialForUser(item, canAccessPro) {
   if (!item) return item;
   const isPro = Boolean(item.isPro ?? item.is_pro ?? false);
   const locked = isPro && !canAccessPro;
@@ -76,6 +76,20 @@ function redactStudyMaterialForUser(item, canAccessPro) {
       requiresPro: isPro,
     };
   }
+  const redactedMetadata =
+    item.metadata &&
+    typeof item.metadata === "object" &&
+    !Array.isArray(item.metadata)
+      ? {
+          ...item.metadata,
+          content: null,
+          htmlContent: null,
+          html_content: null,
+          url: null,
+          filePath: null,
+          file_path: null,
+        }
+      : null;
   return {
     ...item,
     isPro: true,
@@ -87,6 +101,7 @@ function redactStudyMaterialForUser(item, canAccessPro) {
     url: null,
     filePath: null,
     file_path: null,
+    metadata: redactedMetadata,
   };
 }
 
@@ -541,6 +556,13 @@ async function findSubjectBySlugOrId(dbHelpers, slugOrId) {
     slugFields: ["slug"],
   });
   if (found) {
+    if (
+      found.isActive === false ||
+      found.is_active === false ||
+      found.isDeleted ||
+      found.is_deleted
+    )
+      return null;
     const allStudyMaterials = await getActiveStudyMaterials(dbHelpers);
     const matchingSm = allStudyMaterials.find((sm) =>
       studyMaterialMatchesSubject(sm, found, found.id ?? found._id),
@@ -573,7 +595,29 @@ async function findSubjectBySlugOrId(dbHelpers, slugOrId) {
       slugFields: ["slug"],
     },
   );
-  if (!sm) return null;
+  if (
+    !sm ||
+    sm.isActive === false ||
+    sm.is_active === false ||
+    sm.isDeleted ||
+    sm.is_deleted
+  )
+    return null;
+  const canonicalSubjectId = sm.subjectId ?? sm.subject_id;
+  if (canonicalSubjectId != null) {
+    const linkedSubject = await dbHelpers.findById(
+      "subjects",
+      canonicalSubjectId,
+    );
+    if (
+      !linkedSubject ||
+      linkedSubject.isActive === false ||
+      linkedSubject.is_active === false ||
+      linkedSubject.isDeleted ||
+      linkedSubject.is_deleted
+    )
+      return null;
+  }
 
   // Use the linked subject_id for content resolution when present;
   // standalone study_materials (subject_id IS NULL) resolve by studyMaterialId
@@ -657,6 +701,30 @@ function mapVideoForClient(v, canAccessPro = false) {
     isLocked: false,
     requiresPro: isPro,
     url: safe.videoUrl || safe.video_url || safe.url || "",
+  };
+}
+
+function mapTestForClient(t, canAccessPro = false) {
+  const isPro = Boolean(t?.isPro ?? t?.is_pro);
+  if (isPro && !canAccessPro) {
+    const { questions: _q, ...rest } = t || {};
+    return {
+      ...rest,
+      isPro: true,
+      isFree: false,
+      isLocked: true,
+      requiresPro: true,
+      pdfUrl: null,
+      pdf_url: null,
+      url: null,
+    };
+  }
+  return {
+    ...t,
+    isPro,
+    isFree: !isPro,
+    isLocked: false,
+    requiresPro: isPro,
   };
 }
 
@@ -915,17 +983,34 @@ async function resolveSubjectContent(
         for (const k of collectKeySet(t)) topicKeySet.add(k);
       }
 
+      const parentIsPro = Boolean(subject?.isPro ?? subject?.is_pro);
       const videos = allVideos
         .filter((v) => assetBelongsToChapter(v, chapterKeySet, topicKeySet))
         .sort(sortByOrderAndId)
-        .map((v) => mapVideoForClient(v, canAccessPro));
+        .map((v) =>
+          mapVideoForClient(
+            parentIsPro ? { ...v, isPro: true } : v,
+            canAccessPro,
+          ),
+        );
       const pdfs = allPdfs
         .filter((p) => assetBelongsToChapter(p, chapterKeySet, topicKeySet))
         .sort(sortByOrderAndId)
-        .map((p) => mapPdfForClient(p, canAccessPro));
+        .map((p) =>
+          mapPdfForClient(
+            parentIsPro ? { ...p, isPro: true } : p,
+            canAccessPro,
+          ),
+        );
       const tests = allTests
         .filter((t) => assetBelongsToChapter(t, chapterKeySet, topicKeySet))
-        .sort(sortByOrderAndId);
+        .sort(sortByOrderAndId)
+        .map((t) =>
+          mapTestForClient(
+            parentIsPro ? { ...t, isPro: true } : t,
+            canAccessPro,
+          ),
+        );
 
       return {
         ...chapter,
@@ -1074,17 +1159,34 @@ router.get(
         return true;
       };
 
+      const materialIsPro = Boolean(material?.isPro ?? material?.is_pro);
       const unmatchedVideos = allVideos
         .filter((v) => !matchedVideoIds.has(String(v.id ?? v._id)))
         .filter(isTrulyUnmatched)
-        .map((v) => mapVideoForClient(v, canAccessPro));
+        .map((v) =>
+          mapVideoForClient(
+            materialIsPro ? { ...v, isPro: true } : v,
+            canAccessPro,
+          ),
+        );
       const unmatchedPdfs = allPdfs
         .filter((p) => !matchedPdfIds.has(String(p.id ?? p._id)))
         .filter(isTrulyUnmatched)
-        .map((p) => mapPdfForClient(p, canAccessPro));
+        .map((p) =>
+          mapPdfForClient(
+            materialIsPro ? { ...p, isPro: true } : p,
+            canAccessPro,
+          ),
+        );
       const unmatchedTests = allTests
         .filter((t) => !matchedTestIds.has(String(t.id ?? t._id)))
-        .filter(isTrulyUnmatched);
+        .filter(isTrulyUnmatched)
+        .map((t) =>
+          mapTestForClient(
+            materialIsPro ? { ...t, isPro: true } : t,
+            canAccessPro,
+          ),
+        );
 
       const hasUnmatched =
         unmatchedVideos.length > 0 ||
@@ -1163,9 +1265,24 @@ router.get(
           units: finalUnits, // unit hierarchy with nested chapters
           parts: finalParts, // legacy parts wrapper (hierarchy view)
           // Subject-level lists for direct rendering
-          videosList: allVideos.map((v) => mapVideoForClient(v, canAccessPro)),
-          pdfsList: allPdfs.map((p) => mapPdfForClient(p, canAccessPro)),
-          testsList: allTests,
+          videosList: allVideos.map((v) =>
+            mapVideoForClient(
+              materialIsPro ? { ...v, isPro: true } : v,
+              canAccessPro,
+            ),
+          ),
+          pdfsList: allPdfs.map((p) =>
+            mapPdfForClient(
+              materialIsPro ? { ...p, isPro: true } : p,
+              canAccessPro,
+            ),
+          ),
+          testsList: allTests.map((t) =>
+            mapTestForClient(
+              materialIsPro ? { ...t, isPro: true } : t,
+              canAccessPro,
+            ),
+          ),
         },
       });
     } catch (error) {

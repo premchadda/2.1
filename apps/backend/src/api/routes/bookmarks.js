@@ -11,6 +11,7 @@ import {
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { deleteCacheByPrefix } from "../../infrastructure/cache/cacheService.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 
 const router = express.Router();
 
@@ -104,7 +105,54 @@ const stripAnswerKeys = (row) => {
     is_correct,
     ...safe
   } = row;
+  const sanitizeOpts = (opts) =>
+    Array.isArray(opts)
+      ? opts.map((opt) => {
+          if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+            const { isCorrect: _a, is_correct: _b, correct: _c, ...rest } = opt;
+            return rest;
+          }
+          return opt;
+        })
+      : opts;
+  if (Array.isArray(safe.options)) safe.options = sanitizeOpts(safe.options);
+  if (Array.isArray(safe.optionsHi))
+    safe.optionsHi = sanitizeOpts(safe.optionsHi);
   return safe;
+};
+
+const QUESTION_PRO_SQL = `(
+  COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[]
+  OR COALESCE(q.source_config->>'isPro', 'false') = 'true'
+  OR EXISTS (SELECT 1 FROM tests t_pro WHERE t_pro.id = q.test_id AND t_pro.is_pro = true)
+  OR EXISTS (SELECT 1 FROM study_materials sm_pro WHERE sm_pro.id = q.study_material_id AND sm_pro.is_pro = true)
+)`;
+
+const QUESTION_LIVE_LOCK_SQL = `EXISTS (
+  SELECT 1 FROM tests t_live
+  WHERE t_live.id = q.test_id
+    AND COALESCE(t_live.is_deleted, false) = false
+    AND (t_live.is_live = true OR t_live.type IN ('live', 'live-tests') OR t_live.test_type IN ('live', 'live-tests'))
+    AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
+)`;
+
+const checkQuestionBookmarkAccess = async (user, questionId) => {
+  const numericId = parseNumericId(questionId);
+  const qRes = await dbHelpers.pool.query(
+    `SELECT q.id, ${QUESTION_PRO_SQL} AS is_pro_question
+     FROM questions q
+     WHERE (q.id = $1 OR q.public_id = $2)
+       AND COALESCE(q.is_active, true) = true
+       AND COALESCE(q.is_deleted, false) = false
+     LIMIT 1`,
+    [numericId || -1, String(questionId)],
+  );
+  if (!qRes.rows.length) return { found: false };
+  const isPro = Boolean(qRes.rows[0].is_pro_question);
+  if (isPro && !EntitlementService.isPro(user)) {
+    return { found: true, allowed: false };
+  }
+  return { found: true, allowed: true, id: qRes.rows[0].id };
 };
 
 const resolveBookmarkEntity = async (itemType, itemId) => {
@@ -151,7 +199,10 @@ const resolveBookmarkEntity = async (itemType, itemId) => {
   }
 };
 
-const batchResolveBookmarkEntities = async (bookmarks = []) => {
+const batchResolveBookmarkEntities = async (
+  bookmarks = [],
+  { canAccessPro = false, isAdmin = false } = {},
+) => {
   if (!bookmarks.length) return new Map();
 
   const byType = new Map();
@@ -182,17 +233,48 @@ const batchResolveBookmarkEntities = async (bookmarks = []) => {
           const qRes = await dbHelpers.pool.query(
             `SELECT q.id, q.public_id, q.question_text, q.question_text_hi, q.options, q.options_hi, q.correct_answer, q.explanation, q.explanation_hi,
                     q.subject, q.topic, q.chapter, q.difficulty, q.marks, q.negative_marks, q.tags,
-                    q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title
+                    q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title,
+                    ${QUESTION_PRO_SQL} AS is_pro_question,
+                    ${QUESTION_LIVE_LOCK_SQL} AS is_live_locked
              FROM questions q
              LEFT JOIN passages p
                ON p.id = q.passage_id AND COALESCE(p.is_active, true)
              WHERE (q.id = ANY($1::int[]) OR q.public_id = ANY($2::text[]))
+               AND COALESCE(q.is_active, true) = true
                AND (q.is_deleted = false OR q.is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], allStringLookups],
           );
 
           for (const row of qRes.rows) {
-            const camel = stripAnswerKeys(dbHelpers.toCamel(row));
+            let camel = stripAnswerKeys(dbHelpers.toCamel(row));
+            const lockedByPro = Boolean(row.is_pro_question) && !canAccessPro;
+            const lockedByLive = Boolean(row.is_live_locked) && !isAdmin;
+            delete camel.isProQuestion;
+            delete camel.isLiveLocked;
+            if (lockedByPro) {
+              camel = {
+                id: camel.id,
+                publicId: camel.publicId,
+                subject: camel.subject,
+                topic: camel.topic,
+                difficulty: camel.difficulty,
+                isLocked: true,
+                requiresPro: true,
+                questionText: "Pro question (upgrade required)",
+                options: [],
+                explanation: null,
+                explanationHi: null,
+                passage: null,
+                passageHi: null,
+              };
+            } else if (lockedByLive) {
+              camel = {
+                ...camel,
+                explanation: null,
+                explanationHi: null,
+                isSolutionLocked: true,
+              };
+            }
             resultMap.set(`question:${row.id}`, camel);
             resultMap.set(`question:${String(row.id)}`, camel);
             if (row.public_id) {
@@ -244,13 +326,20 @@ const batchResolveBookmarkEntities = async (bookmarks = []) => {
             .map(Number)
             .filter((n) => Number.isInteger(n) && n > 0);
           const vRes = await dbHelpers.pool.query(
-            `SELECT id, slug, title, description, subject_id, chapter_id, video_url, duration_sec, created_at FROM subject_videos
+            `SELECT id, slug, title, description, subject_id, chapter_id, video_url, duration_sec, is_pro, created_at FROM subject_videos
              WHERE (id = ANY($1::int[]) OR slug = ANY($2::text[]) OR id::text = ANY($2::text[]))
+               AND COALESCE(is_active, true) = true
                AND (is_deleted = false OR is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], ids],
           );
           for (const row of vRes.rows) {
             const camel = dbHelpers.toCamel(row);
+            if (Boolean(row.is_pro) && !canAccessPro) {
+              camel.videoUrl = null;
+              camel.video_url = null;
+              camel.isLocked = true;
+              camel.requiresPro = true;
+            }
             resultMap.set(`video:${row.id}`, camel);
             resultMap.set(`video:${String(row.id)}`, camel);
             if (row.slug) resultMap.set(`video:${row.slug}`, camel);
@@ -392,7 +481,10 @@ router.get(
       }
 
       // Batch enrich bookmark data with actual item details in 1-2 queries total
-      const resultMap = await batchResolveBookmarkEntities(bookmarks);
+      const resultMap = await batchResolveBookmarkEntities(bookmarks, {
+        canAccessPro: EntitlementService.isPro(req.user),
+        isAdmin: req.user?.role === "admin" || req.user?.isAdmin === true,
+      });
 
       const enrichedBookmarks = bookmarks.map((bookmark) => ({
         ...bookmark,
@@ -449,13 +541,42 @@ router.post("/", bookmarkLimiter, async (req, res) => {
     }
 
     const resolvedEntity = await resolveBookmarkEntity(itemType, itemId);
-    const canonicalItemId =
-      getInternalId(resolvedEntity) ?? parseNumericId(itemId);
+    const canonicalItemId = getInternalId(resolvedEntity);
 
-    if (canonicalItemId === null) {
+    if (canonicalItemId === null || canonicalItemId === undefined) {
       return res.status(404).json({
         success: false,
         message: "Bookmark item not found",
+      });
+    }
+
+    const canAccessPro = EntitlementService.isPro(req.user);
+    if (itemType === "question") {
+      const access = await checkQuestionBookmarkAccess(
+        req.user,
+        canonicalItemId,
+      );
+      if (!access.found) {
+        return res.status(404).json({
+          success: false,
+          message: "Bookmark item not found",
+        });
+      }
+      if (!access.allowed) {
+        return res.status(403).json({
+          success: false,
+          message: "Pro Pass is required to bookmark this question",
+          requiresPro: true,
+        });
+      }
+    } else if (
+      Boolean(resolvedEntity?.isPro ?? resolvedEntity?.is_pro) &&
+      !canAccessPro
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Pro Pass is required to bookmark this item",
+        requiresPro: true,
       });
     }
 
@@ -678,12 +799,41 @@ router.post("/toggle", bookmarkLimiter, async (req, res) => {
     // Canonicalize through the same resolver as POST so slug / numeric /
     // prefixed id forms never create duplicate rows for the same entity.
     const resolvedEntity = await resolveBookmarkEntity(itemType, itemId);
-    const canonicalItemId =
-      getInternalId(resolvedEntity) ?? parseNumericId(itemId);
+    const canonicalItemId = getInternalId(resolvedEntity);
     if (canonicalItemId === null || canonicalItemId === undefined) {
       return res.status(404).json({
         success: false,
         message: "Bookmark item not found",
+      });
+    }
+
+    const canAccessPro = EntitlementService.isPro(req.user);
+    if (itemType === "question") {
+      const access = await checkQuestionBookmarkAccess(
+        req.user,
+        canonicalItemId,
+      );
+      if (!access.found) {
+        return res.status(404).json({
+          success: false,
+          message: "Bookmark item not found",
+        });
+      }
+      if (!access.allowed) {
+        return res.status(403).json({
+          success: false,
+          message: "Pro Pass is required to bookmark this question",
+          requiresPro: true,
+        });
+      }
+    } else if (
+      Boolean(resolvedEntity?.isPro ?? resolvedEntity?.is_pro) &&
+      !canAccessPro
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Pro Pass is required to bookmark this item",
+        requiresPro: true,
       });
     }
 

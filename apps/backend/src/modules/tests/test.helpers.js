@@ -1834,6 +1834,9 @@ export const buildResultPayload = (
       communityStatsMap[`idx_${idx}`] ??
       null;
 
+    const source = q.sourceConfig ?? q.source_config ?? {};
+    const drillMetadata = source.speedDrill ?? source.speed_drill ?? source;
+
     return {
       id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
       text: getQuestionText(q),
@@ -1863,6 +1866,20 @@ export const buildResultPayload = (
       chapter: q.chapter || q.chapterName || null,
       subtopic: q.subtopic || null,
       difficulty: q.difficulty || "Medium",
+      speedTip:
+        q.speedTip ??
+        q.speed_tip ??
+        drillMetadata.speedTip ??
+        drillMetadata.speed_tip ??
+        null,
+      predictedWeight:
+        q.predictedWeight ??
+        q.predicted_weight ??
+        drillMetadata.predictedWeight ??
+        drillMetadata.predicted_weight ??
+        null,
+      method: q.method ?? drillMetadata.method ?? null,
+      trap: q.trap ?? drillMetadata.trap ?? null,
       explanation: q.explanation || "",
       marks: qMarks,
       negativeMarks: qNeg,

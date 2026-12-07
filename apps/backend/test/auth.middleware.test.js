@@ -105,7 +105,7 @@ describe("Auth Middleware", () => {
     it("should call next() for valid Bearer token", async () => {
       const jwt = await import("jsonwebtoken");
       const token = jwt.default.sign(
-        { id: 1, role: "user" },
+        { id: 1, role: "user", sessionId: "test-session-1" },
         process.env.JWT_SECRET || "test-secret-key-for-testing-32-chars!!",
         { expiresIn: "1h" },
       );

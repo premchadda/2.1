@@ -288,20 +288,142 @@ router.get("/enrollments", async (req, res) => {
   }
 });
 
+// Catalog quizzes have an independent ID space. Results in attempts are
+// associated only through tests.id, including tests configured as quizzes.
+// Read optional legacy classification fields through the row JSON because the
+// shipped tests baseline declares test_type and tags, but not these fields.
+const IS_QUIZ_ASSESSMENT = `(
+  LOWER(BTRIM(COALESCE(to_jsonb(t)->>'type', ''))) IN ('quiz', 'quizzes', 'live-quiz', 'live-quizzes')
+  OR LOWER(BTRIM(COALESCE(t.test_type, ''))) IN ('quiz', 'quizzes', 'live-quiz', 'live-quizzes')
+  OR COALESCE(to_jsonb(t)->>'category', '') ILIKE '%quiz%'
+  OR COALESCE(to_jsonb(t)->>'sub_category', '') ILIKE '%quiz%'
+  OR EXISTS (
+    SELECT 1 FROM unnest(COALESCE(t.tags, ARRAY[]::text[])) AS tag(value)
+    WHERE LOWER(BTRIM(tag.value)) IN ('quiz', 'quizzes', 'live-quiz', 'live-quizzes', 'daily-quiz', 'speed-quiz')
+  )
+)`;
+
+function formatCatalogResult(row) {
+  const score = Number(row.result.score);
+  const totalMarks = Number(row.result.totalMarks);
+  return {
+    id: `catalog-quiz:${row.id}`,
+    assessmentType: "catalog-quiz",
+    userId: row.user_id,
+    userName: row.user_name || `User ${row.user_id}`,
+    testId: row.quiz_id,
+    testName: row.quiz_snapshot.title,
+    score,
+    totalMarks,
+    percentage: totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0,
+    passingMarks: row.quiz_snapshot.passingMarks ?? totalMarks / 2,
+    passed: row.result.passed,
+    status: "completed",
+    isCompleted: true,
+    timeTaken: Math.max(
+      0,
+      Math.round(
+        (new Date(row.submitted_at) - new Date(row.started_at)) / 60000,
+      ),
+    ),
+    attemptedAt: row.submitted_at,
+  };
+}
+
+async function listCatalogResults(req, res) {
+  const { limit, page, search, status, from, to } = req.query;
+  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
+  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+  const params = [];
+  const bind = (value) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  const predicates = ["qa.submitted_at IS NOT NULL"];
+  const statusKey = String(status ?? "").toLowerCase();
+  if (["passed", "pass", "failed", "fail"].includes(statusKey)) {
+    predicates.push(
+      `(qa.result->>'passed')::boolean = ${bind(statusKey.startsWith("pass"))}`,
+    );
+  } else if (
+    statusKey &&
+    !["all", "completed", "submitted"].includes(statusKey)
+  ) {
+    predicates.push("FALSE");
+  }
+  if (String(search ?? "").trim()) {
+    const searchParam = bind(`%${String(search).trim()}%`);
+    predicates.push(
+      `(u.name ILIKE ${searchParam} OR (qa.quiz_snapshot->>'title') ILIKE ${searchParam} OR qa.id::text ILIKE ${searchParam})`,
+    );
+  }
+  for (const [boundary, operator] of [
+    [from, ">="],
+    [to, "<="],
+  ]) {
+    if (typeof boundary !== "string") continue;
+    const date = new Date(boundary);
+    if (!Number.isNaN(date.getTime())) {
+      predicates.push(
+        `qa.submitted_at ${operator} ${bind(date.toISOString())}::timestamptz`,
+      );
+    }
+  }
+  const source = `FROM catalog_quiz_attempts qa LEFT JOIN users u ON u.id = qa.user_id
+    WHERE ${predicates.join(" AND ")}`;
+  const [count, attempts] = await Promise.all([
+    dbHelpers.pool.query(`SELECT COUNT(*)::int AS total ${source}`, params),
+    dbHelpers.pool.query(
+      `SELECT qa.id, qa.quiz_id, qa.user_id, qa.quiz_snapshot, qa.started_at, qa.submitted_at,
+              qa.result - 'questions' AS result, u.name AS user_name ${source}
+       ORDER BY qa.submitted_at DESC, qa.id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limitNum, (pageNum - 1) * limitNum],
+    ),
+  ]);
+  const total = count.rows[0]?.total ?? 0;
+  return res.json({
+    success: true,
+    data: attempts.rows.map(formatCatalogResult),
+    total,
+    pagination: {
+      page: pageNum,
+      limit: limitNum,
+      total,
+      totalPages: Math.ceil(total / limitNum),
+    },
+  });
+}
+
 // List results - filtered SQL pagination with rank, passingMarks & series metadata
 router.get("/results", async (req, res) => {
   try {
+    if (req.query.assessmentType === "catalog-quiz")
+      return await listCatalogResults(req, res);
     const {
       limit = 100,
       page = 1,
       testId,
       seriesId,
+      examId,
+      stageId,
+      seasonId,
       status,
       search,
       from,
       to,
       includeIncomplete,
+      assessmentType,
     } = req.query;
+    if (
+      assessmentType !== undefined &&
+      !["all", "test", "quiz"].includes(assessmentType)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "assessmentType must be all, test, or quiz",
+      });
+    }
     const limitNum = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
     const pageNum = Math.max(parseInt(page, 10) || 1, 1);
     const offset = (pageNum - 1) * limitNum;
@@ -310,6 +432,9 @@ router.get("/results", async (req, res) => {
     if (String(includeIncomplete || "").toLowerCase() !== "true") {
       conditions.push("a.is_completed = true");
     }
+    if (assessmentType === "quiz") conditions.push(IS_QUIZ_ASSESSMENT);
+    if (assessmentType === "test") conditions.push(`NOT ${IS_QUIZ_ASSESSMENT}`);
+
     const params = [];
     const addParam = (val) => {
       params.push(val);
@@ -330,6 +455,26 @@ router.get("/results", async (req, res) => {
         conditions.push(`COALESCE(a.series_id, t.series_id) = ${p}::int`);
       } else {
         conditions.push(`(ts.slug = ${p} OR ts.public_id = ${p})`);
+      }
+    }
+    for (const [value, column] of [
+      [examId, "COALESCE(t.exam_id::text, to_jsonb(ts)->>'exam_id')"],
+      [stageId, "t.stage_id::text"],
+      [
+        seasonId,
+        "COALESCE(to_jsonb(t)->>'season_id', to_jsonb(ts)->>'season_id')",
+      ],
+    ]) {
+      if (value !== undefined && value !== "all") {
+        if (typeof value !== "string" || !value.trim() || value.length > 128) {
+          return res
+            .status(400)
+            .json({
+              success: false,
+              message: "Invalid assessment scope identifier",
+            });
+        }
+        conditions.push(`${column} = ${addParam(value.trim())}`);
       }
     }
     if (status && status !== "all") {
@@ -392,6 +537,7 @@ router.get("/results", async (req, res) => {
            a.status, a.is_completed, a.qualifying_status,
            a.correct, a.wrong, a.unattempted, a.accuracy,
            a.submitted_at, a.created_at,
+           CASE WHEN ${IS_QUIZ_ASSESSMENT} THEN 'quiz' ELSE 'test' END AS assessment_type,
            t.title AS test_title, t.total_marks AS test_total_marks, t.passing_marks,
            ts.title AS series_title,
            u.name AS user_name
@@ -432,6 +578,7 @@ router.get("/results", async (req, res) => {
         // PII: never leak user_email into userName fallback on list endpoint
         userName: a.user_name || "User " + a.user_id,
         testName: a.test_title || "Mock Test",
+        assessmentType: a.assessment_type,
         seriesName: a.series_title || null,
         score,
         totalMarks,
@@ -518,6 +665,28 @@ const resolveOptionMetadata = (rawVal, options = [], optionIds = []) => {
 // Get single result detail with per-question rows (reads snapshots first, preserving historical attempts)
 router.get("/results/:id", async (req, res) => {
   try {
+    const catalogId =
+      /^catalog-quiz:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(
+        req.params.id,
+      );
+    if (catalogId) {
+      const { rows } = await dbHelpers.pool.query(
+        `SELECT qa.*, u.name AS user_name FROM catalog_quiz_attempts qa
+         LEFT JOIN users u ON u.id = qa.user_id WHERE qa.id = $1 AND qa.submitted_at IS NOT NULL`,
+        [catalogId[1]],
+      );
+      if (!rows.length)
+        return res
+          .status(404)
+          .json({ success: false, message: "Attempt not found" });
+      return res.json({
+        success: true,
+        data: {
+          attempt: formatCatalogResult(rows[0]),
+          questions: rows[0].result.questions,
+        },
+      });
+    }
     const attemptId = Number(req.params.id);
     if (!Number.isInteger(attemptId) || attemptId <= 0) {
       return res

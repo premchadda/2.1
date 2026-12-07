@@ -728,3 +728,69 @@
   }
 }
 
+/* ===== PWA update experience ===== */
+@keyframes pwaUpdateIn {
+    from { opacity: 0; transform: translateY(18px) scale(0.96); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.pwa-update-enter {
+    animation: pwaUpdateIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pwaRise {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.pwa-rise {
+    animation: pwaRise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pwaSparkle {
+    0%, 100% { transform: rotate(0deg) scale(1); opacity: 1; }
+    50%      { transform: rotate(14deg) scale(1.15); opacity: 0.85; }
+}
+
+.pwa-sparkle {
+    animation: pwaSparkle 2.2s ease-in-out infinite;
+}
+
+@keyframes pwaGlow {
+    0%, 100% { opacity: 0.35; transform: scale(0.9); }
+    50%      { opacity: 0.8;  transform: scale(1.15); }
+}
+
+.pwa-glow {
+    animation: pwaGlow 2.4s ease-in-out infinite;
+}
+
+@keyframes pwaOverlayIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+.pwa-overlay-enter {
+    animation: pwaOverlayIn 0.25s ease-out both;
+}
+
+@keyframes pwaBar {
+    0%   { transform: translateX(-110%); }
+    100% { transform: translateX(330%); }
+}
+
+.pwa-bar {
+    animation: pwaBar 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pwa-update-enter,
+    .pwa-rise,
+    .pwa-sparkle,
+    .pwa-glow,
+    .pwa-overlay-enter,
+    .pwa-bar {
+        animation: none !important;
+    }
+}
+

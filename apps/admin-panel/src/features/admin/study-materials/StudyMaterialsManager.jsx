@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
-import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { curriculumEditorPath } from "./components/curriculumEditorPath";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   BookOpen,
   Layers,
@@ -9,20 +9,10 @@ import {
   Plus,
   Edit2,
   Trash2,
-  X,
-  Save,
   ChevronRight,
   ChevronDown,
   GitBranch,
-  Sparkles,
   ArrowUpDown,
-  Palette,
-  Hash,
-  Type,
-  AlignLeft,
-  Eye,
-  EyeOff,
-  Minus,
   FileText,
 } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService.js";
@@ -263,21 +253,10 @@ const SubjectTreeNode = ({
 };
 
 function SubjectsPanel() {
+  const navigate = useNavigate();
   const [subjects, setSubjects] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [editingSubject, setEditingSubject] = useState(null);
   const [expandedNodes, setExpandedNodes] = useState(new Set());
-  const [formData, setFormData] = useState({
-    name: "",
-    slug: "",
-    icon: "📚",
-    color: "#667eea",
-    description: "",
-    order: 0,
-    isActive: true,
-    parentId: null,
-  });
 
   useEffect(() => {
     fetchSubjects();
@@ -310,37 +289,6 @@ function SubjectsPanel() {
     });
   }, []);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      const payload = {
-        name: formData.name?.trim(),
-        slug: formData.slug?.trim(),
-        icon: formData.icon,
-        color: formData.color,
-        description: formData.description?.trim(),
-        order: formData.order,
-        parentId: formData.parentId || null,
-        isActive: formData.isActive,
-        sort_order: formData.order,
-      };
-
-      if (editingSubject) {
-        const subId = getSubjectId(editingSubject);
-        await apiClient.put(`/admin/subjects/${subId}`, payload);
-        toast.success("Subject updated successfully");
-      } else {
-        await apiClient.post("/admin/subjects", payload);
-        toast.success("Subject created successfully");
-      }
-      fetchSubjects();
-      resetForm();
-    } catch (error) {
-      logger.error("Failed to save subject:", error);
-      toast.error("Failed to save subject");
-    }
-  };
-
   const handleDelete = async (id) => {
     const confirmed = await confirmOnce({
       title: "Delete Subject",
@@ -359,91 +307,21 @@ function SubjectsPanel() {
     }
   };
 
-  const handleEdit = (subject) => {
-    setEditingSubject(subject);
-    setFormData({
-      name: subject.name,
-      slug: subject.slug,
-      icon: subject.icon || "📚",
-      color: subject.color || "#667eea",
-      description: subject.description || "",
-      order: getSubjectOrder(subject),
-      isActive: subject.isActive !== false,
-      parentId: getSubjectParentId(subject),
-    });
-    setShowForm(true);
-  };
+  const handleEdit = (subject) =>
+    navigate(
+      curriculumEditorPath("subjects", { record: getSubjectId(subject) }),
+    );
 
-  const handleAddChild = (parentSubject) => {
-    const parentId = getSubjectId(parentSubject);
-    setEditingSubject(null);
-    setFormData({
-      name: "",
-      slug: "",
-      icon: "📚",
-      color: "#667eea",
-      description: "",
-      order: 0,
-      isActive: true,
-      parentId,
-    });
-    setShowForm(true);
-  };
-
-  const resetForm = () => {
-    setEditingSubject(null);
-    setFormData({
-      name: "",
-      slug: "",
-      icon: "📚",
-      color: "#667eea",
-      description: "",
-      order: 0,
-      isActive: true,
-      parentId: null,
-    });
-    setShowForm(false);
-  };
-
-  const generateSlug = (name) => {
-    return name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "");
-  };
-
-  const handleNameChange = (e) => {
-    const name = e.target.value;
-    setFormData((prev) => ({
-      ...prev,
-      name,
-      slug: editingSubject ? prev.slug : generateSlug(name),
-    }));
-  };
+  const handleAddChild = (subject) =>
+    navigate(
+      curriculumEditorPath("subjects", {
+        parentId: subject && getSubjectId(subject),
+      }),
+    );
 
   const rootSubjects = useMemo(() => {
     return sortSubjects(subjects.filter((s) => !getSubjectParentId(s)));
   }, [subjects]);
-
-  const validParentSubjects = useMemo(() => {
-    if (!editingSubject) return sortSubjects(subjects);
-    const editingId = getSubjectId(editingSubject);
-    const blockedIds = new Set([editingId]);
-    const queue = [editingId];
-    while (queue.length > 0) {
-      const curId = queue.shift();
-      for (const s of subjects) {
-        const sid = getSubjectId(s);
-        if (getSubjectParentId(s) === curId && !blockedIds.has(sid)) {
-          blockedIds.add(sid);
-          queue.push(sid);
-        }
-      }
-    }
-    return sortSubjects(
-      subjects.filter((s) => !blockedIds.has(getSubjectId(s))),
-    );
-  }, [subjects, editingSubject]);
 
   if (loading) {
     return (
@@ -555,7 +433,7 @@ function SubjectsPanel() {
           </p>
         </div>
         <button
-          onClick={() => setShowForm(true)}
+          onClick={() => handleAddChild(null)}
           className="flex items-center gap-1 sm:gap-2 px-3 sm:px-5 py-2 sm:py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-medium text-xs sm:text-sm rounded-xl hover:shadow-lg hover:shadow-indigo-500/25 transition-all cursor-pointer shrink-0 whitespace-nowrap"
         >
           <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
@@ -591,351 +469,6 @@ function SubjectsPanel() {
           ))
         )}
       </div>
-
-      {showForm &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-[9999] p-2 sm:p-4 animate-fade-in overflow-y-auto">
-            <div className="bg-white dark:bg-gray-800 rounded-[18px] sm:rounded-[24px] max-w-[520px] w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.35)] overflow-y-auto overscroll-contain border border-white/20 dark:border-gray-700 my-auto animate-scale-in">
-              {/* Header intentionally stays in normal flow; it scrolls with the form. */}
-              <div className="relative overflow-hidden">
-                <div className="absolute inset-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-purple-600" />
-                <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,0.18),transparent_50%)]" />
-                <div
-                  className="absolute inset-0 opacity-[0.07]"
-                  style={{
-                    backgroundImage: `linear-gradient(to right, white 1px, transparent 1px), linear-gradient(to bottom, white 1px, transparent 1px)`,
-                    backgroundSize: "24px 24px",
-                  }}
-                />
-                <div className="relative px-5 sm:px-6 pt-5 sm:pt-6 pb-5">
-                  <div className="flex items-start justify-between gap-3 sm:gap-4">
-                    <div className="flex gap-3 sm:gap-4 min-w-0 flex-1">
-                      <div
-                        className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center text-2xl sm:text-[26px] shadow-lg shrink-0 border backdrop-blur-md"
-                        style={{
-                          backgroundColor: "rgba(255,255,255,0.15)",
-                          borderColor: "rgba(255,255,255,0.22)",
-                        }}
-                      >
-                        <span className="drop-shadow-sm">
-                          {formData.icon || "📚"}
-                        </span>
-                      </div>
-                      <div className="min-w-0 flex-1 pt-0.5">
-                        <h3 className="text-[17px] sm:text-[19px] font-black text-white tracking-tight leading-none">
-                          {editingSubject ? "Edit Subject" : "New Subject"}
-                        </h3>
-                        <p className="text-xs sm:text-[13px] text-indigo-100/90 font-medium mt-1.5 leading-tight">
-                          {editingSubject
-                            ? "Update subject details and appearance"
-                            : "Create a new subject for your curriculum"}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={resetForm}
-                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur border border-white/15 flex items-center justify-center text-white/80 hover:text-white transition shrink-0"
-                      aria-label="Close"
-                    >
-                      <X className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-                    </button>
-                  </div>
-                  {formData.name && (
-                    <div className="mt-4 inline-flex items-center gap-2 bg-white/10 backdrop-blur-md border border-white/15 rounded-full pl-1.5 pr-3 py-1 max-w-full">
-                      <span
-                        className="w-6 h-6 rounded-full flex items-center justify-center text-[13px] shrink-0 border bg-white shadow-sm"
-                        style={{ borderColor: `${formData.color}30` }}
-                      >
-                        {formData.icon}
-                      </span>
-                      <span className="text-xs font-bold text-white truncate max-w-[120px] sm:max-w-[160px]">
-                        {formData.name}
-                      </span>
-                      <span className="hidden sm:inline text-[11px] font-mono text-indigo-100/70 truncate">
-                        /{formData.slug || generateSlug(formData.name)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <form
-                onSubmit={handleSubmit}
-                className="px-4 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5"
-              >
-                {/* Subject Name */}
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                    <Type className="w-3 h-3 text-indigo-500" />
-                    Subject Name{" "}
-                    <span className="text-red-500 normal-case tracking-normal">
-                      *
-                    </span>
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      aria-label="Subject name"
-                      required
-                      value={formData.name}
-                      onChange={handleNameChange}
-                      className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-sm font-semibold placeholder:text-gray-400 placeholder:font-medium transition-all outline-none"
-                      placeholder="e.g., Quantitative Aptitude"
-                    />
-                  </div>
-                </div>
-
-                {/* Parent Subject (Reparenting) */}
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="parent-subject-select"
-                    className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400"
-                  >
-                    <GitBranch className="w-3 h-3 text-indigo-500" />
-                    Parent Subject
-                    <span className="ml-auto text-[10px] font-medium normal-case tracking-normal text-gray-400">
-                      optional
-                    </span>
-                  </label>
-                  <select
-                    id="parent-subject-select"
-                    value={formData.parentId || ""}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        parentId: e.target.value || null,
-                      })
-                    }
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-sm font-semibold text-gray-900 dark:text-white transition-all outline-none"
-                  >
-                    <option value="">None (Root Subject)</option>
-                    {validParentSubjects.map((s) => {
-                      const sid = getSubjectId(s);
-                      return (
-                        <option key={sid} value={sid}>
-                          {s.name}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                {/* Slug */}
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                    <Hash className="w-3 h-3 text-indigo-500" />
-                    Slug <span className="text-red-500">*</span>
-                    <span className="ml-auto text-[10px] font-bold normal-case tracking-normal text-gray-400 bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded-full">
-                      auto
-                    </span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 font-mono text-xs select-none">
-                      /
-                    </span>
-                    <input
-                      type="text"
-                      aria-label="Slug"
-                      required
-                      value={formData.slug}
-                      onChange={(e) =>
-                        setFormData({ ...formData, slug: e.target.value })
-                      }
-                      className="w-full pl-7 pr-4 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-sm font-mono font-medium placeholder:text-gray-400 transition-all outline-none"
-                      placeholder="quantitative-aptitude"
-                    />
-                  </div>
-                </div>
-
-                {/* Icon + Color */}
-                <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-                  <div className="space-y-1.5 min-w-0">
-                    <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                      <Sparkles className="w-3 h-3 text-indigo-500" /> Icon
-                    </label>
-                    <div className="relative flex items-center">
-                      <div
-                        className="absolute left-1.5 w-9 h-9 rounded-xl flex items-center justify-center text-xl border shadow-sm pointer-events-none"
-                        style={{
-                          backgroundColor: `${formData.color}14`,
-                          borderColor: `${formData.color}28`,
-                        }}
-                      >
-                        {formData.icon || "📚"}
-                      </div>
-                      <input
-                        type="text"
-                        aria-label="Icon"
-                        value={formData.icon}
-                        onChange={(e) =>
-                          setFormData({ ...formData, icon: e.target.value })
-                        }
-                        maxLength={2}
-                        className="w-full pl-[52px] pr-3 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-center text-xl transition-all outline-none"
-                        placeholder="📚"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1.5 min-w-0">
-                    <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                      <Palette className="w-3 h-3 text-indigo-500" /> Theme
-                    </label>
-                    <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl p-1.5 pr-3 focus-within:ring-4 focus-within:ring-indigo-500/10 focus-within:border-indigo-500 focus-within:bg-white dark:focus-within:bg-gray-900 transition-all">
-                      <div
-                        className="relative w-9 h-9 rounded-lg border shadow-sm shrink-0 overflow-hidden"
-                        style={{
-                          backgroundColor: formData.color,
-                          borderColor: `${formData.color}40`,
-                        }}
-                      >
-                        <input
-                          type="color"
-                          aria-label="Theme color"
-                          value={formData.color}
-                          onChange={(e) =>
-                            setFormData({ ...formData, color: e.target.value })
-                          }
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                        />
-                      </div>
-                      <span className="flex-1 font-mono text-xs font-bold text-gray-700 dark:text-gray-300 tracking-wide truncate">
-                        {formData.color.toUpperCase()}
-                      </span>
-                      <div className="w-7 h-7 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 flex items-center justify-center shrink-0">
-                        <Palette className="w-3.5 h-3.5 text-gray-400" />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Description */}
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="description-optional"
-                    className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400"
-                  >
-                    <AlignLeft className="w-3 h-3 text-indigo-500" />{" "}
-                    Description
-                    <span className="ml-auto text-[10px] font-medium normal-case tracking-normal text-gray-400">
-                      optional
-                    </span>
-                  </label>
-                  <textarea
-                    id="description-optional"
-                    value={formData.description}
-                    onChange={(e) =>
-                      setFormData({ ...formData, description: e.target.value })
-                    }
-                    rows={2}
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 focus:bg-white dark:focus:bg-gray-900 text-sm placeholder:text-gray-400 resize-none transition-all outline-none"
-                    placeholder="Brief description of this subject..."
-                  />
-                </div>
-
-                {/* Order + Active */}
-                <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                  <div className="space-y-1.5 min-w-0">
-                    <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                      <ArrowUpDown className="w-3 h-3 text-indigo-500" /> Order
-                    </label>
-                    <div className="flex items-center bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-xl p-1 focus-within:ring-4 focus-within:ring-indigo-500/10 focus-within:border-indigo-500 focus-within:bg-white dark:focus-within:bg-gray-900 transition-all">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormData((p) => ({
-                            ...p,
-                            order: Math.max(0, (p.order || 0) - 1),
-                          }))
-                        }
-                        className="w-8 h-8 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:border-indigo-200 hover:text-indigo-600 transition shrink-0"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <input
-                        type="number"
-                        aria-label="Display order"
-                        value={formData.order}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            order: parseInt(e.target.value) || 0,
-                          })
-                        }
-                        className="flex-1 min-w-0 bg-transparent text-center text-sm font-mono font-bold outline-none py-1"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormData((p) => ({
-                            ...p,
-                            order: (p.order || 0) + 1,
-                          }))
-                        }
-                        className="w-8 h-8 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:border-indigo-200 hover:text-indigo-600 transition shrink-0"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 min-w-0">
-                    <label className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">
-                      {formData.isActive ? (
-                        <Eye className="w-3 h-3 text-emerald-500" />
-                      ) : (
-                        <EyeOff className="w-3 h-3 text-gray-400" />
-                      )}{" "}
-                      Visibility
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormData((p) => ({ ...p, isActive: !p.isActive }))
-                      }
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-[9px] rounded-xl border-2 font-bold text-xs sm:text-sm transition-all ${
-                        formData.isActive
-                          ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400"
-                          : "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className={`w-2 h-2 rounded-full ${formData.isActive ? "bg-emerald-500 animate-pulse" : "bg-gray-400"}`}
-                        />
-                        {formData.isActive ? "Active" : "Hidden"}
-                      </span>
-                      <span
-                        className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-all ${formData.isActive ? "bg-emerald-500 justify-end" : "bg-gray-300 dark:bg-gray-600 justify-start"}`}
-                      >
-                        <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Footer */}
-                <div className="flex gap-2.5 sm:gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={resetForm}
-                    className="flex-1 sm:flex-none px-5 py-3 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl text-sm font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 flex items-center justify-center gap-2 px-5 py-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-sm font-bold rounded-xl shadow-lg shadow-indigo-500/20 hover:shadow-indigo-500/30 hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer"
-                  >
-                    <Save className="w-4 h-4" />
-                    {editingSubject ? "Save Changes" : "Create Subject"}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }

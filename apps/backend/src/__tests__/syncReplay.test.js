@@ -74,7 +74,8 @@ describe("Offline Sync Replay & Idempotent Mutation Engine", () => {
         if (sql.includes("SELECT")) {
           return { rows: [mockAttempt] };
         }
-        return { rows: [] };
+        // Guarded UPDATE returns the row it actually wrote.
+        return { rows: [{ id: "att-101" }] };
       });
 
       const payload = {
@@ -164,6 +165,112 @@ describe("Offline Sync Replay & Idempotent Mutation Engine", () => {
       await expect(
         processSyncReplay("att-nonexistent", "user-1", { answers: [] }),
       ).rejects.toThrow("Attempt att-nonexistent not found");
+    });
+
+    describe("closed / expired attempt guard", () => {
+      const closedCases = [
+        ["submitted", { status: "submitted" }],
+        ["completed", { status: "completed" }],
+        ["revoked", { status: "revoked" }],
+        ["expired", { status: "expired" }],
+        ["abandoned", { status: "abandoned" }],
+        ["is_completed flag", { status: "in_progress", is_completed: true }],
+      ];
+
+      it.each(closedCases)(
+        "rejects replay on a %s attempt without writing answers",
+        async (_label, overrides) => {
+          const mockAttempt = {
+            id: "att-closed",
+            userId: "user-1",
+            answers: {},
+            ...overrides,
+          };
+          const querySpy = jest
+            .spyOn(pool, "query")
+            .mockResolvedValue({ rows: [mockAttempt] });
+
+          await expect(
+            processSyncReplay("att-closed", "user-1", {
+              answers: [{ questionId: "q-1", selectedOption: 2 }],
+            }),
+          ).rejects.toMatchObject({
+            statusCode: 409,
+            message: "Attempt is closed and cannot accept sync replay",
+          });
+          // Only the initial SELECT ran; no UPDATE reached the database.
+          expect(querySpy).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it("rejects replay when the attempt deadline has passed", async () => {
+        jest.spyOn(pool, "query").mockResolvedValue({
+          rows: [
+            {
+              id: "att-expired",
+              userId: "user-1",
+              status: "in_progress",
+              expires_at: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        });
+
+        await expect(
+          processSyncReplay("att-expired", "user-1", { answers: [] }),
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          message: "Attempt has expired and cannot accept sync replay",
+        });
+      });
+
+      it("rejects replay when no server time remains", async () => {
+        jest.spyOn(pool, "query").mockResolvedValue({
+          rows: [
+            {
+              id: "att-no-time",
+              userId: "user-1",
+              status: "in_progress",
+              remaining_time_seconds: 0,
+            },
+          ],
+        });
+
+        await expect(
+          processSyncReplay("att-no-time", "user-1", { answers: [] }),
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          message: "Attempt has expired and cannot accept sync replay",
+        });
+      });
+
+      it("rejects when the attempt closes between the check and the write", async () => {
+        // The pre-check sees an open attempt, but the guarded UPDATE matches
+        // zero rows because it closed concurrently.
+        jest.spyOn(pool, "query").mockImplementation(async (sql) => {
+          if (sql.includes("SELECT")) {
+            return {
+              rows: [
+                {
+                  id: "att-race",
+                  userId: "user-1",
+                  status: "in_progress",
+                  answers: {},
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        });
+
+        await expect(
+          processSyncReplay("att-race", "user-1", {
+            answers: [{ questionId: "q-1", selectedOption: 1 }],
+          }),
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          message: "Attempt is closed and cannot accept sync replay",
+        });
+      });
     });
   });
 });

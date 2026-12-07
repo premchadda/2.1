@@ -25,6 +25,7 @@ import {
   claimHandoffSession,
   getHandoffStatus,
   revokeHandoff,
+  isSourceSessionEvicted,
 } from "../../services/core/sessionHandoffService.js";
 import { processSyncReplay } from "../../services/core/syncReplayService.js";
 import attemptControllerRouter from "./attempt.controller.js";
@@ -1022,10 +1023,11 @@ router.post("/:attemptId/events", protect, async (req, res) => {
     );
 
     // Batch insert using raw connection transaction
-    const client = await pool.connect();
+    let client;
     let shouldRevoke = false;
     let revokeReason = null;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
       for (const e of events) {
         if (!validEvents.includes(e.eventType)) {
@@ -1100,10 +1102,10 @@ router.post("/:attemptId/events", protect, async (req, res) => {
 
       await client.query("COMMIT");
     } catch (dbErr) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
       throw dbErr;
     } finally {
-      client.release();
+      client?.release();
     }
 
     // Realtime notification (best-effort, outside tx)
@@ -1410,7 +1412,10 @@ router.get("/:attemptId/proctoring", protect, async (req, res) => {
 // @access  Private
 router.post("/handoff/claim", protect, async (req, res) => {
   try {
-    const result = await claimHandoffSession(req.user.id, req.body);
+    const result = await claimHandoffSession(req.user.id, {
+      ...(req.body || {}),
+      targetSessionId: req.user?.sessionId,
+    });
     res.json({ success: true, data: result });
   } catch (error) {
     res
@@ -1424,11 +1429,11 @@ router.post("/handoff/claim", protect, async (req, res) => {
 // @access  Private
 router.get("/handoff/:handoffToken/status", protect, async (req, res) => {
   try {
-    const result = getHandoffStatus(req.params.handoffToken);
+    const result = getHandoffStatus(req.params.handoffToken, req.user.id);
     res.json({ success: true, data: result });
   } catch (error) {
     res
-      .status(400)
+      .status(error.statusCode || 400)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
@@ -1454,15 +1459,27 @@ router.post("/:attemptId/handoff/create", protect, async (req, res) => {
         message: "Unauthorized access to attempt handoff",
       });
     }
+    const attemptStatus = String(attempt.status || "").toLowerCase();
+    if (
+      attempt.isCompleted === true ||
+      attempt.is_completed === true ||
+      ["submitted", "completed", "revoked", "expired", "abandoned"].includes(
+        attemptStatus,
+      )
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: "ATTEMPT_CLOSED",
+        message: "Cannot create handoff for a closed attempt",
+      });
+    }
 
     const internalId = getInternalId(attempt) || attemptId;
     const { state, options } = req.body || {};
-    const result = await createHandoffSession(
-      req.user.id,
-      internalId,
-      state,
-      options,
-    );
+    const result = await createHandoffSession(req.user.id, internalId, state, {
+      ...(options || {}),
+      sourceSessionId: req.user?.sessionId,
+    });
 
     res.json({
       success: true,
@@ -1503,13 +1520,22 @@ router.post("/:attemptId/sync-replay", protect, async (req, res) => {
         .json({ success: false, message: `Attempt ${attemptId} not found` });
     }
     const internalId = getInternalId(attempt) || attemptId;
+    if (isSourceSessionEvicted(internalId, req.user?.sessionId)) {
+      return res.status(409).json({
+        success: false,
+        code: "SESSION_HANDED_OFF",
+        message: "This attempt session was handed off to another device",
+      });
+    }
     const result = await processSyncReplay(internalId, req.user.id, req.body);
     res.json({ success: true, data: result });
   } catch (error) {
     const status = error.statusCode || 500;
-    res
-      .status(status)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(status).json({
+      success: false,
+      ...(error.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 

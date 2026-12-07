@@ -4,11 +4,22 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 
 const router = express.Router();
 const referralLimiter = createRateLimiter("strict");
+const referralAdminLimiter = createRateLimiter("moderate");
 
 // Default referral reward tiers (used when DB config is not available)
 const DEFAULT_REFERRAL_REWARDS = [
@@ -202,33 +213,45 @@ router.post("/", protect, referralLimiter, async (req, res) => {
 // @route   PUT /api/referrals/:id/complete
 // @desc    Mark referral as completed (after payment)
 // @access  Private (admin only)
-router.put("/:id/complete", protect, admin, async (req, res) => {
-  try {
-    const { reward = 500 } = req.body;
+router.put(
+  "/:id/complete",
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  referralAdminLimiter,
+  validateCsrfToken,
+  loadAdminPermissions,
+  requireAdminPermission,
+  auditMiddleware({ includeBody: true }),
+  async (req, res) => {
+    try {
+      const { reward = 500 } = req.body;
 
-    const referral = await dbHelpers.updateById("referrals", req.params.id, {
-      status: "completed",
-      reward,
-      completedAt: new Date().toISOString(),
-    });
+      const referral = await dbHelpers.updateById("referrals", req.params.id, {
+        status: "completed",
+        reward,
+        completedAt: new Date().toISOString(),
+      });
 
-    if (!referral) {
-      return res.status(404).json({
+      if (!referral) {
+        return res.status(404).json({
+          success: false,
+          message: "Referral not found",
+        });
+      }
+
+      res.json({
+        success: true,
+        data: referral,
+      });
+    } catch (error) {
+      res.status(500).json({
         success: false,
-        message: "Referral not found",
+        message: sanitizeErrorMessage(error),
       });
     }
-
-    res.json({
-      success: true,
-      data: referral,
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
-});
+  },
+);
 
 export default router;

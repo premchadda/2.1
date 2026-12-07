@@ -11,7 +11,14 @@ import {
   Search,
   Zap,
 } from "lucide-react";
-import { api } from "../../shared/lib/dataService.js";
+import { api, isCancel } from "../../shared/lib/dataService.js";
+
+const normalizeArticles = (raw) =>
+  (Array.isArray(raw) ? raw : []).map((a) => ({
+    ...a,
+    _id: a.id || a._id,
+    content: a.excerpt || a.summary || a.description || a.content || "",
+  }));
 
 export default function CurrentAffairs() {
   const [articles, setArticles] = useState([]);
@@ -19,6 +26,7 @@ export default function CurrentAffairs() {
   const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState("all");
   const [error, setError] = useState(null);
+  const [showingLatest, setShowingLatest] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -38,20 +46,34 @@ export default function CurrentAffairs() {
         signal,
       });
       if (signal?.aborted) return;
-      if (response.data.success) {
-        const items = (response.data.data || []).map((a) => ({
-          ...a,
-          _id: a.id || a._id,
-          content: a.excerpt || a.description || a.content || "",
-        }));
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Failed to load articles");
+      }
+      const items = normalizeArticles(response.data.data);
+      if (items.length > 0) {
         setArticles(items);
+        setShowingLatest(false);
+        return;
       }
+
+      // Nothing published for the selected day. Fall back to the latest
+      // published articles instead of a dead-end empty page (the date filter
+      // is timezone-bound on the server, and content is not guaranteed daily).
+      const latestResponse = await api.get("/api/current-affairs?limit=20", {
+        signal,
+      });
+      if (signal?.aborted) return;
+      const latestItems = latestResponse.data?.success
+        ? normalizeArticles(latestResponse.data.data)
+        : [];
+      setArticles(latestItems);
+      setShowingLatest(latestItems.length > 0);
     } catch (error) {
-      if (error.name !== "AbortError") {
-        logger.error("Failed to fetch current affairs:", error);
-        setArticles([]);
-        setError("Failed to load articles");
-      }
+      if (signal?.aborted || isCancel(error)) return;
+      logger.error("Failed to fetch current affairs:", error);
+      setArticles([]);
+      setShowingLatest(false);
+      setError("Failed to load articles");
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -236,6 +258,20 @@ export default function CurrentAffairs() {
           ))}
         </div>
 
+        {/* Latest-articles fallback notice */}
+        {showingLatest && !loading && !error && (
+          <div
+            role="status"
+            className="mb-4 flex items-start gap-2 rounded-xl border border-indigo-100 dark:border-indigo-800/60 bg-indigo-50 dark:bg-indigo-950/40 px-3 py-2.5 text-xs sm:text-sm text-indigo-800 dark:text-indigo-200"
+          >
+            <Calendar className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+            <span>
+              No current affairs were published for {formatDate(selectedDate)}.
+              Showing the latest available articles instead.
+            </span>
+          </div>
+        )}
+
         {/* Articles Grid */}
         {error && !loading ? (
           <div className="text-center py-8 px-4 bg-white dark:bg-slate-900 border border-red-100 dark:border-red-900/40 rounded-xl">
@@ -371,7 +407,9 @@ export default function CurrentAffairs() {
               No Articles Found
             </h3>
             <p className="text-gray-600 dark:text-slate-400 text-sm">
-              No current affairs for this date
+              {category !== "all"
+                ? `No ${category} articles are available right now.`
+                : "No current affairs have been published yet."}
             </p>
           </div>
         )}

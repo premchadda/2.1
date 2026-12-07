@@ -125,13 +125,20 @@ function Dashboard() {
         }
 
         // Stage 1: Fast essential data required for core series & progress
+        const secondaryPromise = Promise.allSettled([
+          getUserAnalytics(),
+          getTopPerformers(3),
+          testsAPI.getByTag("live-tests"),
+          testsAPI.getByTag("quizzes"),
+          aiAPI.getDueRevisions(),
+        ]);
         const [allSeriesRes, allTestsRes, attemptsRes, examsRes, enrolledRes] =
           await Promise.allSettled([
             getTestSeries(),
             getTests(),
-            userAPI.getAttempts().catch(() => ({ data: { data: [] } })),
-            getExams().catch(() => []),
-            userAPI.getEnrolledSeries().catch(() => ({ data: { data: [] } })),
+            userAPI.getAttempts(),
+            getExams(),
+            userAPI.getEnrolledSeries(),
           ]);
 
         if (cancelled) return;
@@ -159,11 +166,12 @@ function Dashboard() {
               ? enrolledRes.value.data
               : [];
 
-        setUserEnrolledSeries(fetchedEnrolled);
-        setTestSeries(allSeries);
-        _setTests(allTests);
-        setAttemptRows(attemptsData);
-        setAllExams(examsData);
+        if (enrolledRes.status === "fulfilled")
+          setUserEnrolledSeries(fetchedEnrolled);
+        if (allSeriesRes.status === "fulfilled") setTestSeries(allSeries);
+        if (allTestsRes.status === "fulfilled") _setTests(allTests);
+        if (attemptsRes.status === "fulfilled") setAttemptRows(attemptsData);
+        if (examsRes.status === "fulfilled") setAllExams(examsData);
         setLoading(false);
 
         // Stage 2: Secondary / heavier background data (runs concurrently)
@@ -173,13 +181,7 @@ function Dashboard() {
           liveTestsRes,
           quizzesRes,
           revisionsRes,
-        ] = await Promise.allSettled([
-          getUserAnalytics().catch(() => null),
-          getTopPerformers(3).catch(() => []),
-          testsAPI.getByTag("live-tests").catch(() => ({ data: { data: [] } })),
-          testsAPI.getByTag("quizzes").catch(() => ({ data: { data: [] } })),
-          aiAPI.getDueRevisions().catch(() => []),
-        ]);
+        ] = await secondaryPromise;
 
         if (cancelled) return;
 
@@ -983,7 +985,7 @@ function Dashboard() {
       </Helmet>
 
       {/* Animated Aurora & Constellation Hero Header */}
-      <header className="relative bg-gradient-to-br from-slate-900 via-indigo-900 to-teal-950 bg-[length:220%_220%] animate-gradient-flow motion-reduce:animate-none border-b border-indigo-800/40 overflow-hidden pt-6 pb-10 sm:pt-8 sm:pb-12">
+      <header className="relative bg-gradient-to-br from-indigo-950 via-indigo-800 to-violet-900 bg-[length:220%_220%] animate-gradient-flow motion-reduce:animate-none border-b border-violet-800/40 overflow-hidden pt-6 pb-10 sm:pt-8 sm:pb-12">
         <HeroBackdrop />
 
         <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

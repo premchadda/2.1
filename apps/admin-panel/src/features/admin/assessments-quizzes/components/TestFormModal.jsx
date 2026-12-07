@@ -1,3 +1,4 @@
+import { AssessmentDetailsFields, AssessmentDifficultyField } from "./AssessmentDetailsFields";
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -15,6 +16,7 @@ import { getSeriesId } from "./questionHelpers.js";
 import {
   coerceArray,
   getEntityId,
+  idsEqual,
   normalizeKey,
 } from "../../../../shared/utils/questionHelpers";
 import {
@@ -26,6 +28,10 @@ import {
   isTestCategoryEligible,
   resolveTestCategoryTabId,
 } from "../../../../shared/utils/categoryHelpers.js";
+import {
+  getStagesForSeries,
+  isStageInSeriesScope,
+} from "./seriesStageScope.js";
 
 const parseIdList = (value) =>
   coerceArray(value)
@@ -519,6 +525,30 @@ export default function TestFormModal({
   );
 
   const seriesId = formData.testSeriesId || getSeriesId(selectedSeries);
+  const seriesRecord = useMemo(
+    () =>
+      seriesList.find((entry) => idsEqual(getSeriesId(entry), seriesId)) ||
+      selectedSeries ||
+      null,
+    [seriesList, selectedSeries, seriesId],
+  );
+  const stageOptions = useMemo(
+    () => getStagesForSeries(seriesRecord, stages),
+    [seriesRecord, stages],
+  );
+  const stageIsOutOfScope =
+    Boolean(formData.stageId) &&
+    !isStageInSeriesScope(seriesRecord, formData.stageId, stages);
+  const currentStageLabel = useMemo(() => {
+    const match = stages.find((entry) =>
+      idsEqual(getEntityId(entry), formData.stageId),
+    );
+    return (
+      match?.name ||
+      match?.title ||
+      (formData.stageId ? `Stage #${formData.stageId}` : "")
+    );
+  }, [stages, formData.stageId]);
   const stageIds = useMemo(
     () => getTestStageIds(formData.stageId, formData.stageIds),
     [formData.stageId, formData.stageIds],
@@ -646,12 +676,33 @@ export default function TestFormModal({
                             ? String(getSeriesId(selectedSeries))
                             : "")
                         }
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            testSeriesId: e.target.value,
-                          })
-                        }
+                        onChange={(e) => {
+                          const nextSeriesId = e.target.value;
+                          const nextSeries =
+                            seriesList.find((entry) =>
+                              idsEqual(getSeriesId(entry), nextSeriesId),
+                            ) || null;
+                          const nextStageOptions = getStagesForSeries(
+                            nextSeries,
+                            stages,
+                          );
+                          setFormData((previous) => {
+                            const keepStage =
+                              !previous.stageId ||
+                              nextStageOptions.some((stage) =>
+                                idsEqual(
+                                  getEntityId(stage),
+                                  previous.stageId,
+                                ),
+                              );
+                            return {
+                              ...previous,
+                              testSeriesId: nextSeriesId,
+                              stageId: keepStage ? previous.stageId : "",
+                              stageIds: keepStage ? previous.stageIds : "",
+                            };
+                          });
+                        }}
                         className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
                       >
                         <option value="">Select Test Series...</option>
@@ -664,7 +715,7 @@ export default function TestFormModal({
                     </div>
                   )}
 
-                  {stages.length > 0 && (
+                  {(stageOptions.length > 0 || formData.stageId) && (
                     <div className="sm:col-span-2">
                       <label
                         htmlFor="test-stage"
@@ -676,16 +727,21 @@ export default function TestFormModal({
                         id="test-stage"
                         value={formData.stageId || ""}
                         onChange={(e) =>
-                          setFormData({
-                            ...formData,
+                          setFormData((previous) => ({
+                            ...previous,
                             stageId: e.target.value,
                             stageIds: e.target.value,
-                          })
+                          }))
                         }
                         className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
                       >
                         <option value="">No specific stage</option>
-                        {stages.map((st) => {
+                        {stageIsOutOfScope && (
+                          <option value={String(formData.stageId)}>
+                            {currentStageLabel} (not linked to this series)
+                          </option>
+                        )}
+                        {stageOptions.map((st) => {
                           const sid = String(getEntityId(st) || "");
                           return (
                             <option key={sid} value={sid}>
@@ -694,61 +750,39 @@ export default function TestFormModal({
                           );
                         })}
                       </select>
+                      {stageIsOutOfScope && (
+                        <p
+                          role="alert"
+                          className="mt-1 text-xs text-amber-600 dark:text-amber-400"
+                        >
+                          This stage is not linked to the selected test series.
+                          Choose a valid stage or clear it before saving.
+                        </p>
+                      )}
                     </div>
                   )}
 
-                  <div className="sm:col-span-2">
-                    <label
-                      htmlFor="title"
-                      className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Title *
-                    </label>
-                    <input
-                      id="title"
-                      required
-                      value={formData.title}
-                      onChange={(e) => {
-                        const newTitle = e.target.value;
-                        setFormData((prev) => {
-                          const autoSlug = normalizeKey(newTitle);
-                          const isAutoSlug =
-                            !prev.isCustomSlug ||
-                            !prev.slug ||
-                            prev.slug === normalizeKey(prev.title);
-                          return {
-                            ...prev,
-                            title: newTitle,
-                            slug: isAutoSlug ? autoSlug : prev.slug,
-                          };
-                        });
-                      }}
-                      className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
-                      placeholder="e.g. SSC CGL Tier-I Full Mock Test 1"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label
-                      htmlFor="test-description"
-                      className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Description
-                    </label>
-                    <textarea
-                      id="test-description"
-                      rows={2}
-                      value={formData.description || ""}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          description: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder="Brief description of this test (optional)"
-                    />
-                  </div>
+                  <AssessmentDetailsFields
+                    title={formData.title}
+                    description={formData.description}
+                    titlePlaceholder="e.g. SSC CGL Tier-I Full Mock Test 1"
+                    onTitle={(title) =>
+                      setFormData((previous) => {
+                        const isAutoSlug =
+                          !previous.isCustomSlug ||
+                          !previous.slug ||
+                          previous.slug === normalizeKey(previous.title);
+                        return {
+                          ...previous,
+                          title,
+                          slug: isAutoSlug ? normalizeKey(title) : previous.slug,
+                        };
+                      })
+                    }
+                    onDescription={(description) =>
+                      setFormData((previous) => ({ ...previous, description }))
+                    }
+                  />
 
                   <div className="sm:col-span-2">
                     <label
@@ -1008,26 +1042,12 @@ export default function TestFormModal({
                     </>
                   )}
 
-                  <div>
-                    <label
-                      htmlFor="difficulty"
-                      className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Difficulty
-                    </label>
-                    <select
-                      id="difficulty"
-                      value={formData.difficulty}
-                      onChange={(e) =>
-                        setFormData({ ...formData, difficulty: e.target.value })
-                      }
-                      className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
-                    >
-                      <option value="easy">Easy</option>
-                      <option value="medium">Medium</option>
-                      <option value="hard">Hard</option>
-                    </select>
-                  </div>
+                  <AssessmentDifficultyField
+                    value={formData.difficulty}
+                    onChange={(difficulty) =>
+                      setFormData((previous) => ({ ...previous, difficulty }))
+                    }
+                  />
 
                   {formData.isLive && (
                     <div className="sm:col-span-2 p-3.5 sm:p-4 bg-red-50/60 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 rounded-xl space-y-3">

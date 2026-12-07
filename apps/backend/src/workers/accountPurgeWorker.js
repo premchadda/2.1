@@ -21,6 +21,7 @@ import {
   execSavepoint,
   pool,
 } from "../infrastructure/database/postgres-helpers.js";
+import * as dbReplicas from "../../config/database-replicas.js";
 import { getRedisClient } from "../infrastructure/cache/redisClient.js";
 import logger from "../infrastructure/logger/logger.js";
 
@@ -75,6 +76,9 @@ export async function purgeSingleUser(client, user) {
     { table: "tests", column: "reviewed_by" },
     { table: "questions", column: "reviewed_by" },
     { table: "questions", column: "submitted_by" },
+    { table: "ai_api_usage", column: "user_id" },
+    { table: "referrals", column: "referee_id" },
+    { table: "app_settings", column: "updated_by" },
   ];
 
   for (const { table, column } of noActionTables) {
@@ -85,6 +89,11 @@ export async function purgeSingleUser(client, user) {
       ),
     );
   }
+
+  // study_groups.created_by is NOT NULL REFERENCES users(id) (NO ACTION)
+  await withOptionalLegacyRelation(client, () =>
+    client.query("DELETE FROM study_groups WHERE created_by = $1", [userId]),
+  );
 
   // 4. Cascade delete dependent student records (bookmarks, recommendations, notifications, sessions)
   const userDependentTables = [
@@ -142,9 +151,13 @@ export async function purgeExpiredAccounts(options = {}) {
     `[DPDP Purge] Starting account purge run (batchSize: ${batchSize}, dryRun: ${dryRun})...`,
   );
 
+  const workerPool =
+    typeof dbReplicas.getServicePool === "function"
+      ? dbReplicas.getServicePool()
+      : pool;
   let client;
   try {
-    client = await pool.connect();
+    client = await workerPool.connect();
   } catch (connErr) {
     logger.error(
       "[DPDP Purge] Failed to acquire database client:",
@@ -160,7 +173,13 @@ export async function purgeExpiredAccounts(options = {}) {
   }
 
   try {
-    // Query users where deletion has been requested and grace period has elapsed
+    // Query users where deletion has been requested and grace period has elapsed.
+    // Run inside a short read transaction with service-role GUCs so RLS on
+    // users does not hide scheduled erasures.
+    await client.query("BEGIN");
+    if (typeof dbReplicas.applyServiceGucs === "function") {
+      await dbReplicas.applyServiceGucs(client);
+    }
     const query = `
       SELECT id, deletion_date
       FROM users
@@ -171,6 +190,7 @@ export async function purgeExpiredAccounts(options = {}) {
       LIMIT $1
     `;
     const { rows: expiredUsers } = await client.query(query, [batchSize]);
+    await client.query("COMMIT");
 
     logger.info(
       `[DPDP Purge] Found ${expiredUsers.length} user account(s) due for permanent erasure.`,
@@ -197,6 +217,9 @@ export async function purgeExpiredAccounts(options = {}) {
     for (const user of expiredUsers) {
       try {
         await client.query("BEGIN");
+        if (typeof dbReplicas.applyServiceGucs === "function") {
+          await dbReplicas.applyServiceGucs(client);
+        }
         const { rows } = await client.query(
           `SELECT id FROM users WHERE id = $1 AND deletion_requested IS TRUE
              AND deletion_date <= NOW() FOR UPDATE`,

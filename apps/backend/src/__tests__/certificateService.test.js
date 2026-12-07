@@ -7,6 +7,7 @@ jest.unstable_mockModule(
   () => ({
     pool: { query: (...args) => mockPoolQuery(...args) },
     dbHelpers: {},
+    withTransaction: (fn) => fn({ query: mockPoolQuery }),
   }),
 );
 
@@ -97,6 +98,9 @@ describe("CertificateService", () => {
         user_id: 1,
         test_id: 10,
         score: 85,
+        passing_marks: 40,
+        is_completed: true,
+        status: "completed",
         total_marks: 100,
         submitted_at: "2025-06-01T10:00:00Z",
         created_at: "2025-06-01T09:00:00Z",
@@ -105,11 +109,22 @@ describe("CertificateService", () => {
         user_email: "alice@test.com",
       };
 
-      // Override ensureTable to be a no-op, then mock the attempt query + INSERT
+      // Insert returns the stored row, including the generated verification hash.
       certificateService.ensureTable = jest.fn().mockResolvedValue(undefined);
       mockPoolQuery
         .mockResolvedValueOnce({ rows: [attemptRow] }) // attempt lookup
-        .mockResolvedValueOnce({ rows: [] }); // INSERT INTO certificates
+        .mockResolvedValueOnce({ rows: [] })
+        .mockImplementationOnce((_sql, params) => ({
+          rows: [
+            {
+              ...attemptRow,
+              hash: params[3],
+              recipient_name: params[5],
+              percentage: params[9],
+              issued_at: attemptRow.submitted_at,
+            },
+          ],
+        }));
 
       const result = await certificateService.generateCertificate(1, 1);
       expect(result.success).toBe(true);
@@ -119,12 +134,15 @@ describe("CertificateService", () => {
       expect(result.data.percentage).toBe(85);
     });
 
-    it("generates distinct hashes for subsequent generations due to cryptographic salt", async () => {
+    it("reuses a certificate on repeated requests", async () => {
       const attemptRow = {
         attempt_id: 1,
         user_id: 1,
         test_id: 10,
         score: 85,
+        passing_marks: 40,
+        is_completed: true,
+        status: "completed",
         total_marks: 100,
         submitted_at: "2025-06-01T10:00:00Z",
         created_at: "2025-06-01T09:00:00Z",
@@ -132,19 +150,100 @@ describe("CertificateService", () => {
         user_name: "Alice",
       };
 
-      certificateService.ensureTable = jest.fn().mockResolvedValue(undefined);
+      const stored = { ...attemptRow, hash: "a".repeat(64), percentage: 85 };
       mockPoolQuery
         .mockResolvedValueOnce({ rows: [attemptRow] })
-        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [stored] })
         .mockResolvedValueOnce({ rows: [attemptRow] })
-        .mockResolvedValueOnce({ rows: [] });
-
+        .mockResolvedValueOnce({ rows: [stored] });
       const cert1 = await certificateService.generateCertificate(1, 1);
       const cert2 = await certificateService.generateCertificate(1, 1);
+      expect(cert1.data.verificationHash).toBe(cert2.data.verificationHash);
+      expect(
+        mockPoolQuery.mock.calls.every(([sql]) => !sql.includes("INSERT")),
+      ).toBe(true);
+    });
 
-      expect(cert1.data.verificationHash).not.toBe(cert2.data.verificationHash);
-      expect(cert1.data.verificationHash).toHaveLength(64);
-      expect(cert2.data.verificationHash).toHaveLength(64);
+    const completedAttempt = {
+      attempt_id: 1,
+      user_id: 1,
+      test_id: 10,
+      score: 85,
+      passing_marks: 40,
+      is_completed: true,
+      status: "completed",
+      total_marks: 100,
+      submitted_at: "2025-06-01T10:00:00Z",
+      test_title: "Physics Mock",
+      user_name: "Alice",
+    };
+
+    it("denies an attempt that was never completed", async () => {
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ ...completedAttempt, is_completed: false }],
+      });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+      expect(
+        mockPoolQuery.mock.calls.every(([sql]) => !sql.includes("INSERT")),
+      ).toBe(true);
+    });
+
+    it("denies an attempt that was never submitted", async () => {
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ ...completedAttempt, submitted_at: null }],
+      });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+    });
+
+    it("denies an attempt whose status is not completed", async () => {
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ ...completedAttempt, status: "in_progress" }],
+      });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+    });
+
+    it("denies an attempt scoring below the configured passing mark", async () => {
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ ...completedAttempt, score: 30 }],
+      });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+    });
+
+    it("denies an attempt when the test has no configured passing mark", async () => {
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ ...completedAttempt, passing_marks: null }],
+      });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+    });
+
+    it("denies reissue when the attempt's certificate was revoked", async () => {
+      mockPoolQuery
+        .mockResolvedValueOnce({ rows: [completedAttempt] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              ...completedAttempt,
+              hash: "b".repeat(64),
+              is_revoked: true,
+            },
+          ],
+        });
+      const result = await certificateService.generateCertificate(1, 1);
+      expect(result.success).toBe(false);
+      expect(result.statusCode).toBe(409);
+      expect(
+        mockPoolQuery.mock.calls.every(([sql]) => !sql.includes("INSERT")),
+      ).toBe(true);
     });
   });
 

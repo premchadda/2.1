@@ -1,3 +1,4 @@
+import { lintQuestionImport } from "./questionImportLinter.js";
 /**
  * ClassX JSON Importer Service
  *
@@ -65,8 +66,9 @@ export function mapClassXToQuestion(row, config = {}) {
     correctOption,
     explanation: (row.solution_text || row.explanation || "").trim() || null,
     marks: parseFloat(row.marks) || config.marks || 1,
-    negativeMarks:
-      parseFloat(row.negative_marks) ?? config.negativeMarks ?? 0.5,
+    negativeMarks: Number.isFinite(parseFloat(row.negative_marks))
+      ? parseFloat(row.negative_marks)
+      : (config.negativeMarks ?? 0.5),
     difficulty: (row.difficulty || config.difficulty || "medium").toLowerCase(),
     questionType: row.question_type || config.questionType || "mcq",
     language: row.language || config.language || "en",
@@ -85,9 +87,9 @@ export function mapClassXToQuestion(row, config = {}) {
 /**
  * Check if a question with the same external_question_id + source already exists.
  */
-async function findExistingQuestion(externalId) {
+async function findExistingQuestion(externalId, db = pool) {
   if (!externalId) return null;
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT id FROM questions
      WHERE external_question_id = $1 AND imported_from = $2
      LIMIT 1`,
@@ -131,9 +133,10 @@ export async function importClassXQuestions(rows, config = {}) {
     return results;
   }
 
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
     if (!dryRun) {
       await client.query("BEGIN");
     }
@@ -146,7 +149,7 @@ export async function importClassXQuestions(rows, config = {}) {
       try {
         const mapped = mapClassXToQuestion(rows[i], config);
 
-        if (!mapped) {
+        if (!mapped || !lintQuestionImport([mapped]).valid) {
           if (!dryRun) {
             await execSavepoint(client, "RELEASE SAVEPOINT", spName);
           }
@@ -163,6 +166,7 @@ export async function importClassXQuestions(rows, config = {}) {
         if (skipDuplicates && mapped.externalQuestionId) {
           const existing = await findExistingQuestion(
             mapped.externalQuestionId,
+            client,
           );
           if (existing) {
             if (!dryRun) {
@@ -193,13 +197,13 @@ export async function importClassXQuestions(rows, config = {}) {
             marks, negative_marks, difficulty, question_type, language,
             image_url, solution_image_url, source, imported_from,
             external_question_id, topic_id, section_id, test_id,
-            is_active, created_at, updated_at
+            is_active, status, created_at, updated_at
           ) VALUES (
             $1, $2, $3, $4,
             $5, $6, $7, $8, $9,
             $10, $11, $12, $13,
             $14, $15, $16, $17,
-            true, NOW(), NOW()
+            false, 'draft', NOW(), NOW()
           ) RETURNING id`,
           [
             mapped.questionText,
@@ -299,7 +303,7 @@ export async function importClassXQuestions(rows, config = {}) {
     }
   } catch (err) {
     if (!dryRun) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
     }
     results.errors.push({
       index: -1,
@@ -307,7 +311,7 @@ export async function importClassXQuestions(rows, config = {}) {
     });
     throw err;
   } finally {
-    client.release();
+    client?.release();
   }
 
   return results;
@@ -336,9 +340,10 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
     testIdMap: {}, // Maps ClassX test_id → TrstPrep test.id
   };
 
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
 
     // Phase 1: Import tests
@@ -397,7 +402,7 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
       try {
         const row = questions[i];
         const mapped = mapClassXToQuestion(row, config);
-        if (!mapped) {
+        if (!mapped || !lintQuestionImport([mapped]).valid) {
           results.questions.skipped++;
           continue;
         }
@@ -413,13 +418,13 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
             marks, negative_marks, difficulty, question_type, language,
             image_url, solution_image_url, source, imported_from,
             external_question_id, topic_id, section_id, test_id,
-            is_active, created_at, updated_at
+            is_active, status, created_at, updated_at
           ) VALUES (
             $1, $2, $3, $4,
             $5, $6, $7, $8, $9,
             $10, $11, $12, $13,
             $14, $15, $16, $17,
-            true, NOW(), NOW()
+            false, 'draft', NOW(), NOW()
           ) RETURNING id`,
           [
             mapped.questionText,
@@ -493,10 +498,10 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
 
     await client.query("COMMIT");
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client?.query("ROLLBACK");
     throw err;
   } finally {
-    client.release();
+    client?.release();
   }
 
   return results;

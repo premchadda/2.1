@@ -1290,7 +1290,7 @@ function TestSeries() {
                                 test.slug || test._id || test.id;
                               const quizHref =
                                 test.sourceTable === "quizzes"
-                                  ? `/${quizSeriesSlug}/tests/${quizIdentifier}/instructions`
+                                  ? `/catalog-quiz/${encodeURIComponent(quizIdentifier)}`
                                   : `/test/${quizSeriesSlug}/${quizIdentifier}`;
                               const questionCount =
                                 test.totalQuestions ??

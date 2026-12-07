@@ -69,7 +69,7 @@ router.get(
             exams: 0,
             media: 0,
             test_attempts: 0,
-            avg_time_minutes: 0,
+            avg_attempt_seconds: null,
             error_count: 0,
             new_users: 0,
             new_tests: 0,
@@ -180,7 +180,7 @@ router.get(
           text: `
         SELECT
           (SELECT COUNT(*)::int FROM attempts) as test_attempts,
-          (SELECT COALESCE(ROUND(AVG(total_time_spent) / 60, 0), 0)::int FROM attempts WHERE total_time_spent IS NOT NULL AND total_time_spent > 0) as avg_time_minutes,
+          (SELECT ROUND(AVG(time_spent))::int FROM attempts WHERE is_completed = true AND time_spent > 0) as avg_attempt_seconds,
           (SELECT COUNT(*)::int FROM audit_logs WHERE action LIKE '%FAIL%' OR action LIKE '%ERROR%' OR status = 'failed' OR status = 'error') as error_count
       `,
           query_timeout: 5000,
@@ -188,7 +188,9 @@ router.get(
         .catch((err) => {
           logger.warn("[ADMIN-STATS] Attempt/audit group failed:", err.message);
           return {
-            rows: [{ test_attempts: 0, avg_time_minutes: 0, error_count: 0 }],
+            rows: [
+              { test_attempts: 0, avg_attempt_seconds: null, error_count: 0 },
+            ],
           };
         });
 
@@ -203,28 +205,23 @@ router.get(
       const s = statsResult.rows[0];
       const proPassPrice = await getProPassPrice().catch(() => 499);
       const calculatedRevenue = (s.pro_users || 0) * proPassPrice;
-      const pageViewsCount =
-        (s.total_users || 0) * 14 +
-        (s.test_attempts || 0) * 3 +
-        (s.tests || 0) * 2;
-      const avgTimeStr =
-        s.avg_time_minutes > 0 ? `${s.avg_time_minutes}m` : "N/A";
+      const averageAttemptSeconds = s.avg_attempt_seconds;
+      const avgAttemptTime = Number.isFinite(averageAttemptSeconds)
+        ? averageAttemptSeconds < 60
+          ? `${averageAttemptSeconds}s`
+          : `${Math.round(averageAttemptSeconds / 60)}m`
+        : undefined;
 
-      const userGrowthTrend =
-        s.total_users > 0
-          ? `+${Math.min(25, Math.max(1, Math.round(((s.new_users || 1) / Math.max(1, s.total_users)) * 100)))}%`
-          : "+5%";
-      const activeTrend =
-        s.active_users > 0
-          ? `+${Math.min(20, Math.max(1, Math.round(((s.new_users || 1) / Math.max(1, s.active_users)) * 80)))}%`
-          : "+4%";
-      const testTrend = s.new_tests > 0 ? `+${s.new_tests}` : "+2";
-      const pdfTrend = s.new_pdfs > 0 ? `+${s.new_pdfs}` : "+3";
-      const subTrend =
-        s.test_attempts > 0
-          ? `+${Math.min(30, Math.max(1, Math.round((s.test_attempts / Math.max(1, s.total_users)) * 10)))}%`
-          : "+8%";
-      const revTrend = calculatedRevenue > 0 ? "+12%" : "0%";
+      // Report measured additions in the selected period. The queries do not
+      // supply period-to-period changes in sessions, submissions, or revenue.
+      const trends = {};
+      for (const [metric, count] of [
+        ["users", s.new_users],
+        ["tests", s.new_tests],
+        ["pdfs", s.new_pdfs],
+      ]) {
+        if (count > 0) trends[metric] = `+${count}`;
+      }
 
       const stats = {
         users: s.total_users,
@@ -249,19 +246,11 @@ router.get(
         newTopicCount: s.new_topics,
         newVideoCount: s.new_videos,
         newPdfCount: s.new_pdfs,
-        pageViews: pageViewsCount,
-        avgTimeOnSite: avgTimeStr,
+        avgAttemptTime,
         errors: s.error_count || 0,
         revenue: calculatedRevenue,
-        revenueNote: "Estimated from pro_users * proPassPrice",
-        trends: {
-          users: userGrowthTrend,
-          activeUsers: activeTrend,
-          tests: testTrend,
-          pdfs: pdfTrend,
-          submissions: subTrend,
-          revenue: revTrend,
-        },
+        revenueNote: "Estimate based on Pro user count and Pro Pass price",
+        trends,
       };
 
       res.json({ success: true, data: stats });

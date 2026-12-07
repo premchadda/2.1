@@ -214,3 +214,64 @@ export const DEFAULT_EXAM_CONTENT = {
   keyPoints: [],
   preparationTips: [],
 };
+
+export function resolveExamSyllabus(published, fallback) {
+  for (const value of [published, fallback]) {
+    if (typeof value === "string" && value.trim()) {
+      return { text: value.trim() };
+    }
+    if (Array.isArray(value)) {
+      const text = value
+        .filter((line) => typeof line === "string" && line.trim())
+        .join("\n");
+      if (text) return { text };
+    } else if (value && typeof value === "object") {
+      const tier1 =
+        Array.isArray(value.tier1) && value.tier1.length
+          ? value.tier1
+          : undefined;
+      const tier2 =
+        Array.isArray(value.tier2) && value.tier2.length
+          ? value.tier2
+          : undefined;
+      if (tier1 || tier2) return { tier1, tier2 };
+      if (typeof value.text === "string" && value.text.trim()) {
+        return { text: value.text.trim() };
+      }
+    }
+  }
+  return {};
+}
+
+const hasContent = (value) =>
+  Array.isArray(value) ? value.length > 0 : Boolean(value);
+
+/**
+ * Lists the fields rendered from the curated static guide because the database
+ * had nothing for them. ExamInfoNew uses this to label the page as indicative
+ * instead of presenting guide content as authoritative.
+ *
+ * @param {object|null|undefined} dynamicInfo row from /api/exam-info
+ * @param {object|null|undefined} staticContent matched STATIC_EXAM_CONTENT or DEFAULT_EXAM_CONTENT
+ * @returns {string[]} human-readable field names
+ */
+export function getIndicativeFallbackFields(dynamicInfo, staticContent) {
+  if (!staticContent) return [];
+  return [
+    !dynamicInfo?.description &&
+      hasContent(staticContent.overview) &&
+      "overview",
+    !dynamicInfo?.eligibility &&
+      hasContent(staticContent.basicEligibility) &&
+      "eligibility",
+    !dynamicInfo?.ageLimit &&
+      hasContent(staticContent.basicAgeLimit) &&
+      "age limit",
+    !dynamicInfo?.selectionProcess &&
+      hasContent(staticContent.selectionProcess) &&
+      "selection process",
+    Object.keys(resolveExamSyllabus(dynamicInfo?.syllabus)).length === 0 &&
+      Object.keys(resolveExamSyllabus(staticContent.syllabus)).length > 0 &&
+      "syllabus",
+  ].filter(Boolean);
+}

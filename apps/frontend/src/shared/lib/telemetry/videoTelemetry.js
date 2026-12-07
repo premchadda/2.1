@@ -6,6 +6,7 @@
 import { apiClient } from "../apiClient";
 import { API_BASE_URL } from "../apiBase";
 import { getErrorStatus } from "../apiClient.js";
+import { getAccountStorageKey } from "../accountStorage";
 
 // Resolve an absolute beacon URL from the apiClient baseURL. sendBeacon can
 // only run on pagehide/unload where the axios instance (and its baseURL) may
@@ -253,10 +254,19 @@ class VideoTelemetry {
     };
 
     try {
-      localStorage.setItem(`video_progress_${videoId}`, JSON.stringify(record));
+      const accountKey = this.currentSession?.userId
+        ? { id: this.currentSession.userId }
+        : null;
+      localStorage.setItem(
+        getAccountStorageKey(`video_progress_${videoId}`, accountKey),
+        JSON.stringify(record),
+      );
 
       // Also update master list of watched videos
-      const masterKey = "trstprep_user_video_progress_map";
+      const masterKey = getAccountStorageKey(
+        "trstprep_user_video_progress_map",
+        accountKey,
+      );
       const raw = localStorage.getItem(masterKey);
       const map = raw ? JSON.parse(raw) : {};
       map[videoId] = record;

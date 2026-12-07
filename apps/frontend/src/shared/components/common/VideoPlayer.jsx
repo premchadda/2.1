@@ -6,6 +6,7 @@ import { useAuth } from "../../providers/AuthContext";
 import videoTelemetry from "../../lib/telemetry/videoTelemetry";
 import DynamicWatermark from "./VideoPlayer/DynamicWatermark.jsx";
 import { getEmbedInfo } from "./VideoPlayer/EmbedResolver.js";
+import { getAccountId, getAccountStorageKey } from "../../lib/accountStorage";
 import NativePlayer from "./VideoPlayer/NativePlayer.jsx";
 
 // FortSpy player removed — standard HTML5 NativePlayer and YouTube/embed modes are canonical.
@@ -78,6 +79,7 @@ export default function VideoPlayer({
     };
   }, [isOpen, inline, onClose]);
 
+  const accountId = getAccountId(user);
   const isEncrypted = videoData?.isEncrypted || false;
   const encryptionType = videoData?.encryptionType || "Standard";
   const videoId = videoData?.publicId || videoData?.id || videoData?._id;
@@ -106,7 +108,9 @@ export default function VideoPlayer({
     if (!isOpen || !videoId) return;
     viewRecordedRef.current = false;
     watchTimeSecondsRef.current = 0;
-    const localKey = `video_progress_${videoId}`;
+    const localKey = getAccountStorageKey(`video_progress_${videoId}`, {
+      id: accountId,
+    });
     let localData = null;
     try {
       const raw =
@@ -117,9 +121,11 @@ export default function VideoPlayer({
       setSavedProgress(localData);
       _setShowResumeBanner(true);
     }
+    const controller = new AbortController();
     api
-      .get(`/api/videos/${videoId}/progress`)
+      .get(`/api/videos/${videoId}/progress`, { signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
         if (res.data?.success && res.data?.data) {
           const apiData = res.data.data;
           if (apiData.lastTimestamp > 3) {
@@ -136,10 +142,12 @@ export default function VideoPlayer({
         }
       })
       .catch((err) => {
+        if (controller.signal.aborted) return;
         if (import.meta.env.DEV)
           logger.warn("[VideoPlayer] Failed to fetch server progress:", err);
       });
-  }, [isOpen, videoId]);
+    return () => controller.abort();
+  }, [isOpen, videoId, accountId]);
 
   useEffect(() => {
     if (!isPlaying || !videoId) return;

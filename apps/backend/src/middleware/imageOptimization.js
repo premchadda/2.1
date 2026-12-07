@@ -90,8 +90,8 @@ const imageOptimization = async (req, res, next) => {
       res.set("Content-Type", "image/webp");
       // Vary on the transform query so shared caches key transformed
       // variants separately from the original file bytes.
-      res.set("Vary", "Accept, Accept-Encoding");
-      res.set("Cache-Control", "public, max-age=31536000, immutable");
+      res.set("Vary", "Accept, Accept-Encoding, Cookie, Authorization");
+      res.set("Cache-Control", "private, no-store, must-revalidate");
       return res.send(buffer);
     } catch {
       sharpPromise = null;
@@ -113,8 +113,8 @@ const imageOptimization = async (req, res, next) => {
 
       const buffer = await pipeline.toBuffer();
       res.set("Content-Type", `image/${format}`);
-      res.set("Vary", "Accept, Accept-Encoding");
-      res.set("Cache-Control", "public, max-age=31536000, immutable");
+      res.set("Vary", "Accept, Accept-Encoding, Cookie, Authorization");
+      res.set("Cache-Control", "private, no-store, must-revalidate");
       return res.send(buffer);
     } catch {
       sharpPromise = null;

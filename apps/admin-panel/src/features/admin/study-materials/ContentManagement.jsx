@@ -56,12 +56,12 @@ const catalogRows = (response) => {
       : [];
 };
 
-const distinctCatalogEntries = (rows, type) => {
+const distinctCatalogEntries = (rows) => {
   const entries = new Map();
   for (const row of rows) {
     const id = getId(row);
     if (id && (row.title || row.name)) {
-      entries.set(id, { ...row, id, type, contextKey: `${type}:${id}` });
+      entries.set(id, { ...row, id });
     }
   }
   return [...entries.values()].sort((a, b) =>
@@ -78,19 +78,11 @@ export default function ContentManagement() {
   const [allTopicsLookup, setAllTopicsLookup] = useState([]);
   const [subjectTopics, setSubjectTopics] = useState([]);
 
-  // Hierarchy selection — stored as IDs
-  const [selectedContextKey, setSelectedContextKey] = useState("");
-  const catalog = useMemo(
-    () => [...subjects, ...studyMaterials],
-    [subjects, studyMaterials],
-  );
-  const selectedContext = catalog.find(
-    (entry) => entry.contextKey === selectedContextKey,
-  );
-  const selectedMaterialId =
-    selectedContext?.type === "material" ? selectedContext.id : "";
-  const selectedSubjectId =
-    selectedContext?.type === "subject" ? selectedContext.id : "";
+  const [selectedSubjectId, setSelectedSubjectId] = useState("");
+  const [selectedMaterialId, setSelectedMaterialId] = useState("");
+  const selectedContext = selectedSubjectId
+    ? subjects.find((subject) => subject.id === selectedSubjectId)
+    : studyMaterials.find((material) => material.id === selectedMaterialId);
   const [selectedChapterId, setSelectedChapterId] = useState("");
   const [selectedTopicId, setSelectedTopicId] = useState("");
   const [sidebarTopics, setSidebarTopics] = useState([]);
@@ -272,18 +264,13 @@ export default function ContentManagement() {
       if (!active) return;
       if (materialsResult.status === "fulfilled") {
         setStudyMaterials(
-          distinctCatalogEntries(
-            catalogRows(materialsResult.value),
-            "material",
-          ),
+          distinctCatalogEntries(catalogRows(materialsResult.value)),
         );
       } else {
         toast.error("Failed to load study materials");
       }
       if (subjectsResult.status === "fulfilled") {
-        setSubjects(
-          distinctCatalogEntries(catalogRows(subjectsResult.value), "subject"),
-        );
+        setSubjects(distinctCatalogEntries(catalogRows(subjectsResult.value)));
       } else {
         toast.error("Failed to load subjects");
       }
@@ -301,8 +288,9 @@ export default function ContentManagement() {
     };
   }, []);
 
-  const selectContext = (key) => {
-    setSelectedContextKey(key);
+  const selectContext = (subjectId, materialId) => {
+    setSelectedSubjectId(subjectId);
+    setSelectedMaterialId(materialId);
     setSelectedChapterId("");
     setSelectedTopicId("");
     setChapters([]);
@@ -776,7 +764,8 @@ export default function ContentManagement() {
     setSelectedItemIds(new Set());
   }, [
     activeTab,
-    selectedContextKey,
+    selectedSubjectId,
+    selectedMaterialId,
     selectedChapterId,
     selectedTopicId,
     filterPro,
@@ -813,6 +802,8 @@ export default function ContentManagement() {
             ? getId(item)
             : String(item.studyMaterialId ?? item.study_material_id ?? "");
         return (
+          String(item.subjectId ?? item.subject_id ?? "") ===
+            selectedSubjectId ||
           relatedMaterials.has(materialId) ||
           chapterIds.has(String(item.chapterId ?? item.chapter_id ?? "")) ||
           topicIds.has(String(item.topicId ?? item.topic_id ?? ""))
@@ -1148,9 +1139,13 @@ export default function ContentManagement() {
       <div className="flex flex-col xl:flex-row gap-3">
         {/* ── Left Sidebar: Hierarchy Selectors ── */}
         <ContentHierarchySidebar
-          catalog={catalog}
+          subjects={subjects}
+          studyMaterials={studyMaterials}
+          selectedSubjectId={selectedSubjectId}
+          selectedMaterialId={selectedMaterialId}
+          onSubjectChange={(id) => selectContext(id, "")}
+          onMaterialChange={(id) => selectContext("", id)}
           selectedContext={selectedContext}
-          selectContext={selectContext}
           selectedChapterId={selectedChapterId}
           setSelectedChapterId={setSelectedChapterId}
           selectedTopicId={selectedTopicId}
@@ -1424,7 +1419,7 @@ export default function ContentManagement() {
                           No {activeTabData?.label} Found
                         </h3>
                         <p className="text-gray-500 dark:text-gray-400 text-xs sm:text-sm max-w-md mx-auto mb-1 line-clamp-2">
-                          {selectedContextKey || selectedChapterId
+                          {selectedContext || selectedChapterId
                             ? "No matches for current filters. Try broader scope."
                             : "Add your first item. Choose a subject to organize it."}
                         </p>
@@ -1439,13 +1434,13 @@ export default function ContentManagement() {
                             <Plus className="w-4 h-4" /> Add{" "}
                             {activeTabData?.label}
                           </button>
-                          {(selectedContextKey ||
+                          {(selectedContext ||
                             searchQuery ||
                             filterPro !== "all" ||
                             filterStatus !== "all") && (
                             <button
                               onClick={() => {
-                                selectContext("");
+                                selectContext("", "");
                                 setSearchQuery("");
                                 setFilterPro("all");
                                 setFilterStatus("all");
@@ -2602,7 +2597,7 @@ export default function ContentManagement() {
                       >
                         <option value="">— Unlinked —</option>
                         {subjects.map((s) => (
-                          <option key={s.contextKey} value={s.id}>
+                          <option key={s.id} value={s.id}>
                             {s.name || s.title}
                           </option>
                         ))}
@@ -2837,7 +2832,7 @@ export default function ContentManagement() {
                             >
                               <option value="">— Any Subject —</option>
                               {subjects.map((s) => (
-                                <option key={s.contextKey} value={s.id}>
+                                <option key={s.id} value={s.id}>
                                   {s.name || s.title}
                                 </option>
                               ))}
@@ -2884,7 +2879,7 @@ export default function ContentManagement() {
                                 — Unlinked — ({studyMaterials.length})
                               </option>
                               {studyMaterials.map((m) => (
-                                <option key={m.contextKey} value={m.id}>
+                                <option key={m.id} value={m.id}>
                                   {m.title || m.name}
                                 </option>
                               ))}
@@ -3158,7 +3153,7 @@ export default function ContentManagement() {
                           >
                             <option value="">— Select Subject —</option>
                             {subjects.map((s) => (
-                              <option key={s.contextKey} value={s.id}>
+                              <option key={s.id} value={s.id}>
                                 {s.name || s.title}
                               </option>
                             ))}
@@ -3206,7 +3201,7 @@ export default function ContentManagement() {
                               — Select — ({studyMaterials.length})
                             </option>
                             {studyMaterials.map((m) => (
-                              <option key={m.contextKey} value={m.id}>
+                              <option key={m.id} value={m.id}>
                                 {m.title || m.name}
                               </option>
                             ))}
@@ -3980,7 +3975,7 @@ export default function ContentManagement() {
                       >
                         <option value="">— Unlinked —</option>
                         {subjects.map((s) => (
-                          <option key={s.contextKey} value={s.id}>
+                          <option key={s.id} value={s.id}>
                             {s.name || s.title}
                           </option>
                         ))}

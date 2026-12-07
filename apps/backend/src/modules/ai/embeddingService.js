@@ -148,8 +148,9 @@ async function generateEmbedding(text, options = {}) {
  * Build search text from question data.
  */
 async function buildQuestionSearchText(questionId) {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     const result = await client.query(
       `
       SELECT
@@ -193,7 +194,7 @@ async function buildQuestionSearchText(questionId) {
       .filter(Boolean)
       .join(" ");
   } finally {
-    client.release();
+    if (client) client.release();
   }
 }
 
@@ -201,8 +202,9 @@ async function buildQuestionSearchText(questionId) {
  * Build search text from study material data.
  */
 async function buildStudyMaterialSearchText(materialId) {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     const result = await client.query(
       `
       SELECT
@@ -234,7 +236,7 @@ async function buildStudyMaterialSearchText(materialId) {
       .filter(Boolean)
       .join(" ");
   } finally {
-    client.release();
+    if (client) client.release();
   }
 }
 
@@ -256,8 +258,9 @@ async function buildSearchText(contentType, contentId) {
  * Build metadata based on content type.
  */
 async function buildMetadata(contentType, contentId) {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     let result;
 
     switch (contentType) {
@@ -302,7 +305,7 @@ async function buildMetadata(contentType, contentId) {
     if (result.rows.length === 0) return {};
     return result.rows[0];
   } finally {
-    client.release();
+    if (client) client.release();
   }
 }
 
@@ -333,8 +336,9 @@ const embeddingService = {
     // Build metadata
     const metadata = await buildMetadata(contentType, contentId);
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       // Upsert embedding
       await client.query(
         `
@@ -377,7 +381,7 @@ const embeddingService = {
         latencyMs: embeddingResult.latencyMs,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -472,8 +476,9 @@ const embeddingService = {
    * List one page of unindexed content after a cursor id.
    */
   async listUnindexed(contentType, limit = 100, afterId = 0) {
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       let query;
       const params = [limit, afterId];
 
@@ -483,6 +488,7 @@ const embeddingService = {
             SELECT q.id as content_id
             FROM questions q
             WHERE q.is_active = true
+              AND COALESCE(q.is_deleted, false) = false
               AND q.id > $2
               AND NOT EXISTS (
                 SELECT 1 FROM embeddings e
@@ -498,6 +504,8 @@ const embeddingService = {
             SELECT sm.id as content_id
             FROM study_materials sm
             WHERE sm.id > $2
+              AND COALESCE(sm.is_active, true) = true
+              AND COALESCE(sm.is_deleted, false) = false
               AND NOT EXISTS (
                 SELECT 1 FROM embeddings e
                 WHERE e.content_type = 'study_material' AND e.content_id = sm.id
@@ -517,7 +525,7 @@ const embeddingService = {
         contentId: row.content_id,
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -538,10 +546,18 @@ const embeddingService = {
       );
     }
 
-    const client = await pool.connect();
+    let client;
     try {
-      const limit = options.limit || 10;
-      const threshold = options.threshold || 0.6;
+      client = await pool.connect();
+      const limit = Math.min(
+        Math.max(parseInt(options.limit, 10) || 10, 1),
+        50,
+      );
+      const parsedThreshold = parseFloat(options.threshold);
+      const threshold = Number.isFinite(parsedThreshold)
+        ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+        : 0.6;
+      const canAccessPro = Boolean(options.canAccessPro || options.isAdmin);
 
       let sql = `
         SELECT
@@ -551,8 +567,36 @@ const embeddingService = {
           e.created_at,
           1 - (e.embedding <=> $1::vector) as similarity
         FROM embeddings e
+        LEFT JOIN questions q ON e.content_type = 'question' AND q.id = e.content_id
+        LEFT JOIN tests t ON t.id = q.test_id
+        LEFT JOIN study_materials sm ON e.content_type = 'study_material' AND sm.id = e.content_id
         WHERE e.embedding IS NOT NULL
           AND 1 - (e.embedding <=> $1::vector) >= $2
+          AND (
+            (
+              e.content_type = 'question'
+              AND q.id IS NOT NULL
+              AND q.is_active = true
+              AND COALESCE(q.is_deleted, false) = false
+              AND (
+                q.test_id IS NULL
+                OR (
+                  t.id IS NOT NULL
+                  AND COALESCE(t.is_deleted, false) = false
+                  AND COALESCE(t.is_active, true) = true
+                  AND (t.status IS NULL OR LOWER(t.status) IN ('active', 'published'))
+                  ${canAccessPro ? "" : "AND COALESCE(t.is_pro, false) = false"}
+                )
+              )
+            )
+            OR (
+              e.content_type = 'study_material'
+              AND sm.id IS NOT NULL
+              AND COALESCE(sm.is_active, true) = true
+              AND COALESCE(sm.is_deleted, false) = false
+              ${canAccessPro ? "" : "AND COALESCE(sm.is_pro, false) = false"}
+            )
+          )
       `;
       const params = [JSON.stringify(queryEmbedding.embedding), threshold];
       let paramIndex = 3;
@@ -592,7 +636,7 @@ const embeddingService = {
         similarity: parseFloat(row.similarity),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -600,8 +644,9 @@ const embeddingService = {
    * Get embedding statistics.
    */
   async getStats() {
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT
           content_type,
@@ -622,7 +667,7 @@ const embeddingService = {
         byContentType: result.rows,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -630,8 +675,9 @@ const embeddingService = {
    * Check if pgvector extension is available.
    */
   async checkPgvector() {
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT EXISTS (
           SELECT 1 FROM pg_extension WHERE extname = 'vector'
@@ -639,7 +685,7 @@ const embeddingService = {
       `);
       return result.rows[0].has_pgvector;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -647,14 +693,15 @@ const embeddingService = {
    * Delete embedding for specific content.
    */
   async deleteEmbedding(contentType, contentId) {
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       await client.query(
         "DELETE FROM embeddings WHERE content_type = $1 AND content_id = $2",
         [contentType, contentId],
       );
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -662,15 +709,16 @@ const embeddingService = {
    * Get embedding for specific content.
    */
   async getEmbedding(contentType, contentId) {
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const result = await client.query(
         "SELECT id, content_type, content_id, embedding, metadata, created_at, updated_at FROM embeddings WHERE content_type = $1 AND content_id = $2",
         [contentType, contentId],
       );
       return result.rows[0] || null;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

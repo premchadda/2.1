@@ -44,6 +44,7 @@ export async function generateAdaptiveDiagnosticTest(
     questionCount = DEFAULT_DIAGNOSTIC_QUESTION_COUNT,
     durationMinutes = DEFAULT_DIAGNOSTIC_DURATION_MINS,
     title = null,
+    canAccessPro = false,
   } = {},
 ) {
   const totalQuestions = Math.max(
@@ -89,17 +90,42 @@ export async function generateAdaptiveDiagnosticTest(
 
   const selectedQuestions = [];
 
+  const PRO_AND_LIVE_FILTER = `(
+    $PRO_PARAM::boolean = true
+    OR (
+      NOT (COALESCE(questions.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
+      AND COALESCE(questions.source_config->>'isPro', 'false') <> 'true'
+      AND NOT EXISTS (
+        SELECT 1 FROM tests t_pro
+        WHERE t_pro.id = questions.test_id AND t_pro.is_pro = true
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM study_materials sm_pro
+        WHERE sm_pro.id = questions.study_material_id AND sm_pro.is_pro = true
+      )
+    )
+  ) AND NOT EXISTS (
+    SELECT 1 FROM tests t_live
+    WHERE t_live.id = questions.test_id
+      AND COALESCE(t_live.is_deleted, false) = false
+      AND (t_live.is_live = true OR t_live.type IN ('live', 'live-tests') OR t_live.test_type IN ('live', 'live-tests'))
+      AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
+  )`;
+
   // Helper to query active questions for topics
   async function fetchQuestionsForTopics(topics, count) {
     if (!topics || topics.length === 0 || count <= 0) return [];
     try {
       const result = await pool.query(
-        `SELECT id, question_text, options, correct_option, marks, negative_marks, difficulty, subject, topic, explanation
+        `SELECT id, question_text, options, marks, negative_marks, difficulty, subject, topic
          FROM questions
-         WHERE is_active = true AND topic = ANY($1::text[])
+         WHERE is_active = true
+           AND COALESCE(is_deleted, false) = false
+           AND topic = ANY($1::text[])
+           AND ${PRO_AND_LIVE_FILTER.replace("$PRO_PARAM", "$3")}
          ORDER BY RANDOM()
          LIMIT $2`,
-        [topics, count],
+        [topics, count, Boolean(canAccessPro)],
       );
       return (result.rows || []).map((r) =>
         dbHelpers.toCamel ? dbHelpers.toCamel(r) : r,
@@ -114,12 +140,15 @@ export async function generateAdaptiveDiagnosticTest(
     if (count <= 0) return [];
     try {
       const result = await pool.query(
-        `SELECT id, question_text, options, correct_option, marks, negative_marks, difficulty, subject, topic, explanation
+        `SELECT id, question_text, options, marks, negative_marks, difficulty, subject, topic
          FROM questions
-         WHERE is_active = true AND id != ALL($1::int[])
+         WHERE is_active = true
+           AND COALESCE(is_deleted, false) = false
+           AND id != ALL($1::int[])
+           AND ${PRO_AND_LIVE_FILTER.replace("$PRO_PARAM", "$3")}
          ORDER BY RANDOM()
          LIMIT $2`,
-        [excludeIds.length ? excludeIds : [-1], count],
+        [excludeIds.length ? excludeIds : [-1], count, Boolean(canAccessPro)],
       );
       return (result.rows || []).map((r) =>
         dbHelpers.toCamel ? dbHelpers.toCamel(r) : r,
@@ -163,7 +192,15 @@ export async function generateAdaptiveDiagnosticTest(
     questionNumber: idx + 1,
     id: q.id,
     questionText: q.questionText || q.question_text,
-    options: Array.isArray(q.options) ? q.options : [],
+    options: Array.isArray(q.options)
+      ? q.options.map((opt) => {
+          if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+            const { isCorrect, is_correct, correct, ...safeOpt } = opt;
+            return safeOpt;
+          }
+          return opt;
+        })
+      : [],
     marks: Number(q.marks) || 2,
     negativeMarks: Number(q.negativeMarks ?? q.negative_marks ?? 0.5),
     difficulty: q.difficulty || "medium",

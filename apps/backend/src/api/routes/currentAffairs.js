@@ -2,8 +2,12 @@ import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { auth, protect } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 
 const router = express.Router();
+
+// Admin-configured availability gate (SettingsService coming-soon config).
+router.use(requireFeatureAvailable("currentAffairs"));
 
 // NOTE: The optimized list handler (GET /) is served by
 // current-affairs-public.js via mountExtractedRoutes.

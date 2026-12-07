@@ -10,6 +10,10 @@ import {
   validateAdminApiKey,
 } from "../../middleware/origin.middleware.js";
 import { auditMiddleware } from "../../middleware/audit.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
 import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -113,30 +117,42 @@ const resolveStreamKey = (jti) => {
   return entry;
 };
 
-// Entitlement gate: admins bypass; everyone else needs an active subscription
-// (incl. grace period) OR an enrollment row. Fail-closed: missing tables are
-// skipped (42P01), other DB errors become 500, no-entitlement becomes 403.
-const hasVideoEntitlement = async (userId) => {
+import { EntitlementService } from "../../services/EntitlementService.js";
+import subscriptionService from "../../services/SubscriptionService.js";
+
+const SAFE_FORTSPY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+// Entitlement gate: admins and Pro users bypass; everyone else needs an
+// active PRO PASS subscription (incl. grace period) for a Pro-flagged video.
+// A subscription of any other kind (e.g. a test-series pass) is NOT video
+// entitlement, and free videos (subject_videos.is_pro = false) stay open.
+// Fail-closed: missing tables are skipped (42P01), other DB errors become 500,
+// no-entitlement becomes 403.
+const hasActiveProSubscription = async (userId) => {
   if (!userId) return false;
   try {
-    const sub = await pool.query(
-      `SELECT 1 FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'grace_period') AND (expiry_date IS NULL OR expiry_date > NOW()) LIMIT 1`,
+    const { rows } = await pool.query(
+      `SELECT plan_type FROM subscriptions
+       WHERE user_id = $1 AND status IN ('active', 'grace_period')
+         AND (expiry_date IS NULL OR expiry_date > NOW() OR status = 'grace_period')`,
       [userId],
     );
-    if (sub.rows.length > 0) return true;
-  } catch (err) {
-    if (err?.code !== "42P01") throw err;
-  }
-  try {
-    const enr = await pool.query(
-      `SELECT 1 FROM enrollments WHERE user_id = $1 LIMIT 1`,
-      [userId],
-    );
-    if (enr.rows.length > 0) return true;
+    // Canonical Pro-pass predicate: pro_monthly / pro_yearly / pro_lifetime /
+    // pro_pass_* only. Test-series, trial and free rows never grant video access.
+    return rows.some((row) => subscriptionService.isProPlanSubscription(row));
   } catch (err) {
     if (err?.code !== "42P01") throw err;
   }
   return false;
+};
+
+const hasVideoAccess = async (user, videoRow) => {
+  if (user?.isAdmin || user?.role === "admin") return true;
+  if (!videoRow) return false;
+  // Per-video flag is authoritative: only an explicit non-Pro video is free.
+  if (videoRow.is_pro === false) return true;
+  if (EntitlementService.isPro(user)) return true;
+  return hasActiveProSubscription(user?.id);
 };
 
 const requireVideoEntitlement = async (req, res, next) => {
@@ -144,11 +160,45 @@ const requireVideoEntitlement = async (req, res, next) => {
     if (req.user?.isAdmin || req.user?.role === "admin") {
       return next();
     }
-    const entitled = await hasVideoEntitlement(req.user?.id);
+    const targetId = req.params?.id ?? req.body?.videoId;
+    if (targetId === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid Video ID is required",
+      });
+    }
+    const s = String(targetId || "");
+    if (!SAFE_FORTSPY_ID_RE.test(s)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid video ID format",
+      });
+    }
+    const { rows } = await pool.query(
+      `SELECT is_pro FROM subject_videos
+       WHERE (fortspy_id = $1 OR id::text = $1 OR public_id = $1)
+         AND COALESCE(is_deleted, false) = false
+       LIMIT 1`,
+      [s],
+    );
+    // Unknown video: fail closed instead of granting Pro access blindly.
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Video not found",
+      });
+    }
+    if (rows[0].is_pro === false) {
+      return next();
+    }
+    if (EntitlementService.isPro(req.user)) {
+      return next();
+    }
+    const entitled = await hasActiveProSubscription(req.user?.id);
     if (!entitled) {
       return res.status(403).json({
         success: false,
-        message: "No active subscription or enrollment for this video",
+        message: "Active Pro Pass subscription required for this video",
       });
     }
     next();
@@ -243,6 +293,8 @@ router.post(
   protect,
   admin,
   validateCsrfToken,
+  loadAdminPermissions,
+  requireAdminPermission,
   auditMiddleware({ includeBody: true }),
   async (req, res) => {
     try {
@@ -271,6 +323,8 @@ router.post(
   protect,
   admin,
   validateCsrfToken,
+  loadAdminPermissions,
+  requireAdminPermission,
   upload.single("file"),
   auditMiddleware({ includeBody: false }),
   async (req, res) => {
@@ -316,6 +370,8 @@ router.post(
   protect,
   admin,
   validateCsrfToken,
+  loadAdminPermissions,
+  requireAdminPermission,
   auditMiddleware({ includeBody: true }),
   async (req, res) => {
     try {
@@ -450,34 +506,36 @@ router.post(
   async (req, res) => {
     try {
       const { videoId } = req.body;
-      let { key } = req.body;
 
-      if (!videoId) {
+      if (!videoId || !SAFE_FORTSPY_ID_RE.test(String(videoId))) {
         return res.status(400).json({
           success: false,
-          message: "Video ID is required",
+          message: "Valid Video ID is required",
         });
       }
 
-      // Prefer the server-stored key (migration 141: subject_videos.fortspy_key)
-      // so clients never handle decryption keys. An explicit key in the body
-      // is still honored for backwards compatibility (e.g. study-material
-      // flows that carry their own keys).
-      if (!key) {
-        const { rows } = await pool.query(
-          `SELECT fortspy_key, is_encrypted FROM subject_videos
-          WHERE fortspy_id = $1 OR id::text = $1 OR public_id = $1
-          LIMIT 1`,
-          [String(videoId)],
-        );
-        if (rows.length === 0 || !rows[0].fortspy_key) {
-          return res.status(404).json({
-            success: false,
-            message: "No encrypted stream registered for this video",
-          });
-        }
-        key = rows[0].fortspy_key;
+      // Always resolve the server-stored key from subject_videos (migration 141);
+      // never accept a caller-supplied key to bypass DB ownership/entitlement.
+      const { rows } = await pool.query(
+        `SELECT fortspy_key, is_encrypted, is_pro FROM subject_videos
+         WHERE (fortspy_id = $1 OR id::text = $1 OR public_id = $1)
+           AND COALESCE(is_deleted, false) = false
+         LIMIT 1`,
+        [String(videoId)],
+      );
+      if (rows.length === 0 || !rows[0].fortspy_key) {
+        return res.status(404).json({
+          success: false,
+          message: "No encrypted stream registered for this video",
+        });
       }
+      if (!(await hasVideoAccess(req.user, rows[0]))) {
+        return res.status(403).json({
+          success: false,
+          message: "Active Pro Pass subscription required for this video",
+        });
+      }
+      const key = rows[0].fortspy_key;
 
       // Short-lived token (10 min). The raw key is stored server-side keyed by
       // jti and resolved in /stream/:id — the signed payload carries no secret,

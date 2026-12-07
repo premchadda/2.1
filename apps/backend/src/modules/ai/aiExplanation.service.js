@@ -63,9 +63,10 @@ const aiExplanationService = {
   async generateExplanation(questionId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       // Get question
       const questionResult = await client.query(
         `SELECT id, question_text, question_text_hi, options, options_hi, correct_answer, correct_option, explanation, explanation_hi, marks, negative_marks, difficulty, question_type, category, sub_category_id, tags, status, is_active, is_practice, question_number, test_id, series_id, section_id, subject, subject_id, chapter_id, topic_id, topic, quiz_id, study_material_id, image_asset_id, image_url, passage_id, created_by, category_id, external_question_id, language, solution_image_url, source, imported_from, is_deleted, deleted_by, deleted_at, created_at, updated_at FROM questions WHERE id = $1`,
@@ -196,7 +197,7 @@ const aiExplanationService = {
         cached: false,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -259,9 +260,10 @@ const aiExplanationService = {
   async improveExplanation(questionId, instructions = "", options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const questionResult = await client.query(
         `SELECT id, question_text, question_text_hi, options, options_hi, correct_answer, correct_option, explanation, explanation_hi, marks, negative_marks, difficulty, question_type, category, sub_category_id, tags, status, is_active, is_practice, question_number, test_id, series_id, section_id, subject, subject_id, chapter_id, topic_id, topic, quiz_id, study_material_id, image_asset_id, image_url, passage_id, created_by, category_id, external_question_id, language, solution_image_url, source, imported_from, is_deleted, deleted_by, deleted_at, created_at, updated_at FROM questions WHERE id = $1`,
         [questionId],
@@ -329,7 +331,7 @@ const aiExplanationService = {
         model: aiResult.model,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

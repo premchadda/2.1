@@ -3,6 +3,17 @@ import subscriptionService, {
   FEATURES,
 } from "../../services/SubscriptionService.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
+import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
@@ -97,28 +108,40 @@ router.get("/has-feature/:feature", protect, async (req, res) => {
 });
 
 // Create subscription (Admin-only manual provisioning; student activations flow through /api/payments/verify)
-router.post("/create", protect, admin, async (req, res) => {
-  try {
-    const targetUserId = req.body.userId || req.user.id;
-    // Client-supplied expiryDate is IGNORED for duration: expiry is computed
-    // server-side from the plan mapping below (30/365 days, capped at 366,
-    // never in the past). The raw client value is only used to detect plan
-    // mismatches, never trusted for access duration.
-    const { planType, paymentDetails } = req.body;
+router.post(
+  "/create",
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  adminLimiter,
+  validateCsrfToken,
+  loadAdminPermissions,
+  requireAdminPermission,
+  auditMiddleware({ includeBody: true }),
+  async (req, res) => {
+    try {
+      const targetUserId = req.body.userId || req.user.id;
+      // Client-supplied expiryDate is IGNORED for duration: expiry is computed
+      // server-side from the plan mapping below (30/365 days, capped at 366,
+      // never in the past). The raw client value is only used to detect plan
+      // mismatches, never trusted for access duration.
+      const { planType, paymentDetails } = req.body;
 
-    const subscription = await subscriptionService.createSubscription(
-      targetUserId,
-      planType,
-      undefined,
-      paymentDetails,
-    );
+      const subscription = await subscriptionService.createSubscription(
+        targetUserId,
+        planType,
+        undefined,
+        paymentDetails,
+      );
 
-    res.json({ success: true, subscription });
-  } catch (error) {
-    console.error("Error creating subscription:", error);
-    res.status(500).json({ error: "Failed to create subscription" });
-  }
-});
+      res.json({ success: true, subscription });
+    } catch (error) {
+      console.error("Error creating subscription:", error);
+      res.status(500).json({ error: "Failed to create subscription" });
+    }
+  },
+);
 
 // Cancel subscription
 router.post("/cancel/:subscriptionId", protect, async (req, res) => {
@@ -182,27 +205,32 @@ router.post("/reattempt", protect, async (req, res) => {
       smart_improvement: FEATURES.SMART_IMPROVEMENT,
     };
 
-    const requiredFeature = featureMap[reattemptType];
-    if (requiredFeature) {
-      const hasFeature = await subscriptionService.hasFeature(
-        userId,
-        requiredFeature,
-      );
-      if (!hasFeature) {
-        const isPro = await subscriptionService.hasActiveProPass(userId);
-        if (!isPro) {
-          return res.status(403).json({
-            error: "Pro Pass required",
-            upgradeRequired: true,
-            feature: requiredFeature,
-          });
-        }
+    const normalizedType = String(reattemptType || "")
+      .trim()
+      .toLowerCase();
+    const requiredFeature = featureMap[normalizedType];
+    if (!requiredFeature) {
+      return res.status(400).json({ error: "Invalid reattemptType" });
+    }
+    const hasFeature = await subscriptionService.hasFeature(
+      userId,
+      requiredFeature,
+    );
+    if (!hasFeature) {
+      const isPro = await subscriptionService.hasActiveProPass(userId);
+      if (!isPro) {
+        return res.status(403).json({
+          error: "Pro Pass required",
+          upgradeRequired: true,
+          feature: requiredFeature,
+        });
       }
     }
 
     const result = await subscriptionService.createReattempt(
+      userId,
       attemptId,
-      reattemptType,
+      normalizedType,
     );
 
     res.json({
@@ -218,7 +246,8 @@ router.post("/reattempt", protect, async (req, res) => {
     });
   } catch (error) {
     console.error("Error creating reattempt:", error);
-    res.status(500).json({
+    const status = error?.status || (error?.code === "FORBIDDEN" ? 403 : 500);
+    res.status(status).json({
       error: sanitizeErrorMessage(error) || "Failed to create reattempt",
     });
   }

@@ -12,6 +12,7 @@ export function createFallbackAuthContext() {
     // No session evidence when the provider is unavailable, so the router
     // renders the public landing page rather than bouncing to /dashboard.
     hasSessionHint: false,
+    logoutStatus: "none",
     error: null,
     isConnected: false,
     socket: null,

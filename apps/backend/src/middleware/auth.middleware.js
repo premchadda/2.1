@@ -32,16 +32,8 @@ const SESSION_CACHE_TTL = 300_000;
 const SESSION_CACHE_MAX = 2000;
 
 async function getCachedSession(sessionId) {
-  // 1. Check L1 in-memory cache first (0.001ms)
-  const entry = localSessionCache.get(String(sessionId));
-  if (entry) {
-    if (Date.now() <= entry.expiresAt) {
-      return entry.session;
-    }
-    localSessionCache.delete(String(sessionId));
-  }
-
-  // 2. Check L2 Redis only if L1 missed and Redis is ready
+  // 1. When Redis is ready, treat it as the authoritative session cache so
+  // revocations on any instance take effect immediately across all instances.
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
@@ -55,11 +47,24 @@ async function getCachedSession(sessionId) {
           });
           return session;
         }
+        // Authoritative miss in Redis: evict any stale L1 entry and fall back to DB.
+        localSessionCache.delete(String(sessionId));
+        return null;
       } catch (err) {
         console.warn("[Auth] Redis getCachedSession error:", err.message);
       }
     }
   }
+
+  // 2. Fallback to L1 in-memory cache only when Redis is unavailable
+  const entry = localSessionCache.get(String(sessionId));
+  if (entry) {
+    if (Date.now() <= entry.expiresAt) {
+      return entry.session;
+    }
+    localSessionCache.delete(String(sessionId));
+  }
+
   return null;
 }
 
@@ -98,6 +103,7 @@ export async function setCachedSession(
 
 export async function invalidateSessionCache(sessionId) {
   localSessionCache.delete(String(sessionId));
+  idleActivityCache.delete(getIdleActivityKey(sessionId));
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
@@ -512,6 +518,15 @@ export const protect = async (req, res, next) => {
       });
     }
 
+    if (!decoded.sessionId) {
+      return res
+        .status(401)
+        .json({
+          success: false,
+          message: "A valid device session is required",
+        });
+    }
+
     // PERF: kick off the user lookup immediately so it runs concurrently with
     // session validation below. On a cold cache these were two sequential DB
     // round trips to Postgres; on hosted DBs (Supabase) that doubles auth latency.
@@ -594,10 +609,24 @@ export const protect = async (req, res, next) => {
             });
           }
         } catch (sessionErr) {
-          // Graceful degradation when the table is missing (Postgres code 42P01).
           if (sessionErr.code === "42P01") {
+            // SECURITY: a missing user_sessions table means revocation cannot
+            // be verified. Fail closed in production instead of granting a
+            // temporary authenticated pass.
+            if (process.env.NODE_ENV === "production") {
+              console.error(
+                "[Auth] user_sessions table missing in production; denying request",
+              );
+              return res.status(503).json({
+                success: false,
+                code: "SERVICE_UNAVAILABLE",
+                message: "Service temporarily unavailable. Please try again.",
+              });
+            }
+            // Non-production only: local/test databases may predate the
+            // user_sessions migration, so allow a short provisional pass.
             console.warn(
-              "[Auth] user_sessions table missing, skipping session check",
+              "[Auth] user_sessions table missing, skipping session check (non-production only)",
             );
             await setCachedSession(
               decoded.sessionId,
@@ -820,6 +849,15 @@ export const requireImageAuth = async (req, res, next) => {
       });
     }
 
+    if (!decoded.sessionId) {
+      return res
+        .status(401)
+        .json({
+          success: false,
+          message: "A valid device session is required",
+        });
+    }
+
     // Validate the session is still active when one is attached to the token.
     if (decoded.sessionId) {
       const redis = getRedisClient();
@@ -965,6 +1003,12 @@ export const optionalAuth = async (req, res, next) => {
       ) {
         req.authError = "invalid_token_type";
         req.anonymousReason = "invalid_token_type";
+        return next();
+      }
+
+      if (!decoded.sessionId) {
+        req.authError = "missing_session";
+        req.anonymousReason = "missing_session";
         return next();
       }
 

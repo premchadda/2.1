@@ -1,31 +1,19 @@
-import { Link, useLocation } from "react-router-dom";
-import {
-  LayoutDashboard,
-  FileText,
-  FileQuestion,
-  Users,
-  Settings,
-  Terminal,
-} from "lucide-react";
+import { Link } from "react-router-dom";
 
-export default function AdminBottomNav() {
-  const location = useLocation();
+const SHORTCUTS = [
+  ["dashboard", "Home"],
+  ["tests", "Assessments"],
+  ["questions", "Question Bank"],
+  ["users-permissions", "Users"],
+  ["system-health", "Operations"],
+  ["settings", "Settings"],
+];
 
-  const navItems = [
-    { icon: LayoutDashboard, label: "Home", path: "/admin" },
-    { icon: FileText, label: "Tests", path: "/admin/tests" },
-    { icon: FileQuestion, label: "Questions", path: "/admin/questions" },
-    { icon: Users, label: "Users", path: "/admin/users" },
-    { icon: Terminal, label: "Logs", path: "/admin/logs" },
-    { icon: Settings, label: "Settings", path: "/admin/settings" },
-  ];
-
-  const isActive = (path) => {
-    if (!path) return false;
-    if (path === "/admin")
-      return location.pathname === "/admin" || location.pathname === "/admin/";
-    return location.pathname.startsWith(path);
-  };
+export default function AdminBottomNav({ currentPageId, workspaces }) {
+  const navItems = SHORTCUTS.flatMap(([id, label]) => {
+    const item = workspaces.find((workspace) => workspace.id === id);
+    return item ? [{ ...item, label }] : [];
+  });
 
   return (
     <nav
@@ -33,12 +21,13 @@ export default function AdminBottomNav() {
       style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 8px) + 4px)" }}
     >
       <div className="pointer-events-auto relative flex items-center justify-around gap-0.5 px-1 py-1 mx-2 sm:mx-3 bg-white/95 dark:bg-gray-900/95 rounded-2xl shadow-lg shadow-black/10 border border-gray-200/90 dark:border-gray-800 backdrop-blur-md transition-all">
-        {navItems.map(({ icon: Icon, label, path }) => {
-          const active = isActive(path);
+        {navItems.map(({ id, icon: Icon, label, path }) => {
+          const active = id === currentPageId;
           return (
             <Link
               key={path}
               to={path}
+              aria-current={active ? "page" : undefined}
               className={`relative flex flex-col items-center justify-center py-1 px-0.5 sm:px-1.5 min-w-0 flex-1 rounded-xl transition-all tap-feedback ${
                 active
                   ? "text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/80 dark:bg-indigo-950/50"

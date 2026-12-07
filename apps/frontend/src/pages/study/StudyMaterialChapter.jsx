@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
+import { getAccountStorageKey } from "../../shared/lib/accountStorage";
 import {
   apiClient,
   getStudyMaterialById,
@@ -197,7 +198,10 @@ export default function StudyMaterialChapter() {
   );
   const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : null;
   const chapterIdKey = chapter
-    ? `chapter-scroll-${chapter._id || chapter.id || chapterId}`
+    ? getAccountStorageKey(
+        `chapter-scroll-${chapter._id || chapter.id || chapterId}`,
+        currentUser,
+      )
     : null;
   const isExtraChapter =
     chapter?.id === "general" ||
@@ -226,11 +230,14 @@ export default function StudyMaterialChapter() {
     () =>
       chapters.filter((item) => {
         if (item.isCompleted) return true;
-        const key = `chapter-scroll-${item._id || item.id || item.slug}`;
+        const key = getAccountStorageKey(
+          `chapter-scroll-${item._id || item.id || item.slug}`,
+          currentUser,
+        );
         const stored = localStorage.getItem(key);
         return stored && parseFloat(stored) >= 80;
       }).length,
-    [chapters],
+    [chapters, currentUser],
   );
   const _subjectProgress =
     chapters.length > 0
@@ -421,15 +428,20 @@ export default function StudyMaterialChapter() {
     const chapKey = chapter.slug || chapter._id || chapter.id || chapterId;
     const stored = chapterIdKey ? localStorage.getItem(chapterIdKey) : null;
     const pct = stored ? parseFloat(stored) : 0;
-    recordChapterVisit(subKey, chapKey, {
-      subjectTitle: subject.title || subject.name,
-      subjectSlug: subject.slug || subjectId,
-      subjectIcon: subject.icon,
-      chapterTitle: chapter.title || chapter.name,
-      chapterSlug: chapter.slug || chapterId,
-      totalChapters: chapters.length,
-      isCompleted: pct >= 80 || !!chapter.isCompleted,
-    });
+    recordChapterVisit(
+      subKey,
+      chapKey,
+      {
+        subjectTitle: subject.title || subject.name,
+        subjectSlug: subject.slug || subjectId,
+        subjectIcon: subject.icon,
+        chapterTitle: chapter.title || chapter.name,
+        chapterSlug: chapter.slug || chapterId,
+        totalChapters: chapters.length,
+        isCompleted: pct >= 80 || !!chapter.isCompleted,
+      },
+      currentUser?.id || currentUser?._id || currentUser?.email || null,
+    );
   }, [subject, chapter, chapterIdKey, subjectId, chapterId, chapters.length]);
 
   useEffect(() => {
@@ -486,15 +498,20 @@ export default function StudyMaterialChapter() {
               subject.slug || subject.id || subject._id || subjectId;
             const chapKey =
               chapter.slug || chapter._id || chapter.id || chapterId;
-            recordChapterVisit(subKey, chapKey, {
-              subjectTitle: subject.title || subject.name,
-              subjectSlug: subject.slug || subjectId,
-              subjectIcon: subject.icon,
-              chapterTitle: chapter.title || chapter.name,
-              chapterSlug: chapter.slug || chapterId,
-              totalChapters: chapters.length,
-              isCompleted: pct >= 80 || !!chapter.isCompleted,
-            });
+            recordChapterVisit(
+              subKey,
+              chapKey,
+              {
+                subjectTitle: subject.title || subject.name,
+                subjectSlug: subject.slug || subjectId,
+                subjectIcon: subject.icon,
+                chapterTitle: chapter.title || chapter.name,
+                chapterSlug: chapter.slug || chapterId,
+                totalChapters: chapters.length,
+                isCompleted: pct >= 80 || !!chapter.isCompleted,
+              },
+              currentUser?.id || currentUser?._id || currentUser?.email || null,
+            );
           }
         }
         ticking = false;

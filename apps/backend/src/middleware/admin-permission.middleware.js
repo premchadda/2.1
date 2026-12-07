@@ -1,4 +1,10 @@
 import { pool } from "../infrastructure/database/postgres-helpers.js";
+import {
+  hasAnyTrashPermission,
+  hasTrashTablePermission,
+  resolveTrashTable,
+  trashResourceForTable,
+} from "../shared/utils/trash-rbac.js";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -12,6 +18,7 @@ const CROSS_GROUP_READ_RESOURCES = new Set([
   "subtopics",
   "passages",
   "tests",
+  "certificates",
   "quizzes",
   "test-series",
   "exam-info",
@@ -73,6 +80,9 @@ const resourceForPath = (path = "") => {
   const segments = path.split("?")[0].split("/").filter(Boolean);
   const resource = (segments[0] || "content").toLowerCase();
   if (["roles", "permissions"].includes(resource)) return "roles";
+  if (resource === "users" && (segments[2] || "").toLowerCase() === "role") {
+    return "roles";
+  }
   if (["users", "enrollments", "sessions"].includes(resource)) return "users";
   if (TESTS_RESOURCES.has(resource)) return "tests";
   if (SETTINGS_RESOURCES.has(resource)) return "settings";
@@ -105,64 +115,37 @@ const resourceForPath = (path = "") => {
   return "content";
 };
 
-const actionForMethod = (method) => {
-  if (READ_METHODS.has(method)) return "view";
-  if (method === "POST") return "create";
-  if (method === "DELETE") return "delete";
-  return "edit";
-};
-
-/**
- * Default permissions granted to any user with `role = admin` who has not yet
- * been assigned an explicit RBAC role (`user_roles`). This preserves the
- * hardening performed in audit fix H6 (no more wildcard `*` permissions for
- * every admin) while preventing existing admins from being locked out by
- * missing permission tables. Once an admin is granted a role in
- * `user_roles`, their granular permissions take over.
- *
- * SECURITY: This list ONLY activates if and only if:
- *   1. The user is authenticated (`req.user` exists)
- *   2. The user has `isAdmin === true`
- *   3. The user has zero matching rows in `role_permissions`
- */
-const DEFAULT_ADMIN_TIER_PERMISSIONS = Object.freeze([
-  "users:view",
-  "users:create",
-  "users:edit",
-  "users:delete",
-  "tests:view",
-  "tests:create",
-  "tests:edit",
-  "tests:delete",
-  "content:view",
-  "content:create",
-  "content:edit",
-  "content:delete",
-  "settings:view",
-  "settings:create",
-  "settings:edit",
-  "settings:delete",
-  "monetization:view",
-  "monetization:create",
-  "monetization:edit",
-  "monetization:delete",
-  "communications:view",
-  "communications:create",
-  "communications:edit",
-  "communications:delete",
-  "moderation:view",
-  "moderation:create",
-  "moderation:edit",
-  "moderation:delete",
-  "audit:view",
-  "audit:create",
-  "audit:edit",
-  "audit:delete",
-  "analytics:view",
-  "analytics:create",
-  "analytics:edit",
-  "analytics:delete",
+const DELETE_POST_ACTIONS = new Set(["bulk-delete", "delete", "purge"]);
+const EDIT_POST_ACTIONS = new Set([
+  "activate",
+  "archive",
+  "bulk-publish",
+  "bulk-status",
+  "deactivate",
+  "force-submit",
+  "intervene",
+  "publish",
+  "refund",
+  "revoke",
+  "restore",
+  "unpublish",
+  "reset",
+  "terminate",
 ]);
+
+const actionForRequest = (method, segments, body) => {
+  if (READ_METHODS.has(method)) return "view";
+  if (method === "DELETE") return "delete";
+  if (method !== "POST") return "edit";
+
+  const operation = String(segments.at(-1) || "").toLowerCase();
+  if (DELETE_POST_ACTIONS.has(operation)) return "delete";
+  if (EDIT_POST_ACTIONS.has(operation)) return "edit";
+  if (operation === "bulk-operation") {
+    return body?.operation === "bulk-delete" ? "delete" : "edit";
+  }
+  return "create";
+};
 
 const permissionsCache = new Map();
 const PERMISSIONS_CACHE_TTL_MS = 60_000;
@@ -188,34 +171,17 @@ export const loadAdminPermissions = async (req, res, next) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT DISTINCT p.name
+      `SELECT DISTINCT p.name, ur.role_id AS has_role
        FROM user_roles ur
-       JOIN role_permissions rp ON rp.role_id = ur.role_id
-       JOIN permissions p ON p.id = rp.permission_id
+       LEFT JOIN role_permissions rp ON rp.role_id = ur.role_id
+       LEFT JOIN permissions p ON p.id = rp.permission_id
        WHERE ur.user_id = $1`,
       [req.user.id],
     );
 
-    // SECURITY FIX (H6): Admin users MUST have explicit role_permissions entries.
-    // Previously, admins with no role_permissions were auto-granted ['*'],
-    // bypassing RBAC entirely. Now, missing permissions = 403.
-    //
-    // BACKWARD-COMPATIBILITY: For admins with no explicit role assignment,
-    // fall back to the default admin tier permission set so they can still
-    // access the panel. The moment a role is assigned, the explicit
-    // permissions take precedence.
-    if (rows.length === 0 && req.user?.isAdmin) {
-      req.user.permissions = [...DEFAULT_ADMIN_TIER_PERMISSIONS];
-      req.user.permissionSource = "default-admin-tier";
-      permissionsCache.set(userIdStr, {
-        permissions: req.user.permissions,
-        permissionSource: req.user.permissionSource,
-        expiresAt: Date.now() + PERMISSIONS_CACHE_TTL_MS,
-      });
-      return next();
-    }
-
-    req.user.permissions = rows.map((row) => row.name);
+    // Bootstrap access must come from a persisted role assignment. An
+    // administrator account without assigned permissions starts with none.
+    req.user.permissions = rows.map((row) => row.name).filter(Boolean);
     req.user.permissionSource = "rbac";
     permissionsCache.set(userIdStr, {
       permissions: req.user.permissions,
@@ -265,14 +231,32 @@ export const requireAdminPermission = (req, res, next) => {
 
   const segments = effectivePath.split("?")[0].split("/").filter(Boolean);
   const rawResource = (segments[0] || "content").toLowerCase();
+  const method = String(req.method || "GET").toUpperCase();
+  const action = actionForRequest(method, segments, req.body);
+
+  // The recycle bin spans heterogeneous tables, each owned by a different
+  // resource elsewhere in the admin API. Gate restore/purge/list by the
+  // underlying resource's permission instead of one coarse bin-wide grant.
+  if (rawResource === "trash" || rawResource === "recycle-bin") {
+    const table = resolveTrashTable(req.query?.table);
+    const allowed = table
+      ? hasTrashTablePermission(permissions, table, action)
+      : hasAnyTrashPermission(permissions, action);
+    if (allowed) return next();
+    return res.status(403).json({
+      success: false,
+      message: "You do not have permission to perform this admin operation",
+      requiredPermission: table
+        ? `${trashResourceForTable(table)}:${action}`
+        : `trash:${action}`,
+    });
+  }
 
   const resource = resourceForPath(effectivePath);
   if (resource === null) {
     return res.status(400).json({ error: "Invalid path" });
   }
-  const method = String(req.method || "GET").toUpperCase();
   const isReadMethod = READ_METHODS.has(method);
-  const action = actionForMethod(method);
   const required = `${resource}:${action}`;
 
   // Action aliases: view <-> read, create/edit <-> write/update

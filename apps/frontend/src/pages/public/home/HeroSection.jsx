@@ -34,6 +34,7 @@ function HeroSection({
   studyMaterials,
   totalMockTestsCount,
   totalCategoriesCount,
+  statsLoading = false,
   getSubjectEmoji,
 }) {
   // The mouse-parallax subscription lives HERE, in the only component that
@@ -157,8 +158,11 @@ function HeroSection({
                 className="text-sm md:text-lg lg:text-xl text-purple-100 mb-5 md:mb-8 max-w-md md:max-w-lg leading-relaxed animate-slide-up"
                 style={{ animationDelay: "0.2s" }}
               >
-                {totalMockTestsCount}+ mock tests, AI analytics & real-time
-                leaderboards. Trusted by aspirants across India.
+                {totalMockTestsCount > 0
+                  ? `${totalMockTestsCount}+ mock tests`
+                  : "Mock tests"}
+                , AI analytics & real-time leaderboards. Trusted by aspirants
+                across India.
               </p>
 
               <div
@@ -362,8 +366,16 @@ function HeroSection({
             style={{ animationDelay: "0.4s" }}
           >
             {[
-              { value: `${totalMockTestsCount}+`, label: "Mock Tests" },
-              { value: `${totalCategoriesCount}+`, label: "Exam Categories" },
+              {
+                value:
+                  totalMockTestsCount > 0 ? `${totalMockTestsCount}+` : null,
+                label: "Mock Tests",
+              },
+              {
+                value:
+                  totalCategoriesCount > 0 ? `${totalCategoriesCount}+` : null,
+                label: "Exam Categories",
+              },
               { value: "24×7", label: "Doubt Support" },
               { value: "100%", label: "Detailed Solutions" },
             ].map((stat, i) => (
@@ -372,7 +384,18 @@ function HeroSection({
                 className="bg-white/8 backdrop-blur-md border border-white/10 rounded-xl sm:rounded-2xl p-2.5 sm:p-4 text-center transition-all duration-300 hover:bg-white/12 hover:scale-[1.02]"
               >
                 <div className="text-lg sm:text-2xl font-extrabold text-white">
-                  {stat.value}
+                  {stat.value === null ? (
+                    statsLoading ? (
+                      <span
+                        aria-hidden="true"
+                        className="mx-auto block h-5 sm:h-6 w-10 sm:w-14 rounded bg-white/20 animate-pulse"
+                      />
+                    ) : (
+                      "0"
+                    )
+                  ) : (
+                    stat.value
+                  )}
                 </div>
                 <div className="text-purple-200/80 text-[10px] sm:text-xs font-medium mt-0.5">
                   {stat.label}

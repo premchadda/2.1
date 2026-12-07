@@ -62,8 +62,9 @@ const questionSearchService = {
   async getUnindexedCount() {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT COUNT(*) as count
         FROM questions q
@@ -72,15 +73,16 @@ const questionSearchService = {
       `);
       return parseInt(result.rows[0].count);
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
   async getIndexStats() {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT
           COUNT(*) as total_indexed,
@@ -92,7 +94,7 @@ const questionSearchService = {
       `);
       return result.rows[0];
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

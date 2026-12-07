@@ -10,7 +10,7 @@ import {
   FileText,
 } from "lucide-react";
 import { QuestionCardListSkeleton } from "./LoadingSpinner";
-import { Badge } from "./Badge";
+import Badge from "../../../../shared/components/ui/Badge";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";

@@ -49,7 +49,7 @@ router.use(admin);
 // File upload config: accept JSON, Excel, and CSV files up to 50MB
 const importUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
     const ext = file.originalname
       .toLowerCase()

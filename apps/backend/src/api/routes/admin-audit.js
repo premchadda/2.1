@@ -16,7 +16,7 @@ router.use(admin);
 /**
  * GET /api/admin/audit-logs
  * Get paginated audit logs with filtering and search.
- * Query params: page, limit, action, tableName, entity_type, user_id, date_from, date_to, search
+ * Query params: page, limit, action, tableName, entity_type, entity_id, user_id, date_from, date_to, search
  *
  * Response shape expected by AuditTrailManager.jsx:
  *   { success, data: [...logs], pagination: { page, limit, total, totalPages } }
@@ -28,6 +28,7 @@ router.get("/", responseCache("admin-audit-logs", 15), async (req, res) => {
       limit = 50,
       action,
       entity_type,
+      entity_id,
       tableName, // frontend sends this; treated as alias for entity_type
       user_id,
       date_from,
@@ -53,6 +54,28 @@ router.get("/", responseCache("admin-audit-logs", 15), async (req, res) => {
     if (entityTypeFilter) {
       conditions.push(`al.entity_type = $${paramIndex++}`);
       params.push(entityTypeFilter);
+    }
+
+    if (entity_id !== undefined) {
+      if (
+        typeof entity_id !== "string" ||
+        !entity_id.trim() ||
+        entity_id.length > 255
+      ) {
+        return res.status(400).json({
+          success: false,
+          error:
+            "entity_id must be a non-empty identifier up to 255 characters",
+        });
+      }
+
+      // Explicit entity IDs take precedence. Generic request audits store the
+      // resource ID instead, including older records that omit entity_id.
+      const recordId = `$${paramIndex++}`;
+      conditions.push(
+        `(al.entity_id::text = ${recordId} OR (al.entity_id IS NULL AND al.resource_id = ${recordId}))`,
+      );
+      params.push(entity_id.trim());
     }
 
     if (user_id) {
@@ -87,8 +110,9 @@ router.get("/", responseCache("admin-audit-logs", 15), async (req, res) => {
     const whereClause =
       conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       // Count needs the users JOIN too (search can filter by user name/email)
       const countQuery = `
         SELECT COUNT(*) FROM audit_logs al
@@ -157,7 +181,7 @@ router.get("/", responseCache("admin-audit-logs", 15), async (req, res) => {
         },
       });
     } finally {
-      client.release();
+      client?.release();
     }
   } catch (error) {
     console.error("Get audit logs error:", error);
@@ -188,8 +212,9 @@ router.get(
       const { range = "30d" } = req.query;
       const days = Math.min(365, Math.max(1, parseInt(range.replace("d", ""))));
 
-      const client = await pool.connect();
+      let client;
       try {
+        client = await pool.connect();
         // FIX CRIT-04: Use parameterized interval instead of string interpolation
         const totalResult = await client.query(
           `SELECT COUNT(*) AS total FROM audit_logs WHERE created_at >= NOW() - make_interval(days => $1)`,
@@ -284,7 +309,7 @@ router.get(
           },
         });
       } finally {
-        client.release();
+        client?.release();
       }
     } catch (error) {
       console.error("Get audit stats error:", error);

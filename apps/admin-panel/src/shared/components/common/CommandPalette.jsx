@@ -14,7 +14,7 @@ import {
   ExternalLink,
   ChevronRight,
 } from "lucide-react";
-import { getFlatNavItems } from "../../config/adminNavConfig";
+import { getSearchNavItems } from "../../config/adminNavConfig";
 import { useTheme } from "../../context/ThemeContext";
 import { toast } from "react-hot-toast";
 import {
@@ -47,7 +47,7 @@ function HighlightedText({ text, query, className = "" }) {
   );
 }
 
-export default function CommandPalette({ isOpen, onClose }) {
+export default function CommandPalette({ canViewItem, isOpen, onClose }) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recentSearches, setRecentSearches] = useState([]);
@@ -59,12 +59,14 @@ export default function CommandPalette({ isOpen, onClose }) {
   const { isDarkMode, toggleDarkMode } = useTheme();
 
   const navItems = useMemo(() => {
-    return getFlatNavItems().map((item) => ({
-      ...item,
-      group: "Pages",
-      category: item.categoryName || "Navigation",
-    }));
-  }, []);
+    return getSearchNavItems()
+      .filter(canViewItem)
+      .map((item) => ({
+        ...item,
+        group: "Pages",
+        category: item.category || "Navigation",
+      }));
+  }, [canViewItem]);
 
   const actions = useMemo(
     () => [

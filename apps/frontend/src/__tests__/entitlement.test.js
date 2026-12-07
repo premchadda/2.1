@@ -34,6 +34,16 @@ describe("Central Entitlement Engine", () => {
       expect(isUserPro(freeUser)).toBe(false);
     });
 
+    it("returns false for a pass that is past its expiry", () => {
+      expect(
+        isUserPro({
+          id: "u-expired",
+          passType: "pro_monthly",
+          proExpiry: "2020-01-01T00:00:00.000Z",
+        }),
+      ).toBe(false);
+    });
+
     it("returns true for admin, isProUser, or pro pass users", () => {
       expect(isUserPro(adminUser)).toBe(true);
       expect(isUserPro(proUser)).toBe(true);

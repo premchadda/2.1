@@ -1,6 +1,7 @@
 import SubtopicSelect from "./SubtopicSelect";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { toast } from "react-hot-toast";
 import {
   X,
   Save,
@@ -17,7 +18,7 @@ import {
 } from "../../../../shared/config/questionConstants.js";
 import { QUESTION_CATEGORIES } from "../../../../shared/config/questionCategories.js";
 import { OptionEditor } from "./OptionEditor";
-import { editOptionOrder } from "./questionOptionEdits";
+import { editOptionOrder, validateQuestion } from "./questionOptionEdits";
 import RichQuestionField from "./RichQuestionField";
 import { isSafeImageUrl } from "../../../../shared/lib/sanitizeHtml.js";
 import {
@@ -60,9 +61,10 @@ export default function QuestionForm({
   chapters,
   topics,
   passages,
-  sections,
+  sections = [],
   saving,
   onOpenPassages,
+  practice = false,
 }) {
   const [activeTab, setActiveTab] = useState("content");
   const modalRef = useRef(null);
@@ -103,9 +105,27 @@ export default function QuestionForm({
     { id: "metadata", label: "Metadata", icon: Settings },
   ];
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    onSubmit(formData);
+  const handleSubmit = (event, status) => {
+    event.preventDefault();
+    if (saving) return;
+
+    const issue = validateQuestion(formData);
+    if (issue) {
+      setActiveTab(issue.tab);
+      toast.error(issue.message);
+      return;
+    }
+    const question =
+      typeof formData.tags === "string"
+        ? {
+            ...formData,
+            tags: formData.tags
+              .split(",")
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+          }
+        : formData;
+    onSubmit(question, status ?? (practice ? "active" : undefined));
   };
 
   const rawSubjectVal = String(
@@ -149,17 +169,18 @@ export default function QuestionForm({
         ref={modalRef}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-xl w-full max-w-4xl max-h-[96vh] h-[96vh] overflow-hidden flex flex-col outline-none"
+        className="bg-white dark:bg-gray-900 rounded-xl w-full max-w-4xl max-h-[96vh] h-[96vh] overflow-hidden flex flex-col outline-none"
       >
         {/* Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
               <h2
                 id="question-form-title"
-                className="text-lg sm:text-xl font-bold text-gray-900"
+                className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100"
               >
-                {editingId ? "Edit Question" : "Create New Question"}
+                {editingId ? "Edit" : "Create"}{" "}
+                {practice ? "Practice Question" : "Question"}
               </h2>
               {editingId && formData.expectedVersion != null && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -167,11 +188,6 @@ export default function QuestionForm({
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-gray-500 mt-1">
-              {editingId
-                ? "Update question details"
-                : "Add a new question to the bank"}
-            </p>
           </div>
           <button
             onClick={onClose}
@@ -217,22 +233,29 @@ export default function QuestionForm({
             {/* Content Tab */}
             {activeTab === "content" && (
               <div className="space-y-6">
-                <RichQuestionField
-                  id="question-directions"
-                  label="Directions"
-                  value={formData.directions ?? ""}
-                  onChange={(directions) =>
-                    setFormData((previous) => ({ ...previous, directions }))
-                  }
-                />
-                <RichQuestionField
-                  id="question-directions-hindi"
-                  label="Directions (Hindi)"
-                  value={formData.directionsHi ?? ""}
-                  onChange={(directionsHi) =>
-                    setFormData((previous) => ({ ...previous, directionsHi }))
-                  }
-                />
+                {!practice && (
+                  <>
+                    <RichQuestionField
+                      id="question-directions"
+                      label="Directions"
+                      value={formData.directions ?? ""}
+                      onChange={(directions) =>
+                        setFormData((previous) => ({ ...previous, directions }))
+                      }
+                    />
+                    <RichQuestionField
+                      id="question-directions-hindi"
+                      label="Directions (Hindi)"
+                      value={formData.directionsHi ?? ""}
+                      onChange={(directionsHi) =>
+                        setFormData((previous) => ({
+                          ...previous,
+                          directionsHi,
+                        }))
+                      }
+                    />
+                  </>
+                )}
                 <RichQuestionField
                   id="question-text"
                   label="Question Text"
@@ -268,37 +291,40 @@ export default function QuestionForm({
                   }
                 />
 
-                <div className="mb-4">
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Category <span className="text-red-500">*</span>
-                  </label>
-                  <div className="flex gap-2">
-                    {QUESTION_CATEGORIES.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() =>
-                          setFormData({ ...formData, category: c.id })
-                        }
-                        className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border-2 transition-all
-                          ${
-                            formData.category === c.id
-                              ? `bg-white ${c.id === "mock-tests" ? "border-indigo-500 text-indigo-600" : c.id === "pyp" ? "border-amber-500 text-amber-600" : "border-emerald-500 text-emerald-600"}`
-                              : "border-gray-200 text-gray-500 hover:border-gray-300 hover:bg-gray-50"
-                          }`}
-                      >
-                        <c.icon className="w-4 h-4" />
-                        {c.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
+                {!practice && (
+                  <>
+                    <div className="mb-4">
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                        Category <span className="text-red-500">*</span>
+                      </label>
+                      <div className="flex gap-2">
+                        {QUESTION_CATEGORIES.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() =>
+                              setFormData({ ...formData, category: c.id })
+                            }
+                            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border-2 transition-all
+                            ${
+                              formData.category === c.id
+                                ? `bg-white ${c.id === "mock-tests" ? "border-indigo-500 text-indigo-600" : c.id === "pyp" ? "border-amber-500 text-amber-600" : "border-emerald-500 text-emerald-600"}`
+                                : "border-gray-200 text-gray-500 hover:border-gray-300 hover:bg-gray-50"
+                            }`}
+                          >
+                            <c.icon className="w-4 h-4" />
+                            {c.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label
                       htmlFor="subject"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Subject <span className="text-red-500">*</span>
                     </label>
@@ -327,7 +353,7 @@ export default function QuestionForm({
                           subtopicId: null,
                         });
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     >
                       <option value="">Select Subject</option>
                       {selectedSubjectValue && !matchedSubject && (
@@ -346,7 +372,7 @@ export default function QuestionForm({
                   <div>
                     <label
                       htmlFor="question-type"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Question Type
                     </label>
@@ -394,7 +420,7 @@ export default function QuestionForm({
                           });
                         }
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     >
                       {QUESTION_TYPES.map((t) => (
                         <option key={t.value} value={t.value}>
@@ -405,86 +431,94 @@ export default function QuestionForm({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label
-                      htmlFor="section"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Section
-                    </label>
-                    <select
-                      id="section"
-                      value={selectedSectionValue}
-                      onChange={(e) => {
-                        const nameVal = e.target.value;
-                        const matched = sectionOptions.find(
-                          (s) => getSectionName(s) === nameVal,
-                        );
-                        const secId = matched ? getSectionId(matched) : null;
-                        setFormData({
-                          ...formData,
-                          section: nameVal,
-                          sectionId:
-                            secId != null && secId !== ""
-                              ? /^\d+$/.test(String(secId))
-                                ? Number(secId)
-                                : secId
-                              : null,
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">Select Section</option>
-                      {selectedSectionValue && !selectedSection && (
-                        <option value={selectedSectionValue}>
-                          {selectedSectionValue}
-                        </option>
-                      )}
-                      {sectionOptions.map((s) => (
-                        <option key={getSectionId(s)} value={getSectionName(s)}>
-                          {getSectionName(s)}
-                          {s.test_title ? ` - ${s.test_title}` : ""}
-                        </option>
-                      ))}
-                    </select>
-                    {formData.testId && sectionOptions.length === 0 && (
-                      <p className="text-xs text-gray-500 mt-1">
-                        No sections linked to this test.
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="question-number"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Question Number
-                    </label>
-                    <input
-                      id="question-number"
-                      type="number"
-                      min="1"
-                      value={formData.questionNumber || ""}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          questionNumber: e.target.value
-                            ? parseInt(e.target.value)
-                            : null,
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                      placeholder="Auto-assigned if empty"
-                    />
-                  </div>
-                </div>
-
+                {!practice && (
+                  <>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div>
+                        <label
+                          htmlFor="section"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+                        >
+                          Section
+                        </label>
+                        <select
+                          id="section"
+                          value={selectedSectionValue}
+                          onChange={(e) => {
+                            const nameVal = e.target.value;
+                            const matched = sectionOptions.find(
+                              (s) => getSectionName(s) === nameVal,
+                            );
+                            const secId = matched
+                              ? getSectionId(matched)
+                              : null;
+                            setFormData({
+                              ...formData,
+                              section: nameVal,
+                              sectionId:
+                                secId != null && secId !== ""
+                                  ? /^\d+$/.test(String(secId))
+                                    ? Number(secId)
+                                    : secId
+                                  : null,
+                            });
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="">Select Section</option>
+                          {selectedSectionValue && !selectedSection && (
+                            <option value={selectedSectionValue}>
+                              {selectedSectionValue}
+                            </option>
+                          )}
+                          {sectionOptions.map((s) => (
+                            <option
+                              key={getSectionId(s)}
+                              value={getSectionName(s)}
+                            >
+                              {getSectionName(s)}
+                              {s.test_title ? ` - ${s.test_title}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        {formData.testId && sectionOptions.length === 0 && (
+                          <p className="text-xs text-gray-500 mt-1">
+                            No sections linked to this test.
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="question-number"
+                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+                        >
+                          Question Number
+                        </label>
+                        <input
+                          id="question-number"
+                          type="number"
+                          min="1"
+                          value={formData.questionNumber || ""}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              questionNumber: e.target.value
+                                ? parseInt(e.target.value)
+                                : null,
+                            })
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                          placeholder="Auto-assigned if empty"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label
                       htmlFor="chapter"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Chapter
                     </label>
@@ -506,7 +540,7 @@ export default function QuestionForm({
                           subtopicId: null,
                         });
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       disabled={!selectedSubjectValue}
                     >
                       <option value="">Select Chapter</option>
@@ -529,7 +563,7 @@ export default function QuestionForm({
                   <div>
                     <label
                       htmlFor="topic"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Topic
                     </label>
@@ -549,7 +583,7 @@ export default function QuestionForm({
                             : null,
                         });
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       disabled={!formData.chapter}
                     >
                       <option value="">Select Topic</option>
@@ -595,7 +629,7 @@ export default function QuestionForm({
 
                 {!["numeric", "descriptive"].includes(formData.type) && (
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                       Options (Hindi)
                     </label>
                     <div className="space-y-2">
@@ -642,36 +676,37 @@ export default function QuestionForm({
             {activeTab === "metadata" && (
               <div className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                  <div>
-                    <label
-                      htmlFor="question-format"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Question Format
-                    </label>
-                    <select
-                      id="question-format"
-                      value={formData.questionFormat || ""}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          questionFormat: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                    >
-                      {QUESTION_FORMATS.map((f) => (
-                        <option key={f.value} value={f.value}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
+                  {!practice && (
+                    <div>
+                      <label
+                        htmlFor="question-format"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+                      >
+                        Question Format
+                      </label>
+                      <select
+                        id="question-format"
+                        value={formData.questionFormat || ""}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            questionFormat: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {QUESTION_FORMATS.map((f) => (
+                          <option key={f.value} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label
                       htmlFor="difficulty"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Difficulty
                     </label>
@@ -681,7 +716,7 @@ export default function QuestionForm({
                       onChange={(e) =>
                         setFormData({ ...formData, difficulty: e.target.value })
                       }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     >
                       {DIFFICULTY_LEVELS.map((d) => (
                         <option key={d.value} value={d.value}>
@@ -694,7 +729,7 @@ export default function QuestionForm({
                   <div>
                     <label
                       htmlFor="marks"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Marks (+)
                     </label>
@@ -710,14 +745,14 @@ export default function QuestionForm({
                           marks: parseFloat(e.target.value) || 0,
                         })
                       }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="negative-marks"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Negative Marks (-)
                     </label>
@@ -733,56 +768,58 @@ export default function QuestionForm({
                           negativeMarks: parseFloat(e.target.value) || 0,
                         })
                       }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label
-                      htmlFor="status"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Status
-                    </label>
-                    <select
-                      id="status"
-                      value={formData.status}
-                      onChange={(e) =>
-                        setFormData({ ...formData, status: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                    >
-                      {STATUS_OPTIONS.map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
+                  {!practice && (
+                    <div>
+                      <label
+                        htmlFor="status"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+                      >
+                        Status
+                      </label>
+                      <select
+                        id="status"
+                        value={formData.status}
+                        onChange={(e) =>
+                          setFormData({ ...formData, status: e.target.value })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {STATUS_OPTIONS.map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label
                       htmlFor="tags"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Tags
                     </label>
                     <input
                       id="tags"
                       type="text"
-                      value={formData.tags?.join(", ") || ""}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          tags: e.target.value
-                            .split(",")
-                            .map((t) => t.trim())
-                            .filter(Boolean),
-                        })
+                      value={
+                        Array.isArray(formData.tags)
+                          ? formData.tags.join(", ")
+                          : (formData.tags ?? "")
                       }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      onChange={(e) =>
+                        setFormData((previous) => ({
+                          ...previous,
+                          tags: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       placeholder="ssc-cgl, tier1, previous-year"
                     />
                     <p className="text-xs text-gray-500 mt-1">
@@ -795,7 +832,7 @@ export default function QuestionForm({
                   <div>
                     <label
                       htmlFor="image-url"
-                      className="block text-sm font-medium text-gray-700 mb-2"
+                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                     >
                       Image URL
                     </label>
@@ -842,59 +879,63 @@ export default function QuestionForm({
                       </div>
                     )}
                   </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <label
-                        htmlFor="passage"
-                        className="block text-sm font-medium text-gray-700"
-                      >
-                        Passage
-                      </label>
-                      {onOpenPassages && (
-                        <button
-                          type="button"
-                          onClick={onOpenPassages}
-                          className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                  {!practice && (
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label
+                          htmlFor="passage"
+                          className="block text-sm font-medium text-gray-700"
                         >
-                          Manage Passages
-                        </button>
-                      )}
-                    </div>
-                    <select
-                      id="passage"
-                      value={formData.passageId || ""}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (!raw) {
-                          setFormData({ ...formData, passageId: null });
-                          return;
-                        }
-                        // UUID-safe: keep string if not pure integer
-                        const isInt = /^-?\d+$/.test(raw);
-                        setFormData({
-                          ...formData,
-                          passageId: isInt ? parseInt(raw, 10) : raw,
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">No passage (standalone question)</option>
-                      {passages?.map((p) => (
-                        <option key={p._id || p.id} value={p._id || p.id}>
-                          {p.title || p.name || `Passage #${p._id || p.id}`}
+                          Passage
+                        </label>
+                        {onOpenPassages && (
+                          <button
+                            type="button"
+                            onClick={onOpenPassages}
+                            className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                          >
+                            Manage Passages
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        id="passage"
+                        value={formData.passageId || ""}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (!raw) {
+                            setFormData({ ...formData, passageId: null });
+                            return;
+                          }
+                          // UUID-safe: keep string if not pure integer
+                          const isInt = /^-?\d+$/.test(raw);
+                          setFormData({
+                            ...formData,
+                            passageId: isInt ? parseInt(raw, 10) : raw,
+                          });
+                        }}
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">
+                          No passage (standalone question)
                         </option>
-                      ))}
-                    </select>
-                    <p className="text-xs text-gray-500 mt-1">
-                      Link this question to a reading passage
-                    </p>
-                  </div>
+                        {passages?.map((p) => (
+                          <option key={p._id || p.id} value={p._id || p.id}>
+                            {p.title || p.name || `Passage #${p._id || p.id}`}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-xs text-gray-500 mt-1">
+                        Link this question to a reading passage
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <label
                     htmlFor="question-hint"
-                    className="block text-sm font-medium text-gray-700 mb-2"
+                    className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
                   >
                     Hint (Optional)
                   </label>
@@ -905,7 +946,7 @@ export default function QuestionForm({
                     onChange={(e) =>
                       setFormData({ ...formData, hint: e.target.value })
                     }
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     placeholder="Optional hint or formula clue for learners"
                   />
                 </div>
@@ -915,17 +956,28 @@ export default function QuestionForm({
         </form>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-4 border-t border-gray-200 flex flex-col sm:flex-row justify-end gap-3">
+        <div className="px-4 sm:px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row justify-end gap-3">
           <button
             type="button"
             onClick={onClose}
             disabled={saving}
-            className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
+            className="px-4 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
+          {practice && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={(event) => handleSubmit(event, "draft")}
+              className="px-4 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+            >
+              Save as Draft
+            </button>
+          )}
           <button
-            onClick={handleSubmit}
+            type="button"
+            onClick={(event) => handleSubmit(event)}
             disabled={saving}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -937,7 +989,8 @@ export default function QuestionForm({
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                {editingId ? "Update" : "Create"} Question
+                {editingId ? "Update" : practice ? "Publish" : "Create"}{" "}
+                Question
               </>
             )}
           </button>

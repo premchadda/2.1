@@ -58,6 +58,20 @@ export const apiClient = createApiClient({
   // the stale Authorization header and reuse the httpOnly cookie session
   // (same fix as the admin apiClient waiter replay).
   stripAuthOnQueuedReplay: true,
+  // No session marker/token means the visitor is anonymous: skip the refresh
+  // round-trip after /api/auth/me returns 401 (halves guest auth traffic).
+  shouldAttemptRefresh: () => {
+    try {
+      return Boolean(
+        sessionStorage.getItem("trstprep_has_session") ||
+        localStorage.getItem("trstprep_has_session") ||
+        sessionStorage.getItem("trstprep_refresh_token") ||
+        localStorage.getItem("trstprep_refresh_token"),
+      );
+    } catch {
+      return true;
+    }
+  },
   onAuthFailure,
 });
 

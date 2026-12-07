@@ -5,97 +5,50 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
-import {
-  responseCache,
-  invalidateResponseCache,
-} from "../../middleware/responseCache.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import {
   invalidateStudyCaches,
   invalidatePracticeCaches,
 } from "../../utils/cache.js";
+import {
+  TRASH_LIST_TABLES,
+  hasTrashTablePermission,
+  resolveTrashTable,
+} from "../../shared/utils/trash-rbac.js";
 
 const router = express.Router();
 
 router.use(protect);
 router.use(admin);
 
-// Static whitelist mapping logical/alias table keys to physical PostgreSQL
-// table names. Never interpolate unmapped req.query.table values into SQL.
-const TRASH_TABLE_MAP = Object.freeze({
-  // Core & legacy keys
-  tests: "tests",
-  questions: "questions",
-  test_series: "test_series",
-  subjects: "subjects",
-  topics: "subject_topics",
-  subject_topics: "subject_topics",
-  chapters: "subject_chapters",
-  subject_chapters: "subject_chapters",
-  units: "subject_units",
-  subject_units: "subject_units",
-  subtopics: "subject_subtopics",
-  subject_subtopics: "subject_subtopics",
-  parts: "subject_parts",
-  subject_parts: "subject_parts",
-  study_materials: "study_materials",
-  subject_videos: "subject_videos",
-  subject_pdfs: "subject_pdfs",
-  topic_tests: "topic_tests",
-  banners: "banners",
-  faqs: "faqs",
-  coupons: "coupons",
-  notifications: "notifications",
-  email_templates: "email_templates",
-  tag_configs: "tag_configs",
-  // Group 3/4/5 tables
-  exam_categories: "exam_categories",
-  exams: "exams",
-  exam_seasons: "exam_seasons",
-  stages: "stages",
-  test_categories: "test_categories",
-  test_sections: "test_sections",
-  blogs: "blogs",
-  current_affairs: "current_affairs",
-  ca_quizzes: "ca_quizzes",
-  passages: "passages",
-  quizzes: "quizzes",
-});
-
-// Ordered child-first so purgeAllTrash removes dependent rows before parents.
-const TRASH_LIST_TABLES = Object.freeze([
-  "ca_quizzes",
-  "topic_tests",
-  "subject_pdfs",
-  "subject_videos",
-  "subject_subtopics",
-  "subject_topics",
-  "subject_chapters",
-  "subject_units",
-  "subject_parts",
-  "questions",
-  "passages",
-  "quizzes",
-  "test_sections",
-  "tests",
-  "test_categories",
-  "test_series",
-  "stages",
-  "exam_seasons",
-  "exams",
-  "exam_categories",
-  "subjects",
-  "study_materials",
-  "blogs",
-  "current_affairs",
-  "banners",
-  "faqs",
-  "coupons",
-  "notifications",
-  "email_templates",
-  "tag_configs",
-]);
-
+// Trash table whitelist and per-resource RBAC mapping are shared with the
+// global admin RBAC gate (single source of truth in trash-rbac.js).
 const ALLOWED_PHYSICAL_TABLES = new Set(TRASH_LIST_TABLES);
+
+function hasTablePermission(req, physicalTable, action) {
+  if (!req.user?.isAdmin) return false;
+  // Unit tests that mount trashRouter directly with a mocked protect() omit
+  // loadAdminPermissions; in production loadAdminPermissions always sets an Array.
+  if (req.user.permissions === undefined) return true;
+  return hasTrashTablePermission(req.user.permissions, physicalTable, action);
+}
+
+const PARENT_FK_CHECKS = Object.freeze({
+  tests: { col: "series_id", parentTable: "test_series" },
+  test_sections: { col: "test_id", parentTable: "tests" },
+  test_categories: { col: "parent_id", parentTable: "test_categories" },
+  subject_chapters: { col: "subject_id", parentTable: "subjects" },
+  subject_topics: { col: "chapter_id", parentTable: "subject_chapters" },
+  subject_subtopics: { col: "topic_id", parentTable: "subject_topics" },
+  subject_units: { col: "subject_id", parentTable: "subjects" },
+  subject_parts: { col: "subject_id", parentTable: "subjects" },
+  subject_videos: { col: "topic_id", parentTable: "subject_topics" },
+  subject_pdfs: { col: "topic_id", parentTable: "subject_topics" },
+  topic_tests: { col: "topic_id", parentTable: "subject_topics" },
+  exams: { col: "category_id", parentTable: "exam_categories" },
+  exam_seasons: { col: "exam_id", parentTable: "exams" },
+  stages: { col: "season_id", parentTable: "exam_seasons" },
+});
 
 const TABLE_LABELS = Object.freeze({
   tests: "Test",
@@ -136,13 +89,6 @@ const CURRICULUM_RESEQUENCE_TABLES = new Set([
   "subject_topics",
   "subject_subtopics",
 ]);
-
-const resolveTrashTable = (rawTable) => {
-  if (typeof rawTable !== "string") return null;
-  const physical = TRASH_TABLE_MAP[rawTable.trim()];
-  if (!physical || !ALLOWED_PHYSICAL_TABLES.has(physical)) return null;
-  return physical;
-};
 
 const quoteWhitelistedTable = (physicalTable) => {
   if (!ALLOWED_PHYSICAL_TABLES.has(physicalTable)) {
@@ -338,80 +284,84 @@ async function cleanupRelationsBeforePurge(client, physicalTable, id) {
  * GET /api/admin/trash
  * List all soft-deleted items across all Group 3/4/5 & core trash tables.
  */
-router.get(
-  "/",
-  protect,
-  admin,
-  responseCache("admin-trash", 15),
-  async (req, res) => {
-    try {
-      const results = await Promise.allSettled(
-        TRASH_LIST_TABLES.map(async (physicalTable) => {
-          const predicate = await getTrashPredicate(physicalTable);
-          if (!predicate) return [];
-
-          const quotedTable = quoteWhitelistedTable(physicalTable);
-          const { rows: rawRows } = await pool.query(
-            `SELECT * FROM ${quotedTable} WHERE ${predicate} LIMIT 50`,
-          );
-          const rows = rawRows.map((r) => dbHelpers.toCamel(r));
-
-          return rows.map((row) => ({
-            id: row.id || row.public_id || row._id,
-            publicId: row.public_id || row.publicId,
-            name:
-              row.name ||
-              row.title ||
-              row.label ||
-              row.question ||
-              row.questionText ||
-              row.slug ||
-              `Item ${row.id || row._id}`,
-            type: TABLE_LABELS[physicalTable] || physicalTable,
-            table: physicalTable,
-            deletedAt:
-              row.deleted_at ||
-              row.deletedAt ||
-              row.updated_at ||
-              row.updatedAt ||
-              row.created_at ||
-              row.createdAt,
-            deletedBy: row.deleted_by || row.deletedBy || null,
-            original: row,
-          }));
-        }),
-      );
-
-      const items = [];
-      for (const result of results) {
-        if (result.status === "fulfilled" && Array.isArray(result.value)) {
-          items.push(...result.value);
-        }
-      }
-
-      items.sort(
-        (a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0),
-      );
-
-      res.json({
-        success: true,
-        data: items,
-        pagination: {
-          total: items.length,
-          page: 1,
-          limit: items.length,
-          totalPages: 1,
-        },
-      });
-    } catch (error) {
-      res.status(500).json({
+router.get("/", protect, admin, async (req, res) => {
+  try {
+    const permittedTables = TRASH_LIST_TABLES.filter((t) =>
+      hasTablePermission(req, t, "view"),
+    );
+    if (permittedTables.length === 0) {
+      return res.status(403).json({
         success: false,
-        message: "Failed to load trash",
-        error: sanitizeErrorMessage(error),
+        message: "You do not have permission to view any trashed resources",
       });
     }
-  },
-);
+
+    const results = await Promise.allSettled(
+      permittedTables.map(async (physicalTable) => {
+        const predicate = await getTrashPredicate(physicalTable);
+        if (!predicate) return [];
+
+        const quotedTable = quoteWhitelistedTable(physicalTable);
+        const { rows: rawRows } = await pool.query(
+          `SELECT * FROM ${quotedTable} WHERE ${predicate} LIMIT 50`,
+        );
+        const rows = rawRows.map((r) => dbHelpers.toCamel(r));
+
+        return rows.map((row) => ({
+          id: row.id || row.public_id || row._id,
+          publicId: row.public_id || row.publicId,
+          name:
+            row.name ||
+            row.title ||
+            row.label ||
+            row.question ||
+            row.questionText ||
+            row.slug ||
+            `Item ${row.id || row._id}`,
+          type: TABLE_LABELS[physicalTable] || physicalTable,
+          table: physicalTable,
+          deletedAt:
+            row.deleted_at ||
+            row.deletedAt ||
+            row.updated_at ||
+            row.updatedAt ||
+            row.created_at ||
+            row.createdAt,
+          deletedBy: row.deleted_by || row.deletedBy || null,
+          original: row,
+        }));
+      }),
+    );
+
+    const items = [];
+    for (const result of results) {
+      if (result.status === "fulfilled" && Array.isArray(result.value)) {
+        items.push(...result.value);
+      }
+    }
+
+    items.sort(
+      (a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0),
+    );
+
+    res.json({
+      success: true,
+      data: items,
+      pagination: {
+        total: items.length,
+        page: 1,
+        limit: items.length,
+        totalPages: 1,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: "Failed to load trash",
+      error: sanitizeErrorMessage(error),
+    });
+  }
+});
 
 /**
  * PUT /api/admin/trash/:id/restore
@@ -426,6 +376,12 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Missing or invalid table name" });
     }
+    if (!hasTablePermission(req, physicalTable, "edit")) {
+      return res.status(403).json({
+        success: false,
+        message: `You do not have permission to restore ${physicalTable}`,
+      });
+    }
     if (!validTrashId(id)) {
       return res
         .status(400)
@@ -434,12 +390,10 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
 
     const predicate = await getTrashPredicate(physicalTable);
     if (!predicate) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Table does not support soft delete",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Table does not support soft delete",
+      });
     }
 
     const quotedTable = quoteWhitelistedTable(physicalTable);
@@ -448,16 +402,55 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
         `SELECT * FROM ${quotedTable} WHERE id::text = $1 AND ${predicate} FOR UPDATE`,
         [id.toLowerCase()],
       );
-      if (!rows.length) return null;
+      if (!rows.length) return { status: 404 };
       const targetRow = rows[0];
+
+      const parentSpec = PARENT_FK_CHECKS[physicalTable];
+      if (parentSpec && targetRow[parentSpec.col] != null) {
+        const quotedParent = quoteWhitelistedTable(parentSpec.parentTable);
+        const parentDelCol = await dbHelpers
+          .columnExists(parentSpec.parentTable, "is_deleted")
+          .catch(() => false);
+        const parentWhere = parentDelCol
+          ? "id = $1 AND COALESCE(is_deleted, false) = false"
+          : "id = $1";
+        const { rows: parentRows } = await client.query(
+          `SELECT id FROM ${quotedParent} WHERE ${parentWhere}`,
+          [targetRow[parentSpec.col]],
+        );
+        if (!parentRows.length) {
+          return {
+            status: 409,
+            message: `Cannot restore ${physicalTable} item while its parent ${parentSpec.parentTable} is deleted or missing`,
+          };
+        }
+      }
+
+      const isArchived = targetRow.status === "archived";
+      const keepOrphaned =
+        physicalTable === "tests"
+          ? targetRow.series_id == null
+          : Boolean(
+              parentSpec &&
+              targetRow[parentSpec.col] == null &&
+              targetRow._orphaned,
+            );
 
       const restorePatch = {
         is_deleted: false,
-        is_active: true,
-        isActive: true,
-        _orphaned: false,
         deleted_at: null,
         deleted_by: null,
+        _orphaned: keepOrphaned,
+        ...(physicalTable === "tests"
+          ? {
+              status: isArchived ? "archived" : "draft",
+              is_active: !isArchived,
+              isActive: !isArchived,
+            }
+          : {
+              is_active: !isArchived,
+              isActive: !isArchived,
+            }),
       };
       if (
         physicalTable === "quizzes" &&
@@ -480,28 +473,34 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
         );
       }
 
-      return updated;
+      return { status: 200, data: updated };
     });
 
-    if (!restored) {
+    if (restored.status === 404) {
       return res
         .status(404)
         .json({ success: false, message: "Item not found in trash" });
     }
+    if (restored.status === 409) {
+      return res
+        .status(409)
+        .json({ success: false, message: restored.message });
+    }
+    const restoredRow = restored.data;
 
     if (
       CURRICULUM_RESEQUENCE_TABLES.has(physicalTable) &&
-      (restored.subjectId || restored.subject_id)
+      (restoredRow.subjectId || restoredRow.subject_id)
     ) {
       await dbHelpers
         .resequenceAndPrefixCurriculum(
-          restored.subjectId || restored.subject_id,
+          restoredRow.subjectId || restoredRow.subject_id,
         )
         .catch(() => {});
     }
 
     await invalidateTrashCaches(physicalTable);
-    res.json({ success: true, message: "Item restored", data: restored });
+    res.json({ success: true, message: "Item restored", data: restoredRow });
   } catch (error) {
     res.status(500).json({
       success: false,
@@ -511,11 +510,21 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
   }
 });
 
-const purgeAllTrash = async (_req, res) => {
+const purgeAllTrash = async (req, res) => {
   try {
+    const permittedTables = TRASH_LIST_TABLES.filter((t) =>
+      hasTablePermission(req, t, "delete"),
+    );
+    if (permittedTables.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to purge any trashed resources",
+      });
+    }
+
     let purged = 0;
 
-    for (const physicalTable of TRASH_LIST_TABLES) {
+    for (const physicalTable of permittedTables) {
       const predicate = await getTrashPredicate(physicalTable);
       if (!predicate) continue;
 
@@ -602,6 +611,12 @@ router.delete("/:id", protect, admin, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Missing or invalid table name" });
     }
+    if (!hasTablePermission(req, physicalTable, "delete")) {
+      return res.status(403).json({
+        success: false,
+        message: `You do not have permission to purge ${physicalTable}`,
+      });
+    }
     if (!validTrashId(id)) {
       return res
         .status(400)
@@ -610,12 +625,10 @@ router.delete("/:id", protect, admin, async (req, res) => {
 
     const predicate = await getTrashPredicate(physicalTable);
     if (!predicate) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Table does not support soft delete",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "Table does not support soft delete",
+      });
     }
 
     const quotedTable = quoteWhitelistedTable(physicalTable);

@@ -2,6 +2,8 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
+import { useAuth } from "../../shared/providers/AuthContext";
+import { getAccountStorageKey } from "../../shared/lib/accountStorage";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import {
@@ -291,6 +293,7 @@ const SORT_OPTIONS = [
 
 // ── Main Videos Component ──────────────────────────────────
 function Videos() {
+  const { user } = useAuth();
   const proPass = useProPass();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSearch =
@@ -329,7 +332,9 @@ function Videos() {
   // Load user video activity & progress checkpoints
   useEffect(() => {
     try {
-      const raw = localStorage.getItem("trstprep_user_video_progress_map");
+      const raw = localStorage.getItem(
+        getAccountStorageKey("trstprep_user_video_progress_map", user),
+      );
       if (raw) setUserProgressMap(JSON.parse(raw));
     } catch {}
 
@@ -341,7 +346,7 @@ function Videos() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [user?.id, user?._id, user?.email]);
 
   // Fetch hierarchical video data
   useEffect(() => {

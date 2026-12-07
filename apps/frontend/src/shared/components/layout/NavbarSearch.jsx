@@ -419,13 +419,13 @@ export default function NavbarSearch({ isOpen, onClose }) {
         <div className="px-4 py-2.5 border-t border-gray-100 flex items-center justify-between text-xs text-gray-400 bg-gray-50/50 dark:border-gray-700 dark:bg-gray-800/50">
           <div className="flex items-center gap-3">
             <span className="flex items-center gap-1">
-              <kbd className="px-1.5 py-0.5 bg-gray-200 rounded text-[10px] font-mono dark:bg-gray-600">
+              <kbd className="px-1.5 py-0.5 bg-gray-200 rounded text-[10px] font-mono text-gray-700 dark:bg-gray-600 dark:text-gray-200">
                 ↵
               </kbd>{" "}
               to select
             </span>
             <span className="flex items-center gap-1">
-              <kbd className="px-1.5 py-0.5 bg-gray-200 rounded text-[10px] font-mono dark:bg-gray-600">
+              <kbd className="px-1.5 py-0.5 bg-gray-200 rounded text-[10px] font-mono text-gray-700 dark:bg-gray-600 dark:text-gray-200">
                 ESC
               </kbd>{" "}
               to close

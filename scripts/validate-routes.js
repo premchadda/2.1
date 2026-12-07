@@ -195,15 +195,49 @@ const walk = (dir) => {
 };
 if (fs.existsSync(modulesDir)) walk(modulesDir);
 console.log(`   Found ${moduleRouteFiles.length} module route files`);
+const mountedSet = new Set();
+const moduleSrcByAbs = new Map();
+for (const abs of moduleRouteFiles) {
+  moduleSrcByAbs.set(abs, fs.readFileSync(abs, "utf8"));
+  const rel = path.relative(SRC, abs).replace(/\\/g, "/");
+  if (
+    entrySrc.includes(`./${rel}`) ||
+    entrySrc.includes(`./${rel.replace(/\.js$/, "")}`)
+  ) {
+    mountedSet.add(abs);
+  }
+}
+// Transitive check: a module route file mounted inside an already-mounted
+// module route file (e.g. test.routes.js -> ./catalogQuiz.routes.js) is live.
+let expanded = true;
+while (expanded) {
+  expanded = false;
+  for (const abs of moduleRouteFiles) {
+    if (mountedSet.has(abs)) continue;
+    for (const parentAbs of mountedSet) {
+      const parentSrc = moduleSrcByAbs.get(parentAbs) || "";
+      const relFromParent = path
+        .relative(path.dirname(parentAbs), abs)
+        .replace(/\\/g, "/");
+      const specifier = relFromParent.startsWith(".")
+        ? relFromParent
+        : `./${relFromParent}`;
+      if (
+        parentSrc.includes(specifier) ||
+        parentSrc.includes(specifier.replace(/\.js$/, ""))
+      ) {
+        mountedSet.add(abs);
+        expanded = true;
+        break;
+      }
+    }
+  }
+}
 let unmounted = 0;
 for (const abs of moduleRouteFiles) {
   const rel = path.relative(SRC, abs).replace(/\\/g, "/"); // e.g. modules/auth/auth.routes.js
   const short = rel.replace(/^modules\//, "").replace(/\.routes\.js$/, "");
-  // Import path as written in entry: "./modules/<short>.routes.js" (or .routes variant)
-  const imported =
-    entrySrc.includes(`./${rel}`) ||
-    entrySrc.includes(`./${rel.replace(/\.js$/, "")}`);
-  if (!imported) {
+  if (!mountedSet.has(abs)) {
     console.log(
       `⚠️  ${rel}: not imported by app-port5001.js — dormant module? (short: ${short})`,
     );

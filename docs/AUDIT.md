@@ -8213,7 +8213,7 @@ All `/api/adaptive`, `/api/ai/*`, `/api/ranking`, `/api/smart-revision`, etc. ca
 **C-02: JWT secrets in `.env` are weak/patternable**
 
 - File: `apps/backend/.env:12-13`
-- `JWT_SECRET="TrstPrepV2SecureJwtSecretKey2026WithMixedCase9876543210+@*HexA1B2C3"` — dictionary words, predictable pattern
+  Historical credential value redacted. Rotate any previously exposed credential; removing this quotation does not remove it from Git history.
 - **Fix:** Rotate to `crypto.randomBytes(64).toString('hex')`
 
 **C-03: `.env` password contains special chars that may break connection strings**
@@ -12097,7 +12097,7 @@ accepted as-is with reason.
 - **Code Snippet:**
 
 ```javascript
-DATABASE_URL=postgresql://postgres:5tTl!2%3BkPNZE3.vL@db.ylcvaxqsxqygafkpmrtf.supabase.co:5432/postgres
+Historical credential value redacted. Rotate any previously exposed credential; removing this quotation does not remove it from Git history.
 ```
 
 - **Remediation:** Extract all secrets to environment variables (.env) and ensure they are rotated.

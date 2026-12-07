@@ -31,8 +31,8 @@ x-logging: &default_logging
 services:
   backend-1:
     build:
-      context: ./apps/backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/backend/Dockerfile
     ports:
       - "127.0.0.1:5001:5001"
     environment:
@@ -50,6 +50,21 @@ services:
       - FRONTEND_URL=${FRONTEND_URL:-https://${DOMAIN:-localhost}}
       - REDIS_URL=${REDIS_URL:-redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379}
       - INSTANCE_ID=backend-1
+      # INFRA-08: forward deployment secrets the backend reads. Empty defaults
+      # keep Compose valid when a value is not configured in .env.
+      - ADMIN_PANEL_URL=${ADMIN_PANEL_URL:-}
+      - COOKIE_SAMESITE=${COOKIE_SAMESITE:-}
+      - COOKIE_DOMAIN=${COOKIE_DOMAIN:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
     command: node src/app-port5001.js
     restart: unless-stopped
     logging: *default_logging
@@ -89,8 +104,8 @@ services:
 
   backend-2:
     build:
-      context: ./apps/backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/backend/Dockerfile
     ports:
       - "127.0.0.1:5002:5001"
     environment:
@@ -108,6 +123,21 @@ services:
       - FRONTEND_URL=${FRONTEND_URL:-https://${DOMAIN:-localhost}}
       - REDIS_URL=${REDIS_URL:-redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379}
       - INSTANCE_ID=backend-2
+      # INFRA-08: forward deployment secrets the backend reads. Empty defaults
+      # keep Compose valid when a value is not configured in .env.
+      - ADMIN_PANEL_URL=${ADMIN_PANEL_URL:-}
+      - COOKIE_SAMESITE=${COOKIE_SAMESITE:-}
+      - COOKIE_DOMAIN=${COOKIE_DOMAIN:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
     command: node src/app-port5001.js
     restart: unless-stopped
     logging: *default_logging
@@ -145,13 +175,30 @@ services:
 
   worker:
     build:
-      context: ./apps/backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/backend/Dockerfile
     environment:
       - NODE_ENV=production
+      - DATABASE_APP_URL=${DATABASE_APP_URL:-}
       - DATABASE_URL=${DATABASE_URL}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - INSTANCE_ID=worker
+      # INFRA-08: the worker also encrypts PII and sends mail, so it needs the
+      # same deployment secrets as the API instances.
+      - DB_ENCRYPTION_KEY=${DB_ENCRYPTION_KEY:?DB_ENCRYPTION_KEY must be set}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set}
+      - ADMIN_PANEL_URL=${ADMIN_PANEL_URL:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
     command: npm run worker
     restart: unless-stopped
     logging: *default_logging
@@ -172,10 +219,14 @@ services:
 
   frontend:
     build:
-      context: ./apps/frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+      args:
+        VITE_API_URL: https://${DOMAIN:-localhost}/api
+        VITE_SOCKET_URL: https://${DOMAIN:-localhost}
+        VITE_ADMIN_URL: https://${DOMAIN:-localhost}/admin
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3000:80"
     environment:
       - VITE_API_URL=https://${DOMAIN:-localhost}/api
       - VITE_SOCKET_URL=https://${DOMAIN:-localhost}
@@ -207,10 +258,13 @@ services:
 
   admin-panel:
     build:
-      context: ./apps/admin-panel
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/admin-panel/Dockerfile
+      args:
+        VITE_API_URL: https://${DOMAIN:-localhost}/api
+        VITE_MAIN_SITE_URL: https://${DOMAIN:-localhost}
     ports:
-      - "127.0.0.1:3002:3002"
+      - "127.0.0.1:3002:80"
     environment:
       - VITE_API_URL=https://${DOMAIN:-localhost}/api
       - VITE_MAIN_SITE_URL=https://${DOMAIN:-localhost}

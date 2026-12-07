@@ -60,7 +60,7 @@ describe("Admin Permission & RBAC Middleware", () => {
       expect(req.user.permissionSource).toBe("rbac");
     });
 
-    it("falls back to DEFAULT_ADMIN_TIER_PERMISSIONS when admin has no explicit role assigned", async () => {
+    it("grants no permissions when admin has no explicit role assigned", async () => {
       const req = { user: { id: 102, role: "admin", isAdmin: true } };
       const res = {};
       const next = jest.fn();
@@ -70,10 +70,8 @@ describe("Admin Permission & RBAC Middleware", () => {
       await loadAdminPermissions(req, res, next);
 
       expect(next).toHaveBeenCalledTimes(1);
-      expect(req.user.permissionSource).toBe("default-admin-tier");
-      expect(req.user.permissions).toContain("tests:view");
-      expect(req.user.permissions).toContain("users:delete");
-      expect(req.user.permissions).toContain("monetization:edit");
+      expect(req.user.permissionSource).toBe("rbac");
+      expect(req.user.permissions).toEqual([]);
     });
 
     it("caches permissions for subsequent requests and invalidates properly", async () => {
@@ -271,6 +269,146 @@ describe("Admin Permission & RBAC Middleware", () => {
           requiredPermission: "monetization:delete",
         }),
       );
+    });
+
+    it("requires delete permission for POST bulk-delete aliases", () => {
+      for (const path of ["/questions/bulk-delete", "/tests/bulk-delete"]) {
+        const deniedRes = {
+          status: jest.fn().mockReturnThis(),
+          json: jest.fn(),
+        };
+        const deniedNext = jest.fn();
+        requireAdminPermission(
+          {
+            path,
+            method: "POST",
+            user: {
+              id: 9,
+              role: "admin",
+              isAdmin: true,
+              permissions: ["tests:view", "tests:create"],
+            },
+          },
+          deniedRes,
+          deniedNext,
+        );
+        expect(deniedNext).not.toHaveBeenCalled();
+        expect(deniedRes.status).toHaveBeenCalledWith(403);
+        expect(deniedRes.json).toHaveBeenCalledWith(
+          expect.objectContaining({ requiredPermission: "tests:delete" }),
+        );
+
+        const allowedNext = jest.fn();
+        requireAdminPermission(
+          {
+            path,
+            method: "POST",
+            user: {
+              id: 9,
+              role: "admin",
+              isAdmin: true,
+              permissions: ["tests:delete"],
+            },
+          },
+          {},
+          allowedNext,
+        );
+        expect(allowedNext).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("requires edit permission for destructive POST command aliases", () => {
+      const cases = [
+        ["/tests/12/publish", ["tests:create"], "tests:edit"],
+        ["/payments/12/refund", ["monetization:create"], "monetization:edit"],
+        ["/live-tests/12/proctoring/intervene", ["tests:create"], "tests:edit"],
+      ];
+      for (const [path, permissions, required] of cases) {
+        const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+        const next = jest.fn();
+        requireAdminPermission(
+          {
+            path,
+            method: "POST",
+            user: { id: 10, role: "admin", isAdmin: true, permissions },
+          },
+          res,
+          next,
+        );
+        expect(next).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({ requiredPermission: required }),
+        );
+      }
+    });
+
+    it("derives the action from bulk-operation bodies instead of treating every POST as create", () => {
+      const cases = [
+        [{ operation: "bulk-delete" }, "tests:delete"],
+        [{ operation: "bulk-update" }, "tests:edit"],
+      ];
+      for (const [body, granted] of cases) {
+        const deniedRes = {
+          status: jest.fn().mockReturnThis(),
+          json: jest.fn(),
+        };
+        const deniedNext = jest.fn();
+        requireAdminPermission(
+          {
+            path: "/test-series/bulk-operation",
+            method: "POST",
+            body,
+            user: {
+              id: 11,
+              role: "admin",
+              isAdmin: true,
+              permissions: ["tests:create"],
+            },
+          },
+          deniedRes,
+          deniedNext,
+        );
+        expect(deniedNext).not.toHaveBeenCalled();
+        expect(deniedRes.status).toHaveBeenCalledWith(403);
+
+        const allowedNext = jest.fn();
+        requireAdminPermission(
+          {
+            path: "/test-series/bulk-operation",
+            method: "POST",
+            body,
+            user: {
+              id: 11,
+              role: "admin",
+              isAdmin: true,
+              permissions: [granted],
+            },
+          },
+          {},
+          allowedNext,
+        );
+        expect(allowedNext).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("keeps legitimate POST creates working with create permission", () => {
+      const next = jest.fn();
+      requireAdminPermission(
+        {
+          path: "/tests",
+          method: "POST",
+          user: {
+            id: 12,
+            role: "admin",
+            isAdmin: true,
+            permissions: ["tests:create"],
+          },
+        },
+        {},
+        next,
+      );
+      expect(next).toHaveBeenCalledTimes(1);
     });
   });
 });

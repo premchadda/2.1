@@ -25,11 +25,12 @@ import {
   AlertTriangle,
   ArrowUp,
   ArrowDown,
-  Download,
-  Upload,
-  RefreshCw,
 } from "lucide-react";
 import { adminAPI, apiClient } from "../../../shared/lib/dataService.js";
+import ImportExportPanel, {
+  ImportAction,
+} from "../../../shared/components/common/ImportExportPanel";
+import { downloadText } from "../../../shared/utils/downloadText";
 import { useStages } from "../../../shared/hooks/useStages";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { toast as hotToast } from "react-hot-toast";
@@ -1449,15 +1450,11 @@ export default function CategoriesManager() {
       count: categories.length,
       categories: fullTree,
     };
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `test-categories-export-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(
+      `test-categories-export-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(exportData, null, 2),
+      "application/json",
+    );
     showToast("Categories exported successfully");
   };
 
@@ -2240,68 +2237,33 @@ export default function CategoriesManager() {
 
       {/* Tab 5: Import / Export */}
       {activeTab === "import-export" && (
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xs border border-gray-200 dark:border-gray-700 p-4 sm:p-6 space-y-6">
-          <div>
-            <h3 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white mb-1">
-              Import / Export Category Hierarchy
-            </h3>
-            <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">
-              Backup your entire category tree as JSON or restore categories
-              from a backup file.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Export box */}
-            <div className="p-4 bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-xl flex flex-col justify-between">
-              <div>
-                <h4 className="font-semibold text-sm text-gray-900 dark:text-white flex items-center gap-2 mb-2">
-                  <Download className="w-4 h-4 text-indigo-600" /> Export JSON
-                </h4>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                  Export all {categories.length} categories with hierarchy,
-                  display orders, and stage links.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleExportJson}
-                className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors"
-              >
-                <Download className="w-4 h-4" /> Download JSON Backup
-              </button>
-            </div>
-
-            {/* Import box */}
-            <div className="p-4 bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-xl space-y-3">
-              <h4 className="font-semibold text-sm text-gray-900 dark:text-white flex items-center gap-2">
-                <Upload className="w-4 h-4 text-purple-600" /> Import JSON
-              </h4>
-              <textarea
-                aria-label="Import json text"
-                value={importJsonText}
-                onChange={(e) => setImportJsonText(e.target.value)}
-                placeholder="Paste JSON categories hierarchy here..."
-                rows={4}
-                className="w-full p-2 text-xs font-mono border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-              />
-
-              <button
-                type="button"
-                onClick={handleImportJson}
-                disabled={importing || !importJsonText.trim()}
-                className="w-full py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-              >
-                {importing ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Upload className="w-4 h-4" />
-                )}
-                Import Categories
-              </button>
-            </div>
-          </div>
-        </div>
+        <ImportExportPanel
+          title="Import or Export Category Hierarchy"
+          exportDescription={`Download all ${categories.length} categories with their hierarchy, display order, and stage links.`}
+          exportActions={[
+            {
+              label: "Download JSON Backup",
+              onExport: handleExportJson,
+              primary: true,
+            },
+          ]}
+        >
+          <textarea
+            aria-label="Import json text"
+            value={importJsonText}
+            onChange={(e) => setImportJsonText(e.target.value)}
+            placeholder="Paste the category hierarchy as JSON"
+            rows={4}
+            className="w-full rounded-lg border border-gray-300 bg-white p-2 font-mono text-xs dark:border-gray-600 dark:bg-gray-800"
+          />
+          <ImportAction
+            onClick={handleImportJson}
+            disabled={!importJsonText.trim()}
+            busy={importing}
+          >
+            Import Categories
+          </ImportAction>
+        </ImportExportPanel>
       )}
 
       {/* Tab 6: API Docs */}

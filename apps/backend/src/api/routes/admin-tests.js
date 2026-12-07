@@ -1986,7 +1986,7 @@ router.post("/tests/:id/duplicate", async (req, res) => {
       }
 
       const { rows: placements } = await client.query(
-        `SELECT q.id, q.source_config,
+        `SELECT q.id,
                 ${testQuestionNumber} AS placement_number,
                 ${testQuestionDisplayOrder} AS placement_order,
                 ${testQuestionSectionId} AS placement_section_id,
@@ -1997,51 +1997,16 @@ router.post("/tests/:id/duplicate", async (req, res) => {
          ORDER BY placement_order, q.id`,
         [sourceTestId],
       );
-      const questionColumns = await getCopyColumns("questions", [
-        "deleted_at",
-        "deleted_by",
-        "external_question_id",
-        "imported_from",
-        "reviewed_by",
-        "reviewed_at",
-        "submitted_by",
-        "submitted_for_review_at",
-      ]);
       for (const placement of placements) {
         const sectionId =
           sectionIds.get(placement.placement_section_id) ?? null;
-        const source =
-          placement.source_config && typeof placement.source_config === "object"
-            ? { ...placement.source_config }
-            : {};
-        for (const key of [
-          "officialPaperId",
-          "officialQuestionId",
-          "officialRevision",
-          "questionOptionIdentity",
-        ]) {
-          delete source[key];
-        }
-        const questionId = await copyRow(
-          "questions",
-          questionColumns,
-          placement.id,
-          {
-            test_id: newTestId,
-            section_id: sectionId,
-            question_number: placement.placement_number,
-            status: "draft",
-            is_active: false,
-            source_config: { ...source, copiedFromQuestionId: placement.id },
-          },
-        );
         await client.query(
           `INSERT INTO test_questions
              (test_id, question_id, section_id, question_number, order_index, marks, negative_marks)
            VALUES ($1, $2, $3, $4, $5, $6, $7)`,
           [
             newTestId,
-            questionId,
+            placement.id,
             sectionId,
             placement.placement_number,
             placement.placement_order,

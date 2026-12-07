@@ -152,6 +152,16 @@ class FortSpyService {
     return Buffer.from(result.data, "base64");
   }
 
+  assertSafeId(encryptedId) {
+    const s = String(encryptedId || "");
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(s)) {
+      const err = new Error("Invalid FortSpy video ID");
+      err.status = 400;
+      throw err;
+    }
+    return encodeURIComponent(s);
+  }
+
   /**
    * Get streaming URL for a video (for real-time decryption playback)
    * @param {string} encryptedId - The encrypted video ID
@@ -159,7 +169,8 @@ class FortSpyService {
    * @returns {string} MJPEG streaming URL
    */
   getStreamUrl(encryptedId, key) {
-    return `${this.baseUrl}/api/stream/${encryptedId}?key=${encodeURIComponent(key)}`;
+    const safeId = this.assertSafeId(encryptedId);
+    return `${this.baseUrl}/api/stream/${safeId}?key=${encodeURIComponent(key)}`;
   }
 
   /**
@@ -168,7 +179,8 @@ class FortSpyService {
    * @returns {Object} Video metadata
    */
   async getVideoInfo(encryptedId) {
-    const response = await fetch(`${this.baseUrl}/api/info/${encryptedId}`, {
+    const safeId = this.assertSafeId(encryptedId);
+    const response = await fetch(`${this.baseUrl}/api/info/${safeId}`, {
       method: "GET",
       signal: AbortSignal.timeout(this.timeout),
     });

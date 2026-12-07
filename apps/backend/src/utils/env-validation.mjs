@@ -87,6 +87,14 @@ if (process.env.PORT) {
 if (process.env.DATABASE_URL && !process.env.DATABASE_URL.startsWith('postgres://') && !process.env.DATABASE_URL.startsWith('postgresql://')) {
   errors.push('DATABASE_URL must start with postgres:// or postgresql://')
 }
+// TLS verification check for PostgreSQL in production
+if (process.env.NODE_ENV === 'production') {
+  if (process.env.PG_SSL_REJECT_UNAUTHORIZED === 'false') {
+    warnings.push('PG_SSL_REJECT_UNAUTHORIZED is set to false in production — database TLS certificates will not be verified')
+  } else if (!process.env.PG_SSL_REJECT_UNAUTHORIZED) {
+    warnings.push('PG_SSL_REJECT_UNAUTHORIZED is not explicitly set; defaulting to true in production')
+  }
+}
 
 // Check recommended vars
 for (const v of RECOMMENDED_VARS) {

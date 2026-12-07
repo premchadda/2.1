@@ -11,25 +11,27 @@ import {
 } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import { apiClient } from "../lib/dataService";
+import { useAuth } from "../providers/AuthContext";
+import { getAccountId, getAccountStorageKey } from "../lib/accountStorage";
 
 const STORAGE_KEY_PREFIX = "trstprep_question_notes_";
 
-function getStorageKey(contextId) {
-  return `${STORAGE_KEY_PREFIX}${contextId}`;
+function getStorageKey(contextId, user) {
+  return getAccountStorageKey(`${STORAGE_KEY_PREFIX}${contextId}`, user);
 }
 
-function loadNotes(contextId) {
+function loadNotes(contextId, user) {
   try {
-    const raw = localStorage.getItem(getStorageKey(contextId));
+    const raw = localStorage.getItem(getStorageKey(contextId, user));
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 }
 
-function saveNotes(contextId, notes) {
+function saveNotes(contextId, user, notes) {
   try {
-    localStorage.setItem(getStorageKey(contextId), JSON.stringify(notes));
+    localStorage.setItem(getStorageKey(contextId, user), JSON.stringify(notes));
   } catch {
     // storage full or unavailable
   }
@@ -59,6 +61,7 @@ function QuestionNotes({
   className = "",
   title = "",
 }) {
+  const { user } = useAuth();
   const [notes, setNotes] = useState([]);
   const [draft, setDraft] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -66,13 +69,19 @@ function QuestionNotes({
   const [syncing, setSyncing] = useState(false);
   const textareaRef = useRef(null);
   const editRef = useRef(null);
+  // Account identity at request time. An async response that lands after an
+  // account switch must never populate the new account's notes panel.
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const storageKey = `${contextId}_${questionId}`;
 
   useEffect(() => {
     if (!isOpen) return;
     // 1. Instant local load
-    const cached = loadNotes(storageKey);
+    const cached = loadNotes(storageKey, user);
     setNotes(cached);
     setDraft("");
     setEditingId(null);
@@ -90,6 +99,7 @@ function QuestionNotes({
           signal: controller.signal,
         })
         .then((res) => {
+          if (controller.signal.aborted) return;
           if (res.data?.success && Array.isArray(res.data.data)) {
             const remoteNotes = res.data.data.map((n) => ({
               id: n.id,
@@ -99,7 +109,10 @@ function QuestionNotes({
             }));
             if (remoteNotes.length > 0) {
               setNotes(remoteNotes);
-              saveNotes(storageKey, remoteNotes);
+              saveNotes(storageKey, user, remoteNotes);
+            } else {
+              setNotes([]);
+              saveNotes(storageKey, user, []);
             }
           }
         })
@@ -112,7 +125,15 @@ function QuestionNotes({
 
       return () => controller.abort();
     }
-  }, [isOpen, storageKey, questionId, contextId]);
+  }, [
+    isOpen,
+    storageKey,
+    questionId,
+    contextId,
+    user?.id,
+    user?._id,
+    user?.email,
+  ]);
 
   useEffect(() => {
     if (isOpen && textareaRef.current) {
@@ -153,16 +174,18 @@ function QuestionNotes({
     };
     const updated = [optimisticNote, ...notes];
     setNotes(updated);
-    saveNotes(storageKey, updated);
+    saveNotes(storageKey, user, updated);
     setDraft("");
 
     // Sync to backend live endpoint
+    const requestAccountId = getAccountId(user);
     try {
       const res = await apiClient.post("/api/notes", {
         questionId: String(questionId),
         contextId: String(contextId),
         noteText: trimmed,
       });
+      if (getAccountId(userRef.current) !== requestAccountId) return;
       if (res.data?.data?.id) {
         const serverNote = {
           id: res.data.data.id,
@@ -172,33 +195,35 @@ function QuestionNotes({
         };
         setNotes((prev) => {
           const synced = prev.map((n) => (n.id === tempId ? serverNote : n));
-          saveNotes(storageKey, synced);
+          saveNotes(storageKey, user, synced);
           return synced;
         });
       }
     } catch {
       // Retained in localStorage if server is offline
     }
-  }, [draft, notes, storageKey, questionId, contextId]);
+  }, [draft, notes, storageKey, questionId, contextId, user]);
 
   const handleDelete = useCallback(
     async (id) => {
       const updated = notes.filter((n) => n.id !== id);
       setNotes(updated);
-      saveNotes(storageKey, updated);
+      saveNotes(storageKey, user, updated);
       if (editingId === id) {
         setEditingId(null);
         setEditDraft("");
       }
 
       // Sync deletion to backend
+      const requestAccountId = getAccountId(user);
       try {
         await apiClient.delete(`/api/notes/${id}`);
+        if (getAccountId(userRef.current) !== requestAccountId) return;
       } catch {
         // Handled silently
       }
     },
-    [notes, storageKey, editingId],
+    [notes, storageKey, editingId, user],
   );
 
   const handleEditSave = useCallback(
@@ -209,18 +234,20 @@ function QuestionNotes({
         n.id === id ? { ...n, text: trimmed, updatedAt: Date.now() } : n,
       );
       setNotes(updated);
-      saveNotes(storageKey, updated);
+      saveNotes(storageKey, user, updated);
       setEditingId(null);
       setEditDraft("");
 
       // Sync update to backend
+      const requestAccountId = getAccountId(user);
       try {
         await apiClient.put(`/api/notes/${id}`, { noteText: trimmed });
+        if (getAccountId(userRef.current) !== requestAccountId) return;
       } catch {
         // Handled silently
       }
     },
-    [editDraft, notes, storageKey],
+    [editDraft, notes, storageKey, user],
   );
 
   const focusTimerRef = useRef(null);

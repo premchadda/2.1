@@ -12,6 +12,8 @@ import {
   mapLookupId,
 } from "../../shared/utils/public-id-response.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
+import { redactStudyMaterialForUser } from "../../api/routes/study.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -52,6 +54,17 @@ router.post(
         { materialId, title: material.title },
         "[Enroll Study Material] Material found",
       );
+
+      if (
+        Boolean(material.isPro ?? material.is_pro) &&
+        !EntitlementService.isPro(req.user)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Pro Pass is required to enroll in this study material",
+          requiresPro: true,
+        });
+      }
 
       const canonicalMaterialId = getInternalId(material);
 
@@ -159,6 +172,17 @@ router.delete(
         "[Unenroll Study Material] Material found",
       );
 
+      if (
+        Boolean(material.isPro ?? material.is_pro) &&
+        !EntitlementService.isPro(req.user)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Pro Pass is required to enroll in this study material",
+          requiresPro: true,
+        });
+      }
+
       const canonicalMaterialId = getInternalId(material);
 
       // Archive study material reading history before unenrolling
@@ -252,6 +276,7 @@ router.get("/enrolled-study-materials", protect, async (req, res) => {
         req.user.id,
       );
 
+    const canAccessPro = EntitlementService.isPro(req.user);
     const populatedMaterials =
       enrolledMaterialIds.length > 0
         ? await dbHelpers.find("studyMaterials", {
@@ -261,7 +286,9 @@ router.get("/enrolled-study-materials", protect, async (req, res) => {
 
     res.json({
       success: true,
-      data: populatedMaterials,
+      data: populatedMaterials.map((item) =>
+        redactStudyMaterialForUser(item, canAccessPro),
+      ),
     });
   } catch (error) {
     res.status(500).json({

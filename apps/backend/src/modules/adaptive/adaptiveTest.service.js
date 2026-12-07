@@ -17,9 +17,10 @@ const adaptiveTestService = {
   async createSession(userId, config = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const session = {
         userId,
         totalQuestions: config.totalQuestions || 30,
@@ -48,7 +49,7 @@ const adaptiveTestService = {
         ...session,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -58,9 +59,10 @@ const adaptiveTestService = {
   async getNextQuestion(sessionId, userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const sessionResult = await client.query(
         `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE id = $1 AND user_id = $2`,
         [sessionId, userId],
@@ -166,7 +168,7 @@ const adaptiveTestService = {
         totalQuestions: metadata.totalQuestions || 30,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -176,9 +178,10 @@ const adaptiveTestService = {
   async submitAnswer(sessionId, userId, questionId, selectedOption, timeSpent) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
       // Get session
       const sessionResult = await client.query(
@@ -292,10 +295,16 @@ const adaptiveTestService = {
         totalQuestions: metadata.totalQuestions,
       };
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Preserve the primary error.
+        }
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -305,9 +314,10 @@ const adaptiveTestService = {
   async completeSession(sessionId, userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `UPDATE attempts SET
           status = 'completed',
@@ -335,7 +345,7 @@ const adaptiveTestService = {
         difficultyProgression: metadata.difficultyHistory,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -345,9 +355,10 @@ const adaptiveTestService = {
   async getHistory(userId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const limit = options.limit || 20;
 
       const result = await client.query(
@@ -383,7 +394,7 @@ const adaptiveTestService = {
         testTitle: row.test_title,
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

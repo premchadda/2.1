@@ -9,6 +9,7 @@ import {
   validateBody,
 } from "../../middleware/validation/inputValidation.js";
 import { memoryUpload } from "../../infrastructure/storage/upload.js";
+import { parseSpreadsheetBuffer } from "../../services/import/enhancedImporter.js";
 import { parseAssetId } from "../../shared/utils/parseAssetId.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import {
@@ -696,18 +697,7 @@ router.post(
         .json({ success: false, message: "No file uploaded" });
     }
 
-    const XLSX = await import("xlsx-js-style");
-    const workbook = await new Promise((resolve, reject) => {
-      try {
-        resolve(XLSX.read(req.file.buffer, { type: "buffer" }));
-      } catch (e) {
-        reject(e);
-      }
-    });
-
-    const sheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[sheetName];
-    const rawData = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+    const rawData = await parseSpreadsheetBuffer(req.file.buffer);
 
     if (rawData.length === 0) {
       return res

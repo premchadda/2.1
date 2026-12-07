@@ -233,8 +233,10 @@ const validateCouponHelper = async (couponCode, amount, userId, planId) => {
 
   // Check one per user
   if (coupon.onePerUser !== false) {
-    const usedBy = Array.isArray(coupon.usedByUsers) ? coupon.usedByUsers : [];
-    if (usedBy.includes(userId)) {
+    const usedBy = Array.isArray(coupon.usedByUsers)
+      ? coupon.usedByUsers.map(String)
+      : [];
+    if (userId != null && usedBy.includes(String(userId))) {
       return { valid: false, message: "You have already used this coupon" };
     }
   }
@@ -760,6 +762,33 @@ router.post(
           verifyProExpiry = new Date(expiryBase);
           verifyProExpiry.setDate(verifyProExpiry.getDate() + expiryDays);
 
+          // Consume coupon atomically BEFORE granting Pro entitlement so exhausted
+          // or already-used single-user coupons abort fulfillment.
+          if (authoritativeCouponCode) {
+            const couponRes = await verifyClient.query(
+              `UPDATE coupons
+               SET used_count = COALESCE(used_count, 0) + 1,
+                   used_by_users = CASE
+                     WHEN used_by_users IS NULL THEN to_jsonb(ARRAY[$2::text])
+                     WHEN used_by_users::jsonb ? $2 THEN used_by_users
+                     ELSE used_by_users::jsonb || to_jsonb($2::text)
+                   END,
+                   updated_at = NOW()
+               WHERE code = $1 AND is_active = true
+                 AND (valid_until IS NULL OR valid_until > NOW())
+                 AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(used_count, 0) < usage_limit)
+                 AND (COALESCE(one_per_user, true) = false OR NOT (COALESCE(used_by_users, '[]'::jsonb) ? $2))`,
+              [authoritativeCouponCode, String(req.user.id)],
+            );
+            if (couponRes.rowCount === 0) {
+              await verifyClient.query("ROLLBACK");
+              return res.status(400).json({
+                success: false,
+                message: "Coupon is no longer valid or usage limit reached",
+              });
+            }
+          }
+
           await dbHelpers.updateById(
             "users",
             req.user.id,
@@ -769,34 +798,6 @@ router.post(
             },
             verifyClient,
           );
-
-          // Record coupon usage if applied (authoritative coupon from order notes)
-          // Atomic coupon increment: single UPDATE (used_count = used_count + 1)
-          // avoids the lost-update race of read-modify-write under concurrency.
-          // Same atomic shape as the webhook handler below.
-          if (authoritativeCouponCode) {
-            try {
-              await verifyClient.query(
-                `UPDATE coupons
-                 SET used_count = COALESCE(used_count, 0) + 1,
-                     used_by_users = CASE
-                       WHEN used_by_users IS NULL THEN to_jsonb(ARRAY[$2::text])
-                       WHEN used_by_users::jsonb ? $2 THEN used_by_users
-                       ELSE used_by_users::jsonb || to_jsonb($2::text)
-                     END,
-                     updated_at = NOW()
-                 WHERE code = $1 AND is_active = true
-                   AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(used_count, 0) < usage_limit)
-                   AND NOT (used_by_users::jsonb ? $2)`,
-                [authoritativeCouponCode, String(req.user.id)],
-              );
-            } catch (couponErr) {
-              logger.error(
-                { err: couponErr },
-                "Error updating coupon usage in verify",
-              );
-            }
-          }
 
           // Record the legacy transaction and the admin-facing payment record.
           try {
@@ -1161,6 +1162,33 @@ router.post(
             const proExpiry = new Date(expiryBase);
             proExpiry.setDate(proExpiry.getDate() + expiryDays);
 
+            // Consume coupon atomically BEFORE granting Pro entitlement in webhook;
+            // if coupon is exhausted or already used by this user, abort Pro grant.
+            if (couponCode) {
+              const couponRes = await client.query(
+                `UPDATE coupons
+                 SET used_count = COALESCE(used_count, 0) + 1,
+                     used_by_users = CASE
+                       WHEN used_by_users IS NULL THEN to_jsonb(ARRAY[$2::text])
+                       WHEN used_by_users::jsonb ? $2 THEN used_by_users
+                       ELSE used_by_users::jsonb || to_jsonb($2::text)
+                     END,
+                     updated_at = NOW()
+                 WHERE code = $1 AND is_active = true
+                   AND (valid_until IS NULL OR valid_until > NOW())
+                   AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(used_count, 0) < usage_limit)
+                   AND (COALESCE(one_per_user, true) = false OR NOT (COALESCE(used_by_users, '[]'::jsonb) ? $2))`,
+                [couponCode, String(userId)],
+              );
+              if (couponRes.rowCount === 0) {
+                logger.warn(
+                  { couponCode, userId, gatewayPaymentId },
+                  "[webhook] Coupon consumption failed (already used or limit reached) - skipping discounted Pro grant",
+                );
+                return;
+              }
+            }
+
             await dbHelpers.updateById(
               "users",
               userId,
@@ -1170,32 +1198,6 @@ router.post(
               },
               client,
             );
-
-            // Record coupon usage if applied — atomic single UPDATE (same as
-            // /verify): safe under verify+webhook races, no lost updates.
-            if (couponCode) {
-              try {
-                await client.query(
-                  `UPDATE coupons
-                   SET used_count = COALESCE(used_count, 0) + 1,
-                       used_by_users = CASE
-                         WHEN used_by_users IS NULL THEN to_jsonb(ARRAY[$2::text])
-                         WHEN used_by_users::jsonb ? $2 THEN used_by_users
-                         ELSE used_by_users::jsonb || to_jsonb($2::text)
-                       END,
-                       updated_at = NOW()
-                   WHERE code = $1 AND is_active = true
-                     AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(used_count, 0) < usage_limit)
-                     AND NOT (used_by_users::jsonb ? $2)`,
-                  [couponCode, String(userId)],
-                );
-              } catch (couponErr) {
-                logger.error(
-                  { err: couponErr },
-                  "Error updating coupon usage in webhook",
-                );
-              }
-            }
 
             // Record transaction
             await dbHelpers.insertOne(

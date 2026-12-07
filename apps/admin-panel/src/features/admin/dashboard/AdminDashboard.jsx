@@ -1,3 +1,4 @@
+import { getOverviewMetrics } from "../../../shared/utils/overviewMetrics";
 import { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -21,7 +22,6 @@ import {
   BarChart3,
   Activity,
   Clock,
-  Eye,
   DollarSign,
   AlertTriangle,
   CheckCircle,
@@ -206,16 +206,18 @@ export default function AdminDashboard() {
     };
   }, [socket, on, queryClient]);
 
+  const metrics = getOverviewMetrics(stats, analytics);
+
   const handleExportCSV = () => {
     if (!stats) return;
     const rows = [
       ["Metric", "Value"],
-      ["Total Users", stats?.users || 0],
-      ["Active Users", stats?.activeUsers || 0],
-      ["Total Tests", stats?.tests || 0],
+      ["Total Users", metrics.totalUsers],
+      ["Active Accounts", metrics.activeAccounts],
+      ["Total Tests", metrics.totalTests],
       ["Total PDFs", stats?.pdfs || 0],
-      ["Total Submissions", stats?.testAttempts || stats?.submissions || 0],
-      ["Revenue (INR)", stats?.revenue || 0],
+      ["Total Test Attempts", metrics.totalSubmissions],
+      ["Estimated Revenue (INR)", metrics.estimatedRevenue ?? ""],
       ["Time Range", timeRange],
       ["Exported At", new Date().toISOString()],
     ];
@@ -226,7 +228,7 @@ export default function AdminDashboard() {
   const statCards = [
     {
       title: "Total Users",
-      value: formatNumber(stats?.users),
+      value: formatNumber(metrics.totalUsers),
       icon: Users,
       color:
         "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-200/50",
@@ -234,10 +236,8 @@ export default function AdminDashboard() {
       link: "/admin/users",
     },
     {
-      title: "Active Users",
-      value: formatNumber(
-        stats?.activeUsers || analytics?.userGrowth?.activeUsers,
-      ),
+      title: "Active Accounts",
+      value: formatNumber(metrics.activeAccounts),
       icon: UserCheck,
       color:
         "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-200/50",
@@ -246,7 +246,7 @@ export default function AdminDashboard() {
     },
     {
       title: "Tests",
-      value: formatNumber(stats?.tests),
+      value: formatNumber(metrics.totalTests),
       icon: TestTube2,
       color:
         "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50",
@@ -263,16 +263,19 @@ export default function AdminDashboard() {
       link: "/admin/content-management",
     },
     {
-      title: "Submissions",
-      value: formatNumber(stats?.testAttempts || stats?.submissions),
+      title: "Test Attempts",
+      value: formatNumber(metrics.totalSubmissions),
       icon: CheckCircle,
       color: "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-200/50",
       trend: stats?.trends?.submissions || null,
       link: "/admin/results",
     },
     {
-      title: "Revenue",
-      value: formatCurrency(stats?.revenue),
+      title: "Estimated Revenue",
+      value:
+        metrics.estimatedRevenue == null
+          ? "Unavailable"
+          : formatCurrency(metrics.estimatedRevenue),
       icon: DollarSign,
       color:
         "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-200/50",
@@ -794,20 +797,18 @@ export default function AdminDashboard() {
                 </span>
               </div>
               <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {formatNumber(analytics?.userGrowth?.total || stats?.users)}
+                {formatNumber(metrics.totalUsers)}
               </span>
             </div>
             <div className="flex items-center justify-between p-2.5 bg-emerald-50/70 dark:bg-emerald-500/10 rounded-xl">
               <div className="flex items-center gap-2">
                 <Activity className="w-4 h-4 text-emerald-600" />
                 <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                  Active Users
+                  Active Accounts
                 </span>
               </div>
               <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {formatNumber(
-                  analytics?.userGrowth?.activeUsers || stats?.activeUsers,
-                )}
+                {formatNumber(metrics.activeAccounts)}
               </span>
             </div>
             <div className="flex items-center justify-between p-2.5 bg-purple-50/70 dark:bg-purple-500/10 rounded-xl">
@@ -861,7 +862,7 @@ export default function AdminDashboard() {
                 </span>
               </div>
               <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {formatNumber(stats?.tests)}
+                {formatNumber(metrics.totalTests)}
               </span>
             </div>
           </div>
@@ -874,37 +875,28 @@ export default function AdminDashboard() {
             Performance
           </h2>
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between p-2.5 bg-blue-50/70 dark:bg-blue-500/10 rounded-xl">
-              <div className="flex items-center gap-2">
-                <Eye className="w-4 h-4 text-blue-600" />
-                <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                  Page Views
-                </span>
-              </div>
-              <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {formatNumber(stats?.pageViews)}
-              </span>
-            </div>
             <div className="flex items-center justify-between p-2.5 bg-emerald-50/70 dark:bg-emerald-500/10 rounded-xl">
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-emerald-600" />
                 <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                  Avg Time
+                  Avg Attempt Time
                 </span>
               </div>
               <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {stats?.avgTimeOnSite || "0m"}
+                {stats?.avgAttemptTime ?? "Unavailable"}
               </span>
             </div>
             <div className="flex items-center justify-between p-2.5 bg-purple-50/70 dark:bg-purple-500/10 rounded-xl">
               <div className="flex items-center gap-2">
                 <DollarSign className="w-4 h-4 text-purple-600" />
                 <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                  Revenue
+                  Estimated Revenue
                 </span>
               </div>
               <span className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                {formatCurrency(stats?.revenue)}
+                {metrics.estimatedRevenue == null
+                  ? "Unavailable"
+                  : formatCurrency(metrics.estimatedRevenue)}
               </span>
             </div>
           </div>

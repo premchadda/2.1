@@ -35,7 +35,7 @@ export const getLiveTestCandidates = async (liveTestId, options = {}) => {
   const query = `
     SELECT 
       a.id, a.user_id, a.status, a.remaining_time_seconds,
-      a.current_section, a.flagged, a.flag_reason, a.created_at,
+      a.current_section, a.flagged, a.flag_reason, a.created_at, a.metadata,
       u.name as user_name, u.email as user_email
     FROM attempts a
     LEFT JOIN users u ON u.id = a.user_id
@@ -55,7 +55,7 @@ export const getLiveTestCandidates = async (liveTestId, options = {}) => {
     // Correlate with real-time proctoring report
     let proctorReport = null;
     try {
-      proctorReport = await getAttemptProctoringReport(attemptId);
+      proctorReport = await getAttemptProctoringReport(attemptId, dbHelpers);
     } catch {
       proctorReport = null;
     }
@@ -95,7 +95,10 @@ export const getLiveTestCandidates = async (liveTestId, options = {}) => {
         currentSectionId: row.current_section || row.current_section_id,
         riskScore,
         riskTier,
-        incidentCount: proctorReport?.incidentCount || (row.flagged ? 1 : 0),
+        incidentCount: proctorReport?.totalViolations || 0,
+        incidents: (proctorReport?.suspiciousIncidents ?? [])
+          .slice(-25)
+          .reverse(),
         flagReason: row.flag_reason || null,
         isExamPaused: row.status === "PAUSED",
       });

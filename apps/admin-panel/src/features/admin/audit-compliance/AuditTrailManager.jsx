@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
+import { useSearchParams } from "react-router-dom";
 import { adminAPI } from "../../../shared/lib/dataService";
 import { toast } from "react-hot-toast";
 import {
@@ -22,13 +23,16 @@ import {
 import { exportToCSV, timeAgo, formatNumber } from "@trstprep/shared-config";
 
 export default function AuditTrailManager() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const recordId = searchParams.get("entity_id");
+  const entityType = searchParams.get("entity_type");
   const [logs, setLogs] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterAction, setFilterAction] = useState("");
-  const [filterTable, setFilterTable] = useState("");
+  const [filterTable, setFilterTable] = useState(() => entityType || "");
   const [currentPage, setCurrentPage] = useState(1);
   const [pagination, setPagination] = useState({
     page: 1,
@@ -47,7 +51,11 @@ export default function AuditTrailManager() {
           page: String(currentPage),
           limit: "50",
           ...(filterAction ? { action: filterAction } : {}),
-          ...(filterTable ? { tableName: filterTable } : {}),
+          ...(recordId && entityType
+            ? { entity_type: entityType, entity_id: recordId }
+            : filterTable
+              ? { tableName: filterTable }
+              : {}),
           ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
         });
 
@@ -101,7 +109,7 @@ export default function AuditTrailManager() {
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [currentPage, filterAction, filterTable, searchQuery],
+    [currentPage, entityType, recordId, filterAction, filterTable, searchQuery],
   );
 
   useEffect(() => {
@@ -502,6 +510,28 @@ export default function AuditTrailManager() {
           </div>
         </div>
       </div>
+
+      {recordId && entityType && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+          <span>
+            Showing audit history for {entityType} #{recordId}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams);
+              next.delete("entity_id");
+              next.delete("entity_type");
+              setFilterTable("");
+              setCurrentPage(1);
+              setSearchParams(next);
+            }}
+            className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            Clear record filter
+          </button>
+        </div>
+      )}
 
       {/* Audit Logs Table */}
       <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden">

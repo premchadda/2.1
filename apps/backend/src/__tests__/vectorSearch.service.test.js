@@ -261,6 +261,88 @@ describe("VectorSearchService", () => {
     });
   });
 
+  describe("Pro entitlement filtering", () => {
+    it("excludes Pro-test questions from findSimilar for free users", async () => {
+      mockClientQuery
+        .mockResolvedValueOnce({ rows: [{ embedding: [0.1, 0.2, 0.3] }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.findSimilar(42, { canAccessPro: false });
+
+      const sql = mockClientQuery.mock.calls[1][0];
+      expect(sql).toContain("AND COALESCE(t.is_pro, false) = false");
+    });
+
+    it("does not filter Pro-test questions from findSimilar for entitled users", async () => {
+      mockClientQuery
+        .mockResolvedValueOnce({ rows: [{ embedding: [0.1, 0.2, 0.3] }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.findSimilar(42, { canAccessPro: true });
+
+      const sql = mockClientQuery.mock.calls[1][0];
+      expect(sql).not.toContain("COALESCE(t.is_pro, false) = false");
+    });
+
+    it("treats admins as entitled in findSimilar", async () => {
+      mockClientQuery
+        .mockResolvedValueOnce({ rows: [{ embedding: [0.1, 0.2, 0.3] }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.findSimilar(42, { isAdmin: true });
+
+      const sql = mockClientQuery.mock.calls[1][0];
+      expect(sql).not.toContain("COALESCE(t.is_pro, false) = false");
+    });
+
+    it("excludes Pro-test questions from semanticSearch for free users", async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: [{ embedding: new Array(1536).fill(0.05) }],
+          usage: { total_tokens: 3 },
+        }),
+      });
+      mockClientQuery.mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.semanticSearch("integration", {
+        canAccessPro: false,
+      });
+
+      const sql = mockClientQuery.mock.calls[0][0];
+      expect(sql).toContain("AND COALESCE(tst.is_pro, false) = false");
+    });
+
+    it("does not filter Pro-test questions from semanticSearch for entitled users", async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: [{ embedding: new Array(1536).fill(0.05) }],
+          usage: { total_tokens: 3 },
+        }),
+      });
+      mockClientQuery.mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.semanticSearch("integration", {
+        canAccessPro: true,
+      });
+
+      const sql = mockClientQuery.mock.calls[0][0];
+      expect(sql).not.toContain("COALESCE(tst.is_pro, false) = false");
+    });
+
+    it("fails closed when no entitlement option is supplied", async () => {
+      mockClientQuery
+        .mockResolvedValueOnce({ rows: [{ embedding: [0.1, 0.2, 0.3] }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await vectorSearchService.findSimilar(42);
+
+      const sql = mockClientQuery.mock.calls[1][0];
+      expect(sql).toContain("AND COALESCE(t.is_pro, false) = false");
+    });
+  });
+
   describe("semanticSearch", () => {
     it("generates query embedding and runs cosine similarity with filters", async () => {
       const fakeQueryEmbedding = new Array(1536).fill(0.05);

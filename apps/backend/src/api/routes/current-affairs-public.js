@@ -4,8 +4,12 @@ import {
   dbHelpers,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 
 const router = express.Router();
+
+// Admin-configured availability gate (SettingsService coming-soon config).
+router.use(requireFeatureAvailable("currentAffairs"));
 
 // PERF-02: SQL-level filtering instead of loading all study materials into memory.
 // @route   GET /api/current-affairs

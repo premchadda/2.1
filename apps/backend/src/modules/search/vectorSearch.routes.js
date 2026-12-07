@@ -1,10 +1,36 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
+import { checkTokenBudget, estimateTokens } from "../ai/aiMentor.routes.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import vectorSearchService from "./vectorSearch.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+const adminGuard = [
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  loadAdminPermissions,
+  requireAdminPermission,
+  (req, res, next) => {
+    if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+      return next();
+    }
+    return auditMiddleware({ includeBody: true })(req, res, next);
+  },
+];
 
 router.post("/semantic", protect, aiRateLimiter, async (req, res) => {
   try {
@@ -14,13 +40,26 @@ router.post("/semantic", protect, aiRateLimiter, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Query is required" });
     }
+    if (!(await checkTokenBudget(req.user.id, estimateTokens(query)))) {
+      return res
+        .status(429)
+        .json({ success: false, error: "Daily token budget exceeded." });
+    }
+
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 50);
+    const parsedThreshold = parseFloat(threshold);
+    const safeThreshold = Number.isFinite(parsedThreshold)
+      ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+      : 0.6;
 
     const results = await vectorSearchService.semanticSearch(query, {
       difficulty,
       topicId,
       subject,
-      limit: parseInt(limit) || 20,
-      threshold: parseFloat(threshold) || 0.6,
+      limit: safeLimit,
+      threshold: safeThreshold,
+      canAccessPro: EntitlementService.isPro(req.user),
+      isAdmin: req.user?.role === "admin",
     });
     res.json({ success: true, data: results });
   } catch (error) {
@@ -33,11 +72,19 @@ router.post("/semantic", protect, aiRateLimiter, async (req, res) => {
 router.get("/similar/:questionId", protect, aiRateLimiter, async (req, res) => {
   try {
     const { limit, threshold } = req.query;
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 50);
+    const parsedThreshold = parseFloat(threshold);
+    const safeThreshold = Number.isFinite(parsedThreshold)
+      ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+      : 0.7;
+
     const results = await vectorSearchService.findSimilar(
       req.params.questionId,
       {
-        limit: parseInt(limit) || 10,
-        threshold: parseFloat(threshold) || 0.7,
+        limit: safeLimit,
+        threshold: safeThreshold,
+        canAccessPro: EntitlementService.isPro(req.user),
+        isAdmin: req.user?.role === "admin",
       },
     );
     res.json({ success: true, data: results });
@@ -56,12 +103,21 @@ router.post("/by-description", protect, aiRateLimiter, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Description is required" });
     }
+    if (!(await checkTokenBudget(req.user.id, estimateTokens(description)))) {
+      return res
+        .status(429)
+        .json({ success: false, error: "Daily token budget exceeded." });
+    }
+
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 50);
 
     const results = await vectorSearchService.findByDescription(description, {
       difficulty,
       topicId,
       subject,
-      limit: parseInt(limit) || 20,
+      limit: safeLimit,
+      canAccessPro: EntitlementService.isPro(req.user),
+      isAdmin: req.user?.role === "admin",
     });
     res.json({ success: true, data: results });
   } catch (error) {
@@ -73,8 +129,7 @@ router.post("/by-description", protect, aiRateLimiter, async (req, res) => {
 
 router.post(
   "/index/:questionId",
-  protect,
-  admin,
+  ...adminGuard,
   aiRateLimiter,
   async (req, res, next) => {
     // Registered before POST /index/batch and POST /index/all-unindexed: forward
@@ -95,7 +150,7 @@ router.post(
   },
 );
 
-router.post("/index/batch", protect, admin, aiRateLimiter, async (req, res) => {
+router.post("/index/batch", ...adminGuard, aiRateLimiter, async (req, res) => {
   try {
     const { questionIds } = req.body;
     if (!questionIds || !Array.isArray(questionIds)) {
@@ -123,8 +178,7 @@ router.post("/index/batch", protect, admin, aiRateLimiter, async (req, res) => {
 
 router.post(
   "/index/all-unindexed",
-  protect,
-  admin,
+  ...adminGuard,
   aiRateLimiter,
   async (req, res) => {
     try {
@@ -144,7 +198,7 @@ router.post(
   },
 );
 
-router.get("/stats", protect, admin, aiRateLimiter, async (req, res) => {
+router.get("/stats", ...adminGuard, aiRateLimiter, async (req, res) => {
   try {
     const stats = await vectorSearchService.getStats();
     const hasPgvector = await vectorSearchService.checkPgvector();

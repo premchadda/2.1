@@ -1079,7 +1079,7 @@ export async function importFullTest(input, config = {}) {
           .digest("hex")
       : null;
 
-  const client = await pool.connect();
+  let client;
   const result = {
     testId: null,
     testTitle: json.title || "Untitled",
@@ -1098,6 +1098,7 @@ export async function importFullTest(input, config = {}) {
   slugCache.clear();
 
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
     await applyIdentityGucs(client);
     const questionMedia = await loadImportQuestionMedia(
@@ -2203,7 +2204,7 @@ export async function importFullTest(input, config = {}) {
     }
 
     if (dryRun) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
     } else {
       await client.query("COMMIT");
     }

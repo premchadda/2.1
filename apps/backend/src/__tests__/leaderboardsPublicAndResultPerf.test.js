@@ -299,6 +299,136 @@ describe("leaderboards-public identifier resolution & query safety", () => {
     }
   });
 
+  it("excludes opted-out learners and never publishes user ids or real names", async () => {
+    const seenQueries = [];
+    mockDbHelpers.findByPublicId.mockResolvedValue(null);
+    mockDbHelpers.findOne.mockResolvedValue(null);
+    mockPoolQuery.mockImplementation(async (sql, params = []) => {
+      seenQueries.push({ sql, params });
+      if (/FROM\s+leaderboards\b/i.test(sql)) return { rows: [] };
+      if (/FROM\s+attempts\b/i.test(sql)) {
+        return {
+          rows: [
+            {
+              user_id: 7,
+              score: "120",
+              accuracy: "80",
+              time_spent: 900,
+              user_name: "Real Name",
+              is_pro: false,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const { statusCode, body } = await invokeRouteHandler(
+      leaderboardsRouter,
+      "GET",
+      "/",
+      { query: { limit: "10" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0].name).toBe("Student #1");
+    expect(body.data[0]).not.toHaveProperty("userId");
+    expect(JSON.stringify(body.data)).not.toContain("Real Name");
+
+    const attemptQuery = seenQueries.find((q) =>
+      /FROM\s+attempts\b/i.test(q.sql),
+    );
+    expect(attemptQuery.sql).toContain("showOnLeaderboard");
+    expect(attemptQuery.sql).toContain("<> 'false'");
+  });
+
+  it("filters curated leaderboard rankings by the visibility opt-out", async () => {
+    mockDbHelpers.findByPublicId.mockImplementation(async (table) =>
+      table === "tests" ? { id: 42 } : null,
+    );
+    mockDbHelpers.findOne.mockResolvedValue(null);
+    mockPoolQuery.mockImplementation(async (sql) => {
+      if (/FROM\s+leaderboards\b/i.test(sql)) {
+        return {
+          rows: [
+            {
+              id: 1,
+              rankings: [
+                { rank: 1, userId: 7, name: "Keep Me", score: 100 },
+                { rank: 2, userId: 8, name: "Opted Out", score: 90 },
+              ],
+            },
+          ],
+        };
+      }
+      if (/FROM\s+users\b/i.test(sql)) return { rows: [{ id: 8 }] };
+      return { rows: [] };
+    });
+
+    const { statusCode, body } = await invokeRouteHandler(
+      leaderboardsRouter,
+      "GET",
+      "/",
+      { query: { testId: "tst_abc", limit: "10" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.source).toBe("curated");
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0].name).toBe("Student #1");
+    expect(body.totalParticipants).toBe(1);
+  });
+
+  it("anonymizes leaderboard detail rankings and drops opted-out users", async () => {
+    mockDbHelpers.findById.mockResolvedValue({
+      id: 5,
+      name: "Public Board",
+      isActive: true,
+      rankings: [
+        {
+          rank: 1,
+          userId: 7,
+          name: "Visible Real Name",
+          score: 100,
+          percentile: 100,
+        },
+        {
+          rank: 2,
+          userId: 8,
+          name: "Opted Out Name",
+          score: 90,
+          percentile: 50,
+          avatarUrl: "https://cdn.example/a.png",
+        },
+      ],
+    });
+    mockPoolQuery.mockImplementation(async (sql) => {
+      if (/FROM\s+users\b/i.test(sql)) return { rows: [{ id: 8 }] };
+      return { rows: [] };
+    });
+
+    const { statusCode, body } = await invokeRouteHandler(
+      leaderboardsRouter,
+      "GET",
+      "/:id",
+      { params: { id: "5" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.data.rankings).toHaveLength(1);
+    expect(body.data.rankings[0]).toMatchObject({
+      rank: 1,
+      name: "Student #1",
+      isCurrentUser: false,
+    });
+    expect(body.data.rankings[0]).not.toHaveProperty("userId");
+    expect(body.data.pagination.total).toBe(1);
+    expect(JSON.stringify(body.data.rankings)).not.toContain(
+      "Visible Real Name",
+    );
+  });
+
   it("returns empty leaderboard cleanly when testId does not resolve, and 404 for non-numeric /:id", async () => {
     mockDbHelpers.findByPublicId.mockResolvedValue(null);
     mockDbHelpers.findOne.mockResolvedValue(null);

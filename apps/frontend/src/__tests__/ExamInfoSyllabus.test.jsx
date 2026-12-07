@@ -1,0 +1,120 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { HelmetProvider } from "react-helmet-async";
+import ExamInfoNew from "../pages/exams/ExamInfoNew";
+import {
+  getExamCategories,
+  getExams,
+  getTestSeries,
+  getExamUpdates,
+  getExamYearlyData,
+  api,
+} from "../shared/lib/dataService";
+
+vi.mock("../shared/providers/AuthContext", () => ({
+  useAuth: () => ({ user: null }),
+}));
+
+vi.mock("../shared/lib/dataService", () => ({
+  getExamCategories: vi.fn(),
+  getExams: vi.fn(),
+  getTestSeries: vi.fn(),
+  getExamUpdates: vi.fn(),
+  getExamYearlyData: vi.fn(),
+  api: { get: vi.fn(), post: vi.fn() },
+}));
+
+const renderExam = (examId = "ssc-cgl") =>
+  render(
+    <HelmetProvider>
+      <MemoryRouter initialEntries={["/exam/" + examId]}>
+        <Routes>
+          <Route path="/exam/:examId" element={<ExamInfoNew />} />
+        </Routes>
+      </MemoryRouter>
+    </HelmetProvider>,
+  );
+
+const openSyllabusTab = async (user) => {
+  const tab = await screen.findByRole("button", { name: /^Syllabus$/ });
+  await user.click(tab);
+};
+
+beforeEach(() => {
+  getExamCategories.mockReset().mockResolvedValue([{ id: 1, label: "SSC" }]);
+  getTestSeries.mockReset().mockResolvedValue([]);
+  getExamUpdates.mockReset().mockResolvedValue({ data: { data: [] } });
+  getExamYearlyData.mockReset().mockResolvedValue({ data: { data: {} } });
+  api.get.mockReset().mockResolvedValue({ data: { data: [] } });
+});
+
+describe("ExamInfo Syllabus tab", () => {
+  it("renders a plain-text syllabus from the database instead of a blank tab", async () => {
+    const user = userEvent.setup();
+    getExams.mockReset().mockResolvedValue([
+      {
+        id: 1,
+        examId: "ssc-cgl",
+        title: "SSC CGL",
+        categoryId: 1,
+        syllabus:
+          "Quantitative Aptitude: arithmetic and advanced maths\nGeneral Awareness: static and current affairs",
+      },
+    ]);
+
+    renderExam();
+    await openSyllabusTab(user);
+
+    expect(
+      await screen.findByText(
+        /Quantitative Aptitude: arithmetic and advanced maths/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/syllabus has not been published yet/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to the curated tier table when the database syllabus is empty", async () => {
+    const user = userEvent.setup();
+    getExams.mockReset().mockResolvedValue([
+      {
+        id: 1,
+        examId: "ssc-cgl",
+        title: "SSC CGL",
+        categoryId: 1,
+        syllabus: "",
+      },
+    ]);
+
+    renderExam();
+    await openSyllabusTab(user);
+
+    expect(await screen.findByText("Tier-I Syllabus")).toBeInTheDocument();
+    expect(
+      screen.getByText("General Intelligence & Reasoning"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows an explicit empty state when no syllabus source has content", async () => {
+    const user = userEvent.setup();
+    getExams.mockReset().mockResolvedValue([
+      {
+        id: 1,
+        examId: "some-exam-without-guide",
+        title: "Unknown Exam",
+        categoryId: 1,
+        syllabus: "",
+      },
+    ]);
+
+    renderExam("some-exam-without-guide");
+    await openSyllabusTab(user);
+
+    expect(
+      await screen.findByText(/syllabus has not been published yet/i),
+    ).toBeInTheDocument();
+  });
+});

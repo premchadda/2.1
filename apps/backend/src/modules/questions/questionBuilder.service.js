@@ -108,9 +108,10 @@ const questionBuilderService = {
       questionIds: [],
     };
 
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       for (let i = 0; i < questions.length; i++) {
@@ -253,10 +254,16 @@ const questionBuilderService = {
 
       await client.query("COMMIT");
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Preserve the primary error.
+        }
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
 
     return results;
@@ -310,9 +317,10 @@ const questionBuilderService = {
   ) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = transactionClient ?? (await pool.connect());
+    let client = transactionClient;
 
     try {
+      if (!transactionClient) client = await pool.connect();
       // Get the next version number
       const versionResult = await client.query(
         `SELECT COALESCE(MAX(version_number), 0) + 1 as next_version
@@ -395,7 +403,7 @@ const questionBuilderService = {
 
       return nextVersion;
     } finally {
-      if (!transactionClient) client.release();
+      if (!transactionClient && client) client.release();
     }
   },
 
@@ -562,8 +570,9 @@ const questionBuilderService = {
 
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       const versionResult = await client.query(
         `SELECT * FROM question_versions WHERE question_id = $1 AND version_number = $2`,
         [questionId, versionNumber],
@@ -693,7 +702,7 @@ const questionBuilderService = {
 
       return restored.rows[0];
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -706,9 +715,10 @@ const questionBuilderService = {
 
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const versions = await client.query(
         `SELECT qv.*, u.name as changed_by_name
          FROM question_versions qv
@@ -724,7 +734,7 @@ const questionBuilderService = {
         versions: versions.rows,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -734,9 +744,10 @@ const questionBuilderService = {
   async listForAdmin(filters = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       let sql = `
         SELECT q.*,
                t.name as topic_name,
@@ -803,7 +814,7 @@ const questionBuilderService = {
       const result = await client.query(sql, params);
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

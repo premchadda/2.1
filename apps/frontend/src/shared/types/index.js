@@ -258,7 +258,8 @@ export function mapTestSeriesToFrontend(backendSeries) {
       backendSeries.activeUsers ||
       "0",
     activeUsers: backendSeries.activeUsers,
-    rating: backendSeries.rating || "4.5",
+    // No invented rating: consumers already hide the badge when falsy.
+    rating: backendSeries.rating ?? backendSeries.avgRating ?? null,
     tags: backendSeries.tags || [],
     testTypes: backendSeries.testTypes || backendSeries.test_types || [],
     testCounts: backendSeries.testCounts || backendSeries.test_counts || {},
@@ -642,6 +643,13 @@ export function mapQuestionToFrontend(backendQuestion) {
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,
     correct_option: resolvedCorrect,
+    speedTip: backendQuestion.speedTip ?? backendQuestion.speed_tip ?? null,
+    predictedWeight:
+      backendQuestion.predictedWeight ??
+      backendQuestion.predicted_weight ??
+      null,
+    method: backendQuestion.method ?? null,
+    trap: backendQuestion.trap ?? null,
     explanation: explanationFormatted,
     section: backendQuestion.section || backendQuestion.subject || "General",
     subject: backendQuestion.subject,
@@ -783,7 +791,7 @@ export const DEFAULT_TEST_SERIES = {
   freeTests: 0,
   users: "0",
   activeUsers: "0",
-  rating: 4.5,
+  rating: null,
   tags: [],
   testTypes: [],
   isActive: true,

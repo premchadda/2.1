@@ -108,7 +108,7 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
     <nav
       id="navbar"
       aria-label="Primary"
-      className={`bg-white/95 backdrop-blur-md shadow-soft sticky top-0 z-50 border-b border-white/50 transition-all duration-300 dark:bg-gray-900/95 dark:border-gray-700/50 ${isLeftNavMode ? "lg:ml-[260px]" : ""}`}
+      className={`dot-matrix-surface bg-white/95 backdrop-blur-md shadow-soft sticky top-0 z-50 border-b border-slate-200/70 transition-all duration-300 dark:bg-gray-900/95 dark:border-gray-700/50 ${isLeftNavMode ? "lg:ml-[260px]" : ""}`}
     >
       <div className="mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex h-14 min-h-14 items-center justify-between">
@@ -131,7 +131,7 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
                   readOnly
                 />
                 <kbd
-                  className="absolute right-4 top-1/2 -translate-y-1/2 hidden sm:inline-flex items-center gap-1 px-2 py-1 text-xs text-gray-400 bg-white border border-gray-200 rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-gray-500"
+                  className="absolute right-4 top-1/2 -translate-y-1/2 hidden sm:inline-flex items-center gap-1 px-2 py-1 text-xs text-gray-600 bg-white border border-gray-200 rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-gray-300"
                   aria-hidden="true"
                 >
                   ⌘K
@@ -150,7 +150,7 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
                   aria-current={isActive(link.path) ? "page" : undefined}
                   className={`nav-link font-medium transition whitespace-nowrap px-2 py-1 ${
                     isActive(link.path)
-                      ? "text-brand-start"
+                      ? "text-indigo-700 dark:text-indigo-300"
                       : "text-slate-600 hover:text-brand-start dark:text-gray-300 dark:hover:text-brand-start"
                   }`}
                 >
@@ -168,7 +168,7 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
                   aria-label="More navigation links"
                   className={`nav-link font-medium transition whitespace-nowrap px-2.5 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer ${
                     isMoreOpen || isMoreActive
-                      ? "text-brand-start font-semibold bg-purple-50/70 dark:bg-purple-950/40"
+                      ? "text-indigo-700 font-semibold bg-purple-50/70 dark:text-indigo-300 dark:bg-purple-950/40"
                       : "text-slate-600 hover:text-brand-start dark:text-gray-300 dark:hover:text-brand-start"
                   }`}
                 >

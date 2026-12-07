@@ -39,7 +39,12 @@ export default defineConfig(({ mode }) => {
       suppressProxyErrors(),
       react(),
       VitePWA({
-        registerType: "autoUpdate",
+        // "prompt" instead of "autoUpdate": the panel now owns the update UI
+        // (AdminPwaUpdatePrompt) so a reload never interrupts a half-edited
+        // form. Registration lives in shared/hooks/usePwaUpdate.js, hence
+        // injectRegister: null below.
+        registerType: "prompt",
+        injectRegister: null,
         includeAssets: ["favicon.svg"],
         manifest: {
           id: "/admin",
@@ -119,6 +124,7 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2}"],
+          cleanupOutdatedCaches: true,
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [
             /^\/api\//,
@@ -238,12 +244,36 @@ export default defineConfig(({ mode }) => {
       esbuildOptions: mode === "production" ? { dropConsole: true } : undefined,
       rollupOptions: {
         output: {
-          manualChunks: {
-            vendor: ["react", "react-dom", "react-router-dom"],
-            charts: ["recharts"],
-            icons: ["lucide-react", "@heroicons/react"],
-            utils: ["axios", "react-hot-toast"],
-            katex: ["katex"],
+          manualChunks(id) {
+            const normalized = id.replace(/\\/g, "/");
+            if (!normalized.includes("/node_modules/")) return;
+            if (
+              normalized.includes("/recharts/") ||
+              normalized.includes("/d3-") ||
+              normalized.includes("/victory-vendor/")
+            ) {
+              return "charts";
+            }
+            if (normalized.includes("/katex/")) return "katex";
+            if (
+              normalized.includes("/lucide-react/") ||
+              normalized.includes("/@heroicons/react/")
+            ) {
+              return "icons";
+            }
+            if (
+              normalized.includes("/axios/") ||
+              normalized.includes("/react-hot-toast/")
+            ) {
+              return "utils";
+            }
+            if (
+              normalized.includes("/react/") ||
+              normalized.includes("/react-dom/") ||
+              normalized.includes("/react-router")
+            ) {
+              return "vendor";
+            }
           },
         },
       },

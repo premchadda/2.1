@@ -40,7 +40,10 @@ import {
   validateAdminApiKey,
 } from "../../middleware/origin.middleware.js";
 import { auditMiddleware } from "../../middleware/audit.middleware.js";
-import { loadAdminPermissions } from "../../middleware/admin-permission.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 import { recordPracticeAnalytics } from "../../services/core/analyticsService.js";
@@ -59,6 +62,7 @@ const practiceAdminGuard = [
   protect,
   admin,
   loadAdminPermissions,
+  requireAdminPermission,
   auditMiddleware({ includeBody: true }),
 ];
 
@@ -93,6 +97,18 @@ const buildPracticeProFilter = (alias = "q") => `(
     SELECT 1 FROM study_materials sm_pro
     WHERE sm_pro.id = ${alias}.study_material_id AND sm_pro.is_pro = true
   )
+)`;
+
+const LIVE_TEST_LOCK_SQL = (alias = "q") => `EXISTS (
+  SELECT 1 FROM tests t_live
+  WHERE t_live.id = ${alias}.test_id
+    AND COALESCE(t_live.is_deleted, false) = false
+    AND (
+      t_live.is_live = true
+      OR t_live.type IN ('live', 'live-tests')
+      OR t_live.test_type IN ('live', 'live-tests')
+    )
+    AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
 )`;
 
 const PRACTICE_Q_WHERE = `
@@ -1461,9 +1477,10 @@ router.post("/sessions", protect, async (req, res) => {
     // The whole sequence runs in a single transaction so two concurrent POSTs
     // serialize on the user's rows (last-writer-wins) instead of both passing
     // hygiene and inserting duplicate active rows.
-    const client = await pool.connect();
+    let client;
     let ins;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
       // Serialize concurrent POSTs for this user: lock their active session
       // rows FOR UPDATE so two simultaneous creates can't both pass hygiene
@@ -1517,13 +1534,13 @@ router.post("/sessions", protect, async (req, res) => {
       await client.query("COMMIT");
     } catch (txnErr) {
       try {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
       } catch {
         // rollback best-effort; original error is what matters
       }
       throw txnErr;
     } finally {
-      client.release();
+      client?.release();
     }
 
     const sessionId = ins.rows[0].id;
@@ -2067,15 +2084,16 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
 
     // Atomic answer commit: session row locked FOR UPDATE so concurrent
     // check/skip retries serialize on counters instead of double-counting.
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
       const locked = await client.query(
         `SELECT id FROM practice_sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`,
         [sessionId, userId],
       );
       if (!locked.rows.length) {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         return res
           .status(404)
           .json({ success: false, error: "Session not found" });
@@ -2214,13 +2232,13 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
       await client.query("COMMIT");
     } catch (txnErr) {
       try {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
       } catch {
         // rollback best-effort; original error is what matters
       }
       throw txnErr;
     } finally {
-      client.release();
+      client?.release();
     }
 
     // Engine signals (best-effort, batched): NodeEngine spaced-repetition state
@@ -2400,30 +2418,36 @@ router.get("/bookmarks", protect, async (req, res) => {
     );
     const offset = (page - 1) * limit;
 
+    const canAccessPro = EntitlementService.isPro(req.user);
+    const isAdmin = req.user?.role === "admin" || req.user?.isAdmin === true;
+
     const r = await pool.query(
       `
-      SELECT q.* FROM question_bookmarks qb
+      SELECT q.*, ${LIVE_TEST_LOCK_SQL("q")} AS is_live_locked
+      FROM question_bookmarks qb
       JOIN questions q ON qb.question_id = q.id
-      WHERE qb.user_id = $1 AND q.is_active = true
+      WHERE qb.user_id = $1
+        AND COALESCE(q.is_active, true) = true
+        AND COALESCE(q.is_deleted, false) = false
+        AND ($4::boolean = true OR ${buildPracticeProFilter("q")})
       ORDER BY qb.created_at DESC
       LIMIT $2 OFFSET $3
     `,
-      [req.user.id, limit, offset],
+      [req.user.id, limit, offset, canAccessPro],
     );
-    const safe = r.rows.map((row) => {
-      const q = dbHelpers.toCamel(row);
-      const {
-        correctAnswer,
-        correct_option,
-        correctOption,
-        correct,
-        answer,
-        isCorrect,
-        is_correct,
-        ...rest
-      } = q;
-      return rest;
-    });
+    const sanitizeBookmarkRow = (row) => {
+      const safeRow = toSafeQuestion(row);
+      const canShowExplanation = isAdmin || !row.is_live_locked;
+      if (canShowExplanation && row.explanation) {
+        safeRow.explanation = row.explanation;
+      }
+      if (canShowExplanation && (row.explanation_hi || row.explanationHi)) {
+        safeRow.explanationHi = row.explanation_hi || row.explanationHi;
+      }
+      delete safeRow.isLiveLocked;
+      return safeRow;
+    };
+    const safe = r.rows.map(sanitizeBookmarkRow);
     const total = await pool.query(
       `SELECT COUNT(*)::int AS c FROM question_bookmarks WHERE user_id = $1`,
       [req.user.id],
@@ -2445,23 +2469,16 @@ router.get("/bookmarks", protect, async (req, res) => {
         const missing = unifiedIds.filter((id) => !seen.has(Number(id)));
         if (missing.length) {
           const extra = await pool.query(
-            `SELECT q.* FROM questions q
-             WHERE q.id = ANY($1::int[]) AND q.is_active = true`,
-            [missing],
+            `SELECT q.*, ${LIVE_TEST_LOCK_SQL("q")} AS is_live_locked
+             FROM questions q
+             WHERE q.id = ANY($1::int[])
+               AND COALESCE(q.is_active, true) = true
+               AND COALESCE(q.is_deleted, false) = false
+               AND ($2::boolean = true OR ${buildPracticeProFilter("q")})`,
+            [missing, canAccessPro],
           );
           for (const row of extra.rows) {
-            const q = dbHelpers.toCamel(row);
-            const {
-              correctAnswer,
-              correct_option,
-              correctOption,
-              correct,
-              answer,
-              isCorrect,
-              is_correct,
-              ...rest
-            } = q;
-            safe.push(rest);
+            safe.push(sanitizeBookmarkRow(row));
           }
         }
         unifiedTotal = unifiedIds.length;
@@ -2516,6 +2533,27 @@ router.post("/bookmarks/:questionId", protect, async (req, res) => {
       return res
         .status(400)
         .json({ success: false, error: "Invalid question ID" });
+    }
+    const qCheck = await pool.query(
+      `SELECT q.id, (NOT ${buildPracticeProFilter("q")}) AS is_pro_question
+       FROM questions q
+       WHERE q.id = $1
+         AND COALESCE(q.is_active, true) = true
+         AND COALESCE(q.is_deleted, false) = false
+       LIMIT 1`,
+      [questionId],
+    );
+    if (!qCheck.rows.length) {
+      return res
+        .status(404)
+        .json({ success: false, error: "Question not found" });
+    }
+    if (qCheck.rows[0].is_pro_question && !EntitlementService.isPro(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: "Pro Pass is required to bookmark this question",
+        requiresPro: true,
+      });
     }
     await pool.query(
       `
@@ -2853,11 +2891,16 @@ router.get("/reports/my", protect, async (req, res) => {
     );
     const offset = (page - 1) * limit;
 
+    const canAccessPro = EntitlementService.isPro(req.user);
+    const isAdmin = req.user?.role === "admin" || req.user?.isAdmin === true;
+
     const result = await pool.query(
       `
       SELECT qr.id, qr.question_id, qr.reason, qr.notes, qr.status, qr.created_at,
              COALESCE(q.question_text, 'Question ID: ' || qr.question_id) AS question_text,
-             q.options, q.explanation, q.subject, q.topic
+             q.options, q.explanation, q.subject, q.topic,
+             (q.id IS NOT NULL AND NOT ${buildPracticeProFilter("q")}) AS is_pro_question,
+             (q.id IS NOT NULL AND ${LIVE_TEST_LOCK_SQL("q")}) AS is_live_locked
       FROM question_reports qr
       LEFT JOIN questions q ON q.id::text = qr.question_id::text
       WHERE qr.user_id = $1
@@ -2876,7 +2919,37 @@ router.get("/reports/my", protect, async (req, res) => {
 
     res.json({
       success: true,
-      data: result.rows.map((r) => dbHelpers.toCamel(r)),
+      data: result.rows.map((r) => {
+        const camel = dbHelpers.toCamel(r);
+        const lockedByPro = Boolean(r.is_pro_question) && !canAccessPro;
+        const lockedByLive = Boolean(r.is_live_locked) && !isAdmin;
+        const safeOptions = Array.isArray(camel.options)
+          ? camel.options.map((opt) => {
+              if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+                const { isCorrect, is_correct, correct, ...rest } = opt;
+                return rest;
+              }
+              return opt;
+            })
+          : camel.options;
+        delete camel.isProQuestion;
+        delete camel.isLiveLocked;
+        if (lockedByPro) {
+          return {
+            ...camel,
+            questionText: "Pro question (upgrade required)",
+            options: [],
+            explanation: null,
+            isLocked: true,
+            requiresPro: true,
+          };
+        }
+        return {
+          ...camel,
+          options: safeOptions,
+          explanation: lockedByLive ? null : camel.explanation,
+        };
+      }),
       total: countRes.rows[0]?.total || 0,
       page,
       limit,
@@ -3066,30 +3139,54 @@ router.get("/bookmarks/admin/all", ...practiceAdminGuard, async (req, res) => {
 router.get("/questions", protect, async (req, res) => {
   try {
     const { subject, topic, difficulty, page = 1, limit = 20 } = req.query;
-    const filters = { is_practice: true, subject, topic, difficulty };
-    const allowedFields = ["is_practice", "subject", "topic", "difficulty"];
-    const { executePaginatedQuery } =
-      await import("../../utils/queryBuilder.js");
-    const result = await executePaginatedQuery(
-      dbHelpers,
-      "questions",
-      [
-        "id",
-        "question_text",
-        "options",
-        "subject",
-        "topic",
-        "difficulty",
-        "language",
-      ],
-      filters,
-      allowedFields,
-      { page, limit },
-    );
+    const canAccessPro = EntitlementService.isPro(req.user);
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const offset = (parsedPage - 1) * parsedLimit;
+
+    const conditions = [
+      PRACTICE_Q_WHERE,
+      `($1::boolean = true OR ${buildPracticeProFilter("q")})`,
+    ];
+    const params = [canAccessPro];
+    if (subject) {
+      params.push(subject);
+      conditions.push(`q.subject = $${params.length}`);
+    }
+    if (topic) {
+      params.push(topic);
+      conditions.push(`q.topic = $${params.length}`);
+    }
+    if (difficulty) {
+      params.push(difficulty);
+      conditions.push(`q.difficulty = $${params.length}`);
+    }
+    const whereClause = conditions.join(" AND ");
+
+    const [rowsRes, countRes] = await Promise.all([
+      pool.query(
+        `SELECT q.id, q.question_text, q.options, q.subject, q.topic, q.difficulty, q.language
+         FROM questions q
+         WHERE ${whereClause}
+         ORDER BY q.id DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, parsedLimit, offset],
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM questions q WHERE ${whereClause}`,
+        params,
+      ),
+    ]);
+    const total = countRes.rows[0]?.total || 0;
     res.json({
       success: true,
-      data: result.data,
-      pagination: result.pagination,
+      data: rowsRes.rows.map(toSafeQuestion),
+      pagination: {
+        page: parsedPage,
+        limit: parsedLimit,
+        total,
+        pages: Math.ceil(total / parsedLimit),
+      },
     });
   } catch (error) {
     res
@@ -3550,7 +3647,13 @@ router.get("/questions/:id/explanations", protect, async (req, res) => {
         .json({ success: false, error: "Invalid question ID" });
     }
     const qR = await pool.query(
-      `SELECT id, question_text, question_text_hi, explanation, explanation_hi, options, options_hi, correct_option FROM questions WHERE id = $1`,
+      `SELECT q.id, q.question_text, q.question_text_hi, q.explanation, q.explanation_hi, q.options, q.options_hi,
+              (NOT ${buildPracticeProFilter("q")}) AS is_pro_question,
+              ${LIVE_TEST_LOCK_SQL("q")} AS is_live_locked
+       FROM questions q
+       WHERE q.id = $1
+         AND COALESCE(q.is_active, true) = true
+         AND COALESCE(q.is_deleted, false) = false`,
       [id],
     );
     if (!qR.rows.length)
@@ -3559,6 +3662,19 @@ router.get("/questions/:id/explanations", protect, async (req, res) => {
         .json({ success: false, error: "Question not found" });
 
     const q = qR.rows[0];
+    if (q.is_pro_question && !EntitlementService.isPro(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: "Pro Pass is required to view this explanation",
+        requiresPro: true,
+      });
+    }
+    if (q.is_live_locked && req.user?.role !== "admin" && !req.user?.isAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: "Solutions are locked while the live test is in progress",
+      });
+    }
 
     const v2R = await pool.query(
       `SELECT explanation_text, explanation_visual, explanation_video, explanation_formula FROM question_explanations_v2 WHERE question_id = $1`,
@@ -3726,10 +3842,20 @@ router.post(
           .json({ success: false, error: "Invalid approach ID" });
       }
       const r = await pool.query(
-        `
-      UPDATE question_approaches SET upvotes = upvotes + 1 WHERE id = $1 AND question_id = $2 RETURNING upvotes
-    `,
-        [approachId, questionId],
+        `WITH eligible AS (
+           SELECT id FROM question_approaches
+           WHERE id = $1 AND question_id = $2 AND user_id <> $3
+         ), vote AS (
+           INSERT INTO practice_approach_votes (approach_id, user_id)
+           SELECT id, $3 FROM eligible
+           ON CONFLICT (approach_id, user_id) DO NOTHING
+           RETURNING approach_id
+         )
+         UPDATE question_approaches
+         SET upvotes = COALESCE(upvotes, 0) + (SELECT COUNT(*)::int FROM vote)
+         WHERE id IN (SELECT id FROM eligible)
+         RETURNING upvotes`,
+        [approachId, questionId, req.user.id],
       );
       if (!r.rows.length) {
         return res
@@ -3756,16 +3882,34 @@ router.get("/questions/:id/similar", protect, async (req, res) => {
         .status(400)
         .json({ success: false, error: "Invalid question ID" });
     }
+    const canAccessPro = EntitlementService.isPro(req.user);
     const qR = await pool.query(
-      `SELECT subject_id, topic_id, difficulty FROM questions WHERE id = $1`,
+      `SELECT q.subject_id, q.topic_id, q.difficulty,
+              (NOT ${buildPracticeProFilter("q")}) AS is_pro_question
+       FROM questions q
+       WHERE q.id = $1
+         AND COALESCE(q.is_active, true) = true
+         AND COALESCE(q.is_deleted, false) = false`,
       [id],
     );
     const q = qR.rows[0] || {};
+    if (q.is_pro_question && !canAccessPro) {
+      return res.status(403).json({
+        success: false,
+        error: "Pro Pass is required for this question",
+        requiresPro: true,
+      });
+    }
 
     // Fast random path first (TABLESAMPLE BERNOULLI pre-filter), exact
     // ORDER BY RANDOM() fallback — same try/catch pattern as the picker.
-    const similarWhere = `WHERE (topic_id = $1 OR subject_id = $2) AND id != $3 AND is_practice = true AND is_active = true`;
-    const similarParams = [q.topic_id || 0, q.subject_id || 0, id];
+    const similarWhere = `WHERE (topic_id = $1 OR subject_id = $2) AND id != $3 AND is_practice = true AND COALESCE(is_active, true) = true AND COALESCE(is_deleted, false) = false AND ($4::boolean = true OR ${buildPracticeProFilter("questions")})`;
+    const similarParams = [
+      q.topic_id || 0,
+      q.subject_id || 0,
+      id,
+      canAccessPro,
+    ];
     let simR;
     try {
       simR = await pool.query(
@@ -3794,7 +3938,7 @@ router.get("/questions/:id/similar", protect, async (req, res) => {
 
     res.json({
       success: true,
-      data: simR.rows.map((row) => dbHelpers.toCamel(row)),
+      data: simR.rows.map(toSafeQuestion),
     });
   } catch (err) {
     console.error("GET /questions/:id/similar error:", err);
@@ -3900,6 +4044,9 @@ router.post("/ai/tutor", protect, async (req, res) => {
         .json({ success: false, error: "Invalid question ID" });
     }
 
+    const canAccessPro = EntitlementService.isPro(req.user);
+    const isAdmin = req.user?.role === "admin" || req.user?.isAdmin === true;
+
     // Only look up the question when a numeric questionId was supplied;
     // when absent, skip the query entirely (no behavior change otherwise).
     let q = null;
@@ -3907,10 +4054,43 @@ router.post("/ai/tutor", protect, async (req, res) => {
     let similarTitles = [];
     if (questionId !== undefined && questionId !== null && questionId !== "") {
       const qR = await pool.query(
-        `SELECT id, question_text, explanation, options, correct_option, topic_id, subject_id FROM questions WHERE id = $1`,
+        `SELECT q.id, q.question_text, q.explanation, q.options, q.topic_id, q.subject_id,
+                (NOT ${buildPracticeProFilter("q")}) AS is_pro_question,
+                ${LIVE_TEST_LOCK_SQL("q")} AS is_live_locked
+         FROM questions q
+         WHERE q.id = $1
+           AND COALESCE(q.is_active, true) = true
+           AND COALESCE(q.is_deleted, false) = false`,
         [questionId],
       );
       q = qR.rows[0] || null;
+      if (!q) {
+        return res
+          .status(404)
+          .json({ success: false, error: "Question not found" });
+      }
+      if (q.is_pro_question && !canAccessPro) {
+        return res.status(403).json({
+          success: false,
+          error: "Pro Pass is required for AI tutor on this question",
+          requiresPro: true,
+        });
+      }
+      if (q.is_live_locked && !isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: "AI tutor is locked while the live test is in progress",
+        });
+      }
+      if (Array.isArray(q.options)) {
+        q.options = q.options.map((opt) => {
+          if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+            const { isCorrect, is_correct, correct, ...safeOpt } = opt;
+            return safeOpt;
+          }
+          return opt;
+        });
+      }
       if (q) {
         try {
           const ctxR = await pool.query(
@@ -3927,9 +4107,11 @@ router.post("/ai/tutor", protect, async (req, res) => {
           const simR = await pool.query(
             `SELECT id, question_text FROM questions
               WHERE id <> $1 AND (topic_id = $2 OR subject_id = $3)
+                AND COALESCE(is_active, true) = true
                 AND (is_deleted = false OR is_deleted IS NULL)
+                AND ($4::boolean = true OR ${buildPracticeProFilter("questions")})
               ORDER BY id DESC LIMIT 3`,
-            [q.id, q.topic_id, q.subject_id],
+            [q.id, q.topic_id, q.subject_id, canAccessPro],
           );
           similarTitles = simR.rows.map((r) => ({
             title: `Practice Q${r.id}: ${String(r.question_text || "").slice(0, 90)}`,
@@ -4057,6 +4239,7 @@ router.post("/adaptive-diagnostic", protect, async (req, res) => {
       questionCount: safeQuestionCount,
       durationMinutes: safeDurationMinutes,
       title,
+      canAccessPro: EntitlementService.isPro(req.user),
     });
     res.json(result);
   } catch (err) {

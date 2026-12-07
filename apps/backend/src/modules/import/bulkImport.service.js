@@ -17,9 +17,10 @@ const bulkImportService = {
   async getStats() {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT
           source,
@@ -36,7 +37,7 @@ const bulkImportService = {
 
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -46,9 +47,10 @@ const bulkImportService = {
   async getRecentImports(limit = 20) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT il.*, u.name as imported_by_name
@@ -62,7 +64,7 @@ const bulkImportService = {
 
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -72,9 +74,10 @@ const bulkImportService = {
   async getImportById(id) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT il.*, u.name as imported_by_name
@@ -87,7 +90,7 @@ const bulkImportService = {
 
       return result.rows[0] || null;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

@@ -22,6 +22,11 @@ import {
 import { toast } from "react-hot-toast";
 import { adminAPI } from "../../../shared/lib/dataService";
 import { useSubjects } from "../../../shared/hooks/useSubjects.js";
+import {
+  AssessmentDetailsFields,
+  AssessmentDifficultyField,
+} from "./components/AssessmentDetailsFields";
+import QuestionPicker from "./components/QuestionPicker";
 import { StatsCard } from "./components/StatsCard";
 import { BulkImportModal } from "./components/BulkImportModal.jsx";
 import {
@@ -1632,51 +1637,18 @@ export default function QuizzesManager() {
               {/* Tab 1: Basic Info */}
               {activeFormTab === "basic" && (
                 <div className="space-y-4">
-                  {/* Title */}
-                  <div>
-                    <label
-                      htmlFor="quiz-title"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Quiz Title <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      id="quiz-title"
-                      type="text"
-                      value={formData.title}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          title: e.target.value,
-                        }))
-                      }
-                      placeholder="e.g. Reasoning Speed Drill - Series & Analogies 01"
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 font-semibold"
-                    />
-                  </div>
-
-                  {/* Description */}
-                  <div>
-                    <label
-                      htmlFor="description-overview"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Description / Overview
-                    </label>
-                    <textarea
-                      id="description-overview"
-                      rows={2}
-                      value={formData.description}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          description: e.target.value,
-                        }))
-                      }
-                      placeholder="Brief overview of the quiz topics and target exam audience..."
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500"
-                    />
-                  </div>
+                  <AssessmentDetailsFields
+                    title={formData.title}
+                    titleLabel="Quiz Title"
+                    titlePlaceholder="e.g. Reasoning Speed Drill"
+                    description={formData.description}
+                    onTitle={(title) =>
+                      setFormData((previous) => ({ ...previous, title }))
+                    }
+                    onDescription={(description) =>
+                      setFormData((previous) => ({ ...previous, description }))
+                    }
+                  />
 
                   {/* Subject, Chapter & Topic Hierarchy */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1955,31 +1927,13 @@ export default function QuizzesManager() {
                       />
                     </div>
 
-                    <div>
-                      <label
-                        htmlFor="difficulty"
-                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Difficulty
-                      </label>
-                      <select
-                        id="difficulty"
-                        value={formData.difficulty}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            difficulty: e.target.value,
-                          }))
-                        }
-                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
-                      >
-                        {DIFFICULTY_LEVELS.map((lvl) => (
-                          <option key={lvl.value} value={lvl.value}>
-                            {lvl.label || lvl.value}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <AssessmentDifficultyField
+                      includeVeryHard
+                      value={formData.difficulty}
+                      onChange={(difficulty) =>
+                        setFormData((previous) => ({ ...previous, difficulty }))
+                      }
+                    />
                   </div>
 
                   {/* Tags */}
@@ -2161,103 +2115,49 @@ export default function QuizzesManager() {
                     </div>
                   )}
 
-                  {/* Question Picker Drawer / Inline Modal */}
                   {showQuestionPicker && (
-                    <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-                      <div className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700">
-                        <div className="p-4 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-                          <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                            Select Questions from Question Bank
-                          </h3>
-                          <button
-                            onClick={() => setShowQuestionPicker(false)}
-                            className="text-gray-400 hover:text-gray-600"
-                          >
-                            ✕
-                          </button>
-                        </div>
-
-                        <div className="p-3 border-b border-gray-200 dark:border-gray-700">
-                          <input
-                            type="text"
-                            aria-label="Filter questions by text or subject"
-                            placeholder="Filter questions by text or subject..."
-                            value={pickerSearch}
-                            onChange={(e) => setPickerSearch(e.target.value)}
-                            className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
-                          />
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto p-4 space-y-2">
-                          {pickerFilteredQuestions.length === 0 ? (
-                            <p className="text-center text-gray-400 text-xs py-8">
-                              No more available questions match your search.
-                            </p>
-                          ) : (
-                            pickerFilteredQuestions.map((q) => (
-                              <div
-                                key={q.id || q._id}
-                                className="p-3 bg-gray-50 dark:bg-gray-800/40 border border-gray-200 dark:border-gray-700 rounded-xl flex items-center justify-between gap-3 text-xs hover:border-indigo-300 transition"
-                              >
-                                <div className="space-y-0.5">
-                                  <p className="font-semibold text-gray-900 dark:text-white line-clamp-1">
-                                    {q.questionText ||
-                                      q.question_text ||
-                                      q.text}
-                                  </p>
-                                  <p className="text-[10px] text-gray-400">
-                                    {getSubjectName(q.subject || q.subject_id)}{" "}
-                                    • {q.difficulty || "medium"}
-                                  </p>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setQuizQuestions((prev) => [...prev, q]);
-                                    toast.success("Question added to quiz");
-                                  }}
-                                  className="px-2.5 py-1 bg-indigo-600 text-white font-bold text-[11px] rounded-lg shrink-0 cursor-pointer"
-                                >
-                                  + Add
-                                </button>
-                              </div>
-                            ))
-                          )}
-                        </div>
-
-                        <div className="p-3 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2">
-                          {pickerHasMore ? (
-                            <button
-                              type="button"
-                              disabled={pickerLoading}
-                              onClick={() =>
-                                loadPickerQuestions(
-                                  pickerPage + 1,
-                                  pickerSearch,
-                                )
-                              }
-                              className="px-3 py-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-xl disabled:opacity-50"
-                            >
-                              {pickerLoading
-                                ? "Loading..."
-                                : "Load More Questions"}
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-gray-400">
-                              {pickerLoading ? "Searching..." : ""}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setShowQuestionPicker(false)}
-                            className="px-4 py-1.5 bg-gray-800 text-white text-xs font-bold rounded-xl"
-                          >
-                            Done Adding ({quizQuestions.length} Total)
-                          </button>
-                        </div>
-                      </div>
-                    </div>
+                    <QuestionPicker
+                      search={pickerSearch}
+                      onSearch={setPickerSearch}
+                      questions={pickerFilteredQuestions}
+                      loading={pickerLoading}
+                      onLoadMore={
+                        pickerHasMore
+                          ? () =>
+                              loadPickerQuestions(pickerPage + 1, pickerSearch)
+                          : undefined
+                      }
+                      onClose={() => setShowQuestionPicker(false)}
+                      renderMetadata={(question) =>
+                        `${getSubjectName(question.subject || question.subject_id)} · ${question.difficulty || "medium"}`
+                      }
+                      renderAction={(question) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuizQuestions((previous) => [
+                              ...previous,
+                              question,
+                            ]);
+                            toast.success("Question added to quiz");
+                          }}
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          Add
+                        </button>
+                      )}
+                    >
+                      <span className="text-xs text-gray-500">
+                        {quizQuestions.length} in quiz
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowQuestionPicker(false)}
+                        className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
+                      >
+                        Done
+                      </button>
+                    </QuestionPicker>
                   )}
                 </div>
               )}

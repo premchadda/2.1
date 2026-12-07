@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../../shared/providers/AuthContext";
 import {
   Play,
   Clock,
@@ -440,6 +441,10 @@ function RelatedVideos({ videos, currentVideoId }) {
 
 // Main VideoDetail Component
 export default function VideoDetail() {
+  const { user } = useAuth();
+  const accountKey = user?.id || user?._id || user?.email || "guest";
+  const scopedKey = (kind, videoKey) =>
+    `video:${accountKey}:${kind}:${videoKey}`;
   const {
     subjectSlug: _subjectSlug,
     chapterSlug: _chapterSlug,
@@ -468,11 +473,11 @@ export default function VideoDetail() {
   const [showPlayer, setShowPlayer] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(() => {
     const v = videoId || id;
-    return v ? localStorage.getItem(`video:bookmarked:${v}`) === "1" : false;
+    return v ? localStorage.getItem(scopedKey("bookmarked", v)) === "1" : false;
   });
   const [isLiked, setIsLiked] = useState(() => {
     const v = videoId || id;
-    return v ? localStorage.getItem(`video:liked:${v}`) === "1" : false;
+    return v ? localStorage.getItem(scopedKey("liked", v)) === "1" : false;
   });
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef(null);
@@ -484,9 +489,17 @@ export default function VideoDetail() {
   const [activeBottomTab, setActiveBottomTab] = useState("overview");
   const [notes, setNotes] = useState(() => {
     const v = videoId || id;
-    return v ? localStorage.getItem(`video:notes:${v}`) || "" : "";
+    return v ? localStorage.getItem(scopedKey("notes", v)) || "" : "";
   });
   const [notesSaved, setNotesSaved] = useState(false);
+
+  useEffect(() => {
+    const v = videoId || id;
+    if (!v) return;
+    setIsBookmarked(localStorage.getItem(scopedKey("bookmarked", v)) === "1");
+    setIsLiked(localStorage.getItem(scopedKey("liked", v)) === "1");
+    setNotes(localStorage.getItem(scopedKey("notes", v)) || "");
+  }, [accountKey, videoId, id]);
 
   useEffect(() => {
     return () => {
@@ -517,7 +530,7 @@ export default function VideoDetail() {
   const handleSaveNotes = () => {
     const v = videoId || id;
     if (v) {
-      localStorage.setItem(`video:notes:${v}`, notes);
+      localStorage.setItem(scopedKey("notes", v), notes);
       setNotesSaved(true);
       if (notesSavedTimerRef.current) clearTimeout(notesSavedTimerRef.current);
       notesSavedTimerRef.current = setTimeout(() => setNotesSaved(false), 2000);
@@ -725,7 +738,7 @@ export default function VideoDetail() {
     setIsBookmarked((prev) => {
       const next = !prev;
       const v = videoId || id;
-      if (v) localStorage.setItem(`video:bookmarked:${v}`, next ? "1" : "0");
+      if (v) localStorage.setItem(scopedKey("bookmarked", v), next ? "1" : "0");
       return next;
     });
   };
@@ -1232,7 +1245,7 @@ export default function VideoDetail() {
                     const v = videoId || id;
                     if (v)
                       localStorage.setItem(
-                        `video:liked:${v}`,
+                        scopedKey("liked", v),
                         next ? "1" : "0",
                       );
                     return next;

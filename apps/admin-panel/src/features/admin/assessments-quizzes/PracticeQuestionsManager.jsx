@@ -1,11 +1,9 @@
-import SubtopicSelect from "./components/SubtopicSelect";
-import { OptionEditor } from "./components/OptionEditor";
-import RichQuestionField from "./components/RichQuestionField";
+import QuestionForm from "./components/QuestionForm";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import {
   alignOptionTranslations,
-  editOptionOrder,
   getChoiceOptionIds,
+  getEditorAnswer,
 } from "./components/questionOptionEdits";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -27,18 +25,16 @@ import {
   RefreshCw,
   Search,
   BookMarked,
-  Lightbulb,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { adminAPI } from "../../../shared/lib/dataService";
 import { useSubjects } from "../../../shared/hooks/useSubjects.js";
 import { BulkImportModal } from "./components/BulkImportModal";
 import { StatsCard } from "./components/StatsCard";
-import { Badge } from "./components/Badge";
+import Badge from "../../../shared/components/ui/Badge";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import EmptyState from "../../../shared/components/ui/EmptyState";
 import { DIFFICULTY_LEVELS } from "../../../shared/config/difficultyConfig.js";
-import { QUESTION_TYPES } from "../../../shared/config/questionConstants.js";
 import { isSafeImageUrl } from "../../../shared/lib/sanitizeHtml.js";
 
 const DEFAULT_FORM_DATA = {
@@ -115,7 +111,6 @@ export default function PracticeQuestionsManager() {
   const [aiPromptTopic, setAiPromptTopic] = useState("");
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiFallbackBanner, setAiFallbackBanner] = useState(null);
-  const [activeFormTab, setActiveFormTab] = useState("english"); // 'english' | 'hindi' | 'scoring'
 
   // Debounce search query before querying backend pagination
   useEffect(() => {
@@ -567,24 +562,10 @@ export default function PracticeQuestionsManager() {
           : null,
       subtopicId: selectedSubtopic ?? null,
     });
-    setActiveFormTab("english");
     setShowFormModal(true);
   };
 
   const handleOpenEditModal = (q) => {
-    const rawCorrect =
-      q.correctOption ??
-      q.correct_option ??
-      q.correctAnswer ??
-      q.correct_answer ??
-      q.correct_option_id ??
-      q.correctOptionId ??
-      q.correct ??
-      q.answer ??
-      // BUGFIX (first-option-marked-correct): was `?? 0` — pre-ticked
-      // Option A for questions whose stored answer field was missing,
-      // and a careless save persisted that fabrication.
-      null;
     const matchedSubjectId = resolveSubjectId(
       q.subjectId ?? q.subject_id ?? q.subject ?? "",
     );
@@ -616,7 +597,7 @@ export default function PracticeQuestionsManager() {
       optionsHi: Array.isArray(q.optionsHi || q.options_hi)
         ? q.optionsHi || q.options_hi
         : ["", "", "", ""],
-      correctOption: Array.isArray(rawCorrect) ? [...rawCorrect] : rawCorrect,
+      correctOption: getEditorAnswer(q),
       explanation: q.explanation || "",
       explanationHi: q.explanationHi || q.explanation_hi || "",
       hint: q.hint || "",
@@ -633,24 +614,10 @@ export default function PracticeQuestionsManager() {
       imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
       expectedVersion: q.version ?? null,
     });
-    setActiveFormTab("english");
     setShowFormModal(true);
   };
 
   const handleDuplicateQuestion = (q) => {
-    const rawCorrect =
-      q.correctOption ??
-      q.correct_option ??
-      q.correctAnswer ??
-      q.correct_answer ??
-      q.correct_option_id ??
-      q.correctOptionId ??
-      q.correct ??
-      q.answer ??
-      // BUGFIX (first-option-marked-correct): was `?? 0` — pre-ticked
-      // Option A for questions whose stored answer field was missing,
-      // and a careless save persisted that fabrication.
-      null;
     const matchedSubjectId = resolveSubjectId(
       q.subjectId ?? q.subject_id ?? q.subject ?? "",
     );
@@ -686,7 +653,7 @@ export default function PracticeQuestionsManager() {
           : ["", "", "", ""]),
       ],
 
-      correctOption: Array.isArray(rawCorrect) ? [...rawCorrect] : rawCorrect,
+      correctOption: getEditorAnswer(q),
       explanation: q.explanation || "",
       explanationHi: q.explanationHi || q.explanation_hi || "",
       hint: q.hint || "",
@@ -695,134 +662,80 @@ export default function PracticeQuestionsManager() {
       imageUrl: q.imageUrl || q.image_url || q.image || "",
       imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
     });
-    setActiveFormTab("english");
     setShowFormModal(true);
     toast.success("Question duplicated to editor");
   };
 
-  const handleSaveQuestion = async (statusOverride) => {
-    if (!formData.questionText.trim()) {
-      toast.error("Question text (English) is required");
-      setActiveFormTab("english");
-      return;
-    }
-
-    if (!formData.subject) {
-      toast.error("Please select a subject");
-      return;
-    }
-
-    if (formData.imageUrl && !isSafeImageUrl(formData.imageUrl)) {
-      toast.error("Image URL must be http, https, or data URI");
-      return;
-    }
-
-    if (
-      formData.type === "mcq" &&
-      (!formData.options || formData.options.length < 2)
-    ) {
-      toast.error("At least 2 options are required for MCQ questions");
-      return;
-    }
-
-    if (formData.type === "msq") {
-      const selected = Array.isArray(formData.correctOption)
-        ? formData.correctOption
-        : [formData.correctOption];
-      if (
-        selected.filter((v) => v !== null && v !== undefined && v !== "")
-          .length === 0
-      ) {
-        toast.error("Select at least one correct option for MSQ questions");
-        return;
-      }
-    }
-
-    if (formData.type === "numeric") {
-      if (
-        formData.correctOption === null ||
-        formData.correctOption === undefined ||
-        String(formData.correctOption).trim() === ""
-      ) {
-        toast.error("Enter the numerical answer before saving");
-        return;
-      }
-    } else if (
-      formData.type !== "msq" &&
-      formData.type !== "descriptive" &&
-      (formData.correctOption === null ||
-        formData.correctOption === undefined ||
-        formData.correctOption === "" ||
-        !Number.isInteger(Number(formData.correctOption)))
-    ) {
-      toast.error("Select the correct option before saving");
-      return;
-    }
-
+  const handleSaveQuestion = async (questionData, statusOverride) => {
     setSaving(true);
-    const rawMarks = Number(formData.marks);
-    const rawNeg = Number(formData.negativeMarks);
+    const rawMarks = Number(questionData.marks);
+    const rawNeg = Number(questionData.negativeMarks);
     const resolvedChapterId =
-      formData.chapterId ??
-      (formData.chapter && /^\d+$/.test(String(formData.chapter))
-        ? Number(formData.chapter)
-        : formData.chapter || null);
+      questionData.chapterId ??
+      (questionData.chapter && /^\d+$/.test(String(questionData.chapter))
+        ? Number(questionData.chapter)
+        : questionData.chapter || null);
     const resolvedTopicId =
-      formData.topicId ??
-      (formData.topic && /^\d+$/.test(String(formData.topic))
-        ? Number(formData.topic)
-        : formData.topic || null);
+      questionData.topicId ??
+      (questionData.topic && /^\d+$/.test(String(questionData.topic))
+        ? Number(questionData.topic)
+        : questionData.topic || null);
     const resolvedCorrectOption =
-      formData.type === "msq"
-        ? Array.isArray(formData.correctOption)
-          ? formData.correctOption
-          : [Number(formData.correctOption)]
-        : formData.type === "descriptive"
-          ? (formData.correctOption ?? null)
-          : formData.type === "numeric"
-            ? formData.correctOption != null &&
-              String(formData.correctOption).trim() !== ""
-              ? String(formData.correctOption).trim()
+      questionData.type === "msq"
+        ? Array.isArray(questionData.correctOption)
+          ? questionData.correctOption
+          : [Number(questionData.correctOption)]
+        : questionData.type === "descriptive"
+          ? (questionData.correctOption ?? null)
+          : questionData.type === "numeric"
+            ? questionData.correctOption != null &&
+              String(questionData.correctOption).trim() !== ""
+              ? String(questionData.correctOption).trim()
               : null
-            : formData.correctOption === null ||
-                formData.correctOption === undefined ||
-                formData.correctOption === ""
+            : questionData.correctOption === null ||
+                questionData.correctOption === undefined ||
+                questionData.correctOption === ""
               ? null
-              : Number(formData.correctOption);
+              : Number(questionData.correctOption);
 
     const matchedSubject = subjects.find(
       (s) =>
         String(s.id ?? s._id) ===
-          String(formData.subjectId || formData.subject) ||
+          String(questionData.subjectId || questionData.subject) ||
         String(s.label || s.name || "").toLowerCase() ===
-          String(formData.subject || "").toLowerCase(),
+          String(questionData.subject || "").toLowerCase(),
     );
     const resolvedSubjectId =
       matchedSubject?.id ??
       matchedSubject?._id ??
-      formData.subjectId ??
-      (formData.subject && /^\d+$/.test(String(formData.subject))
-        ? Number(formData.subject)
+      questionData.subjectId ??
+      (questionData.subject && /^\d+$/.test(String(questionData.subject))
+        ? Number(questionData.subject)
         : null);
     const resolvedSubjectLabel =
-      matchedSubject?.label || matchedSubject?.name || String(formData.subject);
+      matchedSubject?.label ||
+      matchedSubject?.name ||
+      String(questionData.subject);
 
-    const { optionIds, expectedVersion, ...fields } = formData;
+    const { optionIds, expectedVersion, ...fields } = questionData;
     const payload = {
       ...fields,
       subject: resolvedSubjectLabel,
       subjectId: resolvedSubjectId,
-      optionsHi: alignOptionTranslations(formData.options, formData.optionsHi),
+      optionsHi: alignOptionTranslations(
+        questionData.options,
+        questionData.optionsHi,
+      ),
       ...(editingQuestion &&
         Array.isArray(optionIds) && {
-          optionIds: formData.options.map(
+          optionIds: questionData.options.map(
             (_, index) => optionIds[index] ?? null,
           ),
         }),
       chapterId: resolvedChapterId,
       topicId: resolvedTopicId,
-      imageAssetId: formData.imageAssetId ?? null,
-      status: statusOverride || formData.status || "active",
+      imageAssetId: questionData.imageAssetId ?? null,
+      status: statusOverride || questionData.status || "active",
       isPractice: true,
       category: "practice",
       correctOption: resolvedCorrectOption,
@@ -2101,644 +2014,19 @@ export default function PracticeQuestionsManager() {
         )}
       </div>
 
-      {/* 7. Full Question Creator / Editor Modal */}
-      {showFormModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-4xl max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-800">
-            {/* Modal Header */}
-            <div className="px-6 py-4 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-                  {editingQuestion
-                    ? "Edit Practice Question"
-                    : "Create Practice Question"}
-                </h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Subject-specific adaptive question for Practice Lab
-                </p>
-              </div>
-              <button
-                onClick={() => setShowFormModal(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
-              {/* Classification Grid */}
-              <div className="bg-gray-50 dark:bg-gray-800/50 p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3">
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-                  Hierarchy & Classification
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {/* Subject */}
-                  <div>
-                    <label
-                      htmlFor="subject"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Subject <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      id="subject"
-                      value={formData.subject}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFormData((prev) => ({
-                          ...prev,
-                          subject: val,
-                          subjectId: val
-                            ? /^\d+$/.test(val)
-                              ? Number(val)
-                              : val
-                            : null,
-                          chapter: "",
-                          chapterId: null,
-                          topic: "",
-                          topicId: null,
-                          subtopicId: null,
-                        }));
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
-                    >
-                      <option value="">— Select Subject —</option>
-                      {formData.subject &&
-                        !subjects.some(
-                          (s) => String(s.id) === String(formData.subject),
-                        ) && (
-                          <option value={formData.subject}>
-                            {formData.subject} (saved)
-                          </option>
-                        )}
-                      {subjects.map((s, idx) => (
-                        <option
-                          key={s.id || s.label || s.name || idx}
-                          value={s.id}
-                        >
-                          {s.icon || "▪"} {s.label || s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Chapter */}
-                  <div>
-                    <label
-                      htmlFor="chapter"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Chapter
-                    </label>
-                    <select
-                      id="chapter"
-                      value={formData.chapter}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFormData((prev) => ({
-                          ...prev,
-                          chapter: val,
-                          chapterId: val
-                            ? /^\d+$/.test(val)
-                              ? Number(val)
-                              : val
-                            : null,
-                          topic: "",
-                          topicId: null,
-                          subtopicId: null,
-                        }));
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
-                    >
-                      <option value="">— Select Chapter —</option>
-                      {chapters
-                        .filter(
-                          (c) =>
-                            !(formData.subjectId || formData.subject) ||
-                            String(
-                              c.subjectId || c.subject_id || c.studyMaterialId,
-                            ) ===
-                              String(formData.subjectId || formData.subject),
-                        )
-                        .map((c, idx) => (
-                          <option
-                            key={c.id || c._id || c.name || idx}
-                            value={c.id || c._id}
-                          >
-                            {c.name || c.title}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-
-                  {/* Topic */}
-                  <div>
-                    <label
-                      htmlFor="topic"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Topic
-                    </label>
-                    <select
-                      id="topic"
-                      value={formData.topic}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFormData((prev) => ({
-                          ...prev,
-                          topic: val,
-                          subtopicId: null,
-                          topicId: val
-                            ? /^\d+$/.test(val)
-                              ? Number(val)
-                              : val
-                            : null,
-                        }));
-                      }}
-                      className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-amber-500"
-                    >
-                      <option value="">— Select Topic —</option>
-                      {topics
-                        .filter(
-                          (t) =>
-                            !formData.chapter ||
-                            String(t.chapterId || t.chapter_id) ===
-                              String(formData.chapter),
-                        )
-                        .map((t, idx) => (
-                          <option
-                            key={t.id || t._id || t.name || idx}
-                            value={t.id || t._id}
-                          >
-                            {t.name || t.title}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <SubtopicSelect
-                    topicId={formData.topicId || formData.topic}
-                    value={formData.subtopicId}
-                    onChange={(subtopicId) =>
-                      setFormData((previous) => ({ ...previous, subtopicId }))
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Bilingual Tab Switcher */}
-              <div className="flex items-center gap-2 border-b border-gray-200 dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => setActiveFormTab("english")}
-                  className={`px-4 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
-                    activeFormTab === "english"
-                      ? "border-amber-500 text-amber-600 dark:text-amber-400"
-                      : "border-transparent text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  🇬🇧 English Content
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveFormTab("hindi")}
-                  className={`px-4 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
-                    activeFormTab === "hindi"
-                      ? "border-amber-500 text-amber-600 dark:text-amber-400"
-                      : "border-transparent text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  🇮🇳 Hindi Content (हिंदी सामग्री)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveFormTab("scoring")}
-                  className={`px-4 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
-                    activeFormTab === "scoring"
-                      ? "border-amber-500 text-amber-600 dark:text-amber-400"
-                      : "border-transparent text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  ⚙ Scoring & Socratic AI
-                </button>
-              </div>
-
-              {/* Tab 1: English Content */}
-              {activeFormTab === "english" && (
-                <div className="space-y-4">
-                  <RichQuestionField
-                    id="question-text-english"
-                    label="Question Text (English)"
-                    rows={4}
-                    required
-                    value={formData.questionText ?? ""}
-                    onChange={(questionText) =>
-                      setFormData((previous) => ({ ...previous, questionText }))
-                    }
-                  />
-
-                  {/* Image URL */}
-                  <div>
-                    <label
-                      htmlFor="attached-image-url-optional"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Attached Image URL (Optional)
-                    </label>
-                    <input
-                      id="attached-image-url-optional"
-                      type="text"
-                      value={formData.imageUrl}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          imageUrl: e.target.value,
-                        }))
-                      }
-                      placeholder="https://example.com/diagram.png"
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  {/* Answer / Options Editor */}
-                  {formData.type === "numeric" ? (
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="correct-answer-numerical"
-                        className="block text-xs font-bold text-gray-700 dark:text-gray-300"
-                      >
-                        Correct Numerical Answer{" "}
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        id="correct-answer-numerical"
-                        type="text"
-                        inputMode="decimal"
-                        value={formData.correctOption ?? ""}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            correctOption: e.target.value,
-                          }))
-                        }
-                        placeholder="Enter numerical value, decimal, or range (e.g. 42, 3.14, 1.5-2.0)"
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                      />
-                    </div>
-                  ) : formData.type === "descriptive" ? (
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="model-answer"
-                        className="block text-xs font-bold text-gray-700 dark:text-gray-300"
-                      >
-                        Model Answer (Optional)
-                      </label>
-                      <textarea
-                        id="model-answer"
-                        rows={4}
-                        value={formData.correctOption ?? ""}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            correctOption: e.target.value,
-                          }))
-                        }
-                        placeholder="Enter optional model answer or marking points..."
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                      />
-                    </div>
-                  ) : (
-                    <OptionEditor
-                      options={formData.options}
-                      correctOption={formData.correctOption}
-                      onChange={(options) =>
-                        setFormData((previous) => ({ ...previous, options }))
-                      }
-                      onCorrectChange={(correctOption) =>
-                        setFormData((previous) => ({
-                          ...previous,
-                          correctOption,
-                        }))
-                      }
-                      onOptionOrderChange={(order) =>
-                        setFormData((previous) =>
-                          editOptionOrder(previous, order),
-                        )
-                      }
-                      type={formData.type}
-                    />
-                  )}
-
-                  <RichQuestionField
-                    id="explanation-and-amp-detailed-solution-en"
-                    label="Explanation & Detailed Solution (English)"
-                    rows={3}
-
-                    value={formData.explanation ?? ""}
-                    onChange={(explanation) =>
-                      setFormData((previous) => ({ ...previous, explanation }))
-                    }
-                  />
-                </div>
-              )}
-
-              {/* Tab 2: Hindi Content */}
-              {activeFormTab === "hindi" && (
-                <div className="space-y-4">
-                  <RichQuestionField
-                    id="hindi-question-text"
-                    label="प्रश्न (हिंदी में - Hindi Question Text)"
-                    rows={4}
-
-                    value={formData.questionTextHi ?? ""}
-                    onChange={(questionTextHi) =>
-                      setFormData((previous) => ({
-                        ...previous,
-                        questionTextHi,
-                      }))
-                    }
-                  />
-
-                  {/* Hindi Options */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
-                      विकल्प (हिंदी में - Hindi Options)
-                    </label>
-                    <div className="space-y-2">
-                      {formData.options.map((_, i) => (
-                        <div key={i} className="flex items-center gap-2">
-                          <span className="w-6 text-xs font-bold text-gray-500 font-mono text-center">
-                            {String.fromCharCode(65 + i)}
-                          </span>
-                          <input
-                            type="text"
-                            aria-label={`Option ${String.fromCharCode(65 + i)} (Hindi)`}
-                            value={formData.optionsHi[i] || ""}
-                            onChange={(e) => {
-                              const newOptsHi = [...formData.optionsHi];
-                              newOptsHi[i] = e.target.value;
-                              setFormData((prev) => ({
-                                ...prev,
-                                optionsHi: newOptsHi,
-                              }));
-                            }}
-                            placeholder={`विकल्प ${String.fromCharCode(65 + i)} (हिंदी)`}
-                            className="flex-1 px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <RichQuestionField
-                    id="hindi-solution"
-                    label="व्याख्या / हल (हिंदी में - Hindi Solution)"
-                    rows={3}
-
-                    value={formData.explanationHi ?? ""}
-                    onChange={(explanationHi) =>
-                      setFormData((previous) => ({
-                        ...previous,
-                        explanationHi,
-                      }))
-                    }
-                  />
-                </div>
-              )}
-
-              {/* Tab 3: Scoring & Socratic AI */}
-              {activeFormTab === "scoring" && (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    {/* Difficulty */}
-                    <div>
-                      <label
-                        htmlFor="difficulty"
-                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Difficulty
-                      </label>
-                      <select
-                        id="difficulty"
-                        value={formData.difficulty}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            difficulty: e.target.value,
-                          }))
-                        }
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
-                      >
-                        {DIFFICULTY_LEVELS.map((lvl) => (
-                          <option key={lvl.value} value={lvl.value}>
-                            {lvl.label || lvl.value}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Question Type */}
-                    <div>
-                      <label
-                        htmlFor="question-type"
-                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Question Type
-                      </label>
-                      <select
-                        id="question-type"
-                        value={formData.type}
-                        onChange={(e) => {
-                          const nt = e.target.value;
-                          setFormData((prev) => {
-                            if (nt === "numeric" || nt === "descriptive") {
-                              return {
-                                ...editOptionOrder(prev, []),
-                                type: nt,
-                                correctOption: nt === "numeric" ? "" : null,
-                              };
-                            }
-                            if (nt === "true_false" || nt === "true-false") {
-                              return {
-                                ...editOptionOrder(prev, [-1, -1]),
-                                type: nt,
-                                options: ["True", "False"],
-                                correctOption: null,
-                              };
-                            }
-                            if (nt === "msq") {
-                              return {
-                                ...prev,
-                                type: nt,
-                                options: prev.options?.length
-                                  ? prev.options
-                                  : ["", "", "", ""],
-                                correctOption: Array.isArray(prev.correctOption)
-                                  ? prev.correctOption
-                                  : [],
-                              };
-                            }
-                            return {
-                              ...prev,
-                              type: nt,
-                              options: prev.options?.length
-                                ? prev.options
-                                : ["", "", "", ""],
-                              correctOption: null,
-                            };
-                          });
-                        }}
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
-                      >
-                        {QUESTION_TYPES.map((t) => (
-                          <option key={t.value} value={t.value}>
-                            {t.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Marks */}
-                    <div>
-                      <label
-                        htmlFor="marks"
-                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Marks (+)
-                      </label>
-                      <input
-                        id="marks"
-                        type="number"
-                        step="0.5"
-                        value={formData.marks}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            marks: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
-                      />
-                    </div>
-
-                    {/* Negative Marks */}
-                    <div>
-                      <label
-                        htmlFor="negative-marks"
-                        className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Negative Marks (-)
-                      </label>
-                      <input
-                        id="negative-marks"
-                        type="number"
-                        step="any"
-                        value={formData.negativeMarks}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            negativeMarks: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Socratic Hint */}
-                  <div>
-                    <label
-                      htmlFor="socratic-ai-hint-given-to-students-when-"
-                      className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1"
-                    >
-                      <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-                      Socratic AI Hint (Given to students when stuck in Practice
-                      Lab)
-                    </label>
-                    <input
-                      id="socratic-ai-hint-given-to-students-when-"
-                      type="text"
-                      value={formData.hint}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          hint: e.target.value,
-                        }))
-                      }
-                      placeholder="e.g. Try applying the formula Speed = Distance / Time..."
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-amber-500"
-                    />
-                  </div>
-
-                  {/* Tags */}
-                  <div>
-                    <label
-                      htmlFor="tags-comma-separated"
-                      className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Tags (Comma-separated)
-                    </label>
-                    <input
-                      id="tags-comma-separated"
-                      type="text"
-                      value={
-                        Array.isArray(formData.tags)
-                          ? formData.tags.join(", ")
-                          : formData.tags
-                      }
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          tags: e.target.value
-                            .split(",")
-                            .map((t) => t.trim())
-                            .filter(Boolean),
-                        }))
-                      }
-                      placeholder="pyq-2024, ssc-cgl, algebra, speed-distance"
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-6 py-4 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => setShowFormModal(false)}
-                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 text-xs font-semibold rounded-xl transition cursor-pointer"
-              >
-                Cancel
-              </button>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSaveQuestion("draft")}
-                  className="px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50"
-                >
-                  Save as Draft
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSaveQuestion("active")}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-50"
-                >
-                  {saving
-                    ? "Saving..."
-                    : editingQuestion
-                      ? "Update Question"
-                      : "Publish Question"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <QuestionForm
+        practice
+        isOpen={showFormModal}
+        onClose={() => setShowFormModal(false)}
+        onSubmit={handleSaveQuestion}
+        formData={formData}
+        setFormData={setFormData}
+        editingId={editingQuestion?.id ?? editingQuestion?._id}
+        subjects={subjects}
+        chapters={chapters}
+        topics={topics}
+        saving={saving}
+      />
 
       {/* 8. Slide-over Preview Drawer */}
       {previewQuestion && (

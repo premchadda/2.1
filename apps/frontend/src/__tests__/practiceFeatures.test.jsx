@@ -417,7 +417,7 @@ describe("PracticeWorkspace Language Persistence & Hindi Rendering", () => {
     });
 
     // Preference should be saved in localStorage
-    expect(localStorage.getItem("trstprep_practice_lang")).toBe("hi");
+    expect(localStorage.getItem("trstprep_practice_lang:guest")).toBe("hi");
 
     // Select option -> immediately checks answer without a separate Check Answer button
     const optionB = screen.getByRole("button", { name: /B.*४/i });
@@ -442,7 +442,7 @@ describe("PracticeWorkspace Language Persistence & Hindi Rendering", () => {
     });
 
     // Language in localStorage must remain "hi"
-    expect(localStorage.getItem("trstprep_practice_lang")).toBe("hi");
+    expect(localStorage.getItem("trstprep_practice_lang:guest")).toBe("hi");
   });
 
   it("displays Q2/20 before question, checks answer immediately on option click, and omits Skip and Check Answer buttons", async () => {

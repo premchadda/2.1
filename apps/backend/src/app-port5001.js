@@ -33,7 +33,10 @@ import {
   runMigrations,
   previewMigrations,
 } from "./infrastructure/database/migrationRunner.js";
-import { warmPools } from "../config/database-replicas.js";
+import {
+  warmPools,
+  verifyRuntimeDatabaseRoles,
+} from "../config/database-replicas.js";
 import {
   errorHandler,
   notFoundHandler,
@@ -206,23 +209,12 @@ process.env.FRONTEND_URL =
 process.env.ADMIN_PANEL_URL =
   process.env.ADMIN_PANEL_URL || "https://trstprep-admin.vercel.app";
 
-// If JWT_REFRESH_SECRET is missing but JWT_SECRET is provided, derive a secure cryptographic fallback
-if (!process.env.JWT_REFRESH_SECRET && process.env.JWT_SECRET) {
-  process.env.JWT_REFRESH_SECRET = crypto
-    .createHmac("sha256", process.env.JWT_SECRET)
-    .update("trstprep-refresh-key-salt")
-    .digest("hex");
-  console.warn(
-    "⚠️ JWT_REFRESH_SECRET not explicitly set. Derived secure HMAC fallback from JWT_SECRET.",
-  );
-}
-
 // HIGH-10 FIX (previously orphaned — nothing imported this module):
 // validate the runtime environment before boot, AFTER the FRONTEND_URL /
 // ADMIN_PANEL_URL fallback assignments above so honest deployments pass.
 import "./utils/env-validation.mjs";
 
-const requiredEnvVars = ["DATABASE_URL", "JWT_SECRET"];
+const requiredEnvVars = ["DATABASE_URL", "JWT_SECRET", "JWT_REFRESH_SECRET"];
 const missingEnvVars = requiredEnvVars.filter((v) => !process.env[v]);
 if (missingEnvVars.length > 0) {
   const errMsg = `❌ Missing required environment variable(s): ${missingEnvVars.join(", ")}. Please set them in your deployment dashboard.`;
@@ -232,6 +224,14 @@ if (missingEnvVars.length > 0) {
 }
 
 const jwtSecret = process.env.JWT_SECRET;
+if (
+  process.env.JWT_REFRESH_SECRET === jwtSecret ||
+  process.env.JWT_REFRESH_SECRET.length < 32
+) {
+  throw new Error(
+    "JWT_REFRESH_SECRET must be distinct from JWT_SECRET and at least 32 characters.",
+  );
+}
 if (
   !jwtSecret ||
   jwtSecret.length < 32 ||
@@ -279,10 +279,11 @@ app.use(compressionMiddleware);
 
 // FIX #14: Enable strong ETags for JSON API responses (static mounts already set etag).
 app.set("etag", "strong");
-// Trust proxy so req.ip reflects the real client IP when behind nginx/load balancer.
-// 1 = trust one hop (the nginx proxy directly in front of us). Increase if there's
-// a CDN in front (e.g., 2 for Cloudflare -> nginx -> Express).
-app.set("trust proxy", 1);
+const trustedProxyCidrs = (process.env.TRUST_PROXY_CIDRS || "")
+  .split(",")
+  .map((cidr) => cidr.trim())
+  .filter(Boolean);
+app.set("trust proxy", trustedProxyCidrs.length ? trustedProxyCidrs : false);
 
 const helmetOptions = {
   crossOriginEmbedderPolicy: false,
@@ -357,11 +358,26 @@ if (
   process.env.NODE_ENV === "production" &&
   process.env.ENFORCE_HTTPS === "true"
 ) {
+  const canonicalOrigin = new URL(process.env.CANONICAL_API_ORIGIN);
+  if (
+    canonicalOrigin.protocol !== "https:" ||
+    canonicalOrigin.username ||
+    canonicalOrigin.password ||
+    canonicalOrigin.pathname !== "/" ||
+    canonicalOrigin.search ||
+    canonicalOrigin.hash
+  ) {
+    throw new Error("CANONICAL_API_ORIGIN must be an HTTPS origin.");
+  }
   app.use((req, res, next) => {
-    if (req.headers["x-forwarded-proto"] !== "https") {
-      return res.redirect(301, `https://${req.headers.host}${req.url}`);
-    }
-    next();
+    if (req.secure) return next();
+    const location = new URL(canonicalOrigin);
+    const incoming = req.originalUrl || "/";
+    const queryIndex = incoming.indexOf("?");
+    location.pathname =
+      queryIndex < 0 ? incoming : incoming.slice(0, queryIndex);
+    location.search = queryIndex < 0 ? "" : incoming.slice(queryIndex);
+    return res.redirect(308, location.href);
   });
 }
 app.use(helmet(helmetOptions));
@@ -479,6 +495,7 @@ const generalLimiter = rateLimit({
   skip: (req) =>
     isUserAdminRequest(req) ||
     req.path === "/health" ||
+    req.path === "/healthz" ||
     (!isProduction && req.headers["x-load-test"] === "true"),
 });
 
@@ -512,6 +529,7 @@ const authLimiter = rateLimit({
   skip: (req) =>
     isUserAdminRequest(req) ||
     req.path === "/health" ||
+    req.path === "/healthz" ||
     (req.method === "GET" && (req.path === "/me" || req.path === "/csrf")),
 });
 
@@ -564,7 +582,10 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
 // Sanitize URL to avoid leaking PII in query logs (Issue #164)
 morgan.token("url-sanitize", (req) => {
-  const urlStr = req.originalUrl || req.url || "";
+  const urlStr = (req.originalUrl || req.url || "").replace(
+    /(\/auth\/verify-email\/)[^/?#]+/gi,
+    "$1[MASKED]",
+  );
   try {
     const [path, query] = urlStr.split("?");
     if (!query) return urlStr;
@@ -593,10 +614,7 @@ morgan.token("url-sanitize", (req) => {
   }
 });
 
-const morganFormat =
-  process.env.NODE_ENV === "production"
-    ? ":method :url-sanitize :status :response-time ms"
-    : "dev";
+const morganFormat = ":method :url-sanitize :status :response-time ms";
 app.use(morgan(morganFormat));
 app.use(monitoringMiddleware);
 app.use(publicIdResponseMiddleware);
@@ -611,6 +629,14 @@ app.get("/", (req, res) => {
   res.json({
     success: true,
     status: "online",
+  });
+});
+
+// Lightweight zero-DB liveness probe for Render & keep-warm monitors
+app.get("/healthz", (_req, res) => {
+  res.status(200).json({
+    status: "ok",
+    uptime: Math.round(process.uptime()),
   });
 });
 
@@ -732,11 +758,12 @@ app.use(requestDedup);
 // caches remain authoritative; heavy unrouted public paths are covered by
 // their own namespace caches.
 app.use(cacheControlMiddleware);
+app.use(maintenanceMiddleware);
 app.use("/api/auth", authLimiter, authRoutes);
 
 const UPLOAD_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const UPLOAD_RATE_LIMIT_MAX = parseInt(
-  process.env.UPLOAD_RATE_LIMIT_MAX || "100",
+  process.env.UPLOAD_RATE_LIMIT_MAX || "10",
   10,
 );
 const uploadLimiter = rateLimit({
@@ -758,18 +785,20 @@ app.use("/api/admin/assets/upload", uploadLimiter);
 // publicly for backward compatibility (study-material PDFs, etc.), and the
 // public avatar/banner route below is intentionally left unguarded.
 const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|avif|svg)$/i;
+const PUBLIC_PROFILE_ASSET_RE = /^(avatar|banner)_\d+_/i;
 
 // Image auth must run BEFORE imageOptimization and static serving so that
 // unauthenticated requests cannot bypass requireImageAuth by appending ?w=... or ?format=...
 app.use(
   "/uploads",
   (req, res, next) => {
+    const baseName = path.basename(req.path);
     // Avatars/banners are public profile assets — exempt from image auth
-    if (/avatar_|banner_/i.test(req.path)) return next();
-    // Guard images, PDFs, test imports, and uploaded documents with requireImageAuth
+    if (PUBLIC_PROFILE_ASSET_RE.test(baseName)) return next();
+    // Guard images, PDFs, videos, test imports, and uploaded documents with requireImageAuth
     if (
       IMAGE_EXT_RE.test(req.path) ||
-      /\.(pdf|json|csv|xlsx|xls)$/i.test(req.path) ||
+      /\.(pdf|json|csv|xlsx|xls|mp4|webm|mkv)$/i.test(req.path) ||
       /\/test-imports\//i.test(req.path)
     ) {
       return requireImageAuth(req, res, next);
@@ -788,8 +817,8 @@ app.use(
   }),
   (req, res, next) => {
     // Check if an avatar/banner was requested from a legacy path or missing file
-    if (/avatar_/i.test(req.path)) {
-      const filename = path.basename(req.path);
+    const filename = path.basename(req.path);
+    if (PUBLIC_PROFILE_ASSET_RE.test(filename) && /^avatar_/i.test(filename)) {
       const inAvatars = path.join(
         __dirname,
         "..",
@@ -831,8 +860,7 @@ app.use(
           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-label="User avatar"><rect width="80" height="80" rx="40" fill="#e2e8f0"/><circle cx="40" cy="31" r="14" fill="#64748b"/><path d="M16 70c3-14 12-21 24-21s21 7 24 21" fill="#64748b"/></svg>',
         );
     }
-    if (/banner_/i.test(req.path)) {
-      const filename = path.basename(req.path);
+    if (PUBLIC_PROFILE_ASSET_RE.test(filename) && /^banner_/i.test(filename)) {
       const inAvatars = path.join(
         __dirname,
         "..",
@@ -895,6 +923,9 @@ app.use(
   // A profile can reference an asset created by a previous deployment. Check images and user candidate, or serve placeholder.
   (req, res) => {
     const filename = path.basename(req.path);
+    if (!PUBLIC_PROFILE_ASSET_RE.test(filename)) {
+      return res.status(404).end();
+    }
     const inImages = path.join(__dirname, "..", "uploads", "images", filename);
     if (fs.existsSync(inImages)) {
       return res.sendFile(inImages);
@@ -1148,8 +1179,6 @@ app.use(adminIpAllowlist);
 // evaluates after authentication (avoiding admin lockout).
 app.use("/api/admin", adminRoutes);
 
-app.use(maintenanceMiddleware);
-
 const publicQuizzesRouter = express.Router();
 publicQuizzesRouter.get(["/", "/:id"], (req, res, next) => {
   const suffix = req.url === "/" ? "" : req.url.replace(/^\/\?/, "?");
@@ -1251,18 +1280,20 @@ app.use(
 );
 app.use("/api/enrollments", enrollmentsAdminRoutes);
 app.use("/api/community", validateCsrfToken, communityRoutes);
-app.use("/api/analytics", validateCsrfToken, analyticsRoutes);
+// Admin-only legacy analytics surface: run the canonical admin guard chain
+// (origin, API key, JWT, RBAC, CSRF, audit) instead of CSRF alone.
+app.use("/api/analytics", adminGuardRouter, analyticsRoutes);
 app.use("/api/fortspy", validateCsrfToken, fortskyRoutes);
 app.use("/api/import", protect, admin, adminLimiter, importRoutes);
-app.use("/api/embeddings", embeddingRoutes);
+app.use("/api/embeddings", validateCsrfToken, embeddingRoutes);
 app.use("/api/node-engine", validateCsrfToken, nodeEngineRoutes);
 
 // AI & adaptive routes (previously only at /api/v1/*)
-app.use("/api/math", mathRoutes);
+app.use("/api/math", validateCsrfToken, mathRoutes);
 app.use("/api/adaptive", validateCsrfToken, adaptiveTestRoutes);
-app.use("/api/ai/mentor", aiMentorRoutes);
-app.use("/api/ai/explanation", aiExplanationRoutes);
-app.use("/api/ai/logs", aiGenerationLogRoutes);
+app.use("/api/ai/mentor", validateCsrfToken, aiMentorRoutes);
+app.use("/api/ai/explanation", validateCsrfToken, aiExplanationRoutes);
+app.use("/api/ai/logs", validateCsrfToken, aiGenerationLogRoutes);
 app.use("/api/adaptive-difficulty", adaptiveDifficultyRoutes);
 app.use("/api/topic-analytics", topicAnalyticsRoutes);
 app.use("/api/weak-areas", weakAreaDetectionRoutes);
@@ -1275,7 +1306,7 @@ app.use("/api/ranking", rankingRoutes);
 app.use("/api/smart-revision", validateCsrfToken, smartRevisionRoutes);
 app.use("/api/revision", validateCsrfToken, smartRevisionRoutes);
 app.use("/api/search/questions", questionSearchRoutes);
-app.use("/api/search/vector", vectorSearchRoutes);
+app.use("/api/search/vector", validateCsrfToken, vectorSearchRoutes);
 app.use("/api/test-templates", validateCsrfToken, testTemplateRoutes);
 app.use("/api/question-builder", questionBuilderRoutes);
 app.use("/api/test-builder", validateCsrfToken, testBuilderRoutes);
@@ -1412,6 +1443,7 @@ const startServer = async () => {
       );
     }
 
+    await verifyRuntimeDatabaseRoles();
     logger.info("Warming database connection pools...");
     try {
       const { writeWarmed, readWarmed } = await warmPools();

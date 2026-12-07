@@ -144,6 +144,23 @@ describe("NotificationService", () => {
       expect(res.reason).toBe("user_not_found");
     });
 
+    it("skips soft-deleted users instead of creating or sending a notification", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 9,
+        email: "deleted@test.com",
+        is_deleted: true,
+      });
+
+      const res = await notificationService.dispatchNotification(9, {
+        title: "Practice reminder",
+        message: "Come back",
+      });
+
+      expect(res).toEqual({ success: false, reason: "user_unavailable" });
+      expect(mockInsertOne).not.toHaveBeenCalled();
+      expect(mockSendNotificationEmail).not.toHaveBeenCalled();
+    });
+
     it("dispatches in-app, email, and push for critical notifications", async () => {
       const user = { id: 7, email: "pro@test.com", name: "ProUser" };
       mockFindById.mockResolvedValueOnce(user);

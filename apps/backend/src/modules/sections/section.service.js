@@ -47,13 +47,10 @@ export const sectionService = {
   },
 
   async remove(id, userId) {
-    const existing = await repo.findById(id);
-    if (!existing) return null;
-    await repo.unlinkFromTest(id);
-    return repo.softDelete(id, userId);
+    return repo.moveToTrash(id, userId);
   },
 
   async restore(id) {
-    return repo.db.restoreFromTrash(id);
+    return repo.restoreFromTrash(id);
   },
 };

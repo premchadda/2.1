@@ -1,9 +1,33 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import aiGenerationLogService from "./aiGenerationLog.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+router.use(
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  loadAdminPermissions,
+  requireAdminPermission,
+  (req, res, next) => {
+    if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+      return next();
+    }
+    return auditMiddleware({ includeBody: true })(req, res, next);
+  },
+);
 
 router.get("/", protect, admin, async (req, res) => {
   try {

@@ -26,6 +26,7 @@ import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import testControllerRouter from "./test.controller.js";
+import catalogQuizRouter, { toPublicQuizDTO } from "./catalogQuiz.routes.js";
 import {
   resolveQuestionMarks,
   scoreQuestionAnswer,
@@ -46,9 +47,9 @@ import {
   ensureInitialRevision,
   getTestRevisionById,
 } from "./testRevisions.service.js";
+import { isSourceSessionEvicted } from "../../services/core/sessionHandoffService.js";
 import {
   SECTION_TIME_TOLERANCE,
-  SUBJECT_TO_SECTION,
   fetchTestQuestions,
   fetchPinnedAttemptQuestions,
   areAttemptQuestionsPinned,
@@ -83,43 +84,6 @@ const router = express.Router();
 router.use("/managed", testControllerRouter);
 
 export { toPublicTestDTO };
-
-const toPublicQuizDTO = (row, user = null) => {
-  const q = dbHelpers.toCamel(row);
-  const entitlement = EntitlementService.getTestEntitlement(user, q);
-  const qCount =
-    Number(q.totalQuestions ?? q.questionCount) ||
-    (Array.isArray(q.questionIds) ? q.questionIds.length : 0);
-  return {
-    id: q.id,
-    _id: q.id,
-    publicId: q.publicId || q.slug || String(q.id),
-    slug: q.slug || `quiz-${q.id}`,
-    title: q.title,
-    description: q.description || "",
-    subject: q.subject || null,
-    subjectId: q.subjectId ?? null,
-    chapter: q.chapter || null,
-    chapterId: q.chapterId ?? null,
-    topic: q.topic || null,
-    topicId: q.topicId ?? null,
-    category: q.category || "Quizzes",
-    difficulty: q.difficulty || "medium",
-    duration: Number(q.duration) || 15,
-    totalQuestions: qCount,
-    totalMarks: Number(q.totalMarks) || qCount,
-    passingMarks: q.passingMarks ?? q.passingScore ?? null,
-    negativeMarking: Number(q.negativeMarking ?? 0),
-    isPro: Boolean(q.isPro),
-    isPublic: q.isPublic !== false,
-    tags: Array.isArray(q.tags) ? q.tags : [],
-    type: "quiz",
-    testType: "quiz",
-    sourceTable: "quizzes",
-    entitlement,
-    createdAt: q.createdAt || null,
-  };
-};
 
 // @route   GET /api/tests/quizzes
 // @desc    Get published public quizzes (P1-11)
@@ -211,99 +175,7 @@ router.get(
   },
 );
 
-// @route   GET /api/tests/quizzes/:id
-// @desc    Get single published quiz with sanitized questions (Pro entitlement enforced)
-// @access  Public (Optional Auth)
-router.get("/quizzes/:id", optionalAuth, async (req, res) => {
-  try {
-    const rawId = String(req.params.id || "").trim();
-    const isInt = /^\d+$/.test(rawId);
-    const { rows } = await dbHelpers.pool.query(
-      `SELECT * FROM quizzes
-       WHERE is_active = true
-         AND COALESCE(is_deleted, false) = false
-         AND COALESCE(is_public, true) = true
-         AND (status IS NULL OR LOWER(status) IN ('active', 'published'))
-         AND (${isInt ? "id = $1::int OR" : ""} slug = $2 OR public_id = $2)
-       LIMIT 1`,
-      isInt ? [parseInt(rawId, 10), rawId] : [rawId],
-    );
-    if (!rows.length) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Quiz not found" });
-    }
-
-    const dto = toPublicQuizDTO(rows[0], req.user);
-    if (!dto.entitlement.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: dto.entitlement.reason || "PRO_REQUIRED",
-        requiresPro: dto.entitlement.requiresPro,
-        message: dto.entitlement.message || "Pro Pass required for this quiz",
-      });
-    }
-
-    let questionRows = [];
-    const quizId = dto.id;
-    try {
-      const regRes = await dbHelpers.pool.query(
-        "SELECT to_regclass('public.quiz_questions') IS NOT NULL AS enabled",
-      );
-      if (regRes?.rows?.[0]?.enabled) {
-        const m2mRes = await dbHelpers.pool.query(
-          `SELECT q.*
-           FROM quiz_questions qq
-           JOIN questions q ON q.id = qq.question_id
-           WHERE qq.quiz_id = $1
-             AND q.is_active = true
-             AND COALESCE(q.is_deleted, false) = false
-           ORDER BY qq.order_index ASC, q.id ASC`,
-          [quizId],
-        );
-        questionRows = m2mRes.rows || [];
-      }
-    } catch {
-      // Fall back to legacy linkage below
-    }
-
-    if (questionRows.length === 0) {
-      const legacyIds = Array.isArray(rows[0].question_ids)
-        ? rows[0].question_ids
-        : [];
-      const fallbackRes = await dbHelpers.pool.query(
-        `SELECT q.*
-         FROM questions q
-         WHERE q.is_active = true
-           AND COALESCE(q.is_deleted, false) = false
-           AND (q.quiz_id = $1 OR q.id = ANY($2::int[]))
-         ORDER BY array_position($2::int[], q.id) NULLS LAST, q.question_number ASC, q.id ASC`,
-        [quizId, legacyIds],
-      );
-      questionRows = fallbackRes.rows || [];
-    }
-
-    const enrichedQuestions = await enrichQuestionsWithImageAssets(
-      questionRows.map((r) => dbHelpers.toCamel(r)),
-    );
-    const sanitizedQuestions = enrichedQuestions.map(
-      sanitizeQuestionForAttempt,
-    );
-
-    res.json({
-      success: true,
-      data: {
-        ...dto,
-        questions: sanitizedQuestions,
-      },
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
-});
+router.use("/quizzes", catalogQuizRouter);
 
 // @route   GET /api/tests
 // @desc    Get all active AND published tests
@@ -675,6 +547,31 @@ router.get("/:testId", optionalAuth, async (req, res) => {
       });
     }
 
+    // Test Lifecycle state enforcement (matches POST /:testId/start):
+    const qTestStatus = String(test.status || "").toLowerCase();
+    const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
+    if (!qIsAdmin) {
+      if (qTestStatus === "draft" || qTestStatus === "review") {
+        return res.status(403).json({
+          success: false,
+          code: "TEST_NOT_AVAILABLE",
+          message:
+            "This test is currently in draft or under review and cannot be accessed.",
+        });
+      }
+      if (
+        qTestStatus === "archived" ||
+        test.is_active === false ||
+        test.isActive === false
+      ) {
+        return res.status(404).json({
+          success: false,
+          code: "TEST_UNAVAILABLE",
+          message: "This test is no longer available.",
+        });
+      }
+    }
+
     let activeAttempt = null;
     let completedAttemptsCount = 0;
 
@@ -843,6 +740,31 @@ router.get("/:testId/questions", protect, async (req, res) => {
       });
     }
 
+    // Test Lifecycle state enforcement (matches POST /:testId/start):
+    const qTestStatus = String(test.status || "").toLowerCase();
+    const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
+    if (!qIsAdmin) {
+      if (qTestStatus === "draft" || qTestStatus === "review") {
+        return res.status(403).json({
+          success: false,
+          code: "TEST_NOT_AVAILABLE",
+          message:
+            "This test is currently in draft or under review and cannot be accessed.",
+        });
+      }
+      if (
+        qTestStatus === "archived" ||
+        test.is_active === false ||
+        test.isActive === false
+      ) {
+        return res.status(404).json({
+          success: false,
+          code: "TEST_UNAVAILABLE",
+          message: "This test is no longer available.",
+        });
+      }
+    }
+
     const series = await findSeriesByIdentifier(
       test.seriesId || test.series_id,
     );
@@ -978,6 +900,31 @@ router.post("/:testId/start", protect, async (req, res) => {
         success: false,
         message: "Test not found",
       });
+    }
+
+    // Test Lifecycle state enforcement (matches POST /:testId/start):
+    const qTestStatus = String(test.status || "").toLowerCase();
+    const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
+    if (!qIsAdmin) {
+      if (qTestStatus === "draft" || qTestStatus === "review") {
+        return res.status(403).json({
+          success: false,
+          code: "TEST_NOT_AVAILABLE",
+          message:
+            "This test is currently in draft or under review and cannot be accessed.",
+        });
+      }
+      if (
+        qTestStatus === "archived" ||
+        test.is_active === false ||
+        test.isActive === false
+      ) {
+        return res.status(404).json({
+          success: false,
+          code: "TEST_UNAVAILABLE",
+          message: "This test is no longer available.",
+        });
+      }
     }
 
     // Test Lifecycle state enforcement (server-side authority):
@@ -1359,8 +1306,28 @@ router.post("/:testId/start", protect, async (req, res) => {
     let timingInfo = {};
     try {
       const ctx = await loadAttemptTimingContext(test, attempt);
-      const metaNow = parseAttemptMeta(attempt);
+      let metaNow = parseAttemptMeta(attempt);
       const startedAtNow = attemptStartedAtOf(attempt);
+      if (
+        startEventPayload &&
+        isSectionalTiming(ctx.policy) &&
+        Array.isArray(ctx.policy.units) &&
+        ctx.policy.units.length > 0 &&
+        Object.keys(metaNow.sectionStarts || {}).length === 0
+      ) {
+        const firstKey = getTimingUnitKey(ctx.policy.units[0]);
+        const seededMeta = applySectionStart(
+          { ...metaNow, attemptStartedAt: startedAtNow },
+          ctx.policy,
+          firstKey,
+          startedAtNow || new Date().toISOString(),
+        );
+        await dbHelpers.updateById("attempts", getInternalId(attempt), {
+          metadata: seededMeta,
+        });
+        metaNow = seededMeta;
+        attempt.metadata = seededMeta;
+      }
       timingInfo = {
         timingPolicy: {
           mode: ctx.policy.mode,
@@ -1516,18 +1483,19 @@ router.post(
   "/:testId/attempts/:attemptId/sections/:sectionKey/start",
   protect,
   async (req, res) => {
-    const client = await dbHelpers.pool.connect();
+    let client;
     let settled = false;
     const settle = async (commit) => {
-      if (settled) return;
+      if (settled || !client) return;
       settled = true;
       try {
         await client.query(commit ? "COMMIT" : "ROLLBACK");
       } finally {
-        client.release();
+        client?.release();
       }
     };
     try {
+      client = await dbHelpers.pool.connect();
       const test = await findTestByIdentifier(req.params.testId, dbHelpers);
       if (!test) {
         return res
@@ -1718,22 +1686,122 @@ router.get(
   },
 );
 
+const normalizeAnswerSignature = (entry) => {
+  if (!entry || typeof entry !== "object") return "";
+  return JSON.stringify({
+    selectedOption: entry.selectedOption ?? entry.answer ?? null,
+    selectedOptions: Array.isArray(entry.selectedOptions)
+      ? [...entry.selectedOptions].sort()
+      : null,
+    textAnswer: entry.textAnswer ?? null,
+    numericalAnswer: entry.numericalAnswer ?? null,
+  });
+};
+
+const findSealedSectionMutation = (
+  policy,
+  meta,
+  startedAt,
+  existingAnswers,
+  incomingAnswers,
+  questions,
+  nowDate = new Date(),
+) => {
+  const units = Array.isArray(policy?.units) ? policy.units : [];
+  if (
+    units.length === 0 ||
+    !Array.isArray(questions) ||
+    questions.length === 0
+  ) {
+    return null;
+  }
+  const starts = meta?.sectionStarts || {};
+  const navMode = policy?.navigationMode || "free";
+  const deadlines = computeSectionDeadlines(policy, startedAt, starts, nowDate);
+  const expiredKeys = new Set(
+    deadlines.filter((d) => d.expired).map((d) => String(d.key)),
+  );
+  const startedIndexes = units
+    .map((u, i) => i)
+    .filter((i) =>
+      Boolean(starts[getTimingUnitKey(units[i])] || starts[units[i].name]),
+    );
+  const maxStarted = startedIndexes.length ? Math.max(...startedIndexes) : -1;
+
+  const sealedUnitKeys = new Set(expiredKeys);
+  if (navMode === "forward_only" || navMode === "locked") {
+    for (let i = 0; i < maxStarted; i++) {
+      sealedUnitKeys.add(String(getTimingUnitKey(units[i])));
+    }
+  }
+  if (sealedUnitKeys.size === 0) return null;
+
+  const unitKeyByLabel = new Map();
+  for (const u of units) {
+    const key = String(getTimingUnitKey(u));
+    unitKeyByLabel.set(key.toLowerCase(), key);
+    if (u.name) unitKeyByLabel.set(String(u.name).toLowerCase(), key);
+  }
+
+  const questionSectionMap = new Map();
+  for (const q of questions) {
+    const qid = String(q.id ?? q._id ?? "");
+    if (!qid) continue;
+    const rawSec = q.section_id ?? q.sectionId ?? q.section ?? q.subject ?? "";
+    const resolvedKey = unitKeyByLabel.get(String(rawSec).toLowerCase());
+    if (resolvedKey) questionSectionMap.set(qid, resolvedKey);
+  }
+
+  const existingMap = new Map();
+  if (Array.isArray(existingAnswers)) {
+    for (const a of existingAnswers) {
+      const qid = String(a?.questionId ?? a?.question_id ?? "");
+      if (qid) existingMap.set(qid, normalizeAnswerSignature(a));
+    }
+  }
+  const incomingMap = new Map();
+  if (Array.isArray(incomingAnswers)) {
+    for (const a of incomingAnswers) {
+      const qid = String(a?.questionId ?? a?.question_id ?? "");
+      if (qid) incomingMap.set(qid, normalizeAnswerSignature(a));
+    }
+  }
+
+  for (const [qid, secKey] of questionSectionMap.entries()) {
+    if (!sealedUnitKeys.has(secKey)) continue;
+    const prevSig = existingMap.get(qid) || "";
+    const nextSig = incomingMap.get(qid) || "";
+    if (prevSig !== nextSig) {
+      const isExpired = expiredKeys.has(secKey);
+      return {
+        code: isExpired ? "SECTION_EXPIRED" : "SECTION_LOCKED",
+        sectionId: secKey,
+        message: isExpired
+          ? "Cannot modify answers in an expired section"
+          : "Cannot modify answers in a locked or previous section",
+      };
+    }
+  }
+  return null;
+};
+
 // @route   PUT /api/tests/:testId/autosave
 // @desc    Autosave test attempt
 // @access  Private
 router.put("/:testId/autosave", protect, async (req, res) => {
-  const client = await dbHelpers.pool.connect();
+  let client;
   let settled = false;
   const settle = async (commit) => {
-    if (settled) return;
+    if (settled || !client) return;
     settled = true;
     try {
       await client.query(commit ? "COMMIT" : "ROLLBACK");
     } finally {
-      client.release();
+      client?.release();
     }
   };
   try {
+    client = await dbHelpers.pool.connect();
     const {
       attemptId,
       answers,
@@ -1808,6 +1876,19 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "Test already submitted" });
+    }
+    if (
+      isSourceSessionEvicted(
+        getInternalId(attempt) || attemptId,
+        req.user?.sessionId,
+      )
+    ) {
+      await settle(false);
+      return res.status(409).json({
+        success: false,
+        code: "SESSION_HANDED_OFF",
+        message: "This attempt session was handed off to another device",
+      });
     }
 
     // Authoritative timing context (pinned revision when present).
@@ -1903,6 +1984,34 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     }
 
     const normalizedAnswers = await normalizeSubmittedAnswers(answers);
+    if (
+      isSectionalTiming(policy) ||
+      policy?.navigationMode === "forward_only" ||
+      policy?.navigationMode === "locked"
+    ) {
+      const pinnedQs = await fetchPinnedAttemptQuestions(attempt);
+      const qList = pinnedQs.length
+        ? pinnedQs
+        : await fetchTestQuestions(test, client);
+      const sealedViolation = findSealedSectionMutation(
+        policy,
+        meta,
+        startedAt,
+        attempt.answers,
+        normalizedAnswers,
+        qList,
+        nowDate,
+      );
+      if (sealedViolation) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: sealedViolation.code,
+          message: sealedViolation.message,
+          sectionId: sealedViolation.sectionId,
+        });
+      }
+    }
     const nowIso = nowDate.toISOString();
     const nextMeta = currentUnitKey
       ? applySectionStart(
@@ -2009,6 +2118,31 @@ router.put("/:testId/submit", protect, async (req, res) => {
       });
     }
 
+    // Test Lifecycle state enforcement (matches POST /:testId/start):
+    const qTestStatus = String(test.status || "").toLowerCase();
+    const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
+    if (!qIsAdmin) {
+      if (qTestStatus === "draft" || qTestStatus === "review") {
+        return res.status(403).json({
+          success: false,
+          code: "TEST_NOT_AVAILABLE",
+          message:
+            "This test is currently in draft or under review and cannot be accessed.",
+        });
+      }
+      if (
+        qTestStatus === "archived" ||
+        test.is_active === false ||
+        test.isActive === false
+      ) {
+        return res.status(404).json({
+          success: false,
+          code: "TEST_UNAVAILABLE",
+          message: "This test is no longer available.",
+        });
+      }
+    }
+
     const entitlement = EntitlementService.getTestEntitlement(req.user, test);
     if (!entitlement.canAttempt) {
       return res.status(403).json({
@@ -2029,6 +2163,18 @@ router.put("/:testId/submit", protect, async (req, res) => {
       });
     }
     const attemptRow = resolved.attempt;
+    if (
+      isSourceSessionEvicted(
+        getInternalId(attemptRow) || attemptId,
+        req.user?.sessionId,
+      )
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: "SESSION_HANDED_OFF",
+        message: "This attempt session was handed off to another device",
+      });
+    }
     const attemptMeta = parseAttemptMeta(attemptRow);
     const attemptStartedAt = attemptStartedAtOf(attemptRow);
     const pausedSeconds =
@@ -2098,63 +2244,32 @@ router.put("/:testId/submit", protect, async (req, res) => {
       const serverStarts = attemptMeta.sectionStarts;
       const hasServerStarts =
         serverStarts && Object.keys(serverStarts).length > 0;
-      const hasClientTimers =
-        sectionTimers &&
-        typeof sectionTimers === "object" &&
-        !Array.isArray(sectionTimers) &&
-        Object.keys(sectionTimers).length > 0;
-      if (!hasServerStarts && !hasClientTimers) {
-        return res.status(503).json({
+      if (!hasServerStarts) {
+        return res.status(409).json({
           success: false,
-          code: "TIMING_VALIDATION_UNAVAILABLE",
-          message: "Section timing could not be verified for this attempt",
+          code: "SECTION_NOT_STARTED",
+          message: "Server section timing state required",
         });
       }
       try {
-        const limits = timingPolicy.sectionAllotments || {};
-        if (hasClientTimers && Object.keys(limits).length > 0) {
-          for (const [sectionId, elapsed] of Object.entries(sectionTimers)) {
-            const elapsedNum = Number(elapsed);
-            if (!Number.isFinite(elapsedNum)) continue;
-            const normalizedKey = SUBJECT_TO_SECTION[sectionId] || sectionId;
-            const allowed = limits[sectionId] ?? limits[normalizedKey];
-            if (allowed === undefined || allowed <= 0) continue;
-            if (elapsedNum > allowed + SECTION_TIME_TOLERANCE) {
-              console.warn(
-                `[test-submit] Section time limit exceeded: testId=${req.params.testId} ` +
-                  `sectionId=${sectionId} reported=${elapsedNum}s allowed=${allowed}s ` +
-                  `(+${SECTION_TIME_TOLERANCE}s tolerance)`,
-              );
-              return res.status(400).json({
-                success: false,
-                code: "SECTION_EXPIRED",
-                message: "Section time limit exceeded",
-                sectionId,
-              });
-            }
-          }
-          timingSource = "client";
-        }
-        if (hasServerStarts) {
-          const violation = validateServerSectionTimers(
-            timingPolicy,
-            serverStarts,
-            SECTION_TIME_TOLERANCE,
-            new Date(),
+        const violation = validateServerSectionTimers(
+          timingPolicy,
+          serverStarts,
+          SECTION_TIME_TOLERANCE,
+          new Date(),
+        );
+        if (violation) {
+          console.warn(
+            `[test-submit] Server section time limit exceeded: testId=${req.params.testId} section=${violation.sectionId} elapsed=${violation.elapsed}s allowed=${violation.allowed}s`,
           );
-          if (violation) {
-            console.warn(
-              `[test-submit] Server section time limit exceeded: testId=${req.params.testId} section=${violation.sectionId} elapsed=${violation.elapsed}s allowed=${violation.allowed}s`,
-            );
-            return res.status(400).json({
-              success: false,
-              code: "SECTION_EXPIRED",
-              message: "Section time limit exceeded",
-              sectionId: violation.sectionId,
-            });
-          }
-          timingSource = "server";
+          return res.status(400).json({
+            success: false,
+            code: "SECTION_EXPIRED",
+            message: "Section time limit exceeded",
+            sectionId: violation.sectionId,
+          });
         }
+        timingSource = "server";
       } catch (timingValidationErr) {
         console.warn(
           "[test-submit] Section timing validation failed:",
@@ -2177,6 +2292,30 @@ router.put("/:testId/submit", protect, async (req, res) => {
         ? answers
         : []
       : await normalizeSubmittedAnswers(answers, questions);
+
+    if (
+      isSectionalTiming(timingPolicy) ||
+      timingPolicy?.navigationMode === "forward_only" ||
+      timingPolicy?.navigationMode === "locked"
+    ) {
+      const sealedViolation = findSealedSectionMutation(
+        timingPolicy,
+        attemptMeta,
+        attemptStartedAtOf(resolved.attempt),
+        resolved.attempt.answers,
+        submittedAnswers,
+        questions,
+        new Date(),
+      );
+      if (sealedViolation) {
+        return res.status(409).json({
+          success: false,
+          code: sealedViolation.code,
+          message: sealedViolation.message,
+          sectionId: sealedViolation.sectionId,
+        });
+      }
+    }
 
     let correct = 0;
     let wrong = 0;
@@ -2331,8 +2470,9 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
     let result;
     let existingAttempt;
-    const client = await dbHelpers.pool.connect();
+    let client;
     try {
+      client = await dbHelpers.pool.connect();
       await client.query("BEGIN");
       // RLS identity for this request's transaction (no-op outside requests).
       await applyIdentityGucs(client);
@@ -2358,8 +2498,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
         const { rows: attemptRows } = await client.query(attemptQuery, params);
         existingAttempt = attemptRows[0];
         if (!existingAttempt) {
-          await client.query("ROLLBACK");
-          client.release();
+          await client?.query("ROLLBACK");
+          client?.release();
           return res.status(404).json({
             success: false,
             message: "Attempt not found",
@@ -2372,8 +2512,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
           ) &&
           req.user.role !== "admin"
         ) {
-          await client.query("ROLLBACK");
-          client.release();
+          await client?.query("ROLLBACK");
+          client?.release();
           return res.status(403).json({
             success: false,
             message: "Not authorized to submit this attempt",
@@ -2385,8 +2525,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
             test._id || test.id,
           )
         ) {
-          await client.query("ROLLBACK");
-          client.release();
+          await client?.query("ROLLBACK");
+          client?.release();
           return res.status(400).json({
             success: false,
             message: "Attempt does not belong to this test",
@@ -2397,8 +2537,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
           existingAttempt.is_completed ||
           existingAttempt.isCompleted
         ) {
-          await client.query("ROLLBACK");
-          client.release();
+          await client?.query("ROLLBACK");
+          client?.release();
           return res.json({
             success: true,
             message: "This attempt has already been submitted",
@@ -2532,10 +2672,10 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
       await client.query("COMMIT");
     } catch (err) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
       throw err;
     } finally {
-      client.release();
+      client?.release();
     }
 
     await publishEvent("test_submitted", {

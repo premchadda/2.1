@@ -31,6 +31,15 @@ export const isUserPro = (user) => {
 
   const passType = String(user.passType || user.pass_type || "").toLowerCase();
   if (passType && passType !== "free" && passType !== "none") {
+    if (passType.includes("lifetime")) return true;
+    const expiry =
+      user.proExpiry || user.pro_expiry || user.passExpiry || user.pass_expiry;
+    if (expiry) {
+      const expDate = new Date(expiry);
+      if (!isNaN(expDate.getTime())) return expDate > new Date();
+    }
+    // Some legacy user records have passType but no expiry field. Preserve
+    // compatibility while expired records with an expiry field remain denied.
     return true;
   }
 

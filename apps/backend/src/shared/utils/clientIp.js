@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 /**
  * Canonical client IP extraction utility.
  *
@@ -23,13 +25,16 @@ export const normalizeIpForThrottling = (ip) => {
 };
 
 export const getClientIp = (req) => {
-  // VULN-EDGE-05: When behind Cloudflare / Render proxy pipeline, read trusted cf-connecting-ip
-  const cfIp = req?.headers?.["cf-connecting-ip"];
-  if (cfIp && typeof cfIp === "string") {
-    let ip = cfIp.trim();
-    if (ip.startsWith("::ffff:")) ip = ip.slice(7);
-    if (ip === "::1") return "127.0.0.1";
-    if (ip) return ip;
+  // Only trust cf-connecting-ip when explicitly configured behind a trusted Cloudflare edge
+  // that strips client-supplied copies (TRUST_CF_CONNECTING_IP=true) and the value is a valid IP.
+  if (process.env.TRUST_CF_CONNECTING_IP === "true") {
+    const cfIp = req?.headers?.["cf-connecting-ip"];
+    if (cfIp && typeof cfIp === "string") {
+      let ip = cfIp.trim();
+      if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+      if (ip === "::1") return "127.0.0.1";
+      if (ip && isIP(ip)) return ip;
+    }
   }
 
   if (req?.ip) {

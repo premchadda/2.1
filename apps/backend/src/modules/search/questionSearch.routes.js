@@ -6,6 +6,22 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
 
+const boundInteger = (value, fallback, minimum, maximum) => {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed)
+    ? Math.min(maximum, Math.max(minimum, parsed))
+    : fallback;
+};
+
+// Defense in depth for the response layer: the embedding and the derived
+// search_text (built from the question explanation) are index internals and
+// must never leave the API.
+const safeSearchRow = ({
+  embedding: _embedding,
+  search_text: _searchText,
+  ...row
+}) => row;
+
 router.get("/search", protect, aiRateLimiter, async (req, res) => {
   try {
     const {
@@ -27,10 +43,10 @@ router.get("/search", protect, aiRateLimiter, async (req, res) => {
       topicId,
       subject,
       language,
-      limit: parseInt(limit),
-      offset: parseInt(offset),
+      limit: boundInteger(limit, 20, 1, 50),
+      offset: boundInteger(offset, 0, 0, 500),
     });
-    res.json({ success: true, data: results });
+    res.json({ success: true, data: results.map(safeSearchRow) });
   } catch (error) {
     res
       .status(500)
@@ -59,10 +75,10 @@ router.post("/search/embedding", protect, aiRateLimiter, async (req, res) => {
       topicId,
       subject,
       language,
-      limit: parseInt(limit),
+      limit: boundInteger(limit, 20, 1, 50),
       threshold: parseFloat(threshold),
     });
-    res.json({ success: true, data: results });
+    res.json({ success: true, data: results.map(safeSearchRow) });
   } catch (error) {
     res
       .status(500)
@@ -81,9 +97,9 @@ router.post("/search/keywords", protect, aiRateLimiter, async (req, res) => {
     const results = await questionSearchService.searchByKeywords(keywords, {
       difficulty,
       topicId,
-      limit: parseInt(limit),
+      limit: boundInteger(limit, 20, 1, 50),
     });
-    res.json({ success: true, data: results });
+    res.json({ success: true, data: results.map(safeSearchRow) });
   } catch (error) {
     res
       .status(500)
@@ -172,7 +188,7 @@ router.get("/:id", protect, aiRateLimiter, async (req, res) => {
         .status(404)
         .json({ success: false, message: "Entry not found" });
     }
-    res.json({ success: true, data: entry });
+    res.json({ success: true, data: safeSearchRow(entry) });
   } catch (error) {
     res
       .status(500)

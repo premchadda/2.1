@@ -1,7 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useLocation, Navigate } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useLocation,
+  Navigate,
+  useSearchParams,
+} from "react-router-dom";
 import {
   Mail,
   Lock,
@@ -43,6 +49,7 @@ const getDeviceIcon = (deviceType, os = "") =>
 function Login() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const {
     user,
     login,
@@ -50,6 +57,7 @@ function Login() {
     revokeOtherSessions,
     loading,
     hasSessionHint,
+    authResolved,
     error,
   } = useAuth();
 
@@ -115,6 +123,7 @@ function Login() {
   }, [handleClose, isSubmitting, loading]);
 
   let from = "/dashboard";
+  const redirectParam = searchParams.get("redirect");
   if (
     typeof location.state?.from === "string" &&
     location.state.from !== "/" &&
@@ -127,6 +136,15 @@ function Login() {
     location.state.from.pathname !== "/login"
   ) {
     from = `${location.state.from.pathname}${location.state.from.search || ""}`;
+  }
+  if (
+    from === "/dashboard" &&
+    redirectParam &&
+    redirectParam.startsWith("/") &&
+    !redirectParam.startsWith("//") &&
+    !redirectParam.startsWith("/\\")
+  ) {
+    from = redirectParam;
   }
 
   // Move focus into the modal on open and restore it to the trigger on close.
@@ -179,7 +197,11 @@ function Login() {
   // If the user is already authenticated — validated, cached, or merely hinted
   // by a persisted session marker — send them to the protected route on the
   // first paint: no auth-form flash and no waiting for /api/auth/me.
-  if ((user || hasSessionHint) && !isSubmitting && !showSessionConflict) {
+  if (
+    (user || (hasSessionHint && authResolved)) &&
+    !isSubmitting &&
+    !showSessionConflict
+  ) {
     return <Navigate to={from} replace state={{}} />;
   }
 

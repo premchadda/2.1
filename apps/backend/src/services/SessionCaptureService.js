@@ -201,8 +201,9 @@ export const captureSession = async (req, userId, sessionType = "web") => {
   // requests both miss the existing row and INSERT duplicates.
   // Serialize by user even when RLS does not allow locking their users row
   // and there are no session rows yet.
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -391,7 +392,7 @@ export const captureSession = async (req, userId, sessionType = "web") => {
     try {
       const io = getIO();
       const userResult = await pool.query(
-        "SELECT name, email, role FROM users WHERE id = $1",
+        "SELECT name, email, role FROM users WHERE id = $1 AND (is_deleted = false OR is_deleted IS NULL)",
         [String(userId)],
       );
       const user = userResult.rows[0] || {};
@@ -433,15 +434,17 @@ export const captureSession = async (req, userId, sessionType = "web") => {
 
     return sessionId;
   } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {
-      // intentionally empty - rollback failure is non-critical during error handling
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // intentionally empty - rollback failure is non-critical during error handling
+      }
     }
     logger.error("[SessionCapture] Failed to capture session:", error.message);
     return null;
   } finally {
-    client.release();
+    if (client) client.release();
   }
 };
 
@@ -501,14 +504,21 @@ export const invalidateSession = async (sessionId, revokedBy = null) => {
       [sessionId],
     );
 
-    // Invalidate Redis session cache immediately to close the 5-minute TTL window
+    // Invalidate both L1 in-memory caches and L2 Redis immediately
     try {
-      const redis = getRedisClient();
-      if (redis && redis.status === "ready") {
-        await redis.del(`session:${sessionId}`);
-      }
+      const { invalidateSessionCache } =
+        await import("../middleware/auth.middleware.js");
+      await invalidateSessionCache(sessionId);
     } catch {
-      // Redis invalidation is best-effort
+      // Fallback: invalidate Redis directly if auth.middleware cannot be loaded (e.g. partial test mocks)
+      try {
+        const redis = getRedisClient();
+        if (redis && redis.status === "ready") {
+          await redis.del(`session:${sessionId}`);
+        }
+      } catch {
+        // Redis invalidation is best-effort
+      }
     }
 
     logger.info(`[SessionCapture] Session invalidated: ${sessionId}`);

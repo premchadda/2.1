@@ -58,6 +58,39 @@ describe("Admin Live Mock Proctoring & Real-Time Intervention Console", () => {
       expect(result.candidates[1].riskTier).toBe("HIGH");
     });
 
+    it("returns persisted proctoring events with the actual violation count", async () => {
+      jest.spyOn(pool, "query").mockImplementation(async (sql) => {
+        if (sql.includes("live_tests")) return { rows: [{ test_id: 124 }] };
+        return {
+          rows: [{ id: 42, user_id: 10, status: "SUBMITTED", flagged: true }],
+        };
+      });
+      const persisted = jest.spyOn(dbHelpers, "find").mockResolvedValue([
+        {
+          eventType: "proctor_tab_switch",
+          eventTimestamp: "2026-01-01T09:00:00Z",
+          eventData: { durationMs: 3000 },
+        },
+        {
+          eventType: "proctor_fullscreen_exit",
+          eventTimestamp: "2026-01-01T09:01:00Z",
+          eventData: {},
+        },
+      ]);
+      try {
+        const result = await getLiveTestCandidates(12);
+        expect(persisted).toHaveBeenCalledWith("attemptEvents", {
+          attemptId: 42,
+        });
+        expect(result.candidates[0]).toMatchObject({
+          incidentCount: 2,
+          incidents: [{ type: "fullscreen_exit" }, { type: "tab_switch" }],
+        });
+      } finally {
+        persisted.mockRestore();
+      }
+    });
+
     it("filters candidate list by minRiskScore", async () => {
       const mockAttempts = [
         {

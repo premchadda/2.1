@@ -72,7 +72,7 @@ describe("maintenanceMiddleware", () => {
     expect(res.statusCode).toBeNull();
   });
 
-  it("allows whitelisted endpoints (health, public settings, admin routes, login) even when maintenance is enabled", async () => {
+  it("allows whitelisted endpoints (health, public settings, login) even when maintenance is enabled", async () => {
     mockGetPublicSettings.mockResolvedValue({
       maintenance: { enabled: true, message: "Site is undergoing maintenance" },
     });
@@ -82,8 +82,6 @@ describe("maintenanceMiddleware", () => {
       "/health",
       "/api/settings/public",
       "/api/site-settings/public",
-      "/api/admin/settings",
-      "/api/admin/users",
       "/api/auth/login",
       "/api/auth/me",
       "/favicon.ico",
@@ -259,7 +257,7 @@ describe("maintenanceMiddleware", () => {
     expect(res.body.message).toBe("Emergency total blackout");
   });
 
-  it("fails open if getPublicSettings throws an exception", async () => {
+  it("fails closed if getPublicSettings throws an exception", async () => {
     mockGetPublicSettings.mockRejectedValue(
       new Error("Database connection pool exhausted"),
     );
@@ -267,8 +265,8 @@ describe("maintenanceMiddleware", () => {
     const { req, res, next } = makeMocks({ path: "/api/tests" });
     await maintenanceMiddleware(req, res, next);
 
-    expect(next).toHaveBeenCalled();
-    expect(res.statusCode).toBeNull();
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(503);
   });
 
   it("blocks and returns 503 when admin token is expired or malformed", async () => {

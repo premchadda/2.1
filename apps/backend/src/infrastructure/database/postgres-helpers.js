@@ -281,8 +281,9 @@ class PostgresHelpers {
   }
 
   async withTransaction(callback, options = {}) {
-    const client = await this.pool.connect();
+    let client;
     try {
+      client = await this.pool.connect();
       await client.query("BEGIN");
       // RLS identity for this transaction (no-op without a request identity).
       await applyIdentityGucs(client);
@@ -300,10 +301,12 @@ class PostgresHelpers {
       await client.query("COMMIT");
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK");
+      }
       throw error;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   }
 
@@ -386,10 +389,11 @@ class PostgresHelpers {
   // Filter a prepared-values object down to columns that actually exist in
   // the table. Cached per-table in tableColumnsCache. Unknown keys are
   // silently dropped so client payloads cannot crash INSERT/UPDATE.
-  async filterToExistingColumns(table, prepared) {
+  async filterToExistingColumns(table, prepared, client = null) {
     if (!tableColumnsCache.has(table)) {
       try {
-        const colResult = await this.pool.query(
+        const db = client || this.pool;
+        const colResult = await db.query(
           `SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
           [table],
         );
@@ -1391,7 +1395,7 @@ class PostgresHelpers {
     return process.env.USE_PUBLIC_ID !== "false";
   }
 
-  async resolveInternalId(collection, identifier) {
+  async resolveInternalId(collection, identifier, client = null) {
     const table = this.getTableName(collection);
 
     if (typeof identifier === "string") {
@@ -1401,6 +1405,17 @@ class PostgresHelpers {
       }
 
       if (this.isValidPublicId(trimmedIdentifier, table)) {
+        if (client) {
+          const hasPublicId = await this.columnExists(table, "public_id").catch(
+            () => false,
+          );
+          if (!hasPublicId) return null;
+          const res = await client.query(
+            `SELECT id FROM "${table}" WHERE public_id = $1 LIMIT 1`,
+            [trimmedIdentifier],
+          );
+          return res.rows[0]?.id ?? null;
+        }
         const record = await this.findByPublicId(collection, trimmedIdentifier);
         return record?.id ?? record?._id ?? null;
       }
@@ -1553,7 +1568,7 @@ class PostgresHelpers {
     return result.rows[0]?.count || 0;
   }
 
-  async resolveForeignKeys(table, dbData) {
+  async resolveForeignKeys(table, dbData, client = null) {
     const relationships = RELATIONSHIP_DEFINITIONS.filter(
       (r) => r.table === table,
     );
@@ -1565,7 +1580,11 @@ class PostgresHelpers {
             (key) => this.tableMap[key] === rel.foreignTable,
           ) || rel.foreignTable;
 
-        const resolvedId = await this.resolveInternalId(collection, value);
+        const resolvedId = await this.resolveInternalId(
+          collection,
+          value,
+          client,
+        );
         if (resolvedId !== null) {
           dbData[rel.column] = resolvedId;
         }
@@ -1577,7 +1596,7 @@ class PostgresHelpers {
     const table = this.getTableName(collection);
     const dbData = this.toSnake(data, collection);
 
-    await this.resolveForeignKeys(table, dbData);
+    await this.resolveForeignKeys(table, dbData, client);
 
     delete dbData.id;
     delete dbData.created_at;
@@ -1597,6 +1616,7 @@ class PostgresHelpers {
     const filteredPrepared = await this.filterToExistingColumns(
       table,
       prepared,
+      client,
     );
     const keys = Object.keys(filteredPrepared);
     const values = Object.values(filteredPrepared);
@@ -1688,7 +1708,7 @@ class PostgresHelpers {
     const table = this.getTableName(collection);
     const dbData = this.toSnake(data, collection);
 
-    await this.resolveForeignKeys(table, dbData);
+    await this.resolveForeignKeys(table, dbData, client);
 
     // Remove fields that shouldn't be updated
     delete dbData.id;
@@ -1707,7 +1727,11 @@ class PostgresHelpers {
     const prepared = prepareDbValues(table, dbData);
 
     // Filter to only columns that actually exist in the table (cached per table)
-    const filtered = await this.filterToExistingColumns(table, prepared);
+    const filtered = await this.filterToExistingColumns(
+      table,
+      prepared,
+      client,
+    );
     const keys = Object.keys(filtered);
     const values = keys.map((k) => filtered[k]);
 
@@ -1715,7 +1739,7 @@ class PostgresHelpers {
 
     const setClause = keys.map((key, i) => `"${key}" = $${i + 1}`).join(", ");
 
-    const numericId = await this.resolveInternalId(collection, id);
+    const numericId = await this.resolveInternalId(collection, id, client);
     if (numericId === null) return null;
     values.push(numericId);
 
@@ -2327,8 +2351,9 @@ export const testConnection = async (maxAttempts = 1, initialDelayMs = 0) => {
 // accept an optional `client` argument (e.g. insertOne/updateById) so every
 // write shares the same transaction. Automatically rolls back on error.
 export const withTransaction = async (fn, options = {}) => {
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
     // RLS identity for this transaction (no-op without a request identity).
     await applyIdentityGucs(client);
@@ -2347,10 +2372,12 @@ export const withTransaction = async (fn, options = {}) => {
     await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query("ROLLBACK");
+    if (client) {
+      await client.query("ROLLBACK");
+    }
     throw err;
   } finally {
-    client.release();
+    if (client) client.release();
   }
 };
 

@@ -274,9 +274,10 @@ const vectorSearchService = {
   async findSimilar(questionId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       // Get the embedding for the query question
       const questionEntry = await client.query(
         `SELECT embedding FROM question_search_index WHERE question_id = $1`,
@@ -288,8 +289,15 @@ const vectorSearchService = {
       }
 
       const embedding = questionEntry.rows[0].embedding;
-      const limit = options.limit || 10;
-      const threshold = options.threshold || 0.7;
+      const limit = Math.min(
+        Math.max(parseInt(options.limit, 10) || 10, 1),
+        50,
+      );
+      const parsedThreshold = parseFloat(options.threshold);
+      const threshold = Number.isFinite(parsedThreshold)
+        ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+        : 0.7;
+      const canAccessPro = Boolean(options.canAccessPro || options.isAdmin);
 
       const result = await client.query(
         `
@@ -301,10 +309,22 @@ const vectorSearchService = {
           1 - (qsi.embedding <=> $1::vector) as similarity
         FROM question_search_index qsi
         JOIN questions q ON q.id = qsi.question_id
+        LEFT JOIN tests t ON t.id = q.test_id
         WHERE qsi.question_id != $2
           AND qsi.embedding IS NOT NULL
           AND 1 - (qsi.embedding <=> $1::vector) >= $3
           AND q.is_active = true
+          AND COALESCE(q.is_deleted, false) = false
+          AND (
+            q.test_id IS NULL
+            OR (
+              t.id IS NOT NULL
+              AND COALESCE(t.is_deleted, false) = false
+              AND COALESCE(t.is_active, true) = true
+              AND (t.status IS NULL OR LOWER(t.status) IN ('active', 'published'))
+              ${canAccessPro ? "" : "AND COALESCE(t.is_pro, false) = false"}
+            )
+          )
         ORDER BY qsi.embedding <=> $1::vector
         LIMIT $4
       `,
@@ -319,7 +339,7 @@ const vectorSearchService = {
         similarity: parseFloat(row.similarity),
       }));
     } finally {
-      client.release();
+      if (client) client?.release();
     }
   },
 
@@ -335,11 +355,19 @@ const vectorSearchService = {
 
       const { pool } =
         await import("../../infrastructure/database/postgres-helpers.js");
-      const client = await pool.connect();
+      let client;
 
       try {
-        const limit = options.limit || 20;
-        const threshold = options.threshold || 0.6;
+        client = await pool.connect();
+        const limit = Math.min(
+          Math.max(parseInt(options.limit, 10) || 20, 1),
+          50,
+        );
+        const parsedThreshold = parseFloat(options.threshold);
+        const threshold = Number.isFinite(parsedThreshold)
+          ? Math.min(Math.max(parsedThreshold, 0.3), 1.0)
+          : 0.6;
+        const canAccessPro = Boolean(options.canAccessPro || options.isAdmin);
 
         let sql = `
           SELECT
@@ -352,11 +380,23 @@ const vectorSearchService = {
             1 - (qsi.embedding <=> $1::vector) as similarity
           FROM question_search_index qsi
           JOIN questions q ON q.id = qsi.question_id
+          LEFT JOIN tests tst ON tst.id = q.test_id
           LEFT JOIN subject_topics t ON t.id = q.topic_id
           LEFT JOIN subjects s ON s.id = t.subject_id
           WHERE qsi.embedding IS NOT NULL
             AND 1 - (qsi.embedding <=> $1::vector) >= $2
             AND q.is_active = true
+            AND COALESCE(q.is_deleted, false) = false
+            AND (
+              q.test_id IS NULL
+              OR (
+                tst.id IS NOT NULL
+                AND COALESCE(tst.is_deleted, false) = false
+                AND COALESCE(tst.is_active, true) = true
+                AND (tst.status IS NULL OR LOWER(tst.status) IN ('active', 'published'))
+                ${canAccessPro ? "" : "AND COALESCE(tst.is_pro, false) = false"}
+              )
+            )
         `;
         const params = [JSON.stringify(queryEmbedding.embedding), threshold];
         let paramIndex = 3;
@@ -408,7 +448,7 @@ const vectorSearchService = {
           similarity: parseFloat(row.similarity),
         }));
       } finally {
-        client.release();
+        client?.release();
       }
     } catch (error) {
       await AiGenerationLog.logFailure({
@@ -443,9 +483,10 @@ const vectorSearchService = {
   async checkPgvector() {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(`
         SELECT EXISTS (
           SELECT 1 FROM pg_extension WHERE extname = 'vector'
@@ -453,7 +494,7 @@ const vectorSearchService = {
       `);
       return result.rows[0].has_pgvector;
     } finally {
-      client.release();
+      if (client) client?.release();
     }
   },
 };

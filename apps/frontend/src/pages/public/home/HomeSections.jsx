@@ -17,8 +17,39 @@ import {
   Sparkles,
   Award,
   User,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import { getTestStartDate } from "../../../shared/utils/testClassification";
+
+// Shown when a section's request failed and there is no last-known data to
+// fall back on. Saying so is better than an endless skeleton.
+function SectionUnavailable({ title, onRetry }) {
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-dashed border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/60 px-4 py-6 text-center"
+    >
+      <AlertCircle
+        className="w-5 h-5 text-gray-400 dark:text-gray-500"
+        aria-hidden="true"
+      />
+      <p className="text-gray-500 dark:text-gray-400 text-xs md:text-sm font-medium">
+        {title} couldn&apos;t load right now.
+      </p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-[11px] font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors"
+        >
+          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
 
 function HomeSections(props) {
   const {
@@ -27,13 +58,15 @@ function HomeSections(props) {
     liveTests,
     freeQuizzes,
     liveTestsLoading,
+    liveTestsState = {},
     popularSeries,
+    popularSeriesState = {},
+    examCategoriesState = {},
     studyMaterials,
     testimonials,
     testimonialsLoading,
     isMobile,
     user,
-    loading,
     totalMockTestsCount,
     totalCategoriesCount,
     totalActiveLearnersCount,
@@ -179,7 +212,10 @@ function HomeSections(props) {
               },
               {
                 icon: "📝",
-                title: `${totalMockTestsCount}+ Mock Tests`,
+                title:
+                  totalMockTestsCount > 0
+                    ? `${totalMockTestsCount}+ Mock Tests`
+                    : "Mock Tests",
                 desc: "Section-wise & full-length tests based on the latest pattern, updated by subject experts.",
               },
               {
@@ -204,7 +240,7 @@ function HomeSections(props) {
               },
             ].map((feature, i) => (
               <ScrollReveal
-                key={i}
+                key={feature.title}
                 direction="up"
                 delay={i * 0.06}
                 threshold={0.1}
@@ -233,6 +269,14 @@ function HomeSections(props) {
       </section>
 
       {/* ─── EXAM CATEGORIES (from real categories) ─────── */}
+      {examCategoriesState.unavailable && examCategories.length === 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 md:pt-10">
+          <SectionUnavailable
+            title="Exam categories"
+            onRetry={examCategoriesState.retry}
+          />
+        </section>
+      )}
       {examCategories.length > 0 && (
         <section
           className="py-8 md:py-10 bg-gradient-to-b from-gray-50/80 via-white to-gray-50/50 dark:from-gray-900/50 dark:via-gray-800/80 dark:to-gray-900/50"
@@ -347,6 +391,16 @@ function HomeSections(props) {
       )}
 
       {/* ─── LIVE TESTS & QUIZZES ───────────────────────── */}
+      {liveTestsState.unavailable &&
+        liveTests.length === 0 &&
+        freeQuizzes.length === 0 && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10">
+            <SectionUnavailable
+              title="Live tests & quizzes"
+              onRetry={liveTestsState.retry}
+            />
+          </section>
+        )}
       {(liveTests.length > 0 || freeQuizzes.length > 0) && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10">
           <ScrollReveal>
@@ -391,7 +445,7 @@ function HomeSections(props) {
                     {liveTestsLoading
                       ? [1, 2, 3].map((i) => (
                           <div
-                            key={i}
+                            key={`live-skeleton-${i}`}
                             className="animate-pulse p-3 md:p-4 rounded-xl border bg-gradient-to-br from-red-50 to-orange-50 dark:from-red-900/20 dark:to-orange-900/20 border-red-100 dark:border-red-800"
                           >
                             <div className="h-3 md:h-4 bg-red-200 dark:bg-red-800 rounded w-3/4 mb-1.5 md:mb-2" />
@@ -472,7 +526,7 @@ function HomeSections(props) {
                     {liveTestsLoading
                       ? [1, 2, 3].map((i) => (
                           <div
-                            key={i}
+                            key={`study-skeleton-${i}`}
                             className="animate-pulse p-3 md:p-4 rounded-xl border bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-100 dark:border-blue-800"
                           >
                             <div className="h-3 md:h-4 bg-blue-200 dark:bg-blue-800 rounded w-3/4 mb-1.5 md:mb-2" />
@@ -552,7 +606,7 @@ function HomeSections(props) {
           </div>
         </ScrollReveal>
 
-        {loading ? (
+        {popularSeriesState.loading ? (
           <div className="flex gap-4 md:gap-6 pb-4 overflow-hidden">
             {Array.from({ length: isMobile ? 2 : 4 }).map((_, i) => (
               <div
@@ -561,6 +615,11 @@ function HomeSections(props) {
               />
             ))}
           </div>
+        ) : popularSeriesState.unavailable && popularSeries.length === 0 ? (
+          <SectionUnavailable
+            title="Popular test series"
+            onRetry={popularSeriesState.retry}
+          />
         ) : (
           <ScrollReveal direction="up">
             <div
@@ -727,7 +786,7 @@ function HomeSections(props) {
                 <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-gray-900 dark:text-white mb-3 md:mb-4">
                   Loved by <span className="text-gradient">students</span>
                 </h2>
-                {testimonials.length > 0 && (
+                {testimonials.some((r) => Number(r.rating) > 0) && (
                   <p className="flex items-center justify-center gap-1.5 text-gray-500 dark:text-gray-400 text-xs md:text-sm font-semibold">
                     <Star
                       className="w-3.5 h-3.5 text-amber-400 fill-current"
@@ -735,9 +794,13 @@ function HomeSections(props) {
                     />
                     {(
                       testimonials.reduce(
-                        (sum, r) => sum + (Number(r.rating) || 5),
+                        (sum, r) => sum + (Number(r.rating) || 0),
                         0,
-                      ) / testimonials.length
+                      ) /
+                      Math.max(
+                        1,
+                        testimonials.filter((r) => Number(r.rating) > 0).length,
+                      )
                     ).toFixed(1)}{" "}
                     average from {testimonials.length} learner{" "}
                     {testimonials.length === 1 ? "review" : "reviews"}
@@ -762,24 +825,24 @@ function HomeSections(props) {
                 const gradient = gradients[i % gradients.length];
                 return (
                   <ScrollReveal
-                    key={review._id || i}
+                    key={review._id || `${review.name || "review"}-${i}`}
                     direction="up"
                     delay={i * 0.12}
                     threshold={0.1}
                   >
                     <div className="bg-white dark:bg-gray-700/50 rounded-2xl md:rounded-3xl p-5 md:p-7 border border-gray-100 dark:border-gray-600 transition-all duration-300 hover:shadow-2xl hover:-translate-y-1.5 md:hover:-translate-y-2">
                       <div className="flex gap-0.5 text-amber-400 mb-3 md:mb-4">
-                        {[...Array(Math.min(review.rating || 5, 5))].map(
-                          (_, j) => (
-                            <svg
-                              key={j}
-                              className="w-3.5 h-3.5 md:w-4 md:h-4 fill-current"
-                              viewBox="0 0 20 20"
-                            >
-                              <path d="M10 15l-5.878 3.09 1.123-6.545L.489 6.91l6.572-.955L10 0l2.939 5.955 6.572.955-4.756 4.635 1.123 6.545z" />
-                            </svg>
-                          ),
-                        )}
+                        {[
+                          ...Array(Math.min(Number(review.rating) || 0, 5)),
+                        ].map((_, j) => (
+                          <svg
+                            key={j}
+                            className="w-3.5 h-3.5 md:w-4 md:h-4 fill-current"
+                            viewBox="0 0 20 20"
+                          >
+                            <path d="M10 15l-5.878 3.09 1.123-6.545L.489 6.91l6.572-.955L10 0l2.939 5.955 6.572.955-4.756 4.635 1.123 6.545z" />
+                          </svg>
+                        ))}
                       </div>
                       <p className="text-gray-600 dark:text-gray-300 text-xs md:text-sm leading-relaxed mb-4 md:mb-6">
                         "

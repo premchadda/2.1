@@ -1,7 +1,11 @@
 import { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import {
+  useSearchParams,
+  useNavigate,
+  Link as RouterLink,
+} from "react-router-dom";
 import {
   Plus,
   Edit,
@@ -294,75 +298,6 @@ export default function StagesManager() {
   };
 
   // FIX ISSUE S-01: Link/unlink test series to stages in Test Series Relations tab
-  const handleLinkStageToSeries = async (stageId, seriesId) => {
-    try {
-      const series = testSeries.find(
-        (s) => String(s._id || s.id) === String(seriesId),
-      );
-      if (!series) return;
-      const currentStages = parseIdsArray(
-        series.stages || series.stageIds || [],
-      );
-      const alreadyLinked = currentStages.some(
-        (s) => String(s) === String(stageId),
-      );
-      if (alreadyLinked) {
-        toast.error("This stage is already linked to the series");
-        return;
-      }
-      const updatedStages = [...currentStages, stageId];
-      const response = await adminAPI.apiClient.put(
-        `/admin/test-series/${seriesId}`,
-        { stages: updatedStages },
-      );
-      if (response.data?.success) {
-        toast.success("Stage linked to test series");
-        fetchTestSeries();
-        fetchStages();
-      } else {
-        toast.error(response.data?.message || "Failed to link stage to series");
-      }
-    } catch (error) {
-      logger.error("Failed to link stage to series:", error);
-      toast.error(
-        error.response?.data?.message || "Failed to link stage to series",
-      );
-    }
-  };
-
-  const handleUnlinkStageFromSeries = async (stageId, seriesId) => {
-    try {
-      const series = testSeries.find(
-        (s) => String(s._id || s.id) === String(seriesId),
-      );
-      if (!series) return;
-      const currentStages = parseIdsArray(
-        series.stages || series.stageIds || [],
-      );
-      const updatedStages = currentStages.filter(
-        (s) => String(s) !== String(stageId),
-      );
-      const response = await adminAPI.apiClient.put(
-        `/admin/test-series/${seriesId}`,
-        { stages: updatedStages },
-      );
-      if (response.data?.success) {
-        toast.success("Stage unlinked from test series");
-        fetchTestSeries();
-        fetchStages();
-      } else {
-        toast.error(
-          response.data?.message || "Failed to unlink stage from series",
-        );
-      }
-    } catch (error) {
-      logger.error("Failed to unlink stage from series:", error);
-      toast.error(
-        error.response?.data?.message || "Failed to unlink stage from series",
-      );
-    }
-  };
-
   const _saveStage = async () => {
     try {
       const exists = stages.some(
@@ -1930,107 +1865,27 @@ export default function StagesManager() {
                           </span>
                         </div>
                         {stageObjs.length === 0 ? (
-                          <div>
-                            <p className="text-xs text-gray-400 dark:text-gray-500 italic py-2">
-                              No stages linked to this series
-                            </p>
-                            {/* Link stages dropdown for empty series */}
-                            {allStages.length > 0 && (
-                              <details className="mt-2">
-                                <summary className="text-xs text-indigo-600 dark:text-indigo-400 cursor-pointer font-medium hover:text-indigo-800">
-                                  Link stages
-                                </summary>
-                                <div className="flex flex-wrap gap-1 mt-1.5 max-h-24 overflow-y-auto">
-                                  {allStages.map((stage) => {
-                                    const stageId = stage._id || stage.id;
-                                    return (
-                                      <button
-                                        key={stageId}
-                                        onClick={() =>
-                                          handleLinkStageToSeries(
-                                            stageId,
-                                            seriesId,
-                                          )
-                                        }
-                                        className="flex items-center gap-1 px-1.5 py-0.5 bg-gray-50 dark:bg-gray-900 border border-dashed border-gray-300 dark:border-gray-600 rounded text-xs text-gray-600 dark:text-gray-400 hover:bg-indigo-50 dark:bg-indigo-900/20 hover:border-indigo-300 hover:text-indigo-700 dark:text-indigo-400 transition-all"
-                                      >
-                                        {stage.icon || "📋"} {stage.name}
-                                        <Plus className="w-2.5 h-2.5" />
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </details>
-                            )}
-                          </div>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">
+                            No stages linked to this series
+                          </p>
                         ) : (
-                          <div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {stageObjs.map((stage) => {
-                                const stageId = stage._id || stage.id;
-                                return (
-                                  <span
-                                    key={stageId}
-                                    className="group flex items-center gap-1 px-2 py-1 bg-emerald-50 text-emerald-700 dark:text-emerald-400 rounded text-xs font-medium border border-emerald-200"
-                                  >
-                                    {stage.icon || "📋"} {stage.name}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleUnlinkStageFromSeries(
-                                          stageId,
-                                          seriesId,
-                                        )
-                                      }
-                                      className="ml-0.5 p-1 rounded hover:bg-red-100 dark:hover:bg-red-900/30 text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 opacity-85 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-                                      title="Unlink stage from this series"
-                                      aria-label={`Unlink ${stage.name} from ${series.name || series.title}`}
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </span>
-                                );
-                              })}
-                            </div>
-                            {/* Add more stages link */}
-                            {stageObjs.length < allStages.length && (
-                              <details className="mt-2">
-                                <summary className="text-xs text-indigo-600 dark:text-indigo-400 cursor-pointer font-medium hover:text-indigo-800">
-                                  + Add more stages
-                                </summary>
-                                <div className="flex flex-wrap gap-1 mt-1.5 max-h-24 overflow-y-auto">
-                                  {allStages
-                                    .filter(
-                                      (s) =>
-                                        !seriesStages.some(
-                                          (ss) =>
-                                            String(ss) ===
-                                            String(s._id || s.id),
-                                        ),
-                                    )
-                                    .map((stage) => {
-                                      const stageId = stage._id || stage.id;
-                                      return (
-                                        <button
-                                          key={stageId}
-                                          onClick={() =>
-                                            handleLinkStageToSeries(
-                                              stageId,
-                                              seriesId,
-                                            )
-                                          }
-                                          className="flex items-center gap-1 px-1.5 py-0.5 bg-gray-50 dark:bg-gray-900 border border-dashed border-gray-300 dark:border-gray-600 rounded text-xs text-gray-600 dark:text-gray-400 hover:bg-indigo-50 dark:bg-indigo-900/20 hover:border-indigo-300 hover:text-indigo-700 dark:text-indigo-400 transition-all"
-                                        >
-                                          {stage.icon || "📋"} {stage.name}
-                                          <Plus className="w-2.5 h-2.5" />
-                                        </button>
-                                      );
-                                    })}
-                                </div>
-                              </details>
-                            )}
+                          <div className="flex flex-wrap gap-1.5">
+                            {stageObjs.map((stage) => (
+                              <span
+                                key={stage._id ?? stage.id}
+                                className="rounded border border-emerald-200 px-2 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:text-emerald-400"
+                              >
+                                {stage.name}
+                              </span>
+                            ))}
                           </div>
                         )}
+                        <RouterLink
+                          to={`/admin/test-series?seriesId=${encodeURIComponent(seriesId)}&edit=stages`}
+                          className="mt-2 inline-flex text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          Edit Stage Assignments
+                        </RouterLink>
                       </div>
 
                       {/* Tests Count */}
@@ -2429,6 +2284,12 @@ export default function StagesManager() {
                   </div>
 
                   <div className="p-4 space-y-4 max-h-[70vh] overflow-y-auto">
+                    <RouterLink
+                      to={`/admin/stage-configuration?stageId=${encodeURIComponent(detailStageId)}`}
+                      className="inline-flex text-sm font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      Open Stage Configuration
+                    </RouterLink>
                     {/* Linked Exams */}
                     <div>
                       <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">

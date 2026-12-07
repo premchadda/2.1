@@ -48,7 +48,16 @@ function applyAppearance(appearance) {
     root.style.setProperty("--brand-secondary", appearance.secondaryColor);
   if (appearance.fontFamily)
     root.style.setProperty("--font-family-base", appearance.fontFamily);
-  if (appearance.theme) {
+  // The admin appearance theme is a DEFAULT. An explicit user choice stored
+  // by ThemeContext always wins, otherwise toggling dark mode was immediately
+  // undone by the next public-settings fetch.
+  let hasUserTheme = false;
+  try {
+    hasUserTheme = Boolean(localStorage.getItem("trstprep_theme"));
+  } catch {
+    // storage unavailable (private mode) → keep the admin default
+  }
+  if (!hasUserTheme && appearance.theme) {
     if (appearance.theme === "dark") root.classList.add("dark");
     else if (appearance.theme === "light") root.classList.remove("dark");
     else if (appearance.theme === "auto") {

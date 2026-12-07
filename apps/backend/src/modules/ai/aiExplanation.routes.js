@@ -1,10 +1,34 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  restrictAdminOrigin,
+  validateAdminApiKey,
+} from "../../middleware/origin.middleware.js";
+import {
+  loadAdminPermissions,
+  requireAdminPermission,
+} from "../../middleware/admin-permission.middleware.js";
+import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
 import aiExplanationService from "./aiExplanation.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+router.use(
+  restrictAdminOrigin,
+  validateAdminApiKey,
+  protect,
+  admin,
+  loadAdminPermissions,
+  requireAdminPermission,
+  (req, res, next) => {
+    if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+      return next();
+    }
+    return auditMiddleware({ includeBody: true })(req, res, next);
+  },
+);
 
 router.post(
   "/generate/:questionId",

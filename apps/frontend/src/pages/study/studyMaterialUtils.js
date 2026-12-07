@@ -110,21 +110,27 @@ export function getVideoUrl(video = {}) {
 }
 
 // ── Persistent Study Progress Tracker ────────────────────────
+import { getAccountStorageKey } from "../../shared/lib/accountStorage";
+
 export const STUDY_PROGRESS_KEY = "trstprep_study_progress";
 
-export function getStudyProgressMap() {
+export function getStudyProgressMap(accountId) {
   try {
-    const raw = localStorage.getItem(STUDY_PROGRESS_KEY);
+    const raw = localStorage.getItem(
+      accountId
+        ? getAccountStorageKey(STUDY_PROGRESS_KEY, { id: accountId })
+        : STUDY_PROGRESS_KEY,
+    );
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 }
 
-export function saveStudyProgress(subjectKey, data = {}) {
+export function saveStudyProgress(subjectKey, data = {}, accountId) {
   if (!subjectKey) return;
   try {
-    const map = getStudyProgressMap();
+    const map = getStudyProgressMap(accountId);
     const key = String(subjectKey);
     const existing = map[key] || {};
     map[key] = {
@@ -132,7 +138,12 @@ export function saveStudyProgress(subjectKey, data = {}) {
       ...data,
       updatedAt: Date.now(),
     };
-    localStorage.setItem(STUDY_PROGRESS_KEY, JSON.stringify(map));
+    localStorage.setItem(
+      accountId
+        ? getAccountStorageKey(STUDY_PROGRESS_KEY, { id: accountId })
+        : STUDY_PROGRESS_KEY,
+      JSON.stringify(map),
+    );
   } catch {}
 }
 
@@ -140,10 +151,11 @@ export function recordChapterVisit(
   subjectIdOrSlug,
   chapterIdOrSlug,
   meta = {},
+  accountId,
 ) {
   if (!subjectIdOrSlug) return;
   try {
-    const map = getStudyProgressMap();
+    const map = getStudyProgressMap(accountId);
     const key = String(subjectIdOrSlug);
     const prev = map[key] || { completedChapters: [] };
     const completedSet = new Set(prev.completedChapters || []);
@@ -161,7 +173,12 @@ export function recordChapterVisit(
       completedChapters: Array.from(completedSet),
       updatedAt: Date.now(),
     };
-    localStorage.setItem(STUDY_PROGRESS_KEY, JSON.stringify(map));
+    localStorage.setItem(
+      accountId
+        ? getAccountStorageKey(STUDY_PROGRESS_KEY, { id: accountId })
+        : STUDY_PROGRESS_KEY,
+      JSON.stringify(map),
+    );
   } catch {}
 }
 

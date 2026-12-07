@@ -1,9 +1,6 @@
 import { AttemptRepository } from "./attempt.repository.js";
+import { assertMutableAttempt as assertAttemptOpen } from "./attemptGuards.js";
 import { TestRepository } from "../tests/test.repository.js";
-import {
-  addJob,
-  QUEUE_NAMES,
-} from "../../infrastructure/queue/queueManager.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -23,6 +20,31 @@ const testRepo = new TestRepository();
 const ATTEMPT_LIMITS = {
   FREE_MAX: 3,
 };
+
+async function assertMutableAttempt(attempt, { checkLivePause = false } = {}) {
+  // Canonical closed/expired guard shared with sync replay and the managed
+  // sub-router (attemptGuards.js).
+  assertAttemptOpen(attempt);
+  if (checkLivePause) {
+    const tId = attempt.testId || attempt.test_id;
+    if (tId) {
+      const test = await testRepo.findByIdentifier(tId).catch(() => null);
+      if (
+        test &&
+        (test.isLive ||
+          test.is_live ||
+          test.type === "live-tests" ||
+          test.type === "live" ||
+          test.testType === "live-tests" ||
+          test.testType === "live")
+      ) {
+        throw Object.assign(new Error("Live tests cannot be paused"), {
+          statusCode: 403,
+        });
+      }
+    }
+  }
+}
 
 export const attemptService = {
   async start(userId, testId) {
@@ -57,7 +79,8 @@ export const attemptService = {
 
     // Analytics emit is best-effort — a queue outage must never fail start().
     try {
-      await addJob(QUEUE_NAMES.ANALYTICS, "analytics.test-started", {
+      await emitDomainEvent("test_started", {
+        source: "attempt.service",
         userId,
         testId: test.id,
         attemptId: attempt.id,
@@ -75,6 +98,7 @@ export const attemptService = {
     const attempt = await repo.findById(attemptId);
     if (!attempt || attempt.userId !== userId)
       throw new Error("Attempt not found");
+    await assertMutableAttempt(attempt);
 
     await repo.update(attemptId, {
       answers: data.answers || attempt.answers,
@@ -92,6 +116,7 @@ export const attemptService = {
     const attempt = await repo.findById(attemptId);
     if (!attempt || attempt.userId !== userId)
       throw new Error("Attempt not found");
+    await assertMutableAttempt(attempt, { checkLivePause: true });
     return repo.update(attemptId, { status: "paused" });
   },
 
@@ -99,6 +124,7 @@ export const attemptService = {
     const attempt = await repo.findById(attemptId);
     if (!attempt || attempt.userId !== userId)
       throw new Error("Attempt not found");
+    await assertMutableAttempt(attempt);
     return repo.update(attemptId, { status: "in_progress" });
   },
 
@@ -250,9 +276,10 @@ export const attemptService = {
       submittedAt: new Date().toISOString(),
     };
 
-    const client = await pool.connect();
+    let client;
     let attempt;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       if (attemptId) {
@@ -346,10 +373,12 @@ export const attemptService = {
 
       await client.query("COMMIT");
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
 
     // Engine signals (best-effort, batched): feed each evaluated answer into
@@ -473,8 +502,9 @@ export const attemptService = {
       );
     }
 
-    const client = await pool.connect();
+    let client;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       // Lock parent attempt row to prevent duplicate attempt_number on concurrent requests
@@ -624,10 +654,12 @@ export const attemptService = {
         questions: eligibleQuestions,
       };
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK");
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

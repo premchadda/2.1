@@ -2,6 +2,10 @@ import {
   pool,
   dbHelpers,
 } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  CLOSED_ATTEMPT_STATUSES,
+  assertMutableAttempt,
+} from "../../modules/attempts/attemptGuards.js";
 
 /**
  * In-memory idempotency tracking cache for sync replay operations.
@@ -40,6 +44,11 @@ export const resolveAnswerConflict = (serverAnswer, clientAnswer) => {
   return { winner: "client", answer: clientAnswer, conflict: false };
 };
 
+const SYNC_REPLAY_CLOSED_MESSAGE =
+  "Attempt is closed and cannot accept sync replay";
+const SYNC_REPLAY_EXPIRED_MESSAGE =
+  "Attempt has expired and cannot accept sync replay";
+
 /**
  * Processes queued offline mutations with strict idempotency and conflict resolution.
  */
@@ -50,21 +59,11 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
 
   const { idempotencyKey, answers = [], sectionChanges = [] } = payload;
 
-  // 1. Idempotency Check
-  if (idempotencyKey && processedIdempotencyKeys.has(idempotencyKey)) {
-    const cachedResponse = processedIdempotencyKeys.get(idempotencyKey);
-    return {
-      ...cachedResponse,
-      alreadyProcessed: true,
-      isReplay: true,
-    };
-  }
-
-  // 2. Fetch Attempt
+  // 1. Fetch Attempt FIRST (before idempotency cache lookup)
   let attempt = null;
   const res = await pool
     .query(
-      "SELECT id, user_id, status, answers, current_section, remaining_time_seconds FROM attempts WHERE id = $1 LIMIT 1",
+      "SELECT id, user_id, status, is_completed, expires_at, answers, current_section, remaining_time_seconds FROM attempts WHERE id = $1 LIMIT 1",
       [attemptId],
     )
     .catch(() => ({ rows: [] }));
@@ -82,7 +81,7 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     throw err;
   }
 
-  // 3. Ownership Check
+  // 2. Ownership Check
   const attemptUserId = String(attempt.userId || attempt.user_id);
   if (String(userId) !== attemptUserId) {
     const err = new Error("Unauthorized to replay sync onto this attempt");
@@ -90,13 +89,50 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     throw err;
   }
 
-  // 4. Batch Process Answers with Conflict Resolution
-  const existingAnswers =
+  // 3. Lifecycle & Expiry Check (same guard as the canonical attempt routes)
+  assertMutableAttempt(attempt, {
+    message: SYNC_REPLAY_CLOSED_MESSAGE,
+    expiredMessage: SYNC_REPLAY_EXPIRED_MESSAGE,
+  });
+  const remainingSec =
+    attempt.remainingTimeSeconds ?? attempt.remaining_time_seconds;
+  if (
+    remainingSec !== undefined &&
+    remainingSec !== null &&
+    Number(remainingSec) <= 0
+  ) {
+    const err = new Error(SYNC_REPLAY_EXPIRED_MESSAGE);
+    err.statusCode = 409;
+    err.code = "ATTEMPT_CLOSED";
+    throw err;
+  }
+
+  // 4. Scoped Idempotency Check (scoped to userId + attemptId + idempotencyKey)
+  const scopedKey = idempotencyKey
+    ? `${String(userId)}:${String(attemptId)}:${String(idempotencyKey)}`
+    : null;
+  if (scopedKey && processedIdempotencyKeys.has(scopedKey)) {
+    const cachedResponse = processedIdempotencyKeys.get(scopedKey);
+    return {
+      ...cachedResponse,
+      alreadyProcessed: true,
+      isReplay: true,
+    };
+  }
+
+  // 5. Batch Process Answers with Conflict Resolution
+  const parsedAnswers =
     typeof attempt.answers === "string"
       ? JSON.parse(attempt.answers)
       : attempt.answers || {};
-
-  const currentAnswers = { ...existingAnswers };
+  const wasArrayAnswers = Array.isArray(parsedAnswers);
+  const currentAnswers = wasArrayAnswers
+    ? Object.fromEntries(
+        parsedAnswers
+          .filter((a) => a && (a.questionId ?? a.question_id))
+          .map((a) => [String(a.questionId ?? a.question_id), a]),
+      )
+    : { ...parsedAnswers };
   let processedCount = 0;
   let conflictsCount = 0;
 
@@ -110,6 +146,7 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
       const resolution = resolveAnswerConflict(prevAnswer, ans);
       if (resolution.winner === "client") {
         currentAnswers[qId] = {
+          ...(wasArrayAnswers ? { questionId: ans.questionId } : {}),
           selectedOption: ans.selectedOption,
           timeSpent:
             (prevAnswer?.timeSpent || 0) + (Number(ans.timeSpent) || 0),
@@ -124,7 +161,11 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     }
   }
 
-  // 5. Apply Section Navigation & In-flight State
+  const persistedAnswers = wasArrayAnswers
+    ? Object.values(currentAnswers)
+    : currentAnswers;
+
+  // 6. Apply Section Navigation & In-flight State
   let lastSectionId =
     attempt.currentSection ||
     attempt.current_section ||
@@ -137,21 +178,49 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     }
   }
 
-  // 6. Persist Synced State into PostgreSQL
-  await pool
-    .query(
-      `UPDATE attempts 
-     SET answers = $1, current_section = $2, updated_at = NOW() 
-     WHERE id = $3`,
-      [JSON.stringify(currentAnswers), lastSectionId, attemptId],
-    )
-    .catch(async () => {
-      await dbHelpers.updateById("attempts", attemptId, {
-        answers: currentAnswers,
-        currentSection: lastSectionId,
-        updatedAt: new Date().toISOString(),
-      });
+  // 7. Persist Synced State into PostgreSQL.
+  // The UPDATE re-checks the lifecycle predicate atomically: an attempt that
+  // was submitted/completed between the check above and this write matches
+  // zero rows, so the replay is rejected instead of overwriting the result.
+  let updateResult = null;
+  try {
+    updateResult = await pool.query(
+      `UPDATE attempts
+       SET answers = $1, current_section = $2, updated_at = NOW()
+       WHERE id = $3
+         AND COALESCE(is_completed, false) = false
+         AND (status IS NULL OR LOWER(status) <> ALL ($4::text[]))
+       RETURNING id`,
+      [
+        JSON.stringify(persistedAnswers),
+        lastSectionId,
+        attemptId,
+        [...CLOSED_ATTEMPT_STATUSES],
+      ],
+    );
+  } catch {
+    // Non-PostgreSQL fallback keeps the data-layer path working, but only
+    // after a fresh lifecycle re-check.
+    const freshAttempt = await dbHelpers
+      .findById("attempts", attemptId)
+      .catch(() => null);
+    assertMutableAttempt(freshAttempt || attempt, {
+      message: SYNC_REPLAY_CLOSED_MESSAGE,
+      expiredMessage: SYNC_REPLAY_EXPIRED_MESSAGE,
     });
+    await dbHelpers.updateById("attempts", attemptId, {
+      answers: persistedAnswers,
+      currentSection: lastSectionId,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (Array.isArray(updateResult?.rows) && updateResult.rows.length === 0) {
+    const err = new Error(SYNC_REPLAY_CLOSED_MESSAGE);
+    err.statusCode = 409;
+    err.code = "ATTEMPT_CLOSED";
+    throw err;
+  }
 
   const responsePayload = {
     success: true,
@@ -166,13 +235,13 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     },
   };
 
-  // Cache idempotency key
-  if (idempotencyKey) {
+  // Cache scoped idempotency key
+  if (scopedKey) {
     if (processedIdempotencyKeys.size >= MAX_IDEMPOTENCY_CACHE) {
       const firstKey = processedIdempotencyKeys.keys().next().value;
       processedIdempotencyKeys.delete(firstKey);
     }
-    processedIdempotencyKeys.set(idempotencyKey, responsePayload);
+    processedIdempotencyKeys.set(scopedKey, responsePayload);
   }
 
   return responsePayload;

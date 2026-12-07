@@ -7,7 +7,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 import { useEffect, lazy, Suspense } from "react";
-import AdminLayout from "./shared/components/AdminLayout";
+const AdminLayout = lazy(() => import("./shared/components/AdminLayout"));
 import ProtectedRoute from "./shared/components/ProtectedRoute";
 import { GlobalConfirmHost } from "./shared/components/common/ConfirmModal";
 import ErrorBoundary from "./shared/components/common/ErrorBoundary";
@@ -171,9 +171,16 @@ function App() {
 
   useEffect(() => {
     if (location.pathname.endsWith("/") && location.pathname !== "/") {
-      navigate(location.pathname.slice(0, -1), { replace: true });
+      navigate(
+        {
+          pathname: location.pathname.replace(/\/+$/, ""),
+          search: location.search,
+          hash: location.hash,
+        },
+        { replace: true },
+      );
     }
-  }, [location.pathname, navigate]);
+  }, [location.pathname, location.search, location.hash, navigate]);
 
   return (
     <ErrorBoundary>
@@ -342,6 +349,10 @@ function App() {
             />
 
             <Route path="deep-analytics" element={<DeepAnalytics />} />
+            <Route
+              path="diagnostic-health"
+              element={<DeepAnalytics diagnosticsOnly />}
+            />
             <Route path="content-management" element={<ContentManagement />} />
             <Route path="system-health" element={<SystemHealthMonitor />} />
             <Route

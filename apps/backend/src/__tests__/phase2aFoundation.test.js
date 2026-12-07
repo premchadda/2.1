@@ -21,6 +21,13 @@ jest.unstable_mockModule("../../config/database-replicas.js", () => ({
 jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
   protect: (req, _res, next) => {
     req.user = { id: 1, role: "admin", isAdmin: true };
+    // Lets individual tests exercise per-resource RBAC through the real
+    // table-permission checks; absent header keeps the legacy bypass used by
+    // the whitelist/history tests.
+    const raw = req.headers["x-test-permissions"];
+    if (typeof raw === "string") {
+      req.user.permissions = raw ? raw.split(",") : [];
+    }
     next();
   },
   admin: (_req, _res, next) => next(),
@@ -61,7 +68,7 @@ function makeRes() {
   };
 }
 
-function invokeApp(router, method, url) {
+function invokeApp(router, method, url, headers = {}) {
   const app = express();
   app.use(express.json());
   app.use(router);
@@ -75,7 +82,7 @@ function invokeApp(router, method, url) {
           path: url,
           method,
           agent: false,
-          headers: { Connection: "close" },
+          headers: { Connection: "close", ...headers },
         },
         (res) => {
           let data = "";
@@ -136,10 +143,8 @@ describe("Phase 2A Foundation Fixes", () => {
       }
     });
 
-    it("maps trash->settings, audit-logs->audit, and Group 3/4/5 test endpoints->tests", () => {
+    it("maps audit-logs->audit and Group 3/4/5 test endpoints->tests", () => {
       const cases = [
-        ["/trash", "GET", ["settings:view"], true],
-        ["/trash", "GET", ["content:view"], false],
         ["/audit-logs", "GET", ["audit:view"], true],
         ["/audit-logs", "GET", ["content:view"], false],
         ["/test-categories", "POST", ["tests:create"], true],
@@ -151,6 +156,51 @@ describe("Phase 2A Foundation Fixes", () => {
       ];
       for (const [path, method, permissions, allowed] of cases) {
         const req = { path, method, user: { id: 11, permissions } };
+        const res = makeRes();
+        const next = jest.fn();
+        requireAdminPermission(req, res, next);
+        expect(next.mock.calls.length).toBe(allowed ? 1 : 0);
+        if (!allowed) expect(res.statusCode).toBe(403);
+      }
+    });
+
+    it("gates trash restore/purge by the underlying resource, not one coarse permission", () => {
+      const cases = [
+        // Listing requires view on at least one trashable resource.
+        ["/trash", "GET", ["content:view"], true],
+        ["/trash", "GET", ["tests:view"], true],
+        ["/trash", "GET", ["settings:view"], false],
+        // Restore maps the table alias to its owning resource + edit action.
+        [
+          "/trash/12/restore",
+          "PUT",
+          ["content:edit"],
+          true,
+          { table: "topics" },
+        ],
+        [
+          "/trash/12/restore",
+          "PUT",
+          ["tests:edit"],
+          false,
+          { table: "topics" },
+        ],
+        [
+          "/trash/12/restore",
+          "PUT",
+          ["content:view"],
+          false,
+          { table: "topics" },
+        ],
+        // Single purge maps to the owning resource + delete action.
+        ["/trash/12", "DELETE", ["tests:delete"], true, { table: "tests" }],
+        ["/trash/12", "DELETE", ["content:delete"], false, { table: "tests" }],
+        // Emptying the bin is scoped per table by the router.
+        ["/trash", "DELETE", ["tests:delete"], true],
+        ["/trash", "DELETE", ["settings:delete"], false],
+      ];
+      for (const [path, method, permissions, allowed, query] of cases) {
+        const req = { path, method, query, user: { id: 15, permissions } };
         const res = makeRes();
         const next = jest.fn();
         requireAdminPermission(req, res, next);
@@ -328,6 +378,45 @@ describe("Phase 2A Foundation Fixes", () => {
       const [sql] = txClientQuery.mock.calls[0];
       expect(sql).toContain('FROM "subject_topics"');
       expect(sql).not.toContain('FROM "topics"');
+    });
+
+    it("enforces per-resource permissions on restore (content vs tests)", async () => {
+      const txClientQuery = jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ id: 12, subject_id: 2 }] })
+        .mockResolvedValue({ rows: [] });
+      jest
+        .spyOn(dbHelpers, "columnExists")
+        .mockImplementation(async (_t, col) =>
+          ["is_deleted", "deleted_at", "is_active"].includes(col),
+        );
+      jest
+        .spyOn(dbHelpers, "withTransaction")
+        .mockImplementation(async (fn) => fn({ query: txClientQuery }));
+      jest
+        .spyOn(dbHelpers, "updateById")
+        .mockResolvedValueOnce({ id: 12, subject_id: 2 });
+      jest
+        .spyOn(dbHelpers, "resequenceAndPrefixCurriculum")
+        .mockResolvedValueOnce(undefined);
+
+      const allowed = await invokeApp(
+        trashRouter,
+        "PUT",
+        "/12/restore?table=topics",
+        { "x-test-permissions": "content:edit" },
+      );
+      expect(allowed.status).toBe(200);
+
+      const denied = await invokeApp(
+        trashRouter,
+        "PUT",
+        "/12/restore?table=tests",
+        { "x-test-permissions": "content:edit" },
+      );
+      expect(denied.status).toBe(403);
+
+      jest.restoreAllMocks();
     });
 
     it("rejects unknown table names cleanly with 400", async () => {

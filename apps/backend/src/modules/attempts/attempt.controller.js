@@ -5,6 +5,17 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
 
+// Preserve the service-layer status (409 for closed/expired attempts) instead
+// of collapsing every failure into a 500, matching the canonical attempt routes.
+const sendServiceError = (res, error) => {
+  const status = error?.statusCode || error?.status || 500;
+  res.status(status).json({
+    success: false,
+    ...(error?.code ? { code: error.code } : {}),
+    message: sanitizeErrorMessage(error),
+  });
+};
+
 router.post("/start", protect, (req, res) => {
   res.status(410).json({
     success: false,
@@ -23,9 +34,7 @@ router.post("/save-progress", protect, async (req, res) => {
     );
     res.json({ success: true, message: "Progress saved" });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    sendServiceError(res, error);
   }
 });
 
@@ -34,9 +43,7 @@ router.post("/pause", protect, async (req, res) => {
     await attemptService.pause(req.user.id, req.body.attemptId);
     res.json({ success: true, message: "Attempt paused" });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    sendServiceError(res, error);
   }
 });
 
@@ -45,9 +52,7 @@ router.post("/resume", protect, async (req, res) => {
     await attemptService.resume(req.user.id, req.body.attemptId);
     res.json({ success: true, message: "Attempt resumed" });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    sendServiceError(res, error);
   }
 });
 
@@ -61,9 +66,7 @@ router.get("/:attemptId/state", protect, async (req, res) => {
     }
     res.json({ success: true, data: state });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    sendServiceError(res, error);
   }
 });
 
@@ -75,6 +78,17 @@ router.post("/:attemptId/event", protect, async (req, res) => {
         .status(404)
         .json({ success: false, message: "Attempt not found" });
     }
+    // Same integrity gate as the canonical POST /api/attempt/:id/event:
+    // revoked/expired attempts are under administrative control and accept no
+    // further client events (submitted/completed still allow a final flush).
+    const eventStatus = String(state.status || "").toLowerCase();
+    if (["revoked", "expired"].includes(eventStatus)) {
+      return res.status(409).json({
+        success: false,
+        code: "ATTEMPT_CLOSED",
+        message: "Attempt is closed and no longer accepts events",
+      });
+    }
     await attemptService.logEvent(
       req.params.attemptId,
       req.body.eventType,
@@ -82,9 +96,7 @@ router.post("/:attemptId/event", protect, async (req, res) => {
     );
     res.json({ success: true, message: "Event logged" });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    sendServiceError(res, error);
   }
 });
 

@@ -422,9 +422,12 @@ function TestCard({
     return Number(count) + 1;
   }, [test]);
 
-  const instructionsUrl = isLiveArena
-    ? `/live-tests/${targetTestId}`
-    : `/${seriesSlug}/tests/${targetTestId}/instructions?attemptNo=${attemptNo}`;
+  const instructionsUrl =
+    test.sourceTable === "quizzes"
+      ? `/catalog-quiz/${encodeURIComponent(test.slug || targetTestId)}`
+      : isLiveArena
+        ? `/live-tests/${targetTestId}`
+        : `/${seriesSlug}/tests/${targetTestId}/instructions?attemptNo=${attemptNo}`;
   const testUrl = isLiveArena
     ? `/live-tests/${targetTestId}`
     : `/${seriesSlug}/tests/${targetTestId}?attemptNo=${attemptNo}`;

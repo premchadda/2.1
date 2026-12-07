@@ -2,7 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { X, Edit2, Clock, Shield } from "lucide-react";
-import { Badge } from "./Badge";
+import Badge from "../../../../shared/components/ui/Badge";
 
 export default function TestPreviewDrawer({
   previewTest,

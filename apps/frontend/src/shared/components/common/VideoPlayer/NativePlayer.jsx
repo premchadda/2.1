@@ -18,6 +18,10 @@ import {
 import DynamicWatermark from "./DynamicWatermark.jsx";
 import videoTelemetry from "../../../lib/telemetry/videoTelemetry";
 import { formatTime } from "../../../lib/format.js";
+import {
+  getAccountId,
+  getAccountStorageKey,
+} from "../../../lib/accountStorage";
 
 /**
  * NativePlayer — HTML5 video element with custom controls + telemetry.
@@ -53,6 +57,7 @@ export default function NativePlayer({
   const viewRecordedRef = useRef(false);
 
   const videoId = videoData?.publicId || videoData?.id || videoData?._id;
+  const accountId = getAccountId(user);
 
   // throttle helper for mousemove ( ~100ms )
   const throttleRef = useRef(null);
@@ -94,7 +99,9 @@ export default function NativePlayer({
   useEffect(() => {
     if (!videoId) return;
     viewRecordedRef.current = false;
-    const localKey = `video_progress_${videoId}`;
+    const localKey = getAccountStorageKey(`video_progress_${videoId}`, {
+      id: accountId,
+    });
     let localData = null;
     try {
       const raw =
@@ -105,7 +112,7 @@ export default function NativePlayer({
       setSavedProgress(localData);
       setShowResumeBanner(true);
     }
-  }, [videoId]);
+  }, [videoId, accountId]);
 
   useEffect(() => {
     if (!isPlaying || !videoId) return;

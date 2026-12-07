@@ -2222,10 +2222,28 @@ router.post("/questions/:id/duplicate", async (req, res) => {
   }
 });
 
-// PUT /api/admin/questions/:id/restore - Restore from trash
+// PUT /api/admin/questions/:id/restore - Restore from trash (questions table only)
 router.put("/questions/:id/restore", async (req, res) => {
   try {
-    const restored = await dbHelpers.restoreFromTrash(req.params.id);
+    const existing = await dbHelpers.findById("questions", req.params.id);
+    if (
+      !existing ||
+      (!existing.is_deleted &&
+        !existing.isDeleted &&
+        existing.is_active !== false &&
+        existing.isActive !== false)
+    ) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Question not found in trash" });
+    }
+    const restored = await dbHelpers.updateById("questions", existing.id, {
+      is_deleted: false,
+      is_active: true,
+      isActive: true,
+      deleted_by: null,
+      deleted_at: null,
+    });
     if (!restored) {
       return res
         .status(404)

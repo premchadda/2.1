@@ -85,6 +85,36 @@ describe("captureSession", () => {
       expect.anything(),
     );
   });
+
+  it("excludes soft-deleted users when hydrating the created-session payload", async () => {
+    const req = {
+      headers: { "user-agent": "Mozilla/5.0", "x-client-app": "student-web" },
+      ip: "127.0.0.1",
+    };
+
+    mockGetIO.mockReturnValue({ to: () => ({ emit: () => {} }) });
+    mockPoolQuery.mockImplementation(async (sql) => {
+      const s = String(sql || "").toUpperCase();
+      if (s.includes("INSERT INTO USER_SESSIONS")) {
+        return { rows: [{ id: "sess_db_1" }] };
+      }
+      if (s.includes("FROM USER_SESSIONS")) return { rows: [] };
+      if (s.includes("FROM USERS")) {
+        return { rows: [{ name: "U", email: "u@example.com", role: "user" }] };
+      }
+      return { rows: [] };
+    });
+
+    const sessionId = await captureSession(req, "42", "web");
+
+    expect(sessionId).toBeTruthy();
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /FROM users WHERE id = \$1 AND \(is_deleted = false OR is_deleted IS NULL\)/i,
+      ),
+      ["42"],
+    );
+  });
 });
 
 describe("verifyRefreshTokenForSession", () => {

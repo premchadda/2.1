@@ -16,11 +16,18 @@ const rankingService = {
   async getOverallRanking(options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
-      const limit = options.limit || 100;
-      const offset = options.offset || 0;
+      client = await pool.connect();
+      const limit = Math.min(
+        100,
+        Math.max(1, Number.parseInt(options.limit, 10) || 50),
+      );
+      const offset = Math.min(
+        10000,
+        Math.max(0, Number.parseInt(options.offset, 10) || 0),
+      );
 
       const result = await client.query(
         `
@@ -42,7 +49,7 @@ const rankingService = {
           ) as rank
         FROM users u
         JOIN attempts a ON a.user_id = u.id
-        WHERE a.is_completed = true
+        WHERE a.is_completed = true AND COALESCE(a.status,'') <> 'abandoned' AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false'
           AND a.is_active = true
         GROUP BY u.id, u.name, u.avatar_url
         ORDER BY avg_percentage DESC, total_tests DESC
@@ -51,9 +58,14 @@ const rankingService = {
         [limit, offset],
       );
 
-      return result.rows;
+      return result.rows.map(
+        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+          ...row,
+          name: `Learner ${row.rank}`,
+        }),
+      );
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -63,9 +75,10 @@ const rankingService = {
   async getUserRank(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         WITH user_scores AS (
@@ -79,7 +92,7 @@ const rankingService = {
             END) as avg_percentage
           FROM users u
           JOIN attempts a ON a.user_id = u.id
-          WHERE a.is_completed = true
+          WHERE a.is_completed = true AND COALESCE(a.status,'') <> 'abandoned' AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false'
             AND a.is_active = true
           GROUP BY u.id
         ),
@@ -101,7 +114,7 @@ const rankingService = {
 
       return result.rows[0] || null;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -111,10 +124,14 @@ const rankingService = {
   async getSubjectRanking(subjectId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
-      const limit = options.limit || 100;
+      client = await pool.connect();
+      const limit = Math.min(
+        100,
+        Math.max(1, Number.parseInt(options.limit, 10) || 50),
+      );
 
       const result = await client.query(
         `
@@ -144,7 +161,7 @@ const rankingService = {
         FROM users u
         JOIN user_topic_stats uts ON uts.user_id = u.id
         JOIN subject_topics t ON (t.id = uts.topic_id OR (uts.topic_id IS NULL AND LOWER(t.name) = LOWER(uts.topic)))
-        WHERE t.subject_id = $1
+        WHERE t.subject_id = $1 AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false'
           AND uts.total_attempts > 0
         GROUP BY u.id, u.name, u.avatar_url
         ORDER BY accuracy DESC, correct_answers DESC, total_questions DESC
@@ -153,9 +170,14 @@ const rankingService = {
         [subjectId, limit],
       );
 
-      return result.rows;
+      return result.rows.map(
+        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+          ...row,
+          name: `Learner ${row.rank}`,
+        }),
+      );
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -165,10 +187,14 @@ const rankingService = {
   async getExamRanking(examId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
-      const limit = options.limit || 100;
+      client = await pool.connect();
+      const limit = Math.min(
+        100,
+        Math.max(1, Number.parseInt(options.limit, 10) || 50),
+      );
 
       const result = await client.query(
         `
@@ -188,7 +214,7 @@ const rankingService = {
         FROM users u
         JOIN attempts a ON a.user_id = u.id
         JOIN tests t ON t.id = a.test_id
-        WHERE a.is_completed = true
+        WHERE a.is_completed = true AND COALESCE(a.status,'') <> 'abandoned' AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false'
           AND a.is_active = true
           AND t.exam_id = $1
         GROUP BY u.id, u.name, u.avatar_url
@@ -198,9 +224,14 @@ const rankingService = {
         [examId, limit],
       );
 
-      return result.rows;
+      return result.rows.map(
+        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+          ...row,
+          name: `Learner ${row.rank}`,
+        }),
+      );
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -210,9 +241,10 @@ const rankingService = {
   async getRankHistory(userId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const days = options.days || 30;
 
       const result = await client.query(
@@ -239,7 +271,7 @@ const rankingService = {
 
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -249,9 +281,10 @@ const rankingService = {
   async calculatePercentile(userId, testId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       // Get user's score
       const userScore = await client.query(
         `SELECT score, total_marks FROM attempts
@@ -289,7 +322,7 @@ const rankingService = {
         usersBelow: parseInt(users_below),
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -299,9 +332,10 @@ const rankingService = {
   async getTopPerformers(options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const limit = options.limit || 10;
       const period = options.period || "all";
 
@@ -326,7 +360,7 @@ const rankingService = {
           END) as avg_percentage
         FROM users u
         JOIN attempts a ON a.user_id = u.id
-        WHERE a.is_completed = true
+        WHERE a.is_completed = true AND COALESCE(a.status,'') <> 'abandoned' AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false'
           AND a.is_active = true
           ${dateFilter}
         GROUP BY u.id, u.name, u.avatar_url
@@ -348,16 +382,17 @@ const rankingService = {
         return raw || "Aspirant";
       };
 
+      // Public payload: keep the display name and aggregate stats only.
+      // Internal ids, emails and avatar URLs never leave the server.
       return result.rows.map((row, idx) => ({
         rank: idx + 1,
         name: formatSafeName(row.name),
-        avatarUrl: row.avatar_url,
         totalTests: parseInt(row.total_tests),
         totalScore: Math.round(parseFloat(row.total_score || 0)),
         avgPercentage: Math.round(parseFloat(row.avg_percentage || 0)),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

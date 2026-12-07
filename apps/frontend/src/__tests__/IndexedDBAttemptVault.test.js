@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { IndexedDBAttemptVault } from "../shared/lib/offline/IndexedDBAttemptVault.js";
+import {
+  getVaultCryptoKey,
+  clearVaultKeyCache,
+} from "../shared/lib/offline/IndexedDBAttemptVault.js";
 
 describe("IndexedDB Attempt Vault & Offline Background Sync Engine", () => {
   let vault;
@@ -160,6 +164,66 @@ describe("IndexedDB Attempt Vault & Offline Background Sync Engine", () => {
 
       // Verify non-target attempt is intact
       expect(await vault.getAttempt("att-PRESERVE")).not.toBeNull();
+    });
+  });
+
+  describe("Vault key material (ISS-023 regression)", () => {
+    beforeEach(() => {
+      clearVaultKeyCache();
+      sessionStorage.clear();
+      localStorage.clear();
+    });
+
+    it("creates a non-extractable AES-GCM CryptoKey and never persists raw key bytes", async () => {
+      const key = await getVaultCryptoKey("acct-a", null);
+      expect(key).toBeTruthy();
+      expect(key.extractable).toBe(false);
+      expect(key.algorithm.name).toBe("AES-GCM");
+      expect(key.usages).toEqual(
+        expect.arrayContaining(["encrypt", "decrypt"]),
+      );
+
+      // The key still works for real encryption/decryption...
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        key,
+        new TextEncoder().encode("vault-secret"),
+      );
+      const plaintext = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv },
+        key,
+        ciphertext,
+      );
+      expect(new TextDecoder().decode(plaintext)).toBe("vault-secret");
+
+      // ...but no raw key material exists in any JS-readable storage.
+      for (const storage of [sessionStorage, localStorage]) {
+        for (let i = 0; i < storage.length; i++) {
+          const name = storage.key(i);
+          const value = storage.getItem(name);
+          expect(name).not.toMatch(/vault_key/i);
+          expect(value).not.toMatch(/^[0-9a-f]{64}$/i);
+        }
+      }
+    });
+
+    it("migrates a legacy sessionStorage key to a non-extractable key and removes the raw bytes", async () => {
+      sessionStorage.setItem("trstprep_vault_key:legacy-user", "ab".repeat(32));
+      const key = await getVaultCryptoKey("legacy-user", null);
+      expect(key).toBeTruthy();
+      expect(key.extractable).toBe(false);
+      expect(
+        sessionStorage.getItem("trstprep_vault_key:legacy-user"),
+      ).toBeNull();
+    });
+
+    it("caches one key per account and isolates different accounts", async () => {
+      const first = await getVaultCryptoKey("acct-a", null);
+      const again = await getVaultCryptoKey("acct-a", null);
+      const other = await getVaultCryptoKey("acct-b", null);
+      expect(again).toBe(first);
+      expect(other).not.toBe(first);
     });
   });
 });

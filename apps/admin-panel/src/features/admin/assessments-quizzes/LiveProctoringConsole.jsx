@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Search,
   Clock,
-  Radio,
   ChevronRight,
   ArrowLeft,
   X,
@@ -55,11 +54,19 @@ const RISK_TIER_STYLES = {
   },
 };
 
-export default function LiveProctoringConsole() {
+export default function LiveProctoringConsole({
+  embeddedTestId,
+  incidentsOnly = false,
+} = {}) {
+  const embedded = embeddedTestId != null;
   const { liveTestId: paramLiveTestId } = useParams();
-  const [liveTestId, setLiveTestId] = useState(paramLiveTestId || "");
+  const [enteredTestId, setLiveTestId] = useState(paramLiveTestId || "");
+  const liveTestId = embedded ? String(embeddedTestId) : enteredTestId;
   const [result, setResult] = useState(null);
   const requestRef = useRef(0);
+  const invalidateRequest = useCallback(() => {
+    requestRef.current++;
+  }, []);
   const data =
     result?.testId === liveTestId
       ? result
@@ -70,6 +77,7 @@ export default function LiveProctoringConsole() {
           highRiskCount: 0,
         };
   const [loading, setLoading] = useState(false);
+  const [failedTestId, setFailedTestId] = useState(null);
   const hasLoadedForTest = Boolean(liveTestId && result?.testId === liveTestId);
   const isInitialLoading = loading && !hasLoadedForTest;
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -81,18 +89,22 @@ export default function LiveProctoringConsole() {
   const [actionLoading, setActionLoading] = useState(false);
 
   useEffect(() => {
-    requestRef.current++;
     setLiveTestId(paramLiveTestId || "");
-    setLoading(false);
+  }, [paramLiveTestId]);
+
+  useEffect(() => {
     setSelectedCandidate(null);
     setInterventionAction(null);
-  }, [paramLiveTestId]);
+    setFailedTestId(null);
+    return invalidateRequest;
+  }, [invalidateRequest, liveTestId]);
 
   const fetchCandidates = useCallback(async () => {
     if (!liveTestId || !/^[A-Za-z0-9_-]+$/.test(liveTestId)) return;
     const requestId = ++requestRef.current;
     try {
       setLoading(true);
+      setFailedTestId(null);
       const res = await apiClient.get(
         `/admin/live-tests/${liveTestId}/proctoring/candidates`,
       );
@@ -100,6 +112,7 @@ export default function LiveProctoringConsole() {
       if (requestRef.current !== requestId) return;
       setResult({
         testId: liveTestId,
+        assessmentTestId: payload.testId,
         candidates: payload.candidates || [],
         summary: payload.summary || {
           low: 0,
@@ -112,7 +125,10 @@ export default function LiveProctoringConsole() {
         highRiskCount: payload.highRiskCount || 0,
       });
     } catch (err) {
-      logger.warn("[LiveProctoringConsole] Failed to load candidates:", err);
+      if (requestRef.current === requestId) {
+        setFailedTestId(liveTestId);
+        logger.warn("[LiveProctoringConsole] Failed to load candidates:", err);
+      }
     } finally {
       if (requestRef.current === requestId) setLoading(false);
     }
@@ -179,57 +195,78 @@ export default function LiveProctoringConsole() {
 
     const matchesTier = tierFilter === "ALL" || c.riskTier === tierFilter;
 
-    return matchesSearch && matchesTier;
+    const matchesIncident =
+      !incidentsOnly || c.incidentCount > 0 || Boolean(c.flagReason);
+    return matchesSearch && matchesTier && matchesIncident;
   });
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6 animate-fade-in">
+    <div
+      className={
+        embedded
+          ? "space-y-6"
+          : "p-4 sm:p-6 max-w-7xl mx-auto space-y-6 animate-fade-in"
+      }
+    >
       {/* Top Header & Breadcrumbs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 mb-1">
-            <Link
-              to="/admin/tests"
-              className="hover:text-indigo-600 transition flex items-center gap-1"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Assessments
-            </Link>
-            <ChevronRight className="w-3 h-3 text-gray-400" />
-            <span className="font-semibold text-gray-900 dark:text-white">
-              Live Mock Proctoring Console
-            </span>
-          </div>
+          {!embedded && (
+            <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 mb-1">
+              <Link
+                to={
+                  liveTestId
+                    ? `/admin/live-monitor?${new URLSearchParams({
+                        liveId: liveTestId,
+                        ...(data.assessmentTestId != null && {
+                          testId: data.assessmentTestId,
+                        }),
+                      })}`
+                    : "/admin/live-monitor"
+                }
+                className="hover:text-indigo-600 transition flex items-center gap-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Live Exam Control
+              </Link>
+              <ChevronRight className="w-3 h-3 text-gray-400" />
+              <span className="font-semibold text-gray-900 dark:text-white">
+                Live Mock Proctoring Console
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-3">
             <h1 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white tracking-tight">
-              Live Test Integrity Cockpit
+              {incidentsOnly
+                ? "Incidents"
+                : embedded
+                  ? "Proctoring"
+                  : "Live Test Integrity Cockpit"}
             </h1>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-300 animate-pulse">
-              <Radio className="w-3 h-3 text-rose-600 dark:text-rose-400" />
-              LIVE
-            </span>
           </div>
         </div>
 
         {/* Controls */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-          <div className="flex items-center gap-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-1.5 rounded-xl text-xs">
-            <span className="text-gray-500 font-medium">Live Test ID:</span>
-            <input
-              type="text"
-              aria-label="Live Test ID"
-              value={liveTestId}
-              placeholder="Select ID"
-              onChange={(e) => {
-                requestRef.current++;
-                setLoading(false);
-                setSelectedCandidate(null);
-                setInterventionAction(null);
-                setLiveTestId(e.target.value.trim());
-              }}
-              className="w-16 font-bold text-gray-900 dark:text-white bg-transparent outline-none"
-            />
-          </div>
+          {!embedded && (
+            <div className="flex items-center gap-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-1.5 rounded-xl text-xs">
+              <span className="text-gray-500 font-medium">Live Test ID:</span>
+              <input
+                type="text"
+                aria-label="Live Test ID"
+                value={liveTestId}
+                placeholder="Select ID"
+                onChange={(e) => {
+                  requestRef.current++;
+                  setLoading(false);
+                  setSelectedCandidate(null);
+                  setInterventionAction(null);
+                  setLiveTestId(e.target.value.trim());
+                }}
+                className="w-16 font-bold text-gray-900 dark:text-white bg-transparent outline-none"
+              />
+            </div>
+          )}
 
           <button
             onClick={() => setAutoRefresh((v) => !v)}
@@ -264,6 +301,11 @@ export default function LiveProctoringConsole() {
         </div>
       </div>
 
+      {failedTestId === liveTestId && (
+        <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">
+          Could not refresh proctoring. Use Refresh to retry.
+        </p>
+      )}
       {isInitialLoading ? (
         <div
           className="space-y-6"
@@ -474,12 +516,14 @@ export default function LiveProctoringConsole() {
             <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 sm:p-8 border border-gray-100 dark:border-gray-700 text-center space-y-2">
               <ShieldCheck className="w-12 h-12 text-emerald-500 mx-auto" />
               <h3 className="text-base font-bold text-gray-900 dark:text-white">
-                No candidates match active filters
+                {incidentsOnly
+                  ? "No recorded incidents match the filters"
+                  : "No candidates match the filters"}
               </h3>
               <p className="text-xs text-gray-500 dark:text-gray-400">
                 {data.totalCandidates === 0
-                  ? "No live sessions currently in progress for this test ID."
-                  : "Try adjusting your search query or tier filters."}
+                  ? "No candidate attempts are available for this exam."
+                  : "Adjust the search or risk tier filter."}
               </p>
             </div>
           ) : (
@@ -557,6 +601,44 @@ export default function LiveProctoringConsole() {
                           </p>
                         </div>
                       </div>
+
+                      {incidentsOnly && c.incidents?.length > 0 && (
+                        <div className="mt-3">
+                          <h4 className="mb-1 text-xs font-semibold">
+                            Recent incidents
+                          </h4>
+                          <ol className="max-h-56 space-y-2 overflow-y-auto">
+                            {c.incidents.map((incident, index) => (
+                              <li
+                                key={`${incident.timestamp}-${incident.type}-${index}`}
+                                className="rounded-lg border border-gray-200 p-2 text-xs dark:border-gray-700"
+                              >
+                                <p className="font-semibold">
+                                  {incident.severity} ?{" "}
+                                  {incident.type.replaceAll("_", " ")}
+                                </p>
+                                <p>{incident.description}</p>
+                                {incident.timestamp && (
+                                  <time
+                                    dateTime={incident.timestamp}
+                                    className="text-gray-500 dark:text-gray-400"
+                                  >
+                                    {new Date(
+                                      incident.timestamp,
+                                    ).toLocaleString()}
+                                  </time>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+                          {c.incidentCount > c.incidents.length && (
+                            <p className="mt-2 text-xs text-gray-500">
+                              Showing the latest {c.incidents.length} of{" "}
+                              {c.incidentCount} events.
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                       {c.flagReason && (
                         <div className="mt-2.5 p-2 rounded-lg bg-rose-100/70 dark:bg-rose-900/40 text-[11px] text-rose-900 dark:text-rose-200 font-medium">

@@ -151,6 +151,9 @@ export function createApiClient(options = {}) {
     authEndpoints = ["/auth/login", "/auth/register", "/auth/refresh"],
     refreshUrl = "/auth/refresh",
     authUrlMatch = "includes",
+    // Optional predicate: when it returns false there is no session evidence,
+    // so a 401 must not trigger a pointless refresh round-trip (guest visits).
+    shouldAttemptRefresh = null,
     captureCsrfOnError = true,
     onAuthFailure = null,
     // When true, queued 401-retries replay without the stale bearer token
@@ -328,6 +331,15 @@ export function createApiClient(options = {}) {
       };
 
       if (status === 401 || status === 419) {
+        if (
+          !isAuthEndpoint &&
+          typeof shouldAttemptRefresh === "function" &&
+          !shouldAttemptRefresh()
+        ) {
+          const typed = toAuthError(error);
+          onAuthFailure?.(typed, { isRefreshFailure: false });
+          return Promise.reject(typed);
+        }
         if (isAuthEndpoint) {
           const typed = toAuthError(error);
           onAuthFailure?.(typed, { isRefreshFailure: false });

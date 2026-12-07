@@ -220,7 +220,7 @@ Step 2: Policy Hardening
 Step 3: Operational Activation
 - Set LOGIN and password on trstprep_app:
   ALTER ROLE trstprep_app WITH LOGIN PASSWORD 'strong_random_secret';
-- Configure DATABASE_APP_URL=postgres://trstprep_app:...@.../postgres in backend environment.
+- Configure DATABASE_APP_URL=postgres://trstprep_app:YOUR_PASSWORD@.../postgres in backend environment.
 - Backend connection pools prefer DATABASE_APP_URL over DATABASE_URL.
 - Table owner privileges are completely revoked for application traffic.
 ```

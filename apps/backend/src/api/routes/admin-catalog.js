@@ -46,17 +46,20 @@ const runQuizTransaction = async (fn) => {
     return dbHelpers.withTransaction(fn);
   }
   if (typeof dbHelpers.pool?.connect === "function") {
-    const client = await dbHelpers.pool.connect();
+    let client;
     try {
+      client = await dbHelpers.pool.connect();
       await client.query("BEGIN");
       const res = await fn(client);
       await client.query("COMMIT");
       return res;
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   }
   return fn(dbHelpers.pool);
@@ -918,7 +921,7 @@ router.post(
 // unsupported types return a clean 400 JSON error instead of a multer error.
 const quizBulkUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
 });
 
 router.post(

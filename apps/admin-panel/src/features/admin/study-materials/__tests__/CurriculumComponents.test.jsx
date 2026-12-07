@@ -23,8 +23,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 
+const { mockSearchParams, mockSetSearchParams } = vi.hoisted(() => ({
+  mockSearchParams: vi.fn(),
+  mockSetSearchParams: vi.fn(),
+}));
+
 vi.mock("react-router-dom", () => ({
   useNavigate: () => vi.fn(),
+  useSearchParams: () => [mockSearchParams(), mockSetSearchParams],
 }));
 
 vi.mock("react-hot-toast", () => ({
@@ -87,6 +93,7 @@ function mockCurriculumPayload() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockCurriculumPayload();
+  mockSearchParams.mockReturnValue(new URLSearchParams());
   localStorage.clear();
 });
 
@@ -303,6 +310,22 @@ describe("ChapterPageModal", () => {
 });
 
 describe("CurriculumBuilder", () => {
+  it("opens the canonical topic editor for a linked curriculum record", async () => {
+    mockSearchParams.mockReturnValue(
+      new URLSearchParams("tab=curriculum&entity=topics&record=31"),
+    );
+    render(<CurriculumBuilder />);
+    expect(
+      await screen.findByRole("heading", { name: "Edit Topic" }),
+    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Divisibility Rules")).toBeInTheDocument();
+    expect(screen.getByLabelText("Assign to Chapter")).toHaveValue("21");
+    expect(mockSetSearchParams).toHaveBeenCalledWith(
+      new URLSearchParams("tab=curriculum"),
+      { replace: true },
+    );
+  });
+
   it("mounts, loads the six hierarchy endpoints and renders", async () => {
     let container;
     await act(async () => {

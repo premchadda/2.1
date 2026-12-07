@@ -126,4 +126,86 @@ describe("NodeEngine Spaced Repetition & Recommendation Service", () => {
       expect(service.shouldRevise(recentSkill)).toBe(false);
     });
   });
+
+  describe("recordAttempt (per-user isolation)", () => {
+    const makeDb = (handler) => {
+      const calls = [];
+      const client = {
+        query: async (sql, params) => {
+          calls.push({ sql: String(sql), params });
+          return handler(String(sql), params) || { rows: [] };
+        },
+        release: () => {},
+      };
+      return { db: { connect: async () => client }, calls };
+    };
+
+    it("updates only the caller's user_node_skill and never shared nodes.ai_meta", async () => {
+      const { db, calls } = makeDb((sql) => {
+        if (/SELECT ai_meta FROM nodes/i.test(sql)) {
+          return { rows: [{ ai_meta: { difficulty_score: 0.5 } }] };
+        }
+        if (/SELECT \* FROM user_node_skill/i.test(sql)) {
+          return { rows: [{ attempt_count: 1, correct_count: 1 }] };
+        }
+        return { rows: [] };
+      });
+      const isolated = new NodeEngineService(db);
+
+      const result = await isolated.recordAttempt(7, 42, true, 60);
+
+      expect(result.success).toBe(true);
+      const skillUpdate = calls.find((c) =>
+        /UPDATE user_node_skill/i.test(c.sql),
+      );
+      expect(skillUpdate).toBeDefined();
+      expect(skillUpdate.params).toEqual(expect.arrayContaining([7, 42]));
+      expect(skillUpdate.sql).toMatch(/WHERE user_id = \$4 AND node_id = \$5/);
+
+      // The shared difficulty signal must stay read-only: one learner's
+      // self-reported answer can never move every other learner's ranking.
+      expect(calls.some((c) => /UPDATE\s+nodes\b/i.test(c.sql))).toBe(false);
+      expect(calls.some((c) => /ai_meta\s*=/i.test(c.sql))).toBe(false);
+    });
+
+    it("inserts a new skill row scoped to the caller", async () => {
+      const { db, calls } = makeDb((sql) => {
+        if (/SELECT ai_meta FROM nodes/i.test(sql)) {
+          return { rows: [{ ai_meta: {} }] };
+        }
+        if (/SELECT \* FROM user_node_skill/i.test(sql)) {
+          return { rows: [] };
+        }
+        return { rows: [] };
+      });
+      const isolated = new NodeEngineService(db);
+
+      await isolated.recordAttempt(9, 3, false, 30);
+
+      const insert = calls.find((c) =>
+        /INSERT INTO user_node_skill/i.test(c.sql),
+      );
+      expect(insert).toBeDefined();
+      expect(insert.params[0]).toBe(9);
+      expect(insert.params[1]).toBe(3);
+      expect(calls.some((c) => /UPDATE\s+nodes\b/i.test(c.sql))).toBe(false);
+    });
+
+    it("rejects invalid node ids without touching the database", async () => {
+      const db = {
+        connect: async () => {
+          throw new Error("must not connect");
+        },
+      };
+      const isolated = new NodeEngineService(db);
+
+      await expect(
+        isolated.recordAttempt(7, "topic-name", true),
+      ).resolves.toEqual({
+        success: false,
+        skipped: true,
+        reason: "invalid_node_id",
+      });
+    });
+  });
 });

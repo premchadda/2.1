@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { verifyRuntimeDatabaseRoles } from "../../config/database-replicas.js";
 import {
   closeRedis,
   getRedisStatus,
@@ -42,6 +43,7 @@ const queueConcurrency = {
 
 const start = async () => {
   try {
+    await verifyRuntimeDatabaseRoles();
     // Initialize Redis first (required for BullMQ queues + Socket.IO adapter).
     await initRedis();
     if (!isRedisReady()) {

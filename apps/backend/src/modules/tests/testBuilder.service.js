@@ -285,11 +285,12 @@ const testBuilderService = {
       if (createdSections.length) {
         const { pool } =
           await import("../../infrastructure/database/postgres-helpers.js");
-        const client = await pool.connect();
+        let client;
         try {
+          client = await pool.connect();
           await linkSectionHierarchy(client, createdSections);
         } finally {
-          client.release();
+          if (client) client.release();
         }
       }
     }
@@ -376,9 +377,10 @@ const testBuilderService = {
 
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       // Get sections
       const sections = await client.query(
         `SELECT id, name, category_id, parent_id, component_level, code, path, description, duration, time_limit, passing_marks, marks_per_question, negative_marks, total_marks, total_questions, expected_questions, instructions, difficulty, is_active, is_locked, allow_navigation, shuffle_questions, shuffle_options, section_code, exam_stage, paper, session, is_qualifying, subject_id, display_order, created_at, updated_at FROM test_sections WHERE test_id = $1 ORDER BY display_order`,
@@ -412,7 +414,7 @@ const testBuilderService = {
         series,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -475,9 +477,10 @@ const testBuilderService = {
   async createSection(testId, data) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const { cols, vals } = await buildSectionRow(
         client,
         testId,
@@ -525,7 +528,7 @@ const testBuilderService = {
 
       return created;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -535,9 +538,10 @@ const testBuilderService = {
   async updateSections(testId, sections) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       // Remove existing sections
@@ -576,10 +580,16 @@ const testBuilderService = {
 
       await client.query("COMMIT");
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Preserve the primary error.
+        }
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

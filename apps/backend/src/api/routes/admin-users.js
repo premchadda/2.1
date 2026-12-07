@@ -9,12 +9,32 @@ import {
   protect,
   admin,
   invalidateUserCache,
+  invalidateSessionCache,
 } from "../../middleware/auth.middleware.js";
+import { invalidateAdminPermissionsCache } from "../../middleware/admin-permission.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { sanitizeUser } from "../../shared/utils/user-utils.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 
 const router = express.Router();
+
+async function revokeUserAuthState(userId, { revokeSessions = false } = {}) {
+  const numericId = Number(userId);
+  if (!Number.isInteger(numericId) || numericId <= 0) return;
+  await invalidateUserCache(numericId);
+  invalidateAdminPermissionsCache(String(numericId));
+  if (revokeSessions) {
+    const { rows: revoked } = await pool.query(
+      `UPDATE user_sessions SET is_active = false WHERE user_id = $1 AND is_active = true RETURNING id`,
+      [numericId],
+    );
+    for (const row of revoked) {
+      if (row?.id) {
+        await invalidateSessionCache(row.id);
+      }
+    }
+  }
+}
 
 router.use(protect);
 router.use(admin);
@@ -431,6 +451,9 @@ router.put("/users/:id/status", admin, async (req, res) => {
       isActive,
       updatedAt: new Date().toISOString(),
     });
+    await revokeUserAuthState(updated?.id ?? user.id, {
+      revokeSessions: isActive === false,
+    });
     res.json({ success: true, data: sanitizeUser(updated) });
   } catch {
     res.status(500).json({ success: false, message: "Internal server error" });
@@ -458,19 +481,49 @@ router.put("/users/:id/role", admin, async (req, res) => {
     const isPromotingToAdmin = role === "admin" && previousRole === "user";
     const isDemotingFromAdmin = role === "user" && previousRole === "admin";
 
-    // Prevent self-demotion
-    if (String(req.user.id) === String(req.params.id) && role === "user") {
+    // Prevent self-demotion (supports both numeric ID and public_id)
+    if (
+      (String(req.user.id) === String(req.params.id) ||
+        String(req.user.id) === String(user.id)) &&
+      role === "user"
+    ) {
       return res.status(400).json({
         success: false,
         message: "You cannot remove your own admin role",
       });
     }
 
-    // SECURITY: Role changes involving admin role require admin privileges
+    // SECURITY: Role changes involving admin role require wildcard '*' or roles:* / roles:edit
     const isPrivilegeChange = isPromotingToAdmin || isDemotingFromAdmin;
 
     if (isPrivilegeChange) {
-      if (!req.user.isAdmin) {
+      const perms = Array.isArray(req.user?.permissions)
+        ? req.user.permissions
+        : [];
+      const callerHasWildcard = perms.includes("*") || perms.includes("*:*");
+      const callerCanManageRoles =
+        callerHasWildcard ||
+        perms.includes("roles:*") ||
+        perms.includes("roles:edit");
+
+      let targetIsWildcardSuperadmin = false;
+      if (isDemotingFromAdmin && !callerHasWildcard) {
+        const { rows: targetPerms } = await pool.query(
+          `SELECT 1 FROM user_roles ur
+           JOIN role_permissions rp ON rp.role_id = ur.role_id
+           JOIN permissions p ON p.id = rp.permission_id
+           WHERE ur.user_id = $1 AND p.name IN ('*', '*:*')
+           LIMIT 1`,
+          [user.id],
+        );
+        targetIsWildcardSuperadmin = targetPerms.length > 0;
+      }
+
+      if (
+        !req.user.isAdmin ||
+        !callerCanManageRoles ||
+        targetIsWildcardSuperadmin
+      ) {
         logger.warn(
           `[SECURITY] Privilege escalation blocked: User ${req.user.id} (${req.user.email}, role: ${req.user.role}) ` +
             `attempted to change role of user ${user.id} (${user.email}) from ${previousRole} to ${role}`,
@@ -492,7 +545,9 @@ router.put("/users/:id/role", admin, async (req, res) => {
             previousRole,
             newRole: role,
             blocked: true,
-            reason: "Requires admin role",
+            reason: targetIsWildcardSuperadmin
+              ? "Cannot demote wildcard superadmin without wildcard permission"
+              : "Requires wildcard or roles management permission",
           },
           status: "failure",
           requestMethod: req.method,
@@ -502,7 +557,9 @@ router.put("/users/:id/role", admin, async (req, res) => {
 
         return res.status(403).json({
           success: false,
-          message: "Role changes for users require admin privileges",
+          message: targetIsWildcardSuperadmin
+            ? "Only a wildcard superadmin can demote another wildcard superadmin"
+            : "Privilege changes require wildcard or roles management permission",
         });
       }
     }
@@ -546,9 +603,10 @@ router.put("/users/:id/role", admin, async (req, res) => {
       return result;
     });
 
-    // M39: bust the in-memory user cache so the role change takes effect
-    // immediately (within 1 request) rather than after the 60s TTL.
-    invalidateUserCache(Number(req.params.id));
+    // M39: bust user + RBAC caches and revoke active sessions on admin demotion.
+    await revokeUserAuthState(updated?.id ?? user.id, {
+      revokeSessions: isDemotingFromAdmin,
+    });
 
     res.json({ success: true, data: sanitizeUser(updated) });
   } catch {
@@ -571,6 +629,12 @@ router.delete("/users/:id", async (req, res) => {
         .status(404)
         .json({ success: false, message: "User not found" });
     }
+    if (String(user.id) === String(req.user.id)) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot delete your own account",
+      });
+    }
     const deleted = await dbHelpers.softDelete(
       "users",
       req.params.id,
@@ -581,8 +645,8 @@ router.delete("/users/:id", async (req, res) => {
         .status(404)
         .json({ success: false, message: "User not found" });
     }
-    // M39: bust cache so soft-deleted user is rejected immediately by protect()
-    invalidateUserCache(Number(req.params.id));
+    // M39: bust cache + revoke sessions so soft-deleted user is rejected immediately by protect()
+    await revokeUserAuthState(user.id, { revokeSessions: true });
     res.json({ success: true, message: "User moved to trash" });
   } catch {
     res.status(500).json({ success: false, message: "Internal server error" });

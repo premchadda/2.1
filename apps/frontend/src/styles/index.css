@@ -279,3 +279,16 @@ table.w-full {
 .disable-transitions * {
     transition: none !important;
 }
+
+/* ===== Global Dot-Matrix Surface (Pages & Top Bars) ===== */
+.dot-matrix-surface,
+#main-content .min-h-screen:not(:has(> [aria-hidden="true"])) {
+    background-image: radial-gradient(rgba(100, 116, 139, 0.22) 1px, transparent 1px);
+    background-size: 18px 18px;
+}
+
+.dark .dot-matrix-surface,
+.dark #main-content .min-h-screen:not(:has(> [aria-hidden="true"])) {
+    background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+    background-size: 18px 18px;
+}

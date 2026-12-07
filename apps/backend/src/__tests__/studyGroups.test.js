@@ -51,6 +51,20 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
     }
     next();
   },
+  optionalAuth: (req, _res, next) => {
+    if (authUser) req.user = authUser;
+    next();
+  },
+}));
+
+jest.unstable_mockModule("../middleware/htmlSanitizer.js", () => ({
+  sanitizeUserContent: () => (_req, _res, next) => next(),
+}));
+
+jest.unstable_mockModule("../services/SettingsService.js", () => ({
+  getComingSoonStatus: jest.fn(async () => ({ enabled: false, config: {} })),
+  isFeatureEnabled: jest.fn(async () => true),
+  getFullSettings: jest.fn(async () => ({ features: {}, comingSoon: {} })),
 }));
 
 const { default: studyGroupsRouter } =
@@ -337,6 +351,8 @@ describe("StudyGroups API Routes", () => {
 
   describe("Group Discussion Messages & Posts", () => {
     it("sends a group chat message", async () => {
+      mockFindById.mockResolvedValueOnce({ id: 10, name: "Open Group" });
+      mockFindOne.mockResolvedValueOnce({ id: 1, groupId: 10, userId: 1 });
       mockInsertOne.mockResolvedValueOnce({
         id: 701,
         groupId: "10",
@@ -356,6 +372,142 @@ describe("StudyGroups API Routes", () => {
       expect(body.data.userName).toBe("Alice");
     });
 
+    it("blocks non-members from posting to a group", async () => {
+      mockFindById.mockResolvedValueOnce({ id: 10, name: "Open Group" });
+      mockFindOne.mockResolvedValueOnce(null);
+
+      const res = await fetch(`${baseUrl}/10/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "Can I join?" }),
+      });
+      const body = await res.json();
+
+      expect(res.status).toBe(403);
+      expect(body.message).toContain("Join this study group");
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    });
+
+    it("hides private group messages from non-members", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Private Group",
+        isPrivate: true,
+      });
+      mockFindOne.mockResolvedValueOnce(null);
+
+      const res = await fetch(`${baseUrl}/10/messages`);
+      const body = await res.json();
+
+      expect(res.status).toBe(403);
+      expect(body.message).toContain("private");
+      expect(mockFind).not.toHaveBeenCalled();
+    });
+
+    it("returns 401 when an anonymous visitor reads a private group's messages", async () => {
+      authUser = null;
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Private Group",
+        isPrivate: true,
+      });
+
+      const res = await fetch(`${baseUrl}/10/messages`);
+      const body = await res.json();
+
+      expect(res.status).toBe(401);
+      expect(body.message).toContain("Authentication required");
+      expect(mockFind).not.toHaveBeenCalled();
+    });
+
+    it("keeps public group messages readable for anonymous visitors", async () => {
+      authUser = null;
+      mockFindById
+        .mockResolvedValueOnce({ id: 10, name: "Open Group", isPrivate: false })
+        .mockResolvedValueOnce({ id: 2, name: "Bob" });
+      mockFind.mockResolvedValueOnce([
+        {
+          id: 1,
+          groupId: 10,
+          userId: 2,
+          content: "Hello everyone",
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+
+      const res = await fetch(`${baseUrl}/10/messages`);
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].userName).toBe("Bob");
+    });
+
+    it("returns 401 for anonymous access to a private group's detail", async () => {
+      authUser = null;
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Private Group",
+        isPrivate: true,
+        isActive: true,
+      });
+
+      const res = await fetch(`${baseUrl}/10`);
+
+      expect(res.status).toBe(401);
+    });
+
+    it("blocks authenticated non-members from reading a private group's posts", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Private Group",
+        isPrivate: true,
+        isActive: true,
+      });
+      mockFindOne.mockResolvedValueOnce(null);
+
+      const res = await fetch(`${baseUrl}/10/posts`);
+
+      expect(res.status).toBe(403);
+      expect(mockFind).not.toHaveBeenCalled();
+    });
+
+    it("keeps public group posts readable for non-members", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Open Group",
+        isPrivate: false,
+        isActive: true,
+      });
+      mockFindOne.mockResolvedValueOnce(null);
+      mockFind.mockResolvedValueOnce([]);
+
+      const res = await fetch(`${baseUrl}/10/posts`);
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.data).toEqual([]);
+    });
+
+    it("blocks non-members from commenting on a group post", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Private Group",
+        isPrivate: true,
+        isActive: true,
+      });
+      mockFindOne.mockResolvedValueOnce(null);
+
+      const res = await fetch(`${baseUrl}/10/posts/801/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "Sneaky comment" }),
+      });
+
+      expect(res.status).toBe(403);
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    });
+
     it("rejects sending empty message content", async () => {
       const res = await fetch(`${baseUrl}/10/messages`, {
         method: "POST",
@@ -369,6 +521,17 @@ describe("StudyGroups API Routes", () => {
     });
 
     it("creates a discussion post with title and content", async () => {
+      mockFindById.mockResolvedValueOnce({
+        id: 10,
+        name: "Quant Masters",
+        isActive: true,
+      });
+      mockFindOne.mockResolvedValueOnce({
+        id: 1,
+        groupId: 10,
+        userId: 1,
+        isActive: true,
+      });
       mockInsertOne.mockResolvedValueOnce({
         id: 801,
         title: "Trigonometry Shortcut Tricks",
@@ -393,6 +556,23 @@ describe("StudyGroups API Routes", () => {
     });
 
     it("adds a comment to a group discussion post", async () => {
+      mockFindById
+        .mockResolvedValueOnce({
+          id: 10,
+          name: "Quant Masters",
+          isActive: true,
+        })
+        .mockResolvedValueOnce({
+          id: "801",
+          groupId: "10",
+          userId: 1,
+        });
+      mockFindOne.mockResolvedValueOnce({
+        id: 1,
+        groupId: 10,
+        userId: 1,
+        isActive: true,
+      });
       mockInsertOne.mockResolvedValueOnce({
         id: 901,
         postId: "801",
@@ -415,8 +595,17 @@ describe("StudyGroups API Routes", () => {
     it("pins and unpins a discussion post", async () => {
       mockFindById.mockResolvedValueOnce({
         id: "801",
+        groupId: "10",
+        userId: 1,
         title: "Important Rules",
         isPinned: false,
+      });
+      mockFindOne.mockResolvedValueOnce({
+        id: 1,
+        groupId: "10",
+        userId: 1,
+        role: "admin",
+        isActive: true,
       });
       mockUpdateById.mockResolvedValueOnce({
         id: "801",

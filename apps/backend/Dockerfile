@@ -1,9 +1,12 @@
 FROM node:22-alpine AS builder
-WORKDIR /app
+WORKDIR /repo
 
-# Copy package definition and install production dependencies
-COPY package*.json ./
-RUN npm install --omit=dev --ignore-scripts
+RUN corepack enable && corepack prepare pnpm@11.0.0 --activate
+
+# Copy monorepo lockfile and workspace manifests for frozen-lockfile production install
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY apps/backend/package.json ./apps/backend/package.json
+RUN pnpm install --frozen-lockfile --prod --ignore-scripts --filter trstprep-backend... --config.node-linker=hoisted
 
 FROM node:22-alpine
 WORKDIR /app
@@ -13,15 +16,15 @@ RUN addgroup -g 1001 appuser && \
     adduser -D -u 1001 -G appuser appuser
 
 # Copy production node_modules from builder
-COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
+COPY --from=builder --chown=appuser:appuser /repo/node_modules ./node_modules
 
 # Copy package metadata
-COPY --chown=appuser:appuser package*.json ./
+COPY --chown=appuser:appuser apps/backend/package.json ./package.json
 
 # Copy essential application runtime directories
-COPY --chown=appuser:appuser config/ ./config/
-COPY --chown=appuser:appuser src/ ./src/
-COPY --chown=appuser:appuser scripts/ ./scripts/
+COPY --chown=appuser:appuser apps/backend/config/ ./config/
+COPY --chown=appuser:appuser apps/backend/src/ ./src/
+COPY --chown=appuser:appuser apps/backend/scripts/ ./scripts/
 
 # Create runtime directories with correct unprivileged ownership
 RUN mkdir -p uploads storage/tests .email-spool && \

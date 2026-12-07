@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Plus,
   Edit,
@@ -215,6 +215,8 @@ function _examMatches(seriesExamId, targetExamValue, examsList = []) {
 }
 
 export default function TestSeriesManager() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedSeriesId = searchParams.get("seriesId");
   const {
     categories,
     examInfo,
@@ -378,6 +380,9 @@ export default function TestSeriesManager() {
 
   // Filtered series (alias-aware) — O(S) via canonical maps
   const filteredSeries = useMemo(() => {
+    if (linkedSeriesId) {
+      return series.filter((item) => String(seriesId(item)) === linkedSeriesId);
+    }
     if (!activeTab) return [];
     const activeCanon = normalizeCatKey(activeTab);
     let filtered = series.filter(
@@ -398,6 +403,7 @@ export default function TestSeriesManager() {
     return filtered;
   }, [
     series,
+    linkedSeriesId,
     activeTab,
     activeExamFilter,
     examKeyToCanon,
@@ -429,15 +435,20 @@ export default function TestSeriesManager() {
     return grouped;
   }, [filteredSeries]);
 
-  // Get available stages for form (match numeric exam ids and slugs in stage.examIds)
-  const availableStages = useMemo(() => {
-    if (!formData.examId || !stages.length) return stages;
-    const refSet = buildExamRefSet(formData.examId, examInfo, exams);
-    const linkedStages = stages.filter((s) => stageExamIdsMatch(s, refSet));
-    return linkedStages.length > 0 ? linkedStages : stages;
-  }, [formData.examId, stages, examInfo, exams]);
-
-  const availableStagesForForm = availableStages;
+  const getStagesForExam = useCallback(
+    (examId) => {
+      if (!examId) return [];
+      const refSet = buildExamRefSet(examId, examInfo, exams);
+      return stages.filter((stage) => stageExamIdsMatch(stage, refSet));
+    },
+    [stages, examInfo, exams],
+  );
+  const availableStagesForForm = getStagesForExam(formData.examId);
+  const formExamRefs = buildExamRefSet(formData.examId, examInfo, exams);
+  const seasonsForForm = examSeasons.filter((season) => {
+    const examRef = String(season.examId ?? season.exam_id ?? "").toLowerCase();
+    return examRef !== "" && formExamRefs.has(examRef);
+  });
 
   const fetchOrphanedTests = async () => {
     try {
@@ -629,6 +640,9 @@ export default function TestSeriesManager() {
       .slice(0, 20);
     const resolvedExamCategoryId =
       formData.examCategoryId || resolveExamCategoryId(formData.category);
+    const eligibleStageIds = new Set(
+      availableStagesForForm.map((stage) => String(stage._id ?? stage.id)),
+    );
     const payload = {
       ...formData,
       title: String(formData.title || "").trim(),
@@ -647,7 +661,9 @@ export default function TestSeriesManager() {
         : editingId
           ? { seasonId: null }
           : {}),
-      stages: Array.isArray(formData.stages) ? formData.stages.map(String) : [],
+      stages: (Array.isArray(formData.stages) ? formData.stages : [])
+        .map(String)
+        .filter((id) => eligibleStageIds.has(id)),
       tags: cleanTags,
       price:
         Number.isFinite(parsedPrice) &&
@@ -838,11 +854,28 @@ export default function TestSeriesManager() {
   };
 
   // Inline stage editing functions
-  const startEditingStages = (item) => {
+  const startEditingStages = useCallback((item) => {
     const id = seriesId(item);
     setEditingStagesId(id);
     setInlineStages(Array.isArray(item.stages) ? item.stages.map(String) : []);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (loading || !linkedSeriesId || searchParams.get("edit") !== "stages")
+      return;
+    const item = series.find((row) => String(seriesId(row)) === linkedSeriesId);
+    if (item) startEditingStages(item);
+    const next = new URLSearchParams(searchParams);
+    next.delete("edit");
+    setSearchParams(next, { replace: true });
+  }, [
+    linkedSeriesId,
+    loading,
+    searchParams,
+    series,
+    setSearchParams,
+    startEditingStages,
+  ]);
 
   const cancelEditingStages = () => {
     setEditingStagesId(null);
@@ -859,9 +892,18 @@ export default function TestSeriesManager() {
   };
 
   const saveInlineStages = async (itemId) => {
+    const item = series.find(
+      (record) => String(seriesId(record)) === String(itemId),
+    );
+    if (!item) return;
+    const eligibleIds = new Set(
+      getStagesForExam(item.examId ?? item.exam_id).map((stage) =>
+        String(stage._id ?? stage.id),
+      ),
+    );
     try {
       const response = await adminAPI.updateTestSeries(itemId, {
-        stages: inlineStages.map(String),
+        stages: inlineStages.map(String).filter((id) => eligibleIds.has(id)),
       });
       if (response.data.success) {
         fetchSeries();
@@ -900,14 +942,8 @@ export default function TestSeriesManager() {
     });
   };
 
-  // Get filtered stages for dropdown based on selected exam.
-  const getFilteredStagesForSeries = (item) => {
-    const subcat = item.examId || item.exam_id || "";
-    if (!subcat || !stages.length) return stages;
-    const refSet = buildExamRefSet(subcat, examInfo, exams);
-    const linkedStages = stages.filter((s) => stageExamIdsMatch(s, refSet));
-    return linkedStages.length > 0 ? linkedStages : stages;
-  };
+  const getFilteredStagesForSeries = (item) =>
+    getStagesForExam(item.examId ?? item.exam_id);
 
   const handleReassignOrphan = async (testId, targetSeriesId) => {
     if (!targetSeriesId) return;
@@ -1220,6 +1256,14 @@ export default function TestSeriesManager() {
         </div>
 
         {/* Exam Sub-Tabs - Only exams with test series */}
+        {linkedSeriesId && (
+          <Link
+            to="/admin/test-series"
+            className="inline-flex px-3 py-2 text-sm font-semibold text-indigo-600 dark:text-indigo-400"
+          >
+            Show All Series
+          </Link>
+        )}
         {activeTab && examsForActiveCategory.length > 0 && (
           <div className="flex overflow-x-auto border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/70 dark:bg-gray-900/60 scrollbar-hide px-2 sm:px-4 py-2 gap-1.5">
             <button
@@ -1842,6 +1886,8 @@ export default function TestSeriesManager() {
                               e.target.value,
                             ),
                             examId: "",
+                            seasonId: "",
+                            stages: [],
                           })
                         }
                         className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
@@ -1872,6 +1918,8 @@ export default function TestSeriesManager() {
                           setFormData({
                             ...formData,
                             examId: e.target.value,
+                            seasonId: "",
+                            stages: [],
                           })
                         }
                         disabled={!formData.category}
@@ -1947,7 +1995,7 @@ export default function TestSeriesManager() {
                         className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                       >
                         <option value="">No Season</option>
-                        {examSeasons.map((season) => {
+                        {seasonsForForm.map((season) => {
                           const sid = String(season.id ?? season._id ?? "");
                           return (
                             <option key={sid} value={sid}>
@@ -1965,6 +2013,13 @@ export default function TestSeriesManager() {
                       Stages/Tiers
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 p-3 bg-gray-50 dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 max-h-36 overflow-y-auto">
+                      {availableStagesForForm.length === 0 && (
+                        <p className="col-span-full text-xs text-gray-500 dark:text-gray-400">
+                          {formData.examId
+                            ? "No stages are linked to this exam."
+                            : "Choose an exam to see its stages."}
+                        </p>
+                      )}
                       {availableStagesForForm.map((stage) => {
                         const stageId = String(stage._id || stage.id);
                         const isChecked = formData.stages.some(

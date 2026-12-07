@@ -94,6 +94,15 @@ jest.unstable_mockModule("../services/EntitlementService.js", () => ({
   },
 }));
 
+// Keep these route-contract fixtures independent of the settings cache.
+jest.unstable_mockModule(
+  "../middleware/featureAvailability.middleware.js",
+  () => {
+    const available = () => (_req, _res, next) => next();
+    return { requireFeatureAvailable: available, default: available };
+  },
+);
+
 let mockAuthUser = { id: 1, role: "admin", isAdmin: true };
 jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
   protect: (req, _res, next) => {
@@ -151,6 +160,8 @@ const adminDynamicRouter = (
 const adminEnrollmentsRouter = (
   await import("../api/routes/admin-enrollments.js")
 ).default;
+
+const adminAuditRouter = (await import("../api/routes/admin-audit.js")).default;
 
 const servers = [];
 
@@ -511,6 +522,141 @@ describe("Groups 3/4/5 Wave 2B Remediation Regressions", () => {
         subject: "Quantitative Aptitude",
       }),
     );
+  });
+
+  it("admin-audit.js: filters exact entity IDs with a resource fallback and keeps list redaction", async () => {
+    const release = jest.fn();
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ count: "1" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 11,
+            user_email: "synthetic@example.invalid",
+            new_data: { password: "synthetic-fixture", title: "Changed" },
+          },
+        ],
+      });
+    mockPoolConnect.mockResolvedValue({ query, release });
+
+    const base = await startServer("/api/admin/audit-logs", adminAuditRouter);
+    const response = await reqJson(
+      `${base}?entity_type=questions&entity_id=42&limit=10`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.body.data[0]).toMatchObject({
+      user_email: "***@***",
+      new_data: { password: "[REDACTED]", title: "Changed" },
+    });
+    for (const [sql] of query.mock.calls) {
+      expect(sql).toContain("al.entity_type = $1");
+      expect(sql).toContain("al.entity_id::text = $2");
+      expect(sql).toContain("al.entity_id IS NULL AND al.resource_id = $2");
+    }
+    expect(query.mock.calls[0][1]).toEqual(["questions", "42"]);
+    expect(query.mock.calls[1][1]).toEqual(["questions", "42", 10, 0]);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("admin-audit.js: rejects an ambiguous entity filter before querying storage", async () => {
+    const base = await startServer("/api/admin/audit-logs", adminAuditRouter);
+    const response = await reqJson(`${base}?entity_id=1&entity_id=2`);
+    expect(response.status).toBe(400);
+    expect(mockPoolConnect).not.toHaveBeenCalled();
+  });
+
+  it.each(["quiz", "test"])(
+    "admin-enrollments.js: filters %s results at SQL pagination boundaries",
+    async (assessmentType) => {
+      mockPoolQuery
+        .mockResolvedValueOnce({ rows: [{ total: 1 }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 88,
+              test_id: 12,
+              test_title: "Assessment",
+              assessment_type: assessmentType,
+            },
+          ],
+        });
+
+      const base = await startServer("/api/admin", adminEnrollmentsRouter);
+      const response = await reqJson(
+        `${base}/results?assessmentType=${assessmentType}&testId=12&limit=10`,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body.pagination.total).toBe(1);
+      expect(response.body.data[0]).toMatchObject({
+        assessmentType,
+        testId: 12,
+      });
+
+      for (const [sql] of mockPoolQuery.mock.calls.slice(0, 2)) {
+        expect(sql).toMatch(/LEFT JOIN tests t ON a\.test_id = t\.id/);
+        expect(sql).not.toMatch(/JOIN quizzes\b/);
+        expect(sql).toContain("live-quizzes");
+        expect(sql).toContain("speed-quiz");
+        expect(sql).toContain("a.test_id = $1::int");
+        expect(sql).toMatch(
+          assessmentType === "test"
+            ? /AND NOT \(\s*LOWER\(BTRIM/
+            : /AND \(\s*LOWER\(BTRIM/,
+        );
+      }
+      expect(mockPoolQuery.mock.calls[0][1]).toEqual(["12"]);
+      expect(mockPoolQuery.mock.calls[1][1]).toEqual(["12", 10, 0]);
+    },
+  );
+
+  it("lists standalone catalog quiz results and opens the saved attempt detail", async () => {
+    const id = "4f9748ba-683f-4ff0-b442-2d83b26dd127";
+    const row = {
+      id,
+      quiz_id: 6,
+      user_id: 7,
+      user_name: "Fixture Learner",
+      quiz_snapshot: { title: "Arithmetic", passingMarks: 1 },
+      result: {
+        score: 2,
+        totalMarks: 2,
+        passed: true,
+        questions: [{ questionText: "2 + 3" }],
+      },
+      started_at: "2026-01-01T10:00:00Z",
+      submitted_at: "2026-01-01T10:01:00Z",
+    };
+    mockPoolQuery
+      .mockResolvedValueOnce({ rows: [{ total: 1 }] })
+      .mockResolvedValueOnce({ rows: [row] })
+      .mockResolvedValueOnce({ rows: [row] });
+    const base = await startServer("/api/admin", adminEnrollmentsRouter);
+    const list = await reqJson(
+      `${base}/results?assessmentType=catalog-quiz&status=passed&search=Arithmetic`,
+    );
+    expect(list.status).toBe(200);
+    expect(list.body.data[0]).toMatchObject({
+      id: `catalog-quiz:${id}`,
+      assessmentType: "catalog-quiz",
+      testName: "Arithmetic",
+    });
+    expect(mockPoolQuery.mock.calls[0][1]).toEqual([true, "%Arithmetic%"]);
+    const detail = await reqJson(
+      `${base}/results/${encodeURIComponent(list.body.data[0].id)}`,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.questions).toEqual(row.result.questions);
+    expect(mockPoolQuery.mock.calls[2][1]).toEqual([id]);
+  });
+
+  it("admin-enrollments.js: rejects an unsupported results assessment filter", async () => {
+    const base = await startServer("/api/admin", adminEnrollmentsRouter);
+    const response = await reqJson(`${base}/results?assessmentType=catalog`);
+    expect(response.status).toBe(400);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
   });
 
   it("admin-enrollments.js: GET /results/:id reads text/options/correctAnswer from attempt_question_snapshots first", async () => {

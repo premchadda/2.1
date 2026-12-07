@@ -15,10 +15,14 @@
  * download still works for a signed-in learner.
  */
 import express from "express";
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import { resolveAssetAccessUrl } from "../../infrastructure/storage/storageProvider.js";
 import { parseAssetId } from "../../shared/utils/parseAssetId.js";
 import { protect } from "../../middleware/auth.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
@@ -39,11 +43,61 @@ router.get("/:id/download", async (req, res) => {
 
   try {
     const asset = await dbHelpers.findById("assets", id);
-    if (!asset) {
+    if (
+      !asset ||
+      asset.isActive === false ||
+      asset.is_active === false ||
+      asset.isDeleted === true ||
+      asset.is_deleted === true
+    ) {
       return res.status(404).json({
         success: false,
         message: "Asset not found",
       });
+    }
+
+    const category = String(asset.category || "").toLowerCase();
+    if (
+      (category === "internal" || category === "backup") &&
+      req.user?.role !== "admin"
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied",
+      });
+    }
+
+    if (
+      (asset.isPro === true || asset.is_pro === true) &&
+      !EntitlementService.isPro(req.user)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Pro Pass is required to access this asset",
+        requiresPro: true,
+      });
+    }
+
+    // Enforce entitlement on any test linked to this asset (e.g., paid PYP PDFs).
+    const linkedTestsRes = await pool.query(
+      `SELECT id, is_pro, access_type, is_free, type
+       FROM tests
+       WHERE pdf_asset_id = $1 AND COALESCE(is_deleted, false) = false`,
+      [id],
+    );
+    for (const linkedTest of linkedTestsRes.rows) {
+      const entitlement = EntitlementService.canAccessTest(
+        req.user,
+        linkedTest,
+      );
+      if (!entitlement.allowed) {
+        return res.status(403).json({
+          success: false,
+          message:
+            entitlement.message || "Pro Pass is required to access this asset",
+          requiresPro: true,
+        });
+      }
     }
 
     const url = resolveAssetAccessUrl(asset) || asset.url;

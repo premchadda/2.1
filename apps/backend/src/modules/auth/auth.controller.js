@@ -1,8 +1,10 @@
+import { consumeTwoFactorProof } from "../../services/auth/twoFactorReplay.js";
 import { runWithRequestIdentity } from "../../../config/database-replicas.js";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import { resolveUserPermissions } from "./adminPermissions.js";
 import {
   generateToken,
   clearAuthCookies,
@@ -23,6 +25,7 @@ import {
   AUDIT_ACTIONS,
 } from "../../middleware/audit.middleware.js";
 import {
+  checkAccountLockout,
   recordLoginAttempt,
   clearLoginAttempts,
 } from "../../middleware/lockout.middleware.js";
@@ -79,68 +82,6 @@ const googleClient = googleClientId ? new OAuth2Client(googleClientId) : null;
 if (!googleClientId) {
   console.warn("Google OAuth disabled: GOOGLE_CLIENT_ID not set");
 }
-
-const resolveUserPermissions = async (user) => {
-  if (!user) return [];
-  // Single-admin model: only the admin role resolves permissions (explicit
-  // RBAC rows, else the default admin tier). No wildcard role bypass.
-  if (user.role === "admin" || user.isAdmin || user.is_admin) {
-    try {
-      const { rows: permRows } = await dbHelpers.pool.query(
-        `SELECT DISTINCT p.name
-         FROM user_roles ur
-         JOIN role_permissions rp ON rp.role_id = ur.role_id
-         JOIN permissions p ON p.id = rp.permission_id
-         WHERE ur.user_id = $1`,
-        [user.id],
-      );
-      if (permRows.length > 0) {
-        return permRows.map((r) => r.name);
-      }
-    } catch {
-      // Ignore fallback to standard admin permissions
-    }
-    return [
-      "users:view",
-      "users:create",
-      "users:edit",
-      "users:delete",
-      "tests:view",
-      "tests:create",
-      "tests:edit",
-      "tests:delete",
-      "content:view",
-      "content:create",
-      "content:edit",
-      "content:delete",
-      "settings:view",
-      "settings:create",
-      "settings:edit",
-      "settings:delete",
-      "monetization:view",
-      "monetization:create",
-      "monetization:edit",
-      "monetization:delete",
-      "communications:view",
-      "communications:create",
-      "communications:edit",
-      "communications:delete",
-      "moderation:view",
-      "moderation:create",
-      "moderation:edit",
-      "moderation:delete",
-      "audit:view",
-      "audit:create",
-      "audit:edit",
-      "audit:delete",
-      "analytics:view",
-      "analytics:create",
-      "analytics:edit",
-      "analytics:delete",
-    ];
-  }
-  return [];
-};
 
 // getClientIp is imported from ../../shared/utils/clientIp.js
 
@@ -340,6 +281,14 @@ export const authController = {
           // (React StrictMode, network retry) evicts the session the first login
           // just created, leaving the browser holding a dead session JWT.
           const sessionId = await captureSession(req, userId, "web");
+          if (!sessionId) {
+            return res.status(503).json({
+              success: false,
+              code: "SESSION_CREATION_FAILED",
+              message:
+                "Unable to establish a secure session. Please try again.",
+            });
+          }
 
           // SESSION-SEC: Detect existing active sessions on other devices and
           // enforce the session limit, but never evict the session we just reused.
@@ -349,8 +298,9 @@ export const authController = {
           try {
             const { pool } =
               await import("../../infrastructure/database/postgres-helpers.js");
-            const client = await pool.connect();
+            let client;
             try {
+              client = await pool.connect();
               await client.query("BEGIN");
 
               // Lock user sessions to prevent TOCTOU race
@@ -418,10 +368,10 @@ export const authController = {
               }));
               previousSession = remainingResult.rows.length > 0;
             } catch (err) {
-              await client.query("ROLLBACK");
+              await client?.query("ROLLBACK");
               throw err;
             } finally {
-              client.release();
+              client?.release();
             }
           } catch (limitErr) {
             console.error(
@@ -620,14 +570,18 @@ export const authController = {
         });
       }
 
-      // Check if user already exists
-      const existingUser = await dbHelpers.findOne("users", { email });
-      if (existingUser) {
-        return res.status(409).json({
-          success: false,
-          message: "User already exists with this email",
+      const respond = () =>
+        res.status(202).json({
+          success: true,
+          message:
+            "If verification is needed, check your email. Otherwise, sign in.",
+          data: { registrationAccepted: true },
         });
-      }
+      const normalizedEmail = email.toLowerCase().trim();
+      const existingUser = await dbHelpers.findOne("users", {
+        email: normalizedEmail,
+      });
+      if (existingUser) return respond();
 
       // Hash password
       const salt = await bcrypt.genSalt(BCRYPT_SALT_ROUNDS);
@@ -668,33 +622,37 @@ export const authController = {
         updatedAt: new Date().toISOString(),
       };
 
-      const newUser = await dbHelpers.insertOne("users", userData);
-
-      // Generate tokens
-      const userId = newUser._id || newUser.id;
-
-      // Capture a device session so freshly-registered users appear in the
-      // session list, are subject to session limits, and can be revoked
-      // per-device. Returns null on failure — registration still succeeds.
-      const sessionId = await captureSession(req, userId, "web");
-
-      const token = generateToken(userId, newUser.role, {
-        claims: { ...(sessionId ? { sessionId } : {}), rememberMe: false },
-      });
-      const refreshToken = generateToken(userId, newUser.role, {
-        secret: getRefreshSecret(),
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
-        claims: {
-          refreshTokenVersion: 0, // New users start at 0
-          rememberMe: false,
-          ...(sessionId ? { sessionId } : {}),
-        },
-      });
-
-      // Bind this device's refresh token to its session (per-device revocation)
-      if (sessionId) await setSessionRefreshHash(sessionId, refreshToken);
-
-      setAuthCookies(res, { token, refreshToken, rememberMe: false });
+      let newUser;
+      try {
+        newUser = await dbHelpers.insertOne("users", userData);
+      } catch (error) {
+        if (
+          error.code === "23505" &&
+          (await dbHelpers.findOne("users", { email: normalizedEmail }))
+        )
+          return respond();
+        throw error;
+      }
+      if (!autoVerifyEmail) {
+        try {
+          const verificationToken = jwt.sign(
+            {
+              id: newUser._id || newUser.id,
+              type: "email-verification",
+              jti: crypto.randomUUID(),
+            },
+            process.env.JWT_RESET_SECRET || process.env.JWT_SECRET,
+            { expiresIn: "24h" },
+          );
+          await sendVerificationEmail(
+            newUser.email,
+            newUser.name,
+            verificationToken,
+          );
+        } catch {
+          console.warn("[Auth] Registration verification delivery failed");
+        }
+      }
 
       // Emit WebSocket event for new user registration (admin notification)
       try {
@@ -726,25 +684,7 @@ export const authController = {
         );
       }
 
-      // Generate and store initial CSRF token for the session
-      const csrfToken = generateCsrfToken();
-      await storeCsrfToken(token, csrfToken);
-      setCsrfCookie(res, csrfToken);
-
-      // Remove password from response
-      const userWithoutPassword = sanitizeUser(newUser);
-
-      res.status(201).json({
-        success: true,
-        message: "Registration successful",
-        data: {
-          token,
-          refreshToken,
-          user: userWithoutPassword,
-          sessionId: sessionId || null,
-          csrfToken,
-        },
-      });
+      return respond();
     } catch (error) {
       next(error);
     }
@@ -834,6 +774,54 @@ export const authController = {
       res.locals.loginAttemptRecorded = true;
       const userId = user._id || user.id;
 
+      // ── 2FA GATE (Google OAuth) ─────────────────────────────────────────
+      // Enforce TOTP 2FA on Google OAuth logins just like password logins so
+      // linked OAuth accounts cannot downgrade 2FA protection.
+      try {
+        const { pool } =
+          await import("../../infrastructure/database/postgres-helpers.js");
+        const twoFaRow = await pool.query(
+          "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
+          [String(userId)],
+        );
+        const securitySettings = await getRuntimeSecuritySettings();
+        if (
+          securitySettings.twoFactorAuth &&
+          twoFaRow.rows.length > 0 &&
+          twoFaRow.rows[0].enabled === true
+        ) {
+          const rememberMe2fa = Boolean(req.body.rememberMe !== false);
+          const tempToken = jwt.sign(
+            {
+              userId,
+              role: user.role,
+              type: "2fa-pending",
+              rememberMe: rememberMe2fa,
+            },
+            process.env.JWT_2FA_SECRET || process.env.JWT_SECRET,
+            { expiresIn: "5m" },
+          );
+          return res.status(200).json({
+            success: true,
+            requires2FA: true,
+            message: "Two-factor authentication required",
+            data: { tempToken },
+          });
+        }
+      } catch (twoFaErr) {
+        console.error(
+          "[Auth Google] 2FA check failed (fail-closed):",
+          twoFaErr.message,
+        );
+        return res.status(401).json({
+          success: false,
+          message:
+            "Two-factor verification is currently unavailable. Please try again later.",
+          code: "TWOFA_CHECK_UNAVAILABLE",
+        });
+      }
+      // ── END 2FA GATE ──────────────────────────────────────────────────
+
       // SESSION-SEC: Determine session limit (single admin tier unlimited)
       let googleSessionLimit = 1;
       if (user.role === ROLES.ADMIN) {
@@ -852,6 +840,13 @@ export const authController = {
       }
 
       const sessionId = await captureSession(req, userId, "web");
+      if (!sessionId) {
+        return res.status(503).json({
+          success: false,
+          code: "SESSION_CREATION_FAILED",
+          message: "Unable to establish a secure session. Please try again.",
+        });
+      }
 
       // Enforce session limit after capture (same as email login, never evict current)
       const googleLimitNum = Number(googleSessionLimit);
@@ -859,8 +854,9 @@ export const authController = {
         try {
           const { pool } =
             await import("../../infrastructure/database/postgres-helpers.js");
-          const client = await pool.connect();
+          let client;
           try {
+            client = await pool.connect();
             await client.query("BEGIN");
             await client.query(
               `SELECT 1 FROM user_sessions WHERE user_id = $1 FOR UPDATE`,
@@ -898,10 +894,10 @@ export const authController = {
               await client.query("COMMIT");
             }
           } catch (err) {
-            await client.query("ROLLBACK");
+            await client?.query("ROLLBACK");
             throw err;
           } finally {
-            client.release();
+            client?.release();
           }
         } catch (limitErr) {
           console.error(
@@ -1078,6 +1074,18 @@ export const authController = {
       const decoded = jwt.verify(refreshToken, getRefreshSecret(), {
         algorithms: ["HS256"],
       });
+
+      // Fail closed on sessionless refresh tokens: every signer embeds a
+      // sessionId, and an access token minted from a sessionless refresh token
+      // would be rejected by protect() anyway. Reject here with a clean 401 so
+      // legacy tokens cannot keep rotating forever after password reset.
+      if (!decoded.sessionId) {
+        clearAuthCookies(res);
+        return res.status(401).json({
+          success: false,
+          message: "Your session is no longer valid. Please log in again.",
+        });
+      }
 
       return await runWithRequestIdentity({ userId: decoded.id }, async () => {
         // Find user — use findById for consistency with the rest of the codebase.
@@ -2169,6 +2177,46 @@ export const authController = {
           message: "Unable to verify password. Please try again.",
         });
       }
+      // If 2FA is already enabled, require valid existing TOTP/backup code
+      // alongside currentPassword before overwriting the secret/backup codes.
+      const existing2fa = await dbHelpers.pool.query(
+        "SELECT secret, backup_codes, enabled FROM two_factor_secrets WHERE user_id = $1",
+        [String(req.user.id)],
+      );
+      const existing2faRow = existing2fa.rows[0];
+      if (existing2faRow?.enabled) {
+        const { token: confirmTotp, backupCode } = req.body || {};
+        let secondFactorOk = false;
+        if (confirmTotp && existing2faRow.secret) {
+          try {
+            secondFactorOk = twoFactorService.verifyTOTP(
+              String(confirmTotp),
+              existing2faRow.secret,
+            );
+          } catch {
+            secondFactorOk = false;
+          }
+        }
+        if (!secondFactorOk && backupCode) {
+          const parsedCodes = Array.isArray(existing2faRow.backup_codes)
+            ? existing2faRow.backup_codes
+            : JSON.parse(existing2faRow.backup_codes || "[]");
+          const matchIdx = await twoFactorService.verifyBackupCode(
+            String(backupCode),
+            parsedCodes,
+          );
+          if (matchIdx >= 0) secondFactorOk = true;
+        }
+        if (!secondFactorOk) {
+          return res.status(401).json({
+            success: false,
+            code: "TWOFA_REQUIRED",
+            message:
+              "Valid TOTP or backup code is required to replace an active 2FA enrollment",
+          });
+        }
+      }
+
       const secret = twoFactorService.generateSecret();
       const otpauthUri = twoFactorService.buildOtpauthUri(
         secret,
@@ -2366,50 +2414,59 @@ export const authController = {
   disableTwoFactor: async (req, res, next) => {
     try {
       const existing = await dbHelpers.pool.query(
-        "SELECT secret, enabled FROM two_factor_secrets WHERE user_id = $1",
+        "SELECT secret, backup_codes, enabled FROM two_factor_secrets WHERE user_id = $1",
         [String(req.user.id)],
       );
       const existingRow = existing.rows[0];
       if (existingRow?.enabled) {
-        const { currentPassword, token: confirmTotp } = req.body || {};
-        let confirmed = false;
-        if (currentPassword) {
+        const {
+          currentPassword,
+          token: confirmTotp,
+          backupCode,
+        } = req.body || {};
+        let totpConfirmed = false;
+        if (confirmTotp && existingRow.secret) {
           try {
-            const pwRow = await dbHelpers.pool.query(
-              "SELECT password FROM users WHERE id = $1",
-              [String(req.user.id)],
-            );
-            const hash = pwRow.rows[0]?.password;
-            if (hash && (await bcrypt.compare(String(currentPassword), hash)))
-              confirmed = true;
-          } catch (pwErr) {
-            // Non-fatal: falls through to the TOTP check below.
-            console.warn(
-              "[Auth] disable-2FA password confirmation failed:",
-              pwErr?.message,
-            );
-          }
-        }
-        if (!confirmed && confirmTotp && existingRow.secret) {
-          try {
-            confirmed = twoFactorService.verifyTOTP(
+            totpConfirmed = twoFactorService.verifyTOTP(
               String(confirmTotp),
               existingRow.secret,
             );
           } catch (totpErr) {
-            // Non-fatal: a malformed code simply stays unconfirmed.
             console.warn(
               "[Auth] disable-2FA TOTP confirmation failed:",
               totpErr?.message,
             );
           }
         }
-        if (!confirmed) {
+        if (!totpConfirmed && backupCode) {
+          const parsedCodes = Array.isArray(existingRow.backup_codes)
+            ? existingRow.backup_codes
+            : JSON.parse(existingRow.backup_codes || "[]");
+          const matchIdx = await twoFactorService.verifyBackupCode(
+            String(backupCode),
+            parsedCodes,
+          );
+          if (matchIdx >= 0) totpConfirmed = true;
+        }
+        if (!totpConfirmed) {
           return res.status(401).json({
             success: false,
-            message:
-              "Current password or valid TOTP code is required to disable 2FA",
+            code: "TWOFA_REQUIRED",
+            message: "Valid TOTP or backup code is required to disable 2FA",
           });
+        }
+        if (currentPassword) {
+          const pwRow = await dbHelpers.pool.query(
+            "SELECT password FROM users WHERE id = $1",
+            [String(req.user.id)],
+          );
+          const hash = pwRow.rows[0]?.password;
+          if (!hash || !(await bcrypt.compare(String(currentPassword), hash))) {
+            return res.status(401).json({
+              success: false,
+              message: "Current password is incorrect",
+            });
+          }
         }
       }
       await dbHelpers.pool.query(
@@ -2474,6 +2531,20 @@ export const authController = {
       const userId = decoded.userId;
 
       return await runWithRequestIdentity({ userId }, async () => {
+        // Check per-account lockout before verifying TOTP/backup code
+        const lockUser = await dbHelpers.findById("users", userId);
+        const lockEmail =
+          lockUser?.email || `2fa-user-${String(userId)}@unknown.local`;
+        const lockStatus = await checkAccountLockout(lockEmail, ipAddress);
+        if (lockStatus.locked) {
+          return res.status(429).json({
+            success: false,
+            code: "ACCOUNT_LOCKED",
+            message: `Account temporarily locked. Please try again in ${lockStatus.lockoutMinutes} minutes.`,
+            retryAfter: lockStatus.lockoutMinutes * 60,
+          });
+        }
+
         // Fetch 2FA secret and backup codes
         const { pool } =
           await import("../../infrastructure/database/postgres-helpers.js");
@@ -2490,6 +2561,7 @@ export const authController = {
 
         const { secret, backup_codes: storedBackupCodes } = tfRow.rows[0];
         let verified = false;
+        let matchedBackup = null;
 
         if (totpCode) {
           verified = twoFactorService.verifyTOTP(totpCode, secret);
@@ -2503,12 +2575,7 @@ export const authController = {
           );
           if (matchIdx >= 0) {
             verified = true;
-            // Consume the backup code (set to null)
-            parsedCodes[matchIdx] = null;
-            await pool.query(
-              "UPDATE two_factor_secrets SET backup_codes = $1 WHERE user_id = $2",
-              [JSON.stringify(parsedCodes), String(userId)],
-            );
+            matchedBackup = { index: matchIdx, hash: parsedCodes[matchIdx] };
           }
         }
 
@@ -2530,6 +2597,36 @@ export const authController = {
           return res
             .status(401)
             .json({ success: false, message: "Invalid verification code" });
+        }
+
+        if (
+          !(await consumeTwoFactorProof(
+            userId,
+            tempToken,
+            totpCode || backupCode,
+            decoded.exp,
+          ))
+        ) {
+          return res
+            .status(401)
+            .json({
+              success: false,
+              message: "Verification code or temporary token already used",
+            });
+        }
+
+        if (matchedBackup) {
+          const consumed = await pool.query(
+            `UPDATE two_factor_secrets
+             SET backup_codes = jsonb_set(backup_codes, ARRAY[$2::text], 'null'::jsonb, false)
+             WHERE user_id = $1 AND enabled AND backup_codes->>($2::int) = $3`,
+            [String(userId), matchedBackup.index, matchedBackup.hash],
+          );
+          if (consumed.rowCount !== 1) {
+            return res
+              .status(401)
+              .json({ success: false, message: "Invalid verification code" });
+          }
         }
 
         // 2FA passed — complete the standard login flow
@@ -2559,8 +2656,9 @@ export const authController = {
         }
 
         try {
-          const client = await pool.connect();
+          let client;
           try {
+            client = await pool.connect();
             await client.query("BEGIN");
             // Lock user sessions to prevent TOCTOU race (same as standard login)
             await client.query(
@@ -2609,10 +2707,10 @@ export const authController = {
               await client.query("COMMIT");
             }
           } catch (txErr) {
-            await client.query("ROLLBACK").catch(() => {});
+            await client?.query("ROLLBACK").catch(() => {});
             throw txErr;
           } finally {
-            client.release();
+            client?.release();
           }
         } catch (limitErr) {
           console.error(
@@ -2632,6 +2730,13 @@ export const authController = {
             : Boolean(decoded.rememberMe);
 
         const sessionId = await captureSession(req, userId, "web");
+        if (!sessionId) {
+          return res.status(503).json({
+            success: false,
+            code: "SESSION_CREATION_FAILED",
+            message: "Unable to establish a secure session. Please try again.",
+          });
+        }
 
         const accessToken = generateToken(userId, user.role, {
           claims: { ...(sessionId ? { sessionId } : {}), rememberMe },

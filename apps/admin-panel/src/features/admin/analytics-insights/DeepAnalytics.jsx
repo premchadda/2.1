@@ -32,7 +32,6 @@ import {
   Flame,
   X,
   Copy,
-  Gauge,
 } from "lucide-react";
 import SearchInput from "../../../shared/components/ui/SearchInput";
 
@@ -62,7 +61,6 @@ const TABS = [
   { id: "cohort", label: "Cohort Retention", icon: GitBranch },
   { id: "engagement", label: "Telemetry & DAU", icon: Activity },
   { id: "scores", label: "Candidate Engagement", icon: Flame },
-  { id: "diagnostics", label: "Diagnostic Health", icon: Gauge },
 ];
 
 const formatNumber = (num) => {
@@ -78,8 +76,9 @@ const metric = (value) =>
 
 const formatPercent = (value) => (value === null ? "Unavailable" : `${value}%`);
 
-export default function DeepAnalytics() {
-  const [activeTab, setActiveTab] = useState("funnel");
+export default function DeepAnalytics({ diagnosticsOnly = false }) {
+  const [analyticsTab, setActiveTab] = useState("funnel");
+  const activeTab = diagnosticsOnly ? "diagnostics" : analyticsTab;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -104,37 +103,29 @@ export default function DeepAnalytics() {
     async (signal) => {
       try {
         setLoading(true);
-        const [
-          funnelRes,
-          cohortRes,
-          engagementRes,
-          deepEngagementRes,
-          diagnosticsRes,
-        ] = await Promise.allSettled([
-          apiClient
-            .get("/admin/analytics/funnel", { signal })
-            .catch(() =>
-              apiClient.get("/admin/analytics/deep/funnel", { signal }),
-            ),
-          apiClient
-            .get(
-              `/admin/analytics/cohort?period=${cohortPeriod}&months=${cohortMonths}`,
-              { signal },
-            )
-            .catch(() =>
-              apiClient.get("/admin/analytics/deep/cohort", { signal }),
-            ),
-          apiClient.get(
-            `/admin/analytics/engagement?range=${engagementRange}&granularity=${engagementGranularity}`,
-            { signal },
-          ),
-          apiClient.get("/admin/analytics/deep/engagement", { signal }),
-          apiClient
+        if (diagnosticsOnly) {
+          const response = await apiClient
             .get("/admin/analytics/deep/diagnostics", { signal })
-            .catch(() =>
-              apiClient.get("/admin/analytics/diagnostics", { signal }),
+            .catch((error) => {
+              if (signal.aborted) throw error;
+              return apiClient.get("/admin/analytics/diagnostics", { signal });
+            });
+          if (!signal.aborted) setDiagnosticsData(response.data?.data ?? null);
+          return;
+        }
+        const [funnelRes, cohortRes, engagementRes, deepEngagementRes] =
+          await Promise.allSettled([
+            apiClient.get("/admin/analytics/funnel", { signal }),
+            apiClient.get("/admin/analytics/cohort", {
+              params: { period: cohortPeriod, months: cohortMonths },
+              signal,
+            }),
+            apiClient.get(
+              `/admin/analytics/engagement?range=${engagementRange}&granularity=${engagementGranularity}`,
+              { signal },
             ),
-        ]);
+            apiClient.get("/admin/analytics/deep/engagement", { signal }),
+          ]);
 
         if (funnelRes.status === "fulfilled" && funnelRes.value?.data?.data) {
           setFunnelData(funnelRes.value.data.data);
@@ -154,21 +145,25 @@ export default function DeepAnalytics() {
         ) {
           setUserScoresData(deepEngagementRes.value.data.data);
         }
-        if (
-          diagnosticsRes.status === "fulfilled" &&
-          diagnosticsRes.value?.data?.data
-        ) {
-          setDiagnosticsData(diagnosticsRes.value.data.data);
-        }
       } catch (err) {
-        if (err?.name !== "CanceledError") {
-          toast.error("Failed to load deep analytics");
+        if (!signal.aborted && err?.name !== "CanceledError") {
+          toast.error(
+            diagnosticsOnly
+              ? "Failed to load diagnostic health"
+              : "Failed to load deep analytics",
+          );
         }
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     },
-    [cohortPeriod, cohortMonths, engagementRange, engagementGranularity],
+    [
+      cohortPeriod,
+      cohortMonths,
+      engagementRange,
+      engagementGranularity,
+      diagnosticsOnly,
+    ],
   );
 
   useEffect(() => {
@@ -731,7 +726,7 @@ export default function DeepAnalytics() {
       <div className="flex items-center justify-between gap-2 p-1 bg-white dark:bg-gray-800/90 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-700/80 overflow-x-auto scrollbar-none">
         {/* Left: Navigation Tab Switcher */}
         <div className="flex items-center gap-1 shrink-0">
-          {TABS.map(({ id, label, icon: Icon }) => (
+          {(diagnosticsOnly ? [] : TABS).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setActiveTab(id)}
@@ -751,6 +746,10 @@ export default function DeepAnalytics() {
             </button>
           ))}
         </div>
+
+        {diagnosticsOnly && (
+          <h1 className="mr-auto px-2 text-sm font-bold">Diagnostic Health</h1>
+        )}
 
         {/* Right: Actions Area (Differentiated with vertical divider & distinct button treatments) */}
         <div className="flex items-center gap-1.5 shrink-0 pl-1.5 pr-0.5">
@@ -781,97 +780,95 @@ export default function DeepAnalytics() {
         </div>
       </div>
 
-      {/* 2. Top Summary KPI Cards (3 cols on mobile, 5 on desktop) */}
-      <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-3">
-        <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
-              Registered
-            </span>
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-              <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+      {!diagnosticsOnly && (
+        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-3">
+          <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
+                Registered
+              </span>
+              <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              </div>
             </div>
+            <p className="text-sm sm:text-xl font-black text-gray-900 dark:text-white mt-1 truncate">
+              {formatNumber(totalRegistered)}
+            </p>
+            <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
+              Total Accounts
+            </p>
           </div>
-          <p className="text-sm sm:text-xl font-black text-gray-900 dark:text-white mt-1 truncate">
-            {formatNumber(totalRegistered)}
-          </p>
-          <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-            Total Accounts
-          </p>
-        </div>
 
-        <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
-              Conversion
-            </span>
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+          <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
+                Conversion
+              </span>
+              <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <TrendingUp className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              </div>
             </div>
+            <p className="text-sm sm:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1 truncate">
+              {overallConversion}%
+            </p>
+            <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
+              Reg to Pro
+            </p>
           </div>
-          <p className="text-sm sm:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1 truncate">
-            {overallConversion}%
-          </p>
-          <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-            Reg to Pro
-          </p>
-        </div>
 
-        <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
-              Avg DAU
-            </span>
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-cyan-50 dark:bg-cyan-900/40 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
-              <Activity className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+          <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
+                Avg DAU
+              </span>
+              <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-cyan-50 dark:bg-cyan-900/40 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+                <Activity className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              </div>
             </div>
+            <p className="text-sm sm:text-xl font-black text-cyan-600 dark:text-cyan-400 mt-1 truncate">
+              {formatNumber(avgDAU)}
+            </p>
+            <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
+              Active/day
+            </p>
           </div>
-          <p className="text-sm sm:text-xl font-black text-cyan-600 dark:text-cyan-400 mt-1 truncate">
-            {formatNumber(avgDAU)}
-          </p>
-          <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-            Active/day
-          </p>
-        </div>
 
-        <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
-              Attempts
-            </span>
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-purple-50 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-              <Target className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+          <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
+                Attempts
+              </span>
+              <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-purple-50 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                <Target className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              </div>
             </div>
+            <p className="text-sm sm:text-xl font-black text-purple-600 dark:text-purple-400 mt-1 truncate">
+              {formatNumber(totalAttemptsCount)}
+            </p>
+            <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
+              Submissions
+            </p>
           </div>
-          <p className="text-sm sm:text-xl font-black text-purple-600 dark:text-purple-400 mt-1 truncate">
-            {formatNumber(totalAttemptsCount)}
-          </p>
-          <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-            Submissions
-          </p>
-        </div>
 
-        <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0 col-span-3 sm:col-span-1">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
-              Avg Score
-            </span>
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-amber-50 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-              <Award className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+          <div className="bg-white dark:bg-gray-900 p-2 sm:p-3 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0 col-span-3 sm:col-span-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider truncate">
+                Avg Score
+              </span>
+              <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-amber-50 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Award className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              </div>
             </div>
+            <p className="text-sm sm:text-xl font-black text-amber-600 dark:text-amber-400 mt-1 truncate">
+              {avgScoreVal}%
+            </p>
+            <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
+              Platform Mean
+            </p>
           </div>
-          <p className="text-sm sm:text-xl font-black text-amber-600 dark:text-amber-400 mt-1 truncate">
-            {avgScoreVal}%
-          </p>
-          <p className="text-[8px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-            Platform Mean
-          </p>
         </div>
-      </div>
+      )}
 
-      {/* ═══════════════════════════════════════════════════════════ */}
-      {/* 3. TAB 1: CONVERSION & FUNNEL INTELLIGENCE                  */}
-      {/* ═══════════════════════════════════════════════════════════ */}
       {activeTab === "funnel" && (
         <div className="space-y-3.5">
           {/* Stepped Conversion Funnel Pipeline */}

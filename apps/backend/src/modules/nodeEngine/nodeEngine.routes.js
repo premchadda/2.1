@@ -86,7 +86,9 @@ router.get(
 );
 
 // POST /api/node-engine/record-attempt
-// Log an answer attempt and recalculate student skill mastery & node difficulty
+// Log an answer attempt and recalculate the CALLER's skill mastery only.
+// Self-reported attempts must never move the shared node difficulty signal
+// (nodes.ai_meta) used by every other learner's recommendations.
 router.post(
   "/record-attempt",
   protect,

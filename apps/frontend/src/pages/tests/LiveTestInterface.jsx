@@ -108,31 +108,43 @@ const LiveTestInterface = () => {
     const controller = new AbortController();
     const fetchTest = async () => {
       try {
-        const [testResponse, regResponse] = await Promise.all([
+        const [testResponse, startResponse] = await Promise.all([
           api.get(`/api/live-tests/${liveTestId}`, {
             signal: controller.signal,
           }),
-          api
-            .post(
-              `/api/live-tests/${liveTestId}/register`,
-              {},
-              { signal: controller.signal },
-            )
-            .catch(() => null),
+          api.post(
+            `/api/live-tests/${liveTestId}/start`,
+            {},
+            { signal: controller.signal },
+          ),
         ]);
 
         const liveTest = testResponse.data?.data;
-        if (liveTest) {
+        const startData = startResponse.data?.data;
+        if (liveTest && startData) {
           setTest(liveTest);
-          const durationSeconds = (liveTest.duration || 0) * 60;
+          const durationSeconds =
+            (startData.duration ?? liveTest.duration ?? 0) * 60;
+          const authoritativeDeadline =
+            startData.deadlineAt ||
+            startData.endTime ||
+            liveTest.endTime ||
+            liveTest.end_time ||
+            null;
+          const deadlineMs = authoritativeDeadline
+            ? new Date(authoritativeDeadline).getTime()
+            : Date.now() + durationSeconds * 1000;
           // Anchor the deadline once; the countdown effect derives timeLeft from
           // this instead of decrementing, so tab throttling cannot slow it.
-          endTimeRef.current = Date.now() + durationSeconds * 1000;
-          setTimeLeft(durationSeconds);
+          endTimeRef.current = Number.isFinite(deadlineMs)
+            ? deadlineMs
+            : Date.now() + durationSeconds * 1000;
+          setTimeLeft(
+            Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
+          );
         }
-        const regData = regResponse?.data?.data;
-        if (regData?.attemptId) {
-          setAttemptId(regData.attemptId);
+        if (startData?.attemptId) {
+          setAttemptId(startData.attemptId);
         }
       } catch (error) {
         if (api.isCancel(error)) return;

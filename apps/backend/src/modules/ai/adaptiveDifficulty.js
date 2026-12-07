@@ -176,11 +176,12 @@ const adaptiveDifficultyService = {
    * @returns Updated difficulty data.
    */
   async updatePerformance(userId, topicId, correct, timeSpent = 0) {
-    const client = await pool.connect();
+    let client;
     // Post-update lifetime accuracy — doubles as the EMA seed when no prior
     // EMA exists (declared outside try: the EMA block below needs it).
     let committedAccuracy = DEFAULT_DIFFICULTY;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
 
       // Row lock: concurrent submits for the same user+topic must serialize
@@ -257,10 +258,12 @@ const adaptiveDifficultyService = {
       await client.query("COMMIT");
       committedAccuracy = newAccuracy;
     } catch (err) {
-      await client.query("ROLLBACK");
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
 
     // Invalidate caches + advance the EMA: EMA = α·latest + (1−α)·previous,

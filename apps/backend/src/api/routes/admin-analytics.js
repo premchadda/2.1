@@ -39,9 +39,10 @@ router.get(
   responseCache("admin-analytics-funnel", 300),
   async (req, res) => {
     try {
-      const client = await pool.connect();
+      let client;
 
       try {
+        client = await pool.connect();
         // Stage 1: Total registered users
         const totalUsersResult = await client.query(
           "SELECT COUNT(*) as count FROM users WHERE role = $1",
@@ -166,7 +167,7 @@ router.get(
           },
         });
       } finally {
-        client.release();
+        client?.release();
       }
     } catch (error) {
       console.error("Funnel analytics error:", error);
@@ -201,9 +202,10 @@ router.get(
       const intervalDays =
         period === "weekly" ? safeMonths * 4 * 7 : safeMonths * 30;
 
-      const client = await pool.connect();
+      let client;
 
       try {
+        client = await pool.connect();
         // Get user cohorts by registration period
         // FIX CRIT-04: Use parameterized make_interval instead of string interpolation
         const cohortQuery = `
@@ -295,7 +297,7 @@ router.get(
           },
         });
       } finally {
-        client.release();
+        client?.release();
       }
     } catch (error) {
       console.error("Cohort analytics error:", error);
@@ -322,9 +324,10 @@ router.get(
       const days = Math.min(365, Math.max(1, parseInt(range.replace("d", ""))));
       const dateTrunc = granularity === "weekly" ? "week" : "day";
 
-      const client = await pool.connect();
+      let client;
 
       try {
+        client = await pool.connect();
         // FIX CRIT-04: Use parameterized make_interval instead of string interpolation
         // Daily/Weekly Active Users
         const dauQuery = `
@@ -432,7 +435,7 @@ router.get(
           },
         });
       } finally {
-        client.release();
+        client?.release();
       }
     } catch (error) {
       console.error("Engagement analytics error:", error);

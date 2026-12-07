@@ -1,3 +1,4 @@
+import { getOverviewMetrics } from "../../../shared/utils/overviewMetrics";
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import {
@@ -166,7 +167,10 @@ export default function AdminAnalytics() {
 
         const results = await Promise.allSettled([
           apiClient.get(`/admin/analytics?range=${timeRange}`, { signal }),
-          apiClient.get("/admin/stats", { signal }),
+          apiClient.get("/admin/stats", {
+            params: { range: timeRange },
+            signal,
+          }),
           apiClient.get("/admin/realtime/active-users", { signal }),
           apiClient.get("/admin/realtime/test-activity", { signal }),
           apiClient.get("/admin/realtime/revenue", { signal }).catch((err) => {
@@ -305,6 +309,8 @@ export default function AdminAnalytics() {
     }
   }, [fetchAllData]);
 
+  const metrics = getOverviewMetrics(stats, analytics);
+
   const exportAnalyticsCSV = () => {
     if (!stats && !analytics) {
       toast.error("No analytics data to export");
@@ -312,12 +318,12 @@ export default function AdminAnalytics() {
     }
 
     let csv = "Metric,Value,Time Range\n";
-    csv += `Total Users,${stats?.users || 0},${timeRange}\n`;
-    csv += `Active Users,${stats?.activeUsers || 0},${timeRange}\n`;
+    csv += `Total Users,${metrics.totalUsers},${timeRange}\n`;
+    csv += `Active Accounts,${metrics.activeAccounts},${timeRange}\n`;
     csv += `New Users,${stats?.newUserCount || 0},${timeRange}\n`;
-    csv += `Total Tests,${stats?.tests || 0},${timeRange}\n`;
+    csv += `Total Tests,${metrics.totalTests},${timeRange}\n`;
     csv += `New Tests,${stats?.newTestCount || 0},${timeRange}\n`;
-    csv += `Total Questions,${stats?.questions || 0},${timeRange}\n`;
+    csv += `Total Questions,${metrics.totalQuestions},${timeRange}\n`;
     csv += `New Questions,${stats?.newQuestionCount || 0},${timeRange}\n`;
     csv += `Study Materials,${stats?.studyMaterials || 0},${timeRange}\n`;
     csv += `Videos,${stats?.videos || 0},${timeRange}\n`;
@@ -325,7 +331,7 @@ export default function AdminAnalytics() {
     csv += `Exams,${stats?.exams || 0},${timeRange}\n`;
     csv += `Media Files,${stats?.media || 0},${timeRange}\n`;
     csv += `Enrollments,${stats?.enrollments || 0},${timeRange}\n`;
-    csv += `Revenue,${revenue?.totalRevenue || 0},${timeRange}\n`;
+    csv += `Estimated Revenue,${totalRevenue ?? ""},${timeRange}\n`;
     csv += `Pro Users,${revenue?.totalProUsers || 0},${timeRange}\n`;
 
     if (analytics?.dailyUsers?.length) {
@@ -546,11 +552,9 @@ export default function AdminAnalytics() {
     );
   }
 
-  const totalUsers = stats?.users || analytics?.totalUsers || 0;
-  const activeUsersCount = stats?.activeUsers || analytics?.activeUsersNow || 0;
-  const totalTests = stats?.tests || 0;
-  const totalQuestions = stats?.questions || 0;
-  const totalRevenue = revenue?.totalRevenue || analytics?.revenue || 0;
+  const { totalUsers, totalTests, totalQuestions } = metrics;
+  const totalRevenue =
+    metrics.estimatedRevenue ?? revenue?.totalRevenue ?? null;
   const newUserCount = stats?.newUserCount || 0;
   const newTestCount = stats?.newTestCount || 0;
 
@@ -640,9 +644,9 @@ export default function AdminAnalytics() {
         <StatCard
           title="Active Now"
           value={
-            activeUsers?.onlineNow ||
-            activeUsers?.activeLast5Min ||
-            activeUsersCount
+            activeUsers?.onlineNow ??
+            activeUsers?.activeLast5Min ??
+            "Unavailable"
           }
           icon={Eye}
           changeLabel="Online Now"
@@ -659,8 +663,12 @@ export default function AdminAnalytics() {
         />
 
         <StatCard
-          title="Revenue"
-          value={`₹${(typeof totalRevenue === "number" ? totalRevenue : 0).toLocaleString()}`}
+          title="Estimated Revenue"
+          value={
+            totalRevenue == null
+              ? "Unavailable"
+              : `₹${Number(totalRevenue).toLocaleString()}`
+          }
           icon={DollarSign}
           change={revenue?.totalProUsers || 0}
           changeLabel="Pro Users"
@@ -903,7 +911,10 @@ export default function AdminAnalytics() {
                 Total Revenue
               </span>
               <span className="text-sm font-black text-gray-900 dark:text-white">
-                ₹{revenue?.totalRevenue?.toLocaleString() || 0}
+                ₹
+                {totalRevenue == null
+                  ? "Unavailable"
+                  : Number(totalRevenue).toLocaleString()}
               </span>
             </div>
             <div className="flex items-center justify-between p-2.5 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-gray-100 dark:border-gray-700/60">

@@ -1,3 +1,7 @@
+import {
+  encryptSettingsSecrets,
+  decryptSettingsSecrets,
+} from "./settingsSecrets.js";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import logger from "../infrastructure/logger/logger.js";
 
@@ -277,7 +281,7 @@ const invalidateSettingsCache = () => {
  * When `forUpdate` is set, the row is locked (SELECT ... FOR UPDATE) so a
  * concurrent saveSettings cannot lose updates between the read and write.
  */
-async function getSiteConfig({ forUpdate = false } = {}) {
+async function getSiteConfig({ forUpdate = false, strict = false } = {}) {
   if (
     !forUpdate &&
     cachedSiteConfig &&
@@ -291,7 +295,7 @@ async function getSiteConfig({ forUpdate = false } = {}) {
        WHERE is_active = true ORDER BY id ASC LIMIT 1${forUpdate ? " FOR UPDATE" : ""}`,
     );
     if (result.rows.length > 0) {
-      const config = result.rows[0].site_config;
+      const config = decryptSettingsSecrets(result.rows[0].site_config);
       if (config && typeof config === "object") {
         if (!forUpdate) {
           cachedSiteConfig = config;
@@ -302,6 +306,7 @@ async function getSiteConfig({ forUpdate = false } = {}) {
     }
   } catch (err) {
     logger.error("[SettingsService] getSiteConfig query failed:", err.message);
+    if (strict) throw err;
   }
   return null;
 }
@@ -323,14 +328,14 @@ async function saveSiteConfig(config) {
          LIMIT 1
        )
        RETURNING id`,
-      [JSON.stringify(config)],
+      [JSON.stringify(encryptSettingsSecrets(config))],
     );
 
     if (updateResult.rowCount === 0) {
       await pool.query(
         `INSERT INTO app_settings (site_config, is_active, updated_at)
          VALUES ($1::jsonb, true, NOW())`,
-        [JSON.stringify(config)],
+        [JSON.stringify(encryptSettingsSecrets(config))],
       );
     }
     invalidateSettingsCache();
@@ -345,8 +350,8 @@ async function saveSiteConfig(config) {
  * Get the full settings object (for admin panel).
  * Merges DB values from site_config JSONB with defaults.
  */
-async function getFullSettings() {
-  const stored = await getSiteConfig();
+async function getFullSettings({ strict = false } = {}) {
+  const stored = await getSiteConfig({ strict });
   if (!stored) return { ...DEFAULT_SETTINGS };
 
   return {
@@ -477,15 +482,19 @@ async function getComingSoonConfig() {
  * stores are kept identical, but getPublicSettings also merges them at read
  * time for backwards compatibility with rows written before the fix.
  */
-async function getPublicSettings() {
-  if (cachedPublicSettings && Date.now() < cachedPublicSettingsExpiresAt) {
+async function getPublicSettings({ strict = false } = {}) {
+  if (
+    !strict &&
+    cachedPublicSettings &&
+    Date.now() < cachedPublicSettingsExpiresAt
+  ) {
     return cachedPublicSettings;
   }
 
   // These reads are independent. Serialising them made a cold public page
   // pay for three database round trips before it could render.
   const [settings, comingSoonConfig, siteConfigUpdatedAt] = await Promise.all([
-    getFullSettings(),
+    getFullSettings({ strict }),
     getComingSoonConfig(),
     pool
       .query(

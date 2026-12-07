@@ -16,9 +16,10 @@ const weakAreaDetectionService = {
   async getWeakTopics(userId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const limit = options.limit || 10;
       const minAttempts = options.minAttempts || 5;
 
@@ -61,7 +62,7 @@ const weakAreaDetectionService = {
         strength: this.classifyStrength(row.accuracy),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -71,9 +72,10 @@ const weakAreaDetectionService = {
   async getWeakSubjects(userId, _options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -109,7 +111,7 @@ const weakAreaDetectionService = {
         strength: this.classifyStrength(row.accuracy),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -119,9 +121,10 @@ const weakAreaDetectionService = {
   async getPerformanceByDifficulty(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -161,7 +164,7 @@ const weakAreaDetectionService = {
         avgTime: Math.round(row.avg_time || 0),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -171,9 +174,10 @@ const weakAreaDetectionService = {
   async getPerformanceTrends(userId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const days = options.days || 30;
 
       const result = await client.query(
@@ -204,7 +208,7 @@ const weakAreaDetectionService = {
         avgTimeSpent: Math.round(row.avg_time_spent),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -263,9 +267,10 @@ const weakAreaDetectionService = {
   async getPeerComparison(userId, topicId = null) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       let sql;
       let params;
 
@@ -330,7 +335,7 @@ const weakAreaDetectionService = {
           Math.round(user?.avg_time || 0) - Math.round(peer?.avg_time || 0),
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

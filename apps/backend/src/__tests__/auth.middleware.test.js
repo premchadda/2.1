@@ -71,7 +71,11 @@ function makeReq(overrides = {}) {
 }
 
 function signToken(payload, options = {}) {
-  return jwt.sign(payload, JWT_SECRET, options);
+  return jwt.sign(
+    { sessionId: `test-session-${payload.id}`, ...payload },
+    JWT_SECRET,
+    options,
+  );
 }
 
 describe("protect middleware", () => {
@@ -124,6 +128,69 @@ describe("protect middleware", () => {
     await protect(req, res, next);
 
     expect(res.statusCode).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("rejects a sessionless access token (fail closed, no server-side session to revoke)", async () => {
+    // Regression (#50): a valid JWT without a sessionId used to skip every
+    // session check and survive a password reset. It must never authenticate.
+    const token = jwt.sign({ id: 1, role: "user" }, JWT_SECRET);
+    mockFindById.mockResolvedValue({
+      id: 1,
+      isActive: true,
+      isEmailVerified: true,
+      role: "user",
+    });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const res = makeRes();
+    const next = jest.fn();
+
+    await protect(req, res, next);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.message).toMatch(/device session/i);
+    expect(next).not.toHaveBeenCalled();
+    // Rejected before the user lookup / session lookup.
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it("rejects a sessionless token even after a password reset revoked all sessions", async () => {
+    // Regression (#50): password reset deactivates user_sessions rows, but a
+    // sessionless token has no row to deactivate. It must still be rejected.
+    const token = jwt.sign({ id: 1, role: "user" }, JWT_SECRET);
+    mockPoolQuery.mockResolvedValue({ rows: [{ is_active: false }] });
+    mockFindById.mockResolvedValue({
+      id: 1,
+      isActive: true,
+      isEmailVerified: true,
+      role: "user",
+    });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const res = makeRes();
+    const next = jest.fn();
+
+    await protect(req, res, next);
+
+    expect(res.statusCode).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("rejects a 2fa-pending temp token as an access token", async () => {
+    // Regression (#52/#30): the short-lived 2FA temp token must only be usable
+    // on /api/auth/login/2fa, never as a session token.
+    const token = jwt.sign(
+      { id: 1, userId: 1, type: "2fa-pending" },
+      JWT_SECRET,
+      { expiresIn: "5m" },
+    );
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const res = makeRes();
+    const next = jest.fn();
+
+    await protect(req, res, next);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.message).toMatch(/invalid token type/i);
     expect(next).not.toHaveBeenCalled();
   });
 
@@ -199,6 +266,80 @@ describe("protect middleware", () => {
 
     expect(res.statusCode).toBe(401);
     expect(res.body.message).toContain("expired");
+  });
+
+  it("fails closed (503) in production when the user_sessions table is missing (42P01)", async () => {
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const token = signToken({ id: 1, sessionId: "sess-no-table" });
+      mockRedisGet.mockResolvedValue(null);
+      // Only the session check fails with 42P01; the later expiry lookup would
+      // succeed. This ensures the test catches a regressed provisional pass.
+      mockPoolQuery
+        .mockRejectedValueOnce(
+          Object.assign(new Error('relation "user_sessions" does not exist'), {
+            code: "42P01",
+          }),
+        )
+        .mockResolvedValue({
+          rows: [{ created_at: new Date(), last_active: new Date() }],
+        });
+      mockFindById.mockResolvedValue({
+        id: 1,
+        isActive: true,
+        isEmailVerified: true,
+        role: "user",
+        password: "x",
+      });
+      const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+      const res = makeRes();
+      const next = jest.fn();
+
+      await protect(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe("SERVICE_UNAVAILABLE");
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+    }
+  });
+
+  it("allows a provisional pass outside production when the user_sessions table is missing (42P01)", async () => {
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "test";
+    try {
+      const token = signToken({ id: 1, sessionId: "sess-no-table-dev" });
+      mockRedisGet.mockResolvedValue(null);
+      mockPoolQuery
+        .mockRejectedValueOnce(
+          Object.assign(new Error('relation "user_sessions" does not exist'), {
+            code: "42P01",
+          }),
+        )
+        .mockResolvedValue({
+          rows: [{ created_at: new Date(), last_active: new Date() }],
+        });
+      mockFindById.mockResolvedValue({
+        id: 1,
+        isActive: true,
+        isEmailVerified: true,
+        role: "user",
+        password: "x",
+      });
+      const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+      const res = makeRes();
+      const next = jest.fn();
+
+      await protect(req, res, next);
+
+      expect(next).toHaveBeenCalled();
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+    }
   });
 
   it("attaches user to req and calls next on valid token", async () => {
@@ -314,6 +455,27 @@ describe("optionalAuth middleware", () => {
 
     expect(next).toHaveBeenCalled();
     expect(req.authError).toBe("invalid_token");
+  });
+
+  it("never attaches a user for a sessionless token (missing_session)", async () => {
+    // Regression (#50): optionalAuth must mirror protect() and treat a
+    // sessionless token as anonymous, even on public routes.
+    const token = jwt.sign({ id: 1, role: "user" }, JWT_SECRET);
+    mockFindById.mockResolvedValue({
+      id: 1,
+      isActive: true,
+      emailVerified: true,
+      role: "user",
+    });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const next = jest.fn();
+
+    await optionalAuth(req, makeRes(), next);
+
+    expect(next).toHaveBeenCalled();
+    expect(req.user).toBeUndefined();
+    expect(req.authError).toBe("missing_session");
+    expect(mockFindById).not.toHaveBeenCalled();
   });
 
   it("attaches user on valid token", async () => {

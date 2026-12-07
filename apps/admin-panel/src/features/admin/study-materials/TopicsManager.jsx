@@ -1,21 +1,14 @@
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
-import { createPortal } from "react-dom";
-import {
-  Plus,
-  Search,
-  Edit2,
-  Trash2,
-  Tag,
-  BookOpen,
-  X,
-  Save,
-} from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { curriculumEditorPath } from "./components/curriculumEditorPath";
+import { Plus, Search, Edit2, Trash2, Tag, BookOpen } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 
 export default function TopicsManager() {
+  const navigate = useNavigate();
   const [topics, setTopics] = useState([]);
   const [chapters, setChapters] = useState([]);
   const [units, setUnits] = useState([]);
@@ -27,26 +20,6 @@ export default function TopicsManager() {
   const [selectedSubject, setSelectedSubject] = useState("All");
   const [selectedUnit, setSelectedUnit] = useState("All");
   const [selectedChapter, setSelectedChapter] = useState("All");
-  const [showForm, setShowForm] = useState(false);
-  const [editingTopic, setEditingTopic] = useState(null);
-  const [formData, setFormData] = useState({
-    name: "",
-    slug: "",
-    description: "",
-    icon: "📚",
-    subjectId: "",
-    chapterId: "",
-    order: 0,
-    isActive: true,
-  });
-
-  const slugifyTopicName = (value = "") =>
-    String(value)
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-
   useEffect(() => {
     fetchData();
   }, []);
@@ -151,53 +124,6 @@ export default function TopicsManager() {
     );
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!formData.chapterId) {
-      toast.error("Please select a chapter");
-      return;
-    }
-    try {
-      const resolvedSubjectId = resolveChapterSubjectId(
-        formData.chapterId,
-        formData.subjectId,
-      );
-      const resolvedSlug =
-        (formData.slug || "").trim() || slugifyTopicName(formData.name);
-      const payload = {
-        name: formData.name,
-        slug: resolvedSlug,
-        description: formData.description,
-        icon: formData.icon,
-        chapterId: formData.chapterId,
-        chapter_id: formData.chapterId,
-        ...(resolvedSubjectId
-          ? {
-              subjectId: resolvedSubjectId,
-              subject_id: resolvedSubjectId,
-              subject: resolvedSubjectId,
-            }
-          : {}),
-        order: formData.order,
-        orderIndex: formData.order,
-        isActive: formData.isActive,
-      };
-      if (editingTopic) {
-        const topicId = editingTopic.id || editingTopic._id;
-        await apiClient.put(`/admin/topics/${topicId}`, payload);
-        toast.success("Topic updated successfully");
-      } else {
-        await apiClient.post("/admin/topics", payload);
-        toast.success("Topic created successfully");
-      }
-      fetchTopics();
-      resetForm();
-    } catch (error) {
-      logger.error("Failed to save topic:", error);
-      toast.error("Failed to save topic");
-    }
-  };
-
   const handleDelete = async (id) => {
     const confirmed = await confirmOnce({
       title: "Delete Topic",
@@ -215,46 +141,16 @@ export default function TopicsManager() {
     }
   };
 
-  const handleEdit = (topic) => {
-    const chId = topic.chapterId ?? topic.chapter_id ?? "";
-    const subId =
-      topic.subjectId ??
-      topic.subject_id ??
-      resolveChapterSubjectId(chId) ??
-      "";
-    setEditingTopic(topic);
-    setFormData({
-      name: topic.name || "",
-      slug: topic.slug || "",
-      description: topic.description || "",
-      icon: topic.icon || "📚",
-      subjectId: subId ? String(subId) : "",
-      chapterId: chId ? String(chId) : "",
-      order: topic.order ?? topic.orderIndex ?? topic.order_index ?? 0,
-      isActive:
-        topic.isActive !== undefined
-          ? topic.isActive
-          : topic.is_active !== undefined
-            ? topic.is_active
-            : true,
-    });
-    setShowForm(true);
-  };
+  const handleEdit = (topic) =>
+    navigate(curriculumEditorPath("topics", { record: topic.id ?? topic._id }));
 
-  const resetForm = () => {
-    setEditingTopic(null);
-    setFormData({
-      name: "",
-      slug: "",
-      description: "",
-      icon: "📚",
-      subjectId: "",
-      chapterId: "",
-      order: 0,
-      isActive: true,
-    });
-    setShowForm(false);
-  };
+  const handleCreate = () =>
+    navigate(
+      curriculumEditorPath("topics", {
+        parentId: selectedSubject !== "All" ? selectedSubject : "",
+        chapterId: selectedChapter !== "All" ? selectedChapter : "",
+      }),
+    );
 
   const subjectMatchesExam = (subject, examId) => {
     if (examId === "All") return true;
@@ -332,13 +228,6 @@ export default function TopicsManager() {
   };
 
   const filteredChaptersForFilter = chapters.filter(chapterMatchesCascade);
-
-  const modalFilteredChapters = formData.subjectId
-    ? chapters.filter((c) => {
-        const chSubId = String(resolveChapterSubjectId(getChapterId(c)) || "");
-        return !chSubId || chSubId === String(formData.subjectId);
-      })
-    : chapters;
 
   const filteredTopics = topics.filter((topic) => {
     const searchLower = searchQuery.toLowerCase();
@@ -562,7 +451,7 @@ export default function TopicsManager() {
           </p>
         </div>
         <button
-          onClick={() => setShowForm(true)}
+          onClick={handleCreate}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 transition text-sm font-bold shadow-sm"
         >
           <Plus className="w-4 h-4" />
@@ -822,247 +711,6 @@ export default function TopicsManager() {
       </div>
 
       {/* Form Modal */}
-      {showForm &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-2 sm:p-4 animate-fade-in overflow-y-auto">
-            <div className="bg-white dark:bg-gray-800 rounded-[18px] sm:rounded-2xl shadow-2xl max-w-2xl w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain border border-gray-200 dark:border-gray-700">
-              <div className="p-4 sm:p-6">
-                {/* Normal-flow header: it scrolls with the form on small screens. */}
-                <div className="flex justify-between items-center gap-3 mb-5 sm:mb-6 border-b border-gray-100 dark:border-gray-700 pb-4">
-                  <h2 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white truncate">
-                    {editingTopic ? "Edit Topic" : "Add New Topic"}
-                  </h2>
-                  <button
-                    onClick={resetForm}
-                    className="min-w-10 min-h-10 p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-xl transition shrink-0"
-                    aria-label="Close topic form"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="topic-name"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Topic Name *
-                      </label>
-                      <input
-                        id="topic-name"
-                        type="text"
-                        required
-                        value={formData.name}
-                        onChange={(e) => {
-                          const nextName = e.target.value;
-                          setFormData((prev) => {
-                            const shouldSyncSlug =
-                              !editingTopic &&
-                              (!prev.slug ||
-                                prev.slug === slugifyTopicName(prev.name));
-                            return {
-                              ...prev,
-                              name: nextName,
-                              ...(shouldSyncSlug
-                                ? { slug: slugifyTopicName(nextName) }
-                                : {}),
-                            };
-                          });
-                        }}
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                        placeholder="e.g., Number System"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="topic-slug"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Slug
-                      </label>
-                      <input
-                        id="topic-slug"
-                        type="text"
-                        value={formData.slug}
-                        onChange={(e) =>
-                          setFormData({ ...formData, slug: e.target.value })
-                        }
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none font-mono text-sm"
-                        placeholder="e.g., number-system"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="topic-subject"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Subject (Optional Filter / Link)
-                      </label>
-                      <select
-                        id="topic-subject"
-                        value={formData.subjectId}
-                        onChange={(e) => {
-                          const nextSub = e.target.value;
-                          setFormData((prev) => ({
-                            ...prev,
-                            subjectId: nextSub,
-                          }));
-                        }}
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                      >
-                        <option value="">Auto from Chapter / None</option>
-                        {subjects.map((sub) => {
-                          const id = getSubjectId(sub);
-                          return (
-                            <option key={id} value={id}>
-                              {sub.name || sub.title}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="chapter"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Chapter *
-                      </label>
-                      <select
-                        id="chapter"
-                        required
-                        value={formData.chapterId}
-                        onChange={(e) => {
-                          const nextChapterId = e.target.value;
-                          const derivedSub =
-                            resolveChapterSubjectId(nextChapterId);
-                          setFormData((prev) => ({
-                            ...prev,
-                            chapterId: nextChapterId,
-                            subjectId: derivedSub
-                              ? String(derivedSub)
-                              : prev.subjectId,
-                          }));
-                        }}
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                      >
-                        <option value="">Select chapter...</option>
-                        {modalFilteredChapters.map((chapter) => {
-                          const id = getChapterId(chapter);
-                          return (
-                            <option key={id} value={id}>
-                              {chapter.title || chapter.name}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="description"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Description
-                    </label>
-                    <textarea
-                      id="description"
-                      value={formData.description}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          description: e.target.value,
-                        })
-                      }
-                      rows={3}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none resize-none"
-                      placeholder="Brief description of this topic..."
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="icon"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Icon
-                      </label>
-                      <input
-                        id="icon"
-                        type="text"
-                        value={formData.icon}
-                        onChange={(e) =>
-                          setFormData({ ...formData, icon: e.target.value })
-                        }
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 text-center text-xl bg-white dark:bg-gray-900 dark:text-white outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="order"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Order
-                      </label>
-                      <input
-                        id="order"
-                        type="number"
-                        value={formData.order}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            order: parseInt(e.target.value) || 0,
-                          })
-                        }
-                        className="w-full min-h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formData.isActive}
-                      onChange={(e) =>
-                        setFormData({ ...formData, isActive: e.target.checked })
-                      }
-                      className="w-4 h-4 text-indigo-600 rounded"
-                    />
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Active
-                    </span>
-                  </label>
-
-                  <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
-                    <button
-                      type="button"
-                      onClick={resetForm}
-                      className="w-full sm:w-auto min-h-10 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="w-full sm:w-auto min-h-10 flex items-center justify-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"
-                    >
-                      <Save className="w-4 h-4" />
-                      {editingTopic ? "Update" : "Create"}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }

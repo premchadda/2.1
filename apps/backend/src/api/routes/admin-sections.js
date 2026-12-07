@@ -1,3 +1,4 @@
+import { validateSectionInput } from "../../modules/sections/section.validation.js";
 import express from "express";
 import {
   pool,
@@ -7,7 +8,6 @@ import {
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { buildScopedSections } from "../../shared/utils/sectionScope.js";
 import {
-  SECTION_COMPONENT_LEVELS,
   buildSectionTree,
   createsSectionCycle,
   joinSectionPath,
@@ -166,8 +166,6 @@ setTimeout(() => {
   ensureSchema().catch(() => {});
 }, 3000);
 
-const VALID_DIFFICULTIES = ["easy", "medium", "hard"];
-
 let sectionAliasCache = null;
 let sectionAliasCacheAt = 0;
 const ALIAS_CACHE_TTL_MS = 60_000;
@@ -200,57 +198,6 @@ async function resolveCanonical(alias) {
 
 function invalidateAliasCache() {
   sectionAliasCache = null;
-}
-
-function validateSectionInput(body, isUpdate = false) {
-  const errors = [];
-  const { name, difficulty, time_limit, marks_per_question, negative_marks } =
-    body;
-
-  if (!isUpdate) {
-    if (!name || !String(name).trim()) errors.push("name is required");
-  } else if (name !== undefined && !String(name).trim()) {
-    errors.push("name cannot be empty");
-  }
-
-  if (difficulty !== undefined && !VALID_DIFFICULTIES.includes(difficulty)) {
-    errors.push(`difficulty must be one of: ${VALID_DIFFICULTIES.join(", ")}`);
-  }
-
-  if (time_limit !== undefined && time_limit !== null) {
-    const tl = Number(time_limit);
-    if (isNaN(tl) || tl < 0)
-      errors.push("time_limit must be a non-negative number");
-  }
-
-  if (marks_per_question !== undefined && marks_per_question !== null) {
-    const mpq = Number(marks_per_question);
-    if (isNaN(mpq) || mpq < 0)
-      errors.push("marks_per_question must be a non-negative number");
-  }
-
-  if (negative_marks !== undefined && negative_marks !== null) {
-    const nm = Number(negative_marks);
-    if (isNaN(nm) || nm < 0)
-      errors.push("negative_marks must be a non-negative number");
-    if (marks_per_question !== undefined && nm > Number(marks_per_question)) {
-      errors.push("negative_marks cannot exceed marks_per_question");
-    }
-  }
-
-  const componentLevel = body.component_level ?? body.componentLevel;
-  if (
-    componentLevel !== undefined &&
-    componentLevel !== null &&
-    componentLevel !== "" &&
-    !SECTION_COMPONENT_LEVELS.includes(String(componentLevel))
-  ) {
-    errors.push(
-      `component_level must be one of: ${SECTION_COMPONENT_LEVELS.join(", ")}`,
-    );
-  }
-
-  return errors;
 }
 
 const parseHierarchyId = (value) => {
@@ -717,17 +664,18 @@ router.post("/preset", protect, admin, async (req, res) => {
     typeof dbHelpers?.withTransaction === "function"
       ? dbHelpers.withTransaction.bind(dbHelpers)
       : async (cb) => {
-          const client = await pool.connect();
+          let client;
           try {
+            client = await pool.connect();
             await client.query("BEGIN");
             const out = await cb(client);
             await client.query("COMMIT");
             return out;
           } catch (err) {
-            await client.query("ROLLBACK");
+            await client?.query("ROLLBACK");
             throw err;
           } finally {
-            client.release();
+            client?.release();
           }
         };
 
@@ -1121,9 +1069,10 @@ router.post("/dedup", protect, admin, async (req, res) => {
     // per-table UPDATE failure was swallowed with `.catch()` and the duplicate
     // rows were DELETED anyway, leaving rows in other tables pointing at
     // section ids that no longer exist. Any failure now rolls everything back.
-    const client = await pool.connect();
+    let client;
     let deletedCount = 0;
     try {
+      client = await pool.connect();
       await client.query("BEGIN");
       for (const tableName of tableNames) {
         await client.query(
@@ -1143,10 +1092,10 @@ router.post("/dedup", protect, admin, async (req, res) => {
       deletedCount = deleteRes.rowCount;
       await client.query("COMMIT");
     } catch (txErr) {
-      await client.query("ROLLBACK");
+      await client?.query("ROLLBACK");
       throw txErr;
     } finally {
-      client.release();
+      client?.release();
     }
 
     await invalidateSectionCaches();

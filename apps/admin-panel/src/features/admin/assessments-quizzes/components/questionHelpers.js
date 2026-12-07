@@ -5,6 +5,10 @@ import {
   coerceArray as _coerceArray,
   flattenCategories as _flattenCategories,
 } from "../../../../shared/utils/questionHelpers.js";
+import {
+  getCategoryPath,
+  getTestCategoryRecord,
+} from "../../../../shared/utils/categoryHelpers.js";
 // local aliases for internal use (re-exported below)
 const normalizeKey = _normalizeKey;
 const getEntityId = _getEntityId;
@@ -426,6 +430,63 @@ export const categoryRecordMatchesRefs = (category, refs) =>
 export const seriesMatchesTestCategory = (series, refs, testsInSeries = []) => {
   if (valueMatchesRefs(getSeriesCategoryValues(series), refs)) return true;
   return testsInSeries.some((test) => recordMatchesTestCategory(test, refs));
+};
+
+/**
+ * Resolves the category relationship fields for a test save payload.
+ *
+ * `testCategoryId` stays the canonical relationship to the selected category
+ * (the deepest id picked in the cascade). `subCategory` is only the
+ * descriptive label of the child picked below the first cascade level: it is
+ * derived from the form's level state, is never a copy of the relationship
+ * id, and is `null` when the selection has no subcategory.
+ *
+ * @param {Object} formData
+ * @param {Array} flatTestCategories
+ * @returns {{ testCategoryId: string|number|null, subCategory: string|null }}
+ */
+export const buildTestCategoryPayloadFields = (
+  formData = {},
+  flatTestCategories = [],
+) => {
+  const rawId = formData?.testCategoryId;
+  const testCategoryId =
+    rawId === undefined || rawId === null || rawId === "" ? null : rawId;
+
+  if (testCategoryId === null) {
+    return { testCategoryId: null, subCategory: null };
+  }
+
+  const levels = [
+    formData?.subCategoryLevel1,
+    formData?.subCategoryLevel2,
+    formData?.subCategoryLevel3,
+    formData?.subCategoryLevel4,
+  ]
+    .filter((value) => value !== undefined && value !== null && value !== "")
+    .map((value) => String(value));
+
+  // The selected node is only a "subcategory" when it sits below the first
+  // cascade level. Without level state, fall back to the category path and
+  // require at least two ancestors below the root.
+  let selectedId = "";
+  if (levels.length > 1) {
+    selectedId = levels[levels.length - 1];
+  } else if (levels.length === 0) {
+    const path = getCategoryPath(testCategoryId, flatTestCategories);
+    if (path.length > 2) {
+      selectedId = String(getEntityId(path[path.length - 1]) || "");
+    }
+  }
+
+  const record = selectedId
+    ? getTestCategoryRecord(selectedId, flatTestCategories)
+    : undefined;
+  const label = record?.label || record?.name || record?.slug || "";
+  const subCategory =
+    label && !idsEqual(label, testCategoryId) ? String(label) : null;
+
+  return { testCategoryId, subCategory };
 };
 
 // Constants

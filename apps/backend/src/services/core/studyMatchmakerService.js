@@ -200,12 +200,25 @@ export function submitDuelAnswer(
     throw new Error("Invalid questionIndex");
   }
 
+  if (
+    participant.answers.some(
+      (a) => Number(a.questionIndex) === Number(questionIndex),
+    )
+  ) {
+    throw new Error("Question already answered");
+  }
+
+  const parsedMs = Number(responseTimeMs);
+  const safeResponseTimeMs = Number.isFinite(parsedMs)
+    ? Math.max(0, Math.min(parsedMs, 300000))
+    : 0;
+
   const isCorrect = selectedOption === question.correctOption;
 
   // Points: +10 base points if correct + speed bonus (up to 10 points)
   let earnedPoints = 0;
   if (isCorrect) {
-    const speedBonus = Math.max(0, 10 - Math.floor(responseTimeMs / 3000));
+    const speedBonus = Math.max(0, 10 - Math.floor(safeResponseTimeMs / 3000));
     earnedPoints = 10 + speedBonus;
     participant.correctCount += 1;
   }
@@ -216,7 +229,7 @@ export function submitDuelAnswer(
     selectedOption,
     isCorrect,
     earnedPoints,
-    responseTimeMs,
+    responseTimeMs: safeResponseTimeMs,
     submittedAt: new Date().toISOString(),
   });
 
@@ -259,10 +272,27 @@ export function submitDuelAnswer(
 /**
  * Retrieves duel status and scores
  */
-export function getDuelStatus(duelId) {
+export function getDuelStatus(duelId, userId = null) {
   const duel = activeDuels.get(String(duelId));
   if (!duel) {
-    throw new Error("Duel not found");
+    const err = new Error("Duel not found");
+    err.status = 404;
+    throw err;
+  }
+  if (userId !== null && userId !== undefined) {
+    if (!duel.participants[String(userId)]) {
+      const err = new Error("User is not a participant in this duel");
+      err.status = 403;
+      throw err;
+    }
+  }
+  if (duel.status !== "completed") {
+    return {
+      ...duel,
+      questions: (duel.questions || []).map(
+        ({ correctOption: _co, ...rest }) => rest,
+      ),
+    };
   }
   return duel;
 }

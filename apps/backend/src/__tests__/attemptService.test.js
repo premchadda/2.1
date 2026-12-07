@@ -142,14 +142,9 @@ describe("attemptService", () => {
           totalQuestions: 2,
         }),
       );
-      expect(mockAddJob).toHaveBeenCalledWith(
-        "analytics",
-        "analytics.test-started",
-        {
-          userId: 1,
-          testId: 10,
-          attemptId: 99,
-        },
+      expect(mockEmitDomainEvent).toHaveBeenCalledWith(
+        "test_started",
+        expect.objectContaining({ userId: 1, testId: 10, attemptId: 99 }),
       );
     });
   });
@@ -197,6 +192,62 @@ describe("attemptService", () => {
       await attemptService.resume(1, 50);
       expect(mockAttemptRepo.update).toHaveBeenCalledWith(50, {
         status: "in_progress",
+      });
+    });
+
+    describe("closed-attempt guard (managed sub-router contract)", () => {
+      const closedAttempts = [
+        ["submitted status", { status: "submitted" }],
+        ["completed status", { status: "completed" }],
+        ["revoked status", { status: "revoked" }],
+        ["is_completed flag", { status: "in_progress", isCompleted: true }],
+        [
+          "expired deadline",
+          {
+            status: "in_progress",
+            expiresAt: new Date(Date.now() - 1000).toISOString(),
+          },
+        ],
+      ];
+
+      it.each(closedAttempts)(
+        "saveProgress rejects a %s attempt with 409",
+        async (_label, overrides) => {
+          mockAttemptRepo.findById.mockResolvedValue({
+            id: 50,
+            userId: 1,
+            ...overrides,
+          });
+          await expect(
+            attemptService.saveProgress(1, 50, { answers: [] }),
+          ).rejects.toMatchObject({ statusCode: 409 });
+          expect(mockAttemptRepo.update).not.toHaveBeenCalled();
+          expect(mockAttemptRepo.saveAnswers).not.toHaveBeenCalled();
+        },
+      );
+
+      it("pause rejects a closed attempt", async () => {
+        mockAttemptRepo.findById.mockResolvedValue({
+          id: 50,
+          userId: 1,
+          status: "submitted",
+        });
+        await expect(attemptService.pause(1, 50)).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(mockAttemptRepo.update).not.toHaveBeenCalled();
+      });
+
+      it("resume rejects a closed attempt", async () => {
+        mockAttemptRepo.findById.mockResolvedValue({
+          id: 50,
+          userId: 1,
+          isCompleted: true,
+        });
+        await expect(attemptService.resume(1, 50)).rejects.toMatchObject({
+          statusCode: 409,
+        });
+        expect(mockAttemptRepo.update).not.toHaveBeenCalled();
       });
     });
   });

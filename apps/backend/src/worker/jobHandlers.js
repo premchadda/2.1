@@ -1,4 +1,5 @@
 import { QUEUE_NAMES } from "../infrastructure/queue/queueManager.js";
+import { isUnavailableRecipient } from "./recipientGuard.js";
 import { messageBroker } from "../infrastructure/events/messageBroker.js";
 import {
   analyticsService,
@@ -22,6 +23,8 @@ export const handlersByQueue = {
   [QUEUE_NAMES.ANALYTICS]: async (job) => {
     logJobStart(QUEUE_NAMES.ANALYTICS, job);
     const payload = job.data?.payload || {};
+    if (await isUnavailableRecipient(payload))
+      return defaultResult({ action: "recipient-unavailable" });
     if (job.name === "analytics.test-submitted") {
       const processed = await analyticsService.processTestSubmissionAnalytics({
         userId: payload.userId,
@@ -52,6 +55,8 @@ export const handlersByQueue = {
       return defaultResult({ action: "leaderboard-broadcast-skip" });
     }
     const payload = job.data?.payload || {};
+    if (await isUnavailableRecipient(payload))
+      return defaultResult({ action: "recipient-unavailable" });
     const recalculated = await leaderboardService.recalculateLeaderboards({
       testId: payload.testId || null,
     });
@@ -60,6 +65,8 @@ export const handlersByQueue = {
   [QUEUE_NAMES.NOTIFICATIONS]: async (job) => {
     logJobStart(QUEUE_NAMES.NOTIFICATIONS, job);
     const payload = job.data?.payload || {};
+    if (await isUnavailableRecipient(payload))
+      return defaultResult({ action: "recipient-unavailable" });
     if (job.name === "notifications.send-email") {
       const emailService = (await import("../services/EmailService.js"))
         .default;
@@ -90,6 +97,8 @@ export const handlersByQueue = {
   [QUEUE_NAMES.RECOMMENDATIONS]: async (job) => {
     logJobStart(QUEUE_NAMES.RECOMMENDATIONS, job);
     const payload = job.data?.payload || {};
+    if (await isUnavailableRecipient(payload))
+      return defaultResult({ action: "recipient-unavailable" });
     const refreshed =
       await recommendationService.refreshRecommendationsFromEvent({
         userId: payload.userId || null,
@@ -100,6 +109,8 @@ export const handlersByQueue = {
   [QUEUE_NAMES.EVENTS]: async (job) => {
     logJobStart(QUEUE_NAMES.EVENTS, job);
     const payload = job.data?.payload || {};
+    if (await isUnavailableRecipient(payload))
+      return defaultResult({ action: "recipient-unavailable" });
     await messageBroker.triggerLocalSubscribers(job.name, payload);
     return defaultResult({ action: "event-triggered", eventName: job.name });
   },

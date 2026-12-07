@@ -6,13 +6,18 @@ import { useWebSocket, clearWebSocket } from "../hooks/useWebSocket";
 import { toast } from "react-hot-toast";
 import { getQueryClient } from "../lib/queryClientRegistry.js";
 import { getCsrfToken } from "@trstprep/shared-config";
+import { setLastRefreshTimestamp } from "../lib/apiClient.js";
+import { withRefreshLock } from "../lib/refreshLock.js";
 import { AuthContext } from "./AuthContextCore.js";
 import {
+  ADMIN_USER_CACHE_KEY,
   applyAuthSession,
   clearAuthTokens,
   getInitialUser,
   saveUserCache,
 } from "./authSession.js";
+
+const ADMIN_LOGOUT_SYNC_KEY = "trstprep_admin_logout_sync";
 
 export function AuthProvider({ children }) {
   const initialCachedUser = getInitialUser();
@@ -28,6 +33,14 @@ export function AuthProvider({ children }) {
   // after 2 consecutive failures without a successful validation, drop the
   // cached identity instead of trusting it indefinitely.
   const meFailCountRef = useRef(0);
+
+  const clearQueryCache = useCallback(() => {
+    try {
+      getQueryClient()?.clear();
+    } catch {
+      // never block auth transitions on cache clear
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +63,7 @@ export function AuthProvider({ children }) {
         } else {
           clearAuthTokens();
           saveUserCache(null);
+          clearQueryCache();
           setUser(null);
         }
         setLoading(false);
@@ -77,6 +91,7 @@ export function AuthProvider({ children }) {
           meFailCountRef.current = 0;
           clearAuthTokens();
           saveUserCache(null);
+          clearQueryCache();
           setUser(null);
         } else {
           // Keep an existing cached identity during a temporary service outage;
@@ -92,6 +107,7 @@ export function AuthProvider({ children }) {
           if (meFailCountRef.current >= 2) {
             clearAuthTokens();
             saveUserCache(null);
+            clearQueryCache();
             setUser(null);
           }
         }
@@ -103,7 +119,7 @@ export function AuthProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [clearQueryCache]);
 
   useEffect(() => {
     const handleUnauthorized = () => {
@@ -111,6 +127,7 @@ export function AuthProvider({ children }) {
       authSequenceRef.current += 1;
       clearAuthTokens();
       saveUserCache(null);
+      clearQueryCache();
       setUser(null);
       setLoading(false);
       setAuthResolved(true);
@@ -126,42 +143,75 @@ export function AuthProvider({ children }) {
     };
     window.addEventListener("unauthorized", handleUnauthorized);
     return () => window.removeEventListener("unauthorized", handleUnauthorized);
-  }, [user]);
+  }, [user, clearQueryCache]);
+
+  // Cross-tab logout synchronization via storage event listener
+  useEffect(() => {
+    const handleStorageChange = (e) => {
+      if (
+        e.key === ADMIN_LOGOUT_SYNC_KEY ||
+        (e.key === ADMIN_USER_CACHE_KEY && e.newValue === null)
+      ) {
+        authSequenceRef.current += 1;
+        clearAuthTokens();
+        saveUserCache(null);
+        clearQueryCache();
+        setUser(null);
+        setLoading(false);
+        setAuthResolved(true);
+        try {
+          clearWebSocket?.();
+        } catch (_e) {
+          void _e;
+        }
+      }
+    };
+    window.addEventListener("storage", handleStorageChange);
+    return () => window.removeEventListener("storage", handleStorageChange);
+  }, [clearQueryCache]);
 
   const refreshToken = useCallback(async () => {
     try {
-      let fallbackRefreshToken;
-      let rememberMe = false;
-      try {
-        fallbackRefreshToken =
-          sessionStorage.getItem("trstprep_refresh_token") ||
-          localStorage.getItem("trstprep_refresh_token") ||
-          undefined;
-        // Preserve the original persistence tier: localStorage entries imply
-        // a remembered session, so keep them there instead of demoting to
-        // sessionStorage on refresh.
-        rememberMe = Boolean(
-          localStorage.getItem("trstprep_token") ||
-          localStorage.getItem("trstprep_refresh_token"),
+      return await withRefreshLock(async () => {
+        // CLIENT-02: read the refresh token only AFTER the cross-tab lock is
+        // held. A sibling admin tab may have rotated it while this tab waited;
+        // replaying the old token can make the server revoke the session.
+        let latestRefreshToken;
+        let rememberMe = false;
+        try {
+          latestRefreshToken =
+            sessionStorage.getItem("trstprep_refresh_token") ||
+            localStorage.getItem("trstprep_refresh_token") ||
+            undefined;
+          // Preserve the original persistence tier: localStorage entries imply
+          // a remembered session, so keep them there instead of demoting to
+          // sessionStorage on refresh.
+          rememberMe = Boolean(
+            localStorage.getItem("trstprep_token") ||
+            localStorage.getItem("trstprep_refresh_token"),
+          );
+        } catch {
+          // ignore storage access errors
+        }
+        const response = await authAPI.refreshToken(
+          latestRefreshToken ? { refreshToken: latestRefreshToken } : {},
         );
-      } catch {
-        // ignore storage access errors
-      }
-      const response = await authAPI.refreshToken(
-        fallbackRefreshToken ? { refreshToken: fallbackRefreshToken } : {},
-      );
-      const {
-        csrfToken: newCsrfToken,
-        token: newToken,
-        refreshToken: newRefreshToken,
-      } = response.data?.data || {};
-      applyAuthSession({
-        csrfToken: newCsrfToken,
-        token: newToken,
-        refreshToken: newRefreshToken,
-        rememberMe,
+        const {
+          csrfToken: newCsrfToken,
+          token: newToken,
+          refreshToken: newRefreshToken,
+        } = response.data?.data || {};
+        applyAuthSession({
+          csrfToken: newCsrfToken,
+          token: newToken,
+          refreshToken: newRefreshToken,
+          rememberMe,
+        });
+        // Let other admin tabs know a rotation happened so they never replay
+        // the token they read before this point.
+        setLastRefreshTimestamp(Date.now());
+        return { success: true };
       });
-      return { success: true };
     } catch (err) {
       logger.error("Token refresh failed:", {
         message: err?.message,
@@ -227,6 +277,7 @@ export function AuthProvider({ children }) {
         csrfToken: newCsrfToken,
         rememberMe,
       });
+      clearQueryCache();
       const frontendUser = mapUserToFrontend(userData);
       saveUserCache(frontendUser, rememberMe);
       setUser(frontendUser);
@@ -276,6 +327,7 @@ export function AuthProvider({ children }) {
         };
       if (userData) {
         authSequenceRef.current += 1;
+        clearQueryCache();
         applyAuthSession({
           token: payload.token,
           refreshToken: payload.refreshToken,
@@ -326,6 +378,12 @@ export function AuthProvider({ children }) {
     } finally {
       clearAuthTokens();
       saveUserCache(null);
+      clearQueryCache();
+      try {
+        localStorage.setItem(ADMIN_LOGOUT_SYNC_KEY, String(Date.now()));
+      } catch {
+        // storage may throw in private mode
+      }
       setUser(null);
       setError(null);
       setAuthResolved(true);

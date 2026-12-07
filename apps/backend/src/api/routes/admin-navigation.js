@@ -141,9 +141,10 @@ router.put("/", async (req, res) => {
     });
   }
 
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
 
     // Delete all existing navigation items
@@ -183,7 +184,9 @@ router.put("/", async (req, res) => {
       },
     });
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (client) {
+      await client.query("ROLLBACK");
+    }
     console.error("Update navigation error:", error);
     res.status(500).json({
       success: false,
@@ -191,7 +194,7 @@ router.put("/", async (req, res) => {
       details: sanitizeErrorMessage(error),
     });
   } finally {
-    client.release();
+    if (client) client.release();
   }
 });
 
@@ -200,9 +203,10 @@ router.put("/", async (req, res) => {
  * Reset navigation to default configuration
  */
 router.post("/reset", adminActionLimiter, async (req, res) => {
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
 
     // Delete current navigation
@@ -601,7 +605,9 @@ router.post("/reset", adminActionLimiter, async (req, res) => {
       },
     });
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (client) {
+      await client.query("ROLLBACK");
+    }
     console.error("Reset navigation error:", error);
     res.status(500).json({
       success: false,
@@ -609,7 +615,7 @@ router.post("/reset", adminActionLimiter, async (req, res) => {
       details: sanitizeErrorMessage(error),
     });
   } finally {
-    client.release();
+    if (client) client.release();
   }
 });
 

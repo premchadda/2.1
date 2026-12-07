@@ -113,6 +113,7 @@ function BottomNav() {
     hiddenRoutes.includes(location.pathname) ||
     location.pathname.startsWith("/test/") ||
     location.pathname.startsWith("/live-test/") ||
+    location.pathname.startsWith("/live-tests/") ||
     location.pathname.startsWith("/practice/session") ||
     (typeof document !== "undefined" &&
       (document.body.classList.contains("practice-session-active") ||

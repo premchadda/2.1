@@ -64,6 +64,39 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
       });
     }
 
+    const status = String(test.status ?? "")
+      .trim()
+      .toLowerCase();
+    const unavailable = ![
+      "",
+      "active",
+      "published",
+      "live",
+      "scheduled",
+      "completed",
+      "expired",
+    ].includes(status);
+    const start =
+      test.scheduledAt ??
+      test.scheduled_at ??
+      test.liveStartTime ??
+      test.live_start_time ??
+      test.startTime ??
+      test.start_time;
+    const startsAt = start == null ? NaN : new Date(start).getTime();
+    if (
+      unavailable ||
+      test.isDeleted ||
+      test.is_deleted ||
+      test.is_active === false ||
+      (Number.isFinite(startsAt) && startsAt > Date.now()) ||
+      (status === "scheduled" && !Number.isFinite(startsAt))
+    ) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+
     // Access control: only block on isPro boolean.
     // NOTE: test.type is a CATEGORY field (e.g. 'Pro', 'mock-tests', 'pyp'),
     // NOT an access control field. Many free PYP tests have type:'Pro' but
@@ -115,7 +148,7 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
       questionText: q.questionText,
       questionTextHi: q.questionTextHi,
       options: sanitizeOptions(q.options),
-      optionsHi: q.optionsHi,
+      optionsHi: sanitizeOptions(q.optionsHi),
       marks: q.marks,
       negativeMarks: q.negativeMarks,
       section: q.section,

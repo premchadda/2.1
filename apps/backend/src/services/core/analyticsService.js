@@ -4,8 +4,38 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { addDays, idsMatch, safeNumber, nullIfEmpty } from "./common.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { CLOSED_ATTEMPT_STATUSES } from "../../modules/attempts/attemptGuards.js";
 
 const REVISION_SCHEDULE_DAYS = [1, 3, 7, 14];
+
+// Terminal statuses that mean the attempt was never submitted (cleaner,
+// expiry or proctor revocation). Reuse the shared attempt lifecycle guard so
+// every write/read path agrees on what "closed but not completed" means.
+const COMPLETED_ATTEMPT_STATUSES = new Set(["completed", "submitted"]);
+const NON_COMPLETED_ATTEMPT_STATUSES = new Set(
+  CLOSED_ATTEMPT_STATUSES.filter(
+    (status) => !COMPLETED_ATTEMPT_STATUSES.has(status),
+  ),
+);
+
+const COMPLETED_RECORD_STATUSES = new Set([
+  "completed",
+  "submitted",
+  "auto_submitted",
+  "finish",
+  "finished",
+]);
+
+export const isCompletedAttemptRecord = (attempt) => {
+  if (!attempt) return false;
+  const status = String(attempt.status || "").toLowerCase();
+  if (NON_COMPLETED_ATTEMPT_STATUSES.has(status)) return false;
+  return (
+    attempt.isCompleted === true ||
+    attempt.is_completed === true ||
+    COMPLETED_RECORD_STATUSES.has(status)
+  );
+};
 
 const normalizeOption = (value) => {
   const cleanValue = nullIfEmpty(value);
@@ -118,14 +148,20 @@ const aggregateByTopic = (evaluatedRows) => {
   return Array.from(map.values());
 };
 
-const upsertUserTopicStats = async (userId, topicRows, submittedAt) => {
+const upsertUserTopicStats = async (
+  userId,
+  topicRows,
+  submittedAt,
+  client = null,
+) => {
+  const db = client || pool;
   for (const row of topicRows) {
     const totalAttempts = row.attempts + row.unattempted;
     const attemptedAnswers = row.attempts;
     const accuracy =
       attemptedAnswers > 0 ? (row.correct / attemptedAnswers) * 100 : 0;
 
-    await pool.query(
+    await db.query(
       `
       INSERT INTO user_topic_stats
         (user_id, topic, subject, total_attempts, correct_answers, wrong_answers, unattempted_answers, total_time_spent_seconds, accuracy, last_attempted_at, created_at, updated_at)
@@ -160,7 +196,8 @@ const upsertUserTopicStats = async (userId, topicRows, submittedAt) => {
   }
 };
 
-const upsertTopicAnalytics = async (topicRows, submittedAt) => {
+const upsertTopicAnalytics = async (topicRows, submittedAt, client = null) => {
+  const db = client || pool;
   const dateBucket = new Date(submittedAt || Date.now());
   dateBucket.setHours(0, 0, 0, 0);
 
@@ -169,7 +206,7 @@ const upsertTopicAnalytics = async (topicRows, submittedAt) => {
     const accuracy =
       totalAttempts > 0 ? (row.correct / totalAttempts) * 100 : 0;
 
-    await pool.query(
+    await db.query(
       `
       INSERT INTO topic_analytics
         (date_bucket, topic, subject, attempt_count, correct_count, wrong_count, unattempted_count, avg_accuracy, created_at, updated_at)
@@ -200,10 +237,16 @@ const upsertTopicAnalytics = async (topicRows, submittedAt) => {
   }
 };
 
-const upsertWrongQuestions = async (attempt, evaluatedRows, submittedAt) => {
+const upsertWrongQuestions = async (
+  attempt,
+  evaluatedRows,
+  submittedAt,
+  client = null,
+) => {
+  const db = client || pool;
   const wrongRows = evaluatedRows.filter((row) => row.isWrong);
   for (const row of wrongRows) {
-    await pool.query(
+    await db.query(
       `
       INSERT INTO wrong_questions
         (user_id, test_id, question_id, source_attempt_id, wrong_count, last_seen_at, metadata, is_active, created_at, updated_at)
@@ -229,12 +272,18 @@ const upsertWrongQuestions = async (attempt, evaluatedRows, submittedAt) => {
   }
 };
 
-const enqueueRevisionRows = async (attempt, evaluatedRows, submittedAt) => {
+const enqueueRevisionRows = async (
+  attempt,
+  evaluatedRows,
+  submittedAt,
+  client = null,
+) => {
+  const db = client || pool;
   const wrongRows = evaluatedRows.filter((row) => row.isWrong);
   for (const row of wrongRows) {
     for (const day of REVISION_SCHEDULE_DAYS) {
       const dueAt = addDays(new Date(submittedAt || Date.now()), day);
-      await pool.query(
+      await db.query(
         `
         INSERT INTO revision_queue
           (user_id, question_id, source_attempt_id, schedule_day, due_at, status, priority, metadata, created_at, updated_at)
@@ -309,18 +358,19 @@ const updateStudyStreak = async (userId, date = new Date(), client = null) => {
 const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
   if (attemptId) {
     const byId = await dbHelpers.findById("attempts", attemptId);
-    if (byId) return byId;
+    // A queued analytics job must not process an attempt that was abandoned,
+    // expired or revoked: those are never-submitted and would pollute the
+    // user's performance analytics. Return null instead of falling back to a
+    // different attempt.
+    if (byId) return isCompletedAttemptRecord(byId) ? byId : null;
   }
 
   const attempts = await dbHelpers.find("attempts", { userId });
   const completed = attempts
     .filter((attempt) => {
-      const status = String(attempt.status || "").toLowerCase();
       return (
         (testId ? idsMatch(attempt.testId, testId) : true) &&
-        (attempt.isCompleted === true ||
-          status === "completed" ||
-          status === "submitted")
+        isCompletedAttemptRecord(attempt)
       );
     })
     .sort(
@@ -353,21 +403,35 @@ export const processTestSubmissionAnalytics = async ({
   // Wrap the 5-step analytics pipeline in a transaction so a crash mid-pipeline
   // doesn't leave partial analytics (wrong questions tracked but no revision queue,
   // etc.). Was: 5 independent awaits with no atomicity.
-  const client = await pool.connect();
+  let client;
+  let released = false;
+  const releaseOnce = () => {
+    if (client && !released) {
+      released = true;
+      client.release();
+    }
+  };
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
 
-    await upsertUserTopicStats(effectiveUserId, topicRows, submittedAt);
-    await upsertTopicAnalytics(topicRows, submittedAt);
-    await upsertWrongQuestions(attempt, evaluated, submittedAt);
-    await enqueueRevisionRows(attempt, evaluated, submittedAt);
+    await upsertUserTopicStats(effectiveUserId, topicRows, submittedAt, client);
+    await upsertTopicAnalytics(topicRows, submittedAt, client);
+    await upsertWrongQuestions(attempt, evaluated, submittedAt, client);
+    await enqueueRevisionRows(attempt, evaluated, submittedAt, client);
 
     await client.query("COMMIT");
   } catch (err) {
-    await client.query("ROLLBACK");
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ignore rollback error on disconnected client
+      }
+    }
     throw err;
   } finally {
-    client.release();
+    releaseOnce();
   }
 
   // Streak update is outside the transaction — it's a best-effort counter
@@ -429,7 +493,7 @@ export const getUserPerformanceAnalytics = async (
 
   try {
     const attemptsResult = await pool.query(
-      `SELECT * FROM attempts WHERE (user_id = $1 OR user_id = $2) AND (is_completed = true OR LOWER(status) IN ('completed', 'submitted'))${intervalClause} ORDER BY submitted_at ASC, created_at ASC`,
+      `SELECT * FROM attempts WHERE (user_id = $1 OR user_id = $2) AND (is_completed = true OR LOWER(status) IN ('completed', 'submitted')) AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')${intervalClause} ORDER BY submitted_at ASC, created_at ASC`,
       [Number(userId) || -1, String(userId)],
     );
     completed = attemptsResult.rows.map((r) => ({
@@ -459,12 +523,7 @@ export const getUserPerformanceAnalytics = async (
 
     completed = attempts
       .filter((attempt) => {
-        const status = String(attempt.status || "").toLowerCase();
-        const isDone =
-          attempt.isCompleted === true ||
-          status === "completed" ||
-          status === "submitted";
-        if (!isDone) return false;
+        if (!isCompletedAttemptRecord(attempt)) return false;
         if (cutoffDate) {
           const attemptDate = new Date(
             attempt.submittedAt || attempt.createdAt || 0,
@@ -661,7 +720,7 @@ export const getQuestionAnalytics = async ({
   });
 
   const attemptsResult = await pool.query(
-    `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted'`,
+    `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE (is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted') AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')`,
   );
   const completed = attemptsResult.rows.map((r) => dbHelpers.toCamel(r));
 
@@ -749,7 +808,8 @@ export const calculateUserRank = async (userId, _userAvgScore) => {
       WITH UserAverages AS (
         SELECT user_id as uid, AVG(score::numeric) as avg_score
         FROM attempts
-        WHERE is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted'
+        WHERE (is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted')
+          AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
         GROUP BY user_id
       ),
       RankedUsers AS (
@@ -803,6 +863,8 @@ export const getTopPerformers = async (limit = 10, filter = {}) => {
       FROM attempts a
       LEFT JOIN users u ON u.id = a.user_id
       WHERE (a.is_completed = true OR a.status IN ('completed', 'submitted'))
+        AND LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+        AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard', 'true') <> 'false'
       ${seriesFilter}
       GROUP BY a.user_id, u.name, u.email
       ORDER BY tests_attempted DESC, (SUM(a.score::numeric) / COUNT(*)) DESC

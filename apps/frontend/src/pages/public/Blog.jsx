@@ -431,6 +431,8 @@ export default function Blog() {
                       <LazyImage
                         src={featuredPost.imageUrl}
                         alt={featuredPost.title}
+                        width={800}
+                        height={500}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 motion-reduce:transition-none motion-reduce:group-hover:scale-100"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
@@ -500,6 +502,8 @@ export default function Blog() {
                     <LazyImage
                       src={blog.imageUrl}
                       alt={blog.title}
+                      width={600}
+                      height={400}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 motion-reduce:transition-none motion-reduce:group-hover:scale-100"
                     />
                     <div className="absolute top-3.5 right-3.5 group-hover:scale-105 transition-transform motion-reduce:transition-none">
@@ -559,77 +563,78 @@ export default function Blog() {
           </div>
         )}
 
-        {/* Intelligence Newsletter */}
-        <section className="mt-8 sm:mt-10 relative overflow-hidden bg-gray-900 dark:bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 text-center text-white">
-          <div className="absolute top-0 right-0 w-48 h-48 sm:w-80 sm:h-80 bg-indigo-600/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
-          <div className="absolute bottom-0 left-0 w-48 h-48 sm:w-80 sm:h-80 bg-purple-600/10 rounded-full blur-3xl -ml-24 -mb-24 pointer-events-none" />
+        {!isLoading && (
+          <section className="mt-8 sm:mt-10 relative overflow-hidden bg-gray-900 dark:bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 text-center text-white">
+            <div className="absolute top-0 right-0 w-48 h-48 sm:w-80 sm:h-80 bg-indigo-600/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
+            <div className="absolute bottom-0 left-0 w-48 h-48 sm:w-80 sm:h-80 bg-purple-600/10 rounded-full blur-3xl -ml-24 -mb-24 pointer-events-none" />
 
-          <div className="relative z-10 max-w-2xl mx-auto">
-            <span className="inline-block px-4 py-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-300 mb-4">
-              Weekly Intelligence Bulletin
-            </span>
-            <h2 className="text-xl sm:text-2xl lg:text-3xl font-black mb-3 leading-tight text-white">
-              Get the edge others are <br className="hidden md:block" /> missing
-              out on.
-            </h2>
-            <p className="text-gray-300 dark:text-slate-300 text-sm sm:text-base font-medium mb-6">
-              {learnersFetched && learnerCount > 0 ? (
-                <>
-                  Join{" "}
-                  <span className="font-mono tabular-nums font-bold text-white">
-                    {learnerCount.toLocaleString()}+
-                  </span>{" "}
-                  aspirants receiving curated exam strategies and notification
-                  alerts every Monday morning.
-                </>
-              ) : (
-                "Join aspirants receiving curated exam strategies and notification alerts every Monday morning."
-              )}
-            </p>
-
-            <form
-              onSubmit={handleNewsletterSubmit}
-              noValidate
-              className="flex flex-col sm:flex-row gap-2.5 max-w-lg mx-auto bg-white/5 p-2 rounded-2xl border border-white/10 focus-within:border-white/30 transition-all motion-reduce:transition-none"
-            >
-              <input
-                aria-label="Email address for subscription"
-                type="email"
-                value={newsletterEmail}
-                onChange={(e) => {
-                  setNewsletterEmail(e.target.value);
-                  if (newsletterStatus) {
-                    setNewsletterStatus(null);
-                    setNewsletterMessage("");
-                  }
-                }}
-                placeholder="you@example.com"
-                className="flex-1 w-full min-h-[44px] px-4 py-2.5 bg-transparent border-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-xl text-sm font-semibold text-white placeholder-gray-400"
-              />
-              <button
-                type="submit"
-                className="min-h-[44px] px-6 py-2.5 bg-white dark:bg-indigo-600 text-gray-900 dark:text-white font-black rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-500 transition-all motion-reduce:transition-none shadow-lg text-xs uppercase shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-              >
-                Join the Grid
-              </button>
-            </form>
-            {newsletterMessage && (
-              <p
-                role={newsletterStatus === "error" ? "alert" : "status"}
-                className={`mt-3 text-xs font-semibold ${
-                  newsletterStatus === "error"
-                    ? "text-rose-300"
-                    : "text-emerald-300"
-                }`}
-              >
-                {newsletterMessage}
+            <div className="relative z-10 max-w-2xl mx-auto">
+              <span className="inline-block px-4 py-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-300 mb-4">
+                Weekly Intelligence Bulletin
+              </span>
+              <h2 className="text-xl sm:text-2xl lg:text-3xl font-black mb-3 leading-tight text-white">
+                Get the edge others are <br className="hidden md:block" />{" "}
+                missing out on.
+              </h2>
+              <p className="text-gray-300 dark:text-slate-300 text-sm sm:text-base font-medium mb-6">
+                {learnersFetched && learnerCount > 0 ? (
+                  <>
+                    Join{" "}
+                    <span className="font-mono tabular-nums font-bold text-white">
+                      {learnerCount.toLocaleString()}+
+                    </span>{" "}
+                    aspirants receiving curated exam strategies and notification
+                    alerts every Monday morning.
+                  </>
+                ) : (
+                  "Join aspirants receiving curated exam strategies and notification alerts every Monday morning."
+                )}
               </p>
-            )}
-            <p className="mt-5 text-[10px] text-gray-400 dark:text-slate-400 font-black uppercase tracking-widest">
-              No spam. Only high-signal intelligence.
-            </p>
-          </div>
-        </section>
+
+              <form
+                onSubmit={handleNewsletterSubmit}
+                noValidate
+                className="flex flex-col sm:flex-row gap-2.5 max-w-lg mx-auto bg-white/5 p-2 rounded-2xl border border-white/10 focus-within:border-white/30 transition-all motion-reduce:transition-none"
+              >
+                <input
+                  aria-label="Email address for subscription"
+                  type="email"
+                  value={newsletterEmail}
+                  onChange={(e) => {
+                    setNewsletterEmail(e.target.value);
+                    if (newsletterStatus) {
+                      setNewsletterStatus(null);
+                      setNewsletterMessage("");
+                    }
+                  }}
+                  placeholder="you@example.com"
+                  className="flex-1 w-full min-h-[44px] px-4 py-2.5 bg-transparent border-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-xl text-sm font-semibold text-white placeholder-gray-400"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-6 py-2.5 bg-white dark:bg-indigo-600 text-gray-900 dark:text-white font-black rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-500 transition-all motion-reduce:transition-none shadow-lg text-xs uppercase shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                >
+                  Join the Grid
+                </button>
+              </form>
+              {newsletterMessage && (
+                <p
+                  role={newsletterStatus === "error" ? "alert" : "status"}
+                  className={`mt-3 text-xs font-semibold ${
+                    newsletterStatus === "error"
+                      ? "text-rose-300"
+                      : "text-emerald-300"
+                  }`}
+                >
+                  {newsletterMessage}
+                </p>
+              )}
+              <p className="mt-5 text-[10px] text-gray-400 dark:text-slate-400 font-black uppercase tracking-widest">
+                No spam. Only high-signal intelligence.
+              </p>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

@@ -9,35 +9,35 @@
  * All seeders must be IDEMPOTENT: they use ON CONFLICT (PK) DO NOTHING
  * so that running them twice does not duplicate data.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const FIXTURES_DIR = path.join(__dirname, '_fixtures');
+const FIXTURES_DIR = path.join(__dirname, "_fixtures");
 
 export default class BaseSeeder {
   /** @type {string} table name to insert into (must match migration table) */
-  static table = '';
+  static table = "";
 
   /** @type {string[]} ordered column names */
   static columns = [];
 
   /** Override if a row needs reshaping before insertion. */
   static toRow(fixtureRow) {
-    return fixtureRow
+    return fixtureRow;
   }
 
   /** Path of the JSON fixture, relative to _fixtures/. */
-  static fixtureFile = '';
+  static fixtureFile = "";
 
   static fixturePath() {
     return path.join(FIXTURES_DIR, this.fixtureFile);
   }
 
   static loadFixture() {
-    const raw = fs.readFileSync(this.fixturePath(), 'utf8');
+    const raw = fs.readFileSync(this.fixturePath(), "utf8");
     return JSON.parse(raw);
   }
 
@@ -50,7 +50,9 @@ export default class BaseSeeder {
     }
     const rows = this.loadFixture();
     if (!Array.isArray(rows)) {
-      throw new Error(`${this.name}: fixture must be an array, got ${typeof rows}`);
+      throw new Error(
+        `${this.name}: fixture must be an array, got ${typeof rows}`,
+      );
     }
     if (rows.length === 0) {
       logger.log?.(`[seed:${this.name}] fixture is empty, skipping`);
@@ -61,34 +63,37 @@ export default class BaseSeeder {
     const placeholders = shaped
       .map(
         (_, i) =>
-          `(${this.columns.map((__, j) => `$${i * this.columns.length + j + 1}`).join(',')})`
+          `(${this.columns.map((__, j) => `$${i * this.columns.length + j + 1}`).join(",")})`,
       )
-      .join(',');
-    const conflictTarget = this.conflictTarget?.() ?? 'id';
+      .join(",");
+    const conflictTarget = this.conflictTarget?.() ?? "id";
     const sql = `
-      INSERT INTO ${this.table} (${this.columns.join(',')})
+      INSERT INTO ${this.table} (${this.columns.join(",")})
       VALUES ${placeholders}
       ON CONFLICT (${conflictTarget}) DO NOTHING;
     `;
-    const values = shaped.flatMap((r) => this.columns.map((c) => this.valueFor(r, c)));
+    const values = shaped.flatMap((r) =>
+      this.columns.map((c) => this.valueFor(r, c)),
+    );
 
-    const client = await pool.connect();
+    let client;
     try {
-      await client.query('BEGIN');
+      client = await pool.connect();
+      await client.query("BEGIN");
       const result = await client.query(sql, values);
-      await client.query('COMMIT');
+      await client.query("COMMIT");
       const inserted = result.rowCount ?? 0;
       const skipped = shaped.length - inserted;
       logger.log?.(
-        `[seed:${this.name}] processed ${shaped.length} row(s), inserted ${inserted}, skipped ${skipped}`
+        `[seed:${this.name}] processed ${shaped.length} row(s), inserted ${inserted}, skipped ${skipped}`,
       );
       return { inserted, skipped };
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
+      if (client) await client.query("ROLLBACK").catch(() => {});
       logger.error?.(`[seed:${this.name}] failed: ${err.message}`);
       throw err;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   }
 
@@ -98,6 +103,6 @@ export default class BaseSeeder {
 
   /** Override for tables whose PK is not `id` (e.g. natural-key tables). */
   static conflictTarget() {
-    return 'id';
+    return "id";
   }
 }

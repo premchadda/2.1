@@ -852,7 +852,7 @@ describe("5. Live Notes API — Type Confusion & Error Masking Stress Tests", ()
     try {
       queryResultsQueue.push(() => {
         const err = new Error(
-          "FATAL: connection pool exhausted at postgresql://user:pass@secret-host:5432",
+          "FATAL: connection pool exhausted at postgresql://user:YOUR_PASSWORD@secret-host:5432",
         );
         throw err;
       });

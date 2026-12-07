@@ -90,7 +90,8 @@ function StudyMaterial() {
 
         if (controller.signal.aborted) return;
 
-        const progressMap = getStudyProgressMap();
+        const accountId = user?.id || user?._id || user?.email || null;
+        const progressMap = getStudyProgressMap(accountId);
 
         // Enrich materials with real reading progress if available
         const enrichedMaterials = materials.map((m) => {

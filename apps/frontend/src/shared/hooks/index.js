@@ -13,3 +13,4 @@ export {
   useAdaptiveDifficultyBatch,
 } from "./useAdaptiveDifficulty";
 export { useOfflineSyncReplay } from "./useOfflineSyncReplay";
+export { default as usePwaUpdate } from "./usePwaUpdate";

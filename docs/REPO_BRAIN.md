@@ -2,7 +2,7 @@
 
 > **Document Type:** Live Architectural Bible & System Encyclopedia  
 > **Repository:** `trstprep-monorepo` v2.1.0 (Turborepo + pnpm workspaces)  
-> **Current HEAD:** <span data-brain="head">62f00cc</span>  
+> **Current HEAD:** <span data-brain="head">a285992</span>  
 > **Last Refreshed:** <span data-brain="refreshed">6 Dec 2026</span>  
 > **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">11154</span> Nodes · <span data-brain="graph_edges">25839</span> Edges · <span data-brain="graph_communities">576</span> Communities  
 > **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">165</span> Database Migrations
@@ -30,7 +30,7 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 
 | Metric Category           | Observable Signal             | Live Count / Marker                                              | Architectural Verification Source                     |
 | :------------------------ | :---------------------------- | :--------------------------------------------------------------- | :---------------------------------------------------- |
-| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">62f00cc</span>                           | `git rev-parse --short HEAD`                          |
+| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">a285992</span>                           | `git rev-parse --short HEAD`                          |
 | **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">6 Dec 2026</span>                   | Automatic commit timestamp                            |
 | **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">11154</span> nodes                | `graphify-out/graph.json`                             |
 | **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">25839</span> edges                | `graphify-out/graph.json`                             |

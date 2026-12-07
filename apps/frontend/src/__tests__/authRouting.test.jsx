@@ -67,8 +67,8 @@ describe("identity resolution on first paint (RootRoute)", () => {
 
     renderLanding("/");
 
-    expect(screen.getByTestId("dashboard-stub")).toBeTruthy();
-    expect(screen.queryByTestId("home-stub")).toBeNull();
+    expect(screen.getByTestId("home-stub")).toBeTruthy();
+    expect(screen.queryByTestId("dashboard-stub")).toBeNull();
   });
 
   it("sends an already-validated user to /dashboard", () => {
@@ -114,7 +114,7 @@ describe("identity resolution on first paint (RootRoute)", () => {
       hasSessionHint: true,
     };
     renderLanding("/home");
-    expect(screen.getByTestId("dashboard-stub")).toBeTruthy();
+    expect(screen.getByTestId("home-stub")).toBeTruthy();
 
     sessionStorage.clear();
     localStorage.clear();

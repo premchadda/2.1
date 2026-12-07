@@ -362,6 +362,13 @@ function TestInstructions() {
   const prefetchPromiseRef = useRef(null);
 
   const handleStartTest = () => {
+    if (
+      test?.sourceTable === "quizzes" ||
+      routeParams.seriesSlug === "quizzes"
+    ) {
+      navigate(`/catalog-quiz/${encodeURIComponent(test.slug || testId)}`);
+      return;
+    }
     if (isLocked) {
       toast.error(
         isHindi

@@ -1,7 +1,11 @@
 import express from "express";
 import { protect } from "../../middleware/auth.middleware.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
-import aiMentorService, { sanitizeForPrompt } from "./aiMentor.service.js";
+import aiMentorService, {
+  sanitizeForPrompt,
+  resolveBudgetRedis,
+  debitTokenBudget,
+} from "./aiMentor.service.js";
 import { callAIStream } from "./aiClient.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
@@ -88,33 +92,35 @@ const safeJson = (value) => {
   }
 };
 
-const resolveBudgetRedis = async () => {
-  try {
-    const { getRedisClient } =
-      await import("../../infrastructure/cache/redisClient.js");
-    const client = getRedisClient();
-    if (client && client.status === "ready") return client;
-  } catch {
-    /* fall through to fallback */
-  }
-  return global.redis || null;
-};
+const MAX_STREAM_HISTORY_TURNS = 20;
+const MAX_STREAM_HISTORY_CHARS = 16000;
 
-async function checkTokenBudget(userId, tokensRequested = 0, charge = true) {
+export async function checkTokenBudget(
+  userId,
+  tokensRequested = 0,
+  charge = true,
+) {
   const limit = parseInt(process.env.AI_DAILY_TOKEN_LIMIT || "50000");
   const todayStr = new Date().toDateString();
+  const requested = Math.max(0, Math.floor(Number(tokensRequested) || 0));
   const redis = await resolveBudgetRedis();
 
   if (redis) {
     try {
       const key = `ai:tokenbudget:${userId}:${todayStr}`;
-      const current = parseInt((await redis.get(key)) || "0", 10);
-      if (current + tokensRequested > limit) return false;
-      if (charge) {
-        await redis.incrby(key, tokensRequested);
-        await redis.expire(key, 36 * 3600); // 36 hours TTL
+      if (charge && requested > 0) {
+        const newTotal = await redis.incrby(key, requested);
+        if (newTotal === requested) {
+          await redis.expire(key, 36 * 3600); // 36 hours TTL
+        }
+        if (newTotal > limit) {
+          await redis.decrby(key, requested);
+          return false;
+        }
+        return true;
       }
-      return true;
+      const current = parseInt((await redis.get(key)) || "0", 10);
+      return current + requested <= limit;
     } catch (err) {
       const { default: budgetLogger } =
         await import("../../infrastructure/logger/logger.js").catch(() => ({
@@ -132,9 +138,9 @@ async function checkTokenBudget(userId, tokensRequested = 0, charge = true) {
     daily.count = 0;
     daily.date = todayStr;
   }
-  if (daily.count + tokensRequested > limit) return false;
+  if (daily.count + requested > limit) return false;
   if (charge) {
-    daily.count += tokensRequested;
+    daily.count += requested;
     userTokenUsage.set(userId, daily);
   }
   return true;
@@ -274,7 +280,8 @@ router.post("/chat", protect, aiRateLimiter, async (req, res) => {
       return minuteLimitExceeded(res);
     }
     const { message, conversationId } = req.body;
-    if (!(await checkTokenBudget(req.user.id, estimateTokens(message)))) {
+    const preCharged = estimateTokens(message);
+    if (!(await checkTokenBudget(req.user.id, preCharged))) {
       return res
         .status(429)
         .json({ success: false, error: "Daily token budget exceeded." });
@@ -305,6 +312,7 @@ router.post("/chat", protect, aiRateLimiter, async (req, res) => {
       req.user.id,
       message,
       conversationId,
+      { preChargedTokens: preCharged },
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -324,12 +332,11 @@ router.post("/chat/stream", protect, aiRateLimiter, async (req, res) => {
       (Array.isArray(req.body.messages)
         ? req.body.messages[req.body.messages.length - 1]?.content
         : null);
-    if (
-      !(await checkTokenBudget(
-        req.user.id,
-        estimateTokens(message, safeJson(req.body.messages).slice(0, 4000)),
-      ))
-    ) {
+    const preCharged = estimateTokens(
+      message,
+      safeJson(req.body.messages).slice(0, 4000),
+    );
+    if (!(await checkTokenBudget(req.user.id, preCharged))) {
       return res
         .status(429)
         .json({ success: false, error: "Daily token budget exceeded." });
@@ -366,12 +373,27 @@ router.post("/chat/stream", protect, aiRateLimiter, async (req, res) => {
       }
     }
 
-    // Fetch history from database
+    // Fetch bounded recent history from database
     const msgsResult = await pool.query(
-      "SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY created_at ASC",
-      [conversationId],
+      `SELECT role, content FROM (
+         SELECT role, content, created_at
+         FROM ai_messages
+         WHERE conversation_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2
+       ) recent
+       ORDER BY created_at ASC`,
+      [conversationId, MAX_STREAM_HISTORY_TURNS],
     );
-    const history = msgsResult.rows;
+    const history = [];
+    let historyChars = 0;
+    for (let i = msgsResult.rows.length - 1; i >= 0; i--) {
+      const row = msgsResult.rows[i];
+      const text = typeof row.content === "string" ? row.content : "";
+      if (historyChars + text.length > MAX_STREAM_HISTORY_CHARS) break;
+      historyChars += text.length;
+      history.unshift(row);
+    }
 
     // Save user message to database
     await pool.query(
@@ -449,11 +471,12 @@ router.post("/chat/stream", protect, aiRateLimiter, async (req, res) => {
       );
       const estInput = estimateTokens(
         message,
-        safeJson(history).slice(0, 8000),
+        safeJson(history).slice(0, MAX_STREAM_HISTORY_CHARS),
       );
-      // Pre-call estimate already debited; reconcile actuals without a second
-      // charge (charge=false) — usage is recorded via logSuccess below.
-      await checkTokenBudget(req.user.id, estTokens, false);
+      const deltaTokens = Math.max(0, estInput + estTokens - preCharged);
+      if (deltaTokens > 0) {
+        await debitTokenBudget(req.user.id, deltaTokens);
+      }
       await AiGenerationLog.logSuccess({
         entityType: "mentor_chat_stream",
         entityId: conversationId,
@@ -589,4 +612,5 @@ router.post("/socratic-hint", protect, aiRateLimiter, async (req, res) => {
   }
 });
 
+export { estimateTokens };
 export default router;

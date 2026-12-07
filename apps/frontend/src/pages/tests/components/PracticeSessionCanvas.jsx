@@ -30,8 +30,11 @@ import {
   Tag,
 } from "lucide-react";
 import { formatPyqSourceLabel } from "../../../shared/lib/questionUtils.js";
+import { useAuth } from "../../../shared/providers/AuthContext";
+import { getAccountStorageKey } from "../../../shared/lib/accountStorage";
 
 export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
+  const { user } = useAuth();
   const questions = session?.questions || [];
   // Canonical session id: backend may return id, sessionId, or session_id.
   const activeSessionId =
@@ -52,8 +55,12 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
   const [preferredLang, setPreferredLang] = useState(() => {
     try {
       return (
-        localStorage.getItem("trstprep_practice_lang") ||
-        (localStorage.getItem("test_language")?.toLowerCase() === "hi"
+        localStorage.getItem(
+          getAccountStorageKey("trstprep_practice_lang", user),
+        ) ||
+        (localStorage
+          .getItem(getAccountStorageKey("test_language", user))
+          ?.toLowerCase() === "hi"
           ? "hi"
           : "en") ||
         "en"
@@ -66,9 +73,14 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
   const handleSetLang = (newLang) => {
     setPreferredLang(newLang);
     try {
-      localStorage.setItem("trstprep_practice_lang", newLang);
-      localStorage.setItem("test_language", newLang);
-      localStorage.setItem("trstprep_language", newLang);
+      localStorage.setItem(
+        getAccountStorageKey("trstprep_practice_lang", user),
+        newLang,
+      );
+      localStorage.setItem(
+        getAccountStorageKey("test_language", user),
+        newLang,
+      );
     } catch {
       // ignore
     }

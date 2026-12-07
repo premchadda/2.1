@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState, useEffect, useMemo, lazy, Suspense } from "react";
+import { useQueries } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
 import {
@@ -8,15 +8,15 @@ import {
   examAPI,
   testsAPI,
   fetchFromAPI,
-  apiClient,
 } from "../../shared/lib/dataService";
 import { SEO } from "../../shared/components";
 import HeroSection from "./home/HeroSection";
 import StatsSection from "./home/StatsSection";
 import FeaturedExams from "./home/FeaturedExams";
-import HomeSections from "./home/HomeSections";
+const HomeSections = lazy(() => import("./home/HomeSections"));
 import { useDraggableScroll } from "../../shared/hooks/useDraggableScroll";
 import { checkIsLiveExpired } from "../../shared/utils/testClassification";
+import { dedupeById } from "../../shared/utils/dedupeById";
 
 const categoryThemes = {
   ssc: {
@@ -126,22 +126,6 @@ function Home() {
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 768 : false,
   );
-  const [testSeries, setTestSeries] = useState([]);
-  const [studyMaterials, setStudyMaterials] = useState([]);
-  const [featuredExams, setFeaturedExams] = useState([]);
-  const [examCategories, setExamCategories] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [liveTests, setLiveTests] = useState([]);
-  const [freeQuizzes, setFreeQuizzes] = useState([]);
-  const [liveTestsLoading, setLiveTestsLoading] = useState(true);
-  const [testimonials, setTestimonials] = useState([]);
-  const [testimonialsLoading, setTestimonialsLoading] = useState(true);
-  const [platformStats, setPlatformStats] = useState({
-    activeLearners: 0,
-    mockTests: 0,
-    examsCovered: 0,
-    satisfaction: null,
-  });
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -155,125 +139,176 @@ function Home() {
     }
   }, [navigate, isAuthenticated, location.pathname]);
 
-  // Merged catalog query — 5 APIs in parallel, cached 5m (was 3 separate waterfalls)
-  const { data: catalogData } = useQuery({
-    queryKey: ["home-catalog", isAuthenticated],
-    queryFn: async () => {
-      const [
-        series,
-        materials,
-        examsResponse,
-        categoriesResponse,
-        statsResponse,
-      ] = await Promise.all([
-        getTestSeries(),
-        getStudyMaterials(),
-        examAPI.getExams(),
-        examAPI.getCategories(),
-        examAPI.getPublicStats(),
-      ]);
-      return {
-        series,
-        materials,
-        examsResponse,
-        categoriesResponse,
-        statsResponse,
-      };
-    },
-    enabled: !isAuthenticated,
+  // One query per data source. A merged allSettled() query kept every
+  // section in its skeleton until the slowest (or a retrying) endpoint
+  // settled, so one failed API left the page pulsing forever. Independent
+  // queries let each section resolve to data, empty, or an explicit
+  // unavailable state on its own, and keepPreviousData preserves the last
+  // successful payload across refetches and failures.
+  const homeQueriesEnabled = !isAuthenticated;
+  const homeQueryDefaults = {
+    enabled: homeQueriesEnabled,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
+    retry: 1,
+    placeholderData: (previousData) => previousData,
+  };
+  const [
+    seriesQuery,
+    materialsQuery,
+    examsQuery,
+    categoriesQuery,
+    statsQuery,
+    liveQuery,
+    quizzesQuery,
+    testimonialsQuery,
+  ] = useQueries({
+    queries: [
+      {
+        queryKey: ["home-catalog", "series", isAuthenticated],
+        queryFn: () => getTestSeries({ retries: 1 }),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-catalog", "materials", isAuthenticated],
+        queryFn: () => getStudyMaterials({ retries: 1 }),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-catalog", "exams", isAuthenticated],
+        queryFn: () => examAPI.getExams(),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-catalog", "categories", isAuthenticated],
+        queryFn: () => examAPI.getCategories(),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-catalog", "stats", isAuthenticated],
+        queryFn: () => examAPI.getPublicStats(),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-live", "live-tests", isAuthenticated],
+        queryFn: () => testsAPI.getByTag("live-tests", { limit: 12 }),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-live", "quizzes", isAuthenticated],
+        queryFn: () => testsAPI.getByTag("quizzes", { limit: 12 }),
+        ...homeQueryDefaults,
+      },
+      {
+        queryKey: ["home-live", "testimonials", isAuthenticated],
+        queryFn: () => fetchFromAPI("/api/testimonials?limit=3"),
+        ...homeQueryDefaults,
+      },
+    ],
   });
 
-  useEffect(() => {
-    if (!catalogData) return;
-    setTestSeries(catalogData.series);
-    setStudyMaterials(catalogData.materials);
-    const exams = catalogData.examsResponse.data?.data || [];
-    setFeaturedExams(exams.filter((exam) => exam.isActive).slice(0, 6));
-    const categories = catalogData.categoriesResponse.data?.data || [];
-    setExamCategories(categories);
-    if (catalogData.statsResponse?.data?.data) {
-      const s = catalogData.statsResponse.data.data;
-      setPlatformStats({
-        activeLearners: s.activeLearners || 0,
-        mockTests: s.mockTests || 0,
-        examsCovered: s.examsCovered || 0,
-        satisfaction: s.satisfaction || null,
-      });
-    }
-    setLoading(false);
-  }, [catalogData]);
+  const sectionState = (query) => ({
+    loading: homeQueriesEnabled && query.isPending,
+    unavailable: homeQueriesEnabled && query.isError && !query.data,
+    retry: query.refetch,
+  });
 
-  // Merged live + testimonials — 3 APIs in parallel, cached 5m (was 2 separate waterfalls)
-  const { data: liveData } = useQuery({
-    queryKey: ["home-live", isAuthenticated],
-    queryFn: async () => {
-      const [liveRes, quizRes, testimonialsRes] = await Promise.all([
-        testsAPI.getByTag("live-tests", { limit: 12 }),
-        testsAPI.getByTag("quizzes", { limit: 12 }),
-        fetchFromAPI("/api/testimonials?limit=3"),
-      ]);
-      return { liveRes, quizRes, testimonialsRes };
+  const testSeries = useMemo(
+    () => dedupeById(seriesQuery.data),
+    [seriesQuery.data],
+  );
+  const studyMaterials = useMemo(
+    () => dedupeById(materialsQuery.data),
+    [materialsQuery.data],
+  );
+  const featuredExams = useMemo(() => {
+    const exams = examsQuery.data?.data?.data || [];
+    return dedupeById(exams.filter((exam) => exam.isActive)).slice(0, 6);
+  }, [examsQuery.data]);
+  const examCategories = useMemo(
+    () => dedupeById(categoriesQuery.data?.data?.data),
+    [categoriesQuery.data],
+  );
+  const platformStats = useMemo(() => {
+    const s = statsQuery.data?.data?.data;
+    return {
+      activeLearners: s?.activeLearners || 0,
+      mockTests: s?.mockTests || 0,
+      examsCovered: s?.examsCovered || 0,
+      satisfaction: s?.satisfaction || null,
+    };
+  }, [statsQuery.data]);
+  const liveTests = useMemo(() => {
+    const raw = liveQuery.data?.data?.data || liveQuery.data?.data || [];
+    return dedupeById(
+      (Array.isArray(raw) ? raw : []).filter((t) => !checkIsLiveExpired(t)),
+    ).slice(0, 3);
+  }, [liveQuery.data]);
+  const freeQuizzes = useMemo(() => {
+    const raw = quizzesQuery.data?.data?.data || quizzesQuery.data?.data || [];
+    return dedupeById(
+      (Array.isArray(raw) ? raw : []).filter((q) => !checkIsLiveExpired(q)),
+    ).slice(0, 3);
+  }, [quizzesQuery.data]);
+  const testimonials = useMemo(() => {
+    const raw = testimonialsQuery.data?.data || testimonialsQuery.data || [];
+    return dedupeById(raw, (t) => t?._id ?? t?.id ?? t?.name).slice(0, 3);
+  }, [testimonialsQuery.data]);
+
+  const liveTestsLoading =
+    homeQueriesEnabled && (liveQuery.isPending || quizzesQuery.isPending);
+  // True until the stats request settles. A stalled request stays pending
+  // forever, so the stats UI must show a placeholder for that whole time
+  // instead of the pre-fetch zeros.
+  const statsLoading = homeQueriesEnabled && statsQuery.isPending;
+  const testimonialsLoading = sectionState(testimonialsQuery).loading;
+  const featuredExamsState = sectionState(examsQuery);
+  const popularSeriesState = sectionState(seriesQuery);
+  const examCategoriesState = sectionState(categoriesQuery);
+  const liveTestsState = {
+    loading: liveTestsLoading,
+    unavailable:
+      homeQueriesEnabled &&
+      liveQuery.isError &&
+      quizzesQuery.isError &&
+      !liveQuery.data &&
+      !quizzesQuery.data,
+    retry: () => {
+      liveQuery.refetch();
+      quizzesQuery.refetch();
     },
-    enabled: !isAuthenticated,
-    staleTime: 5 * 60 * 1000,
-    gcTime: 30 * 60 * 1000,
-  });
-
-  useEffect(() => {
-    if (!liveData) return;
-    const rawLive = liveData.liveRes.data?.data || liveData.liveRes.data || [];
-    const activeLive = (Array.isArray(rawLive) ? rawLive : []).filter(
-      (t) => !checkIsLiveExpired(t),
-    );
-    setLiveTests(activeLive.slice(0, 3));
-    const rawQuizzes =
-      liveData.quizRes.data?.data || liveData.quizRes.data || [];
-    const activeQuizzes = (Array.isArray(rawQuizzes) ? rawQuizzes : []).filter(
-      (q) => !checkIsLiveExpired(q),
-    );
-    setFreeQuizzes(activeQuizzes.slice(0, 3));
-    const tData =
-      liveData.testimonialsRes?.data || liveData.testimonialsRes || [];
-    setTestimonials(Array.isArray(tData) ? tData.slice(0, 3) : []);
-    setLiveTestsLoading(false);
-    setTestimonialsLoading(false);
-  }, [liveData]);
+  };
 
   // NOTE: the mouse-parallax listener that used to live here was moved into
   // HeroSection — its only consumer — where it writes transforms via refs and
   // triggers zero React re-renders. Previously it re-rendered this entire page
   // 10x/second whenever the cursor moved over it.
 
-  // Prefetch /test-series when hero is visible (for instant catalog nav)
+  // Prefetch /test-series for instant catalog nav. This used to append the
+  // prefetch link during the first render, competing with the hero's own
+  // critical resources on a cold load; defer it to idle time instead.
   useEffect(() => {
-    const el = document.getElementById("test-series");
-    if (!el || typeof IntersectionObserver === "undefined") {
-      const link = document.createElement("link");
+    let idleId = null;
+    let timeoutId = null;
+    let link = null;
+    const prefetch = () => {
+      link = document.createElement("link");
       link.rel = "prefetch";
       link.href = "/test-series";
       document.head.appendChild(link);
-      return;
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(prefetch, { timeout: 3000 });
+    } else {
+      timeoutId = setTimeout(prefetch, 1000);
     }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          const link = document.createElement("link");
-          link.rel = "prefetch";
-          link.href = "/test-series";
-          document.head.appendChild(link);
-          // Also warm the API cache
-          apiClient
-            .get("/api/test-series", { params: { limit: 6 } })
-            .catch(() => {});
-          io.disconnect();
-        }
-      },
-      { rootMargin: "200px" },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+    return () => {
+      if (idleId !== null && window.cancelIdleCallback) {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      link?.remove();
+    };
   }, []);
 
   const categoryMap = useMemo(() => {
@@ -406,6 +441,7 @@ function Home() {
       <HeroSection
         user={user}
         isMobile={isMobile}
+        statsLoading={statsLoading}
         popularSeries={popularSeries}
         studyMaterials={studyMaterials}
         totalMockTestsCount={totalMockTestsCount}
@@ -413,7 +449,9 @@ function Home() {
         getSubjectEmoji={getSubjectEmoji}
       />
       <FeaturedExams
-        loading={loading}
+        loading={featuredExamsState.loading}
+        unavailable={featuredExamsState.unavailable}
+        onRetry={featuredExamsState.retry}
         isMobile={isMobile}
         featuredExams={featuredExams}
         categoryMap={categoryMap}
@@ -421,33 +459,38 @@ function Home() {
       />
 
       <StatsSection
+        loading={statsLoading}
         totalActiveLearnersCount={totalActiveLearnersCount}
         totalMockTestsCount={totalMockTestsCount}
         totalCategoriesCount={totalCategoriesCount}
       />
-      <HomeSections
-        examCategories={examCategories}
-        featuredExams={featuredExams}
-        liveTests={liveTests}
-        freeQuizzes={freeQuizzes}
-        liveTestsLoading={liveTestsLoading}
-        popularSeries={popularSeries}
-        studyMaterials={studyMaterials}
-        testimonials={testimonials}
-        testimonialsLoading={testimonialsLoading}
-        isMobile={isMobile}
-        user={user}
-        loading={loading}
-        totalMockTestsCount={totalMockTestsCount}
-        totalCategoriesCount={totalCategoriesCount}
-        totalActiveLearnersCount={totalActiveLearnersCount}
-        categoryMap={categoryMap}
-        getExamIcon={getExamIcon}
-        getSubjectEmoji={getSubjectEmoji}
-        getCategoryTheme={getCategoryTheme}
-        popularSeriesScrollRef={popularSeriesScrollRef}
-        studyMaterialsScrollRef={studyMaterialsScrollRef}
-      />
+      <Suspense fallback={null}>
+        <HomeSections
+          examCategories={examCategories}
+          featuredExams={featuredExams}
+          liveTests={liveTests}
+          freeQuizzes={freeQuizzes}
+          liveTestsLoading={liveTestsLoading}
+          liveTestsState={liveTestsState}
+          popularSeries={popularSeries}
+          popularSeriesState={popularSeriesState}
+          examCategoriesState={examCategoriesState}
+          studyMaterials={studyMaterials}
+          testimonials={testimonials}
+          testimonialsLoading={testimonialsLoading}
+          isMobile={isMobile}
+          user={user}
+          totalMockTestsCount={totalMockTestsCount}
+          totalCategoriesCount={totalCategoriesCount}
+          totalActiveLearnersCount={totalActiveLearnersCount}
+          categoryMap={categoryMap}
+          getExamIcon={getExamIcon}
+          getSubjectEmoji={getSubjectEmoji}
+          getCategoryTheme={getCategoryTheme}
+          popularSeriesScrollRef={popularSeriesScrollRef}
+          studyMaterialsScrollRef={studyMaterialsScrollRef}
+        />
+      </Suspense>
     </div>
   );
 }

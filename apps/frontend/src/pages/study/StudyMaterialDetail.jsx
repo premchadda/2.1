@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
+import { useAuth } from "../../shared/providers/AuthContext";
+import { getAccountStorageKey } from "../../shared/lib/accountStorage";
 import { getStudyMaterialById } from "../../shared/lib/dataService";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import VideoPlayer from "../../shared/components/common/VideoPlayer";
@@ -110,6 +112,8 @@ function AssetAccessBadge({ item, kind, subjectLocked }) {
 }
 
 function StudyMaterialDetail() {
+  const { user } = useAuth();
+  const accountId = user?.id || user?._id || user?.email || null;
   const { subjectId } = useParams();
   const [subject, setSubject] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -189,7 +193,7 @@ function StudyMaterialDetail() {
     setCollapsedUnits(new Set());
   }, [subject?.id || subject?._id]);
 
-  const progressMap = getStudyProgressMap();
+  const progressMap = getStudyProgressMap(accountId);
   const subjectRecord =
     progressMap[subjectId] ||
     (subject?.slug && progressMap[subject.slug]) ||
@@ -203,7 +207,9 @@ function StudyMaterialDetail() {
       if (typeof chap.progress === "number") return chap.progress;
       const keys = [chap.slug, chap._id, chap.id].filter(Boolean);
       for (const k of keys) {
-        const stored = localStorage.getItem(`chapter-scroll-${k}`);
+        const stored = localStorage.getItem(
+          getAccountStorageKey(`chapter-scroll-${k}`, user),
+        );
         if (stored) {
           const num = parseFloat(stored);
           if (!isNaN(num)) return Math.min(100, Math.round(num));

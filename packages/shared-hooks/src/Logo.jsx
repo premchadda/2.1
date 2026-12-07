@@ -53,7 +53,7 @@ const Logo = ({
               PREP
             </span>
           </span>
-          <span className="text-[8px] font-black text-indigo-600/70 dark:text-indigo-400/80 tracking-[0.3em] uppercase mt-0.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-all group-hover:translate-x-0.5">
+          <span className="text-[8px] font-black text-indigo-700 dark:text-indigo-300 tracking-[0.3em] uppercase mt-0.5 group-hover:text-indigo-800 dark:group-hover:text-indigo-200 transition-all group-hover:translate-x-0.5">
             Intelligence
           </span>
         </div>

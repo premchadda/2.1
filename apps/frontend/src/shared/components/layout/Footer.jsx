@@ -240,7 +240,7 @@ export default function Footer({ isLeftNavMode = false }) {
         </div>
 
         {/* Bottom Bar */}
-        <div className="pt-6 border-t border-gray-800/80 flex flex-col sm:flex-row justify-between items-center gap-3 text-[11px] md:text-xs text-gray-500">
+        <div className="pt-6 border-t border-gray-800/80 flex flex-col sm:flex-row justify-between items-center gap-3 text-[11px] md:text-xs text-gray-300">
           <div className="flex items-center gap-2">
             <span>
               © {new Date().getFullYear()} Trstprep Technologies. All rights
@@ -274,7 +274,7 @@ export default function Footer({ isLeftNavMode = false }) {
             </Link>
           </div>
           <p className="flex items-center gap-1">
-            Made with <span className="text-red-500">❤️</span> for Indian
+            Made with <span className="text-red-400">❤️</span> for Indian
             Aspirants
           </p>
         </div>

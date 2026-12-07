@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { X, Upload, History } from "lucide-react";
+import { X, History } from "lucide-react";
 import { toast } from "react-hot-toast";
+import { ImportAction } from "../../../../shared/components/common/ImportExportPanel";
 import ImportHistoryModal from "./ImportHistoryModal";
 
 // Bulk Import Modal
@@ -253,14 +254,9 @@ export const BulkImportModal = ({
               >
                 Cancel
               </button>
-              <button
-                type="submit"
-                disabled={uploading || !file}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 text-xs sm:text-sm font-semibold shadow-sm"
-              >
-                <Upload className="w-4 h-4" />
-                {uploading ? "Importing..." : "Import"}
-              </button>
+              <ImportAction type="submit" disabled={!file} busy={uploading}>
+                Import
+              </ImportAction>
             </div>
           </div>
         </form>

@@ -16,9 +16,10 @@ const topicAnalyticsService = {
   async getTopicOverview(topicId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -39,7 +40,7 @@ const topicAnalyticsService = {
 
       return result.rows[0] || null;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -49,9 +50,10 @@ const topicAnalyticsService = {
   async getQuestionAnalytics(topicId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -98,7 +100,7 @@ const topicAnalyticsService = {
         avgTime: Math.round(row.avg_time || 0),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -108,9 +110,10 @@ const topicAnalyticsService = {
   async getUserEngagement(topicId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -139,7 +142,7 @@ const topicAnalyticsService = {
         }
       );
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -149,9 +152,10 @@ const topicAnalyticsService = {
   async getDifficultyDistribution(topicId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -180,7 +184,7 @@ const topicAnalyticsService = {
         avgAccuracy: parseFloat(row.avg_accuracy || 0),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -190,9 +194,10 @@ const topicAnalyticsService = {
   async getPerformanceTrends(topicId, days = 30) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -221,7 +226,7 @@ const topicAnalyticsService = {
         totalWrong: parseInt(row.total_wrong),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -231,9 +236,10 @@ const topicAnalyticsService = {
   async getComparativeAnalytics(topicIds) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -257,7 +263,7 @@ const topicAnalyticsService = {
         avgAccuracy: parseFloat(row.avg_accuracy || 0),
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 

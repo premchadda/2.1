@@ -45,6 +45,26 @@ const ALL_PERMISSIONS = [
   { resource: "analytics", actions: ["view", "create", "edit", "delete"] },
 ];
 
+// Role management is privileged: superadmin (wildcard) or an explicit roles
+// permission. `users:edit` must never be enough (CLIENT-03 / tracker #104).
+const ROLE_MANAGEMENT_PERMISSIONS = [
+  "*",
+  "roles:*",
+  "roles:edit",
+  "roles:create",
+  "roles:delete",
+];
+
+const ROLE_MANAGEMENT_DENIED_MESSAGE =
+  "Only superadmins or role managers can manage roles";
+
+export function canManageRoles(user) {
+  if (!user) return false;
+  if (user.role === "superadmin") return true;
+  const permissions = Array.isArray(user.permissions) ? user.permissions : [];
+  return permissions.some((p) => ROLE_MANAGEMENT_PERMISSIONS.includes(p));
+}
+
 export default function RolePermissionsManager({
   activeTab: parentTab = "roles",
   setActiveTab: setParentTab,
@@ -67,9 +87,10 @@ export default function RolePermissionsManager({
     user?.role === "admin" ||
     user?.role === "superadmin" ||
     user?.isAdmin === true;
-  // Privilege Escalation Hardening (F28): Only users with role === 'superadmin' can edit, create, or delete role definitions.
-  const isSuperAdmin = user?.role === "superadmin";
-  const canManage = isSuperAdmin;
+  // Privilege Escalation Hardening (F28 + CLIENT-03): only superadmins or
+  // holders of an explicit roles permission may edit, create, or delete role
+  // definitions. users:edit / users:* must not reach role management.
+  const canManage = canManageRoles(user);
 
   const fetchData = useCallback(async (signal) => {
     try {
@@ -120,7 +141,7 @@ export default function RolePermissionsManager({
 
   const handleCreate = () => {
     if (!canManage) {
-      toast.error("Only admins with users:edit can manage roles");
+      toast.error(ROLE_MANAGEMENT_DENIED_MESSAGE);
       return;
     }
     setEditingId("new");
@@ -135,7 +156,7 @@ export default function RolePermissionsManager({
 
   const handleEdit = (role) => {
     if (!canManage) {
-      toast.error("Only admins with users:edit can manage roles");
+      toast.error(ROLE_MANAGEMENT_DENIED_MESSAGE);
       return;
     }
     const roleId = role.id || role._id;
@@ -196,9 +217,7 @@ export default function RolePermissionsManager({
         return;
       }
       if (!canManage) {
-        toast.error(
-          "Privilege restricted: Only superadmins can save role definitions",
-        );
+        toast.error(ROLE_MANAGEMENT_DENIED_MESSAGE);
         return;
       }
       const payload = {
@@ -347,9 +366,7 @@ export default function RolePermissionsManager({
 
   const handleDelete = async (id) => {
     if (!canManage) {
-      toast.error(
-        "Privilege restricted: Only superadmins can delete role definitions",
-      );
+      toast.error(ROLE_MANAGEMENT_DENIED_MESSAGE);
       return;
     }
     const confirmed = await confirmOnce({
@@ -613,12 +630,12 @@ export default function RolePermissionsManager({
         </div>
       </div>
 
-      {!isSuperAdmin && (
+      {!canManage && (
         <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
           <Shield className="w-4 h-4 text-blue-600 shrink-0" />
           <span>
-            View-only mode: Only Superadmins can create, modify, or delete role
-            definitions and permissions.
+            View-only mode: only superadmins or role managers can create,
+            modify, or delete role definitions and permissions.
           </span>
         </div>
       )}
@@ -717,12 +734,14 @@ export default function RolePermissionsManager({
                         <>
                           <button
                             onClick={() => handleEdit(role)}
+                            aria-label={`Edit role ${role.displayName || role.name}`}
                             className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-600 rounded text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
                           >
                             <Edit className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => handleDelete(roleId)}
+                            aria-label={`Delete role ${role.displayName || role.name}`}
                             className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-600 rounded text-red-500 hover:text-red-700"
                           >
                             <Trash2 className="w-4 h-4" />

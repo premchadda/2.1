@@ -11,6 +11,7 @@
 import axios from "axios";
 import { logger } from "@trstprep/shared-config";
 import { API_BASE_URL } from "./apiBase.js";
+import { withRefreshLock } from "./refreshLock.js";
 import {
   getCsrfToken,
   setCsrfToken,
@@ -29,11 +30,13 @@ const apiUrl = `${API_BASE_URL}/api`;
 // XSS could exfiltrate long-lived tokens; httpOnly cookies are preferred).
 let memoryToken = null;
 let memoryRefreshToken = null;
+// When this tab last adopted a refresh token (login / rotation / storage
+// sync). Used to detect that a sibling tab rotated the token afterwards.
+let memoryRefreshTokenCachedAt = 0;
 
-const REFRESH_LOCK_NAME = "trstprep_admin_auth_refresh";
 const REFRESH_TIMESTAMP_KEY = "trstprep_admin_last_refresh_timestamp";
 
-const getLastRefreshTimestamp = () => {
+export const getLastRefreshTimestamp = () => {
   try {
     const ts =
       typeof localStorage !== "undefined"
@@ -45,7 +48,7 @@ const getLastRefreshTimestamp = () => {
   }
 };
 
-const setLastRefreshTimestamp = (ts = Date.now()) => {
+export const setLastRefreshTimestamp = (ts = Date.now()) => {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(REFRESH_TIMESTAMP_KEY, String(ts));
@@ -79,13 +82,31 @@ export const setMemoryToken = (token) => {
   memoryToken = token || null;
 };
 export const getMemoryRefreshToken = () => memoryRefreshToken;
+export const getMemoryRefreshTokenCachedAt = () => memoryRefreshTokenCachedAt;
 export const setMemoryRefreshToken = (token) => {
   memoryRefreshToken = token || null;
+  memoryRefreshTokenCachedAt = memoryRefreshToken ? Date.now() : 0;
 };
 
 const readStoredToken = () => memoryToken || null;
 
-const readStoredRefreshToken = () => memoryRefreshToken || null;
+// Re-read on every use (never cache the value across an await / lock): the
+// in-memory cache is authoritative, with sessionStorage/localStorage kept as
+// legacy read-only mirrors (they are never written with tokens anymore).
+const readStoredRefreshToken = () => {
+  if (memoryRefreshToken) return memoryRefreshToken;
+  try {
+    return (
+      (typeof sessionStorage !== "undefined" &&
+        sessionStorage.getItem("trstprep_refresh_token")) ||
+      (typeof localStorage !== "undefined" &&
+        localStorage.getItem("trstprep_refresh_token")) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+};
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
@@ -96,7 +117,7 @@ if (typeof window !== "undefined") {
       }
     }
     if (e.key === "trstprep_refresh_token") {
-      memoryRefreshToken = e.newValue || null;
+      setMemoryRefreshToken(e.newValue);
       if (!e.newValue && typeof sessionStorage !== "undefined") {
         sessionStorage.removeItem("trstprep_refresh_token");
       }
@@ -106,7 +127,7 @@ if (typeof window !== "undefined") {
 
 const persistRotatedTokens = (newToken, newRefreshToken) => {
   if (newToken) memoryToken = newToken;
-  if (newRefreshToken) memoryRefreshToken = newRefreshToken;
+  if (newRefreshToken) setMemoryRefreshToken(newRefreshToken);
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.removeItem("trstprep_token");
@@ -124,6 +145,7 @@ const persistRotatedTokens = (newToken, newRefreshToken) => {
 export const clearStoredTokens = () => {
   memoryToken = null;
   memoryRefreshToken = null;
+  memoryRefreshTokenCachedAt = 0;
   try {
     if (typeof sessionStorage !== "undefined") {
       sessionStorage.removeItem("trstprep_token");
@@ -266,10 +288,23 @@ apiClient.interceptors.response.use(
         "/auth/register",
         "/auth/refresh",
       ].some((path) => originalRequest?.url?.startsWith(path));
-      if (isAuthEndpoint) {
-        typeof window !== "undefined"
-          ? window.dispatchEvent(new Event("unauthorized"))
-          : undefined;
+      const hasAnySessionHint = () => {
+        if (readStoredToken() || readStoredRefreshToken()) return true;
+        try {
+          return Boolean(
+            sessionStorage.getItem("trstprep_user") ||
+            localStorage.getItem("trstprep_user") ||
+            sessionStorage.getItem("trstprep_refresh_token") ||
+            localStorage.getItem("trstprep_refresh_token"),
+          );
+        } catch {
+          return true;
+        }
+      };
+      if (isAuthEndpoint || !hasAnySessionHint()) {
+        if (isAuthEndpoint && typeof window !== "undefined") {
+          window.dispatchEvent(new Event("unauthorized"));
+        }
         return Promise.reject(
           new AuthenticationError(
             error.response.data?.message || error.message,
@@ -284,34 +319,37 @@ apiClient.interceptors.response.use(
           isRefreshing = true;
 
           const executeRefresh = async () => {
-            // Check if sibling tab already refreshed while waiting
+            // CLIENT-02: this runs while holding the cross-tab refresh lock.
+            // Re-read the token and the sibling-rotation marker HERE, never
+            // before the lock: another admin tab may have rotated the refresh
+            // token while this tab was waiting, and replaying the old token
+            // can make the server revoke the whole session.
+            const latestRefreshToken = readStoredRefreshToken();
             const lastRefresh = getLastRefreshTimestamp();
             if (lastRefresh && lastRefresh >= requestTimestamp) {
+              // A sibling tab already refreshed after this request started.
+              // Retry against the shared cookie session instead of refreshing
+              // again (never replay the pre-lock token).
               isRefreshing = false;
               processQueue(null);
               if (originalRequest.headers) {
-                const refreshedToken = readStoredToken();
-                if (refreshedToken) {
-                  originalRequest.headers["Authorization"] =
-                    `Bearer ${refreshedToken}`;
-                } else {
-                  delete originalRequest.headers["Authorization"];
-                  delete originalRequest.headers["authorization"];
-                }
+                delete originalRequest.headers["Authorization"];
+                delete originalRequest.headers["authorization"];
               }
               return apiClient(originalRequest);
             }
-
+            // The token may have been rotated even before this request
+            // started; sending it would still be a replay.
+            const tokenRotatedElsewhere = Boolean(
+              lastRefresh &&
+              memoryRefreshTokenCachedAt &&
+              lastRefresh > memoryRefreshTokenCachedAt,
+            );
             try {
-              let fallbackRefreshToken;
-              try {
-                fallbackRefreshToken = readStoredRefreshToken() || undefined;
-              } catch {
-                // ignore storage access errors
-              }
-              const body = fallbackRefreshToken
-                ? { refreshToken: fallbackRefreshToken }
-                : {};
+              const body =
+                latestRefreshToken && !tokenRotatedElsewhere
+                  ? { refreshToken: latestRefreshToken }
+                  : {};
               const refreshResponse = await apiClient.post(
                 "/auth/refresh",
                 body,
@@ -347,20 +385,15 @@ apiClient.interceptors.response.use(
             }
           };
 
-          // Web Locks API coordination (SEC-API-01)
-          if (
-            typeof navigator !== "undefined" &&
-            navigator?.locks &&
-            typeof navigator.locks.request === "function"
-          ) {
-            return navigator.locks.request(
-              REFRESH_LOCK_NAME,
-              { mode: "exclusive" },
-              () => executeRefresh(),
-            );
-          }
-
-          return executeRefresh();
+          // Cross-tab single-flight lock (Web Locks when available, a
+          // localStorage lease otherwise). withRefreshLock always releases.
+          return withRefreshLock(executeRefresh).catch((lockError) => {
+            if (lockError?.code === "REFRESH_LOCK_TIMEOUT") {
+              isRefreshing = false;
+              processQueue(lockError);
+            }
+            throw lockError;
+          });
         }
         return new Promise((resolve, reject) =>
           failedQueue.push({ resolve, reject }),

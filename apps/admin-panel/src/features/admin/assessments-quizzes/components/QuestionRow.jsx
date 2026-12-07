@@ -5,7 +5,7 @@ import {
   QUESTION_TYPES,
   STATUS_OPTIONS,
 } from "../../../../shared/config/questionConstants.js";
-import { Badge } from "./Badge";
+import Badge from "../../../../shared/components/ui/Badge";
 
 export const QuestionRow = ({
   question,

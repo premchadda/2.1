@@ -1,3 +1,7 @@
+import {
+  saveCategoryAssignments,
+  getScopedCategoryTree,
+} from "../../modules/tests/scopedCategories.js";
 import express from "express";
 import {
   dbHelpers,
@@ -138,6 +142,106 @@ const validateScopeInput = async (body) => {
   return result.error ? { ...result, status: 400 } : result;
 };
 
+router.get(
+  "/test-categories/scoped",
+  asyncHandler(async (req, res) => {
+    const seriesId = Number(req.query.seriesId),
+      stageId = Number(req.query.stageId);
+    if (
+      !Number.isSafeInteger(seriesId) ||
+      seriesId <= 0 ||
+      !Number.isSafeInteger(stageId) ||
+      stageId <= 0
+    )
+      return res
+        .status(400)
+        .json({ success: false, message: "seriesId and stageId are required" });
+    const data = await getScopedCategoryTree(pool, seriesId, stageId);
+    res.json({ success: true, data });
+  }),
+);
+router.put(
+  "/test-categories/:id/scoped",
+  asyncHandler(async (req, res) => {
+    const seriesId = Number(req.body.seriesId ?? req.body.series_id),
+      stageId = Number(req.body.stageId ?? req.body.stage_id);
+    const categoryId = Number(req.params.id);
+    const valid = await validateSeriesStageScopes(pool, [
+      { seriesId, stageId },
+    ]);
+    if (valid.error || !Number.isSafeInteger(categoryId) || categoryId <= 0)
+      return res
+        .status(400)
+        .json({ success: false, message: valid.error || "Invalid category" });
+    const parentId =
+      req.body.parentCategoryId ?? req.body.parent_category_id ?? null;
+    if (
+      parentId !== null &&
+      (!Number.isSafeInteger(Number(parentId)) ||
+        Number(parentId) <= 0 ||
+        Number(parentId) === categoryId)
+    )
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid scoped parent" });
+    const localLabel = req.body.localLabel ?? req.body.local_label ?? null;
+    const visible = req.body.isVisible ?? req.body.is_visible ?? true;
+    const sortOrder = req.body.sortOrder ?? req.body.sort_order ?? 0;
+    if (
+      (localLabel !== null &&
+        (typeof localLabel !== "string" || localLabel.length > 255)) ||
+      typeof visible !== "boolean" ||
+      !Number.isSafeInteger(sortOrder)
+    )
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Invalid scoped label, visibility or order",
+        });
+    await runInTransaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock($1,$2)", [
+        seriesId,
+        stageId,
+      ]);
+      const tree = await getScopedCategoryTree(client, seriesId, stageId);
+      const parents = new Map(
+        tree.map((row) => [
+          Number(row.id),
+          row.parent_id === null ? null : Number(row.parent_id),
+        ]),
+      );
+      let cursor = parentId === null ? null : Number(parentId);
+      const visited = new Set([categoryId]);
+      while (cursor !== null) {
+        if (visited.has(cursor) || !parents.has(cursor)) {
+          const e = new Error("Scoped parent is missing or cyclic");
+          e.statusCode = 400;
+          throw e;
+        }
+        visited.add(cursor);
+        cursor = parents.get(cursor);
+      }
+      await client.query(
+        `INSERT INTO series_stage_categories(series_id,stage_id,category_id,local_label,parent_category_id,is_visible,sort_order)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(series_id,stage_id,category_id) DO UPDATE
+      SET local_label=$4,parent_category_id=$5,is_visible=$6,sort_order=$7`,
+        [
+          seriesId,
+          stageId,
+          categoryId,
+          localLabel,
+          parentId,
+          visible,
+          sortOrder,
+        ],
+      );
+    });
+    await invalidateCategoryCaches();
+    res.json({ success: true });
+  }),
+);
+
 // ===== TEST CATEGORIES MANAGEMENT (Hierarchical) =====
 // ===== Category templates (reusable subtrees) =====
 
@@ -178,12 +282,10 @@ router.post(
     findNode(forest);
     rootNode = rootNode || forest[0] || null;
     if (!rootNode) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "No category tree found to save as template",
-        });
+      return res.status(400).json({
+        success: false,
+        message: "No category tree found to save as template",
+      });
     }
     const serialize = (node) => ({
       name: node.name,
@@ -209,10 +311,10 @@ router.post(
 router.post(
   "/test-categories/templates/:id/apply",
   asyncHandler(async (req, res) => {
-    const client = await pool.connect();
+    let client;
     let settled = false;
     const settle = async (commit) => {
-      if (settled) return;
+      if (settled || !client) return;
       settled = true;
       try {
         await client.query(commit ? "COMMIT" : "ROLLBACK");
@@ -221,6 +323,7 @@ router.post(
       }
     };
     try {
+      client = await pool.connect();
       const templateId = req.params.id;
       const { rows: templateRows } = await client.query(
         "SELECT * FROM category_templates WHERE id = $1",
@@ -627,6 +730,14 @@ router.post(
       );
     }
 
+    if (scope.scopes !== undefined)
+      await runInTransaction((client) =>
+        saveCategoryAssignments(
+          client,
+          newCategory._id || newCategory.id,
+          scope.scopes,
+        ),
+      );
     await invalidateCategoryCaches();
 
     res.status(201).json({ success: true, data: newCategory });
@@ -848,6 +959,10 @@ router.put(
       });
     }
 
+    if (scope.scopes !== undefined)
+      await runInTransaction((client) =>
+        saveCategoryAssignments(client, id, scope.scopes),
+      );
     await invalidateCategoryCaches();
 
     res.json({ success: true, data: updated });

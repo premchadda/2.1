@@ -4,7 +4,14 @@ import { idsMatch, safeNumber } from "./common.js";
 const getCompletedAttempts = async (filter = {}) => {
   // Build a targeted WHERE clause with parameterized bindings (SQLi-safe via $ placeholders).
   // `filter` accepts: { testId, seriesId, startDate, endDate }
-  const conditions = [];
+  // Terminal non-completed statuses (cleaner/expiry/proctor revoke) must never
+  // rank, even when a legacy row still carries submitted_at or is_completed.
+  // Learners who opted out of leaderboards (Settings -> Privacy) are
+  // excluded from every ranking read and recalculation.
+  const conditions = [
+    "LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')",
+    "EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false')",
+  ];
   const params = [];
   let paramIdx = 1;
 

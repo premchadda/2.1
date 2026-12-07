@@ -17,13 +17,13 @@ import {
   ChevronRight,
   Sparkles,
   Library,
-  Search,
 } from "lucide-react";
 import { adminAPI } from "../../../../shared/lib/dataService";
 import { QuestionCardListSkeleton } from "./LoadingSpinner";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
+import QuestionPicker from "./QuestionPicker";
 import { getQuestionId, getTestId } from "./questionHelpers";
 
 export default function TestQuestionsModal({
@@ -449,152 +449,58 @@ export default function TestQuestionsModal({
       </div>
 
       {showBankPicker && (
-        <div
-          onClick={() => setShowBankPicker(false)}
-          className="fixed inset-0 z-[9980] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        <QuestionPicker
+          description={`Excludes questions already attached to ${testTitle}`}
+          search={bankSearch}
+          onSearch={setBankSearch}
+          questions={bankQuestions}
+          loading={bankLoading}
+          onLoadMore={
+            bankHasMore
+              ? () => loadBankQuestions(bankPage + 1, bankSearch, true)
+              : undefined
+          }
+          onClose={() => setShowBankPicker(false)}
+          renderMetadata={(question) =>
+            [
+              question.type || "mcq",
+              question.difficulty || "medium",
+              question.status || "draft",
+            ].join(" · ")
+          }
+          renderAction={(_, id) => (
+            <input
+              type="checkbox"
+              aria-label={`Select question ${id}`}
+              checked={selectedBankIds.some(
+                (selectedId) => String(selectedId) === String(id),
+              )}
+              onChange={(event) => {
+                if (event.target.checked) {
+                  setSelectedBankIds((previous) => [...previous, id]);
+                } else {
+                  setSelectedBankIds((previous) =>
+                    previous.filter(
+                      (selectedId) => String(selectedId) !== String(id),
+                    ),
+                  );
+                }
+              }}
+            />
+          )}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="bank-picker-title"
-            className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
+          <span className="text-xs text-gray-500">
+            {selectedBankIds.length} selected
+          </span>
+          <button
+            type="button"
+            disabled={selectedBankIds.length === 0 || attaching}
+            onClick={handleAttachSelected}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
           >
-            <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-800">
-              <div>
-                <h3
-                  id="bank-picker-title"
-                  className="text-sm sm:text-base font-bold text-gray-900 dark:text-white"
-                >
-                  Pick Existing Questions from Bank
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Excludes questions already attached to {testTitle}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowBankPicker(false)}
-                aria-label="Close question bank picker"
-                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 border-b border-gray-200 dark:border-gray-700">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  aria-label="Search bank questions"
-                  value={bankSearch}
-                  onChange={(e) => setBankSearch(e.target.value)}
-                  placeholder="Search bank questions by text, subject, or topic..."
-                  className="w-full pl-8 pr-3 py-2 border border-gray-200 dark:border-gray-700 rounded-xl text-xs bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-2">
-              {bankLoading && bankQuestions.length === 0 ? (
-                <div role="status" aria-busy="true" className="space-y-2">
-                  {[0, 1, 2].map((i) => (
-                    <div
-                      key={i}
-                      className="skeleton-enhanced h-16 rounded-xl"
-                    />
-                  ))}
-                </div>
-              ) : bankQuestions.length === 0 ? (
-                <p className="text-center text-xs text-gray-500 dark:text-gray-400 py-8">
-                  No unattached questions match your search.
-                </p>
-              ) : (
-                bankQuestions.map((bq) => {
-                  const bqId = getQuestionId(bq);
-                  const checked = selectedBankIds.some(
-                    (id) => String(id) === String(bqId),
-                  );
-                  return (
-                    <label
-                      key={bqId}
-                      className={`p-3 rounded-xl border flex items-start gap-3 text-xs cursor-pointer transition ${
-                        checked
-                          ? "bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-400"
-                          : "bg-gray-50/70 dark:bg-gray-800/50 border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedBankIds((prev) => [...prev, bqId]);
-                          } else {
-                            setSelectedBankIds((prev) =>
-                              prev.filter((id) => String(id) !== String(bqId)),
-                            );
-                          }
-                        }}
-                        className="mt-0.5 rounded text-indigo-600"
-                      />
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="font-semibold text-gray-900 dark:text-white line-clamp-2">
-                          {bq.questionText || bq.question_text || bq.text}
-                        </p>
-                        <div className="flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
-                          <span className="uppercase font-semibold">
-                            {bq.type || "mcq"}
-                          </span>
-                          <span>• {bq.difficulty || "medium"}</span>
-                          <span>• {bq.status || "draft"}</span>
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })
-              )}
-              {bankHasMore && (
-                <button
-                  type="button"
-                  disabled={bankLoading}
-                  onClick={() =>
-                    loadBankQuestions(bankPage + 1, bankSearch, true)
-                  }
-                  className="w-full py-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 rounded-xl cursor-pointer disabled:opacity-50"
-                >
-                  {bankLoading ? "Loading..." : "Load More Questions"}
-                </button>
-              )}
-            </div>
-
-            <div className="px-5 py-3 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 flex items-center justify-between">
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                {selectedBankIds.length} selected
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBankPicker(false)}
-                  className="px-3.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedBankIds.length === 0 || attaching}
-                  onClick={handleAttachSelected}
-                  className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  {attaching
-                    ? "Attaching..."
-                    : `Attach (${selectedBankIds.length})`}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+            {attaching ? "Attaching…" : `Attach (${selectedBankIds.length})`}
+          </button>
+        </QuestionPicker>
       )}
     </div>,
     document.body,

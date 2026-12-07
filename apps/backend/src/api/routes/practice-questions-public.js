@@ -125,7 +125,17 @@ router.get("/", optionalAuth, async (req, res) => {
       }
     }
 
-    // Strip answer fields for practice mode
+    // Strip answer/solution fields for practice mode. The SELECT still
+    // fetches explanation_hi and solution_image_url, and toCamel() renames
+    // them to explanationHi / solutionImageUrl, so every alias is removed.
+    const sanitizeOptions = (options) => {
+      if (!Array.isArray(options)) return options;
+      return options.map((option) => {
+        if (!option || typeof option !== "object") return option;
+        const { isCorrect, is_correct, correct, ...safeOption } = option;
+        return safeOption;
+      });
+    };
     const sanitized = questionsRes.rows.map((row) => {
       const q = dbHelpers.toCamel(row);
       const {
@@ -140,8 +150,22 @@ router.get("/", optionalAuth, async (req, res) => {
         isCorrect,
         is_correct,
         explanation,
+        explanation_hi,
+        explanationHi,
+        solution_image_url,
+        solutionImageUrl,
         ...safe
       } = q;
+      // Defence in depth for any explanation/solution column added later.
+      for (const key of Object.keys(safe)) {
+        if (/^(explanation|solution)/i.test(key)) delete safe[key];
+      }
+      if (safe.options !== undefined) {
+        safe.options = sanitizeOptions(safe.options);
+      }
+      if (safe.optionsHi !== undefined) {
+        safe.optionsHi = sanitizeOptions(safe.optionsHi);
+      }
       const passage = passageMap.get(row.passage_id);
       return passage
         ? {
@@ -158,7 +182,7 @@ router.get("/", optionalAuth, async (req, res) => {
       count: sanitized.length,
       total,
       pagination: {
-        page: parseInt(page, 10) || 1,
+        page: Math.max(1, parseInt(page, 10) || 1),
         limit: parsedLimit,
         total,
         totalPages: Math.ceil(total / parsedLimit),

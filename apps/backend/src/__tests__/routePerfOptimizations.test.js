@@ -10,6 +10,9 @@ const mockDbHelpers = {
   findByPublicId: jest.fn(),
   isValidPublicId: jest.fn(() => false),
   toCamel: jest.fn((row) => row),
+  withTransaction: jest.fn(async (callback) =>
+    callback({ query: (...args) => mockPoolQuery(...args) }),
+  ),
 };
 
 jest.unstable_mockModule(
@@ -18,6 +21,7 @@ jest.unstable_mockModule(
     pool: { query: (...args) => mockPoolQuery(...args) },
     dbHelpers: mockDbHelpers,
     PostgresHelpers: { pool: { query: (...args) => mockPoolQuery(...args) } },
+    withTransaction: mockDbHelpers.withTransaction,
   }),
 );
 

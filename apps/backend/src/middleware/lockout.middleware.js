@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import { dbHelpers } from "../infrastructure/database/postgres-helpers.js";
 import { logAuditEvent } from "./audit.middleware.js";
 import logger from "../infrastructure/logger/logger.js";
@@ -219,13 +220,33 @@ export const lockoutMiddleware = async (req, res, next) => {
   // key (M3: body.phoneNumber → "phone:<number>" so the pre-check reads the
   // same per-number rows that recordLoginAttempt writes via phoneAttemptKey),
   // then authenticated req.user.email
-  const email =
+  let email =
     req.body?.email ||
     req.body?.identifier ||
     (req.body?.phoneNumber
       ? `phone:${String(req.body.phoneNumber).trim()}`
       : null) ||
     req.user?.email;
+
+  // For POST /api/auth/login/2fa, the client sends { tempToken, token/backupCode }
+  // without an email field. Resolve the user from tempToken so per-account lockout
+  // matches the key recorded by login2FA.
+  if (!email && req.body?.tempToken) {
+    try {
+      const secret = process.env.JWT_2FA_SECRET || process.env.JWT_SECRET;
+      if (secret) {
+        const decoded = jwt.verify(String(req.body.tempToken), secret);
+        if (decoded?.type === "2fa-pending" && decoded?.userId) {
+          const failUser = await dbHelpers.findById("users", decoded.userId);
+          email =
+            failUser?.email ||
+            `2fa-user-${String(decoded.userId)}@unknown.local`;
+        }
+      }
+    } catch {
+      // Invalid/expired tempToken will be rejected by login2FA itself
+    }
+  }
 
   const ipAddress = getClientIp(req);
 

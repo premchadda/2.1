@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { canAccessResource } from "../../../shared/lib/rbac";
 import {
   Trophy,
   Users,
@@ -85,7 +87,8 @@ export default function LeaderboardResultsUnified() {
   });
   const [realtimeLoading, setRealtimeLoading] = useState(false);
   const [realtimeSearch, setRealtimeSearch] = useState("");
-  const [selectedTestFilter, setSelectedTestFilter] = useState("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedTestFilter = searchParams.get("testId") || "all";
   const [availableTests, setAvailableTests] = useState([]);
   const [testListTotal, setTestListTotal] = useState(0);
   const [testListOffset, setTestListOffset] = useState(0);
@@ -109,7 +112,12 @@ export default function LeaderboardResultsUnified() {
   const [inspectingUser, setInspectingUser] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
+  const canViewAttempts = canAccessResource(
+    Array.isArray(user?.permissions) ? user.permissions : [],
+    "audit",
+    user?.permissions?.includes("*"),
+  );
   const autoRefreshTimerRef = useRef(null);
 
   // -------------------------------------------------------------
@@ -748,10 +756,24 @@ export default function LeaderboardResultsUnified() {
                 <select
                   aria-label="Test filter"
                   value={selectedTestFilter}
-                  onChange={(e) => setSelectedTestFilter(e.target.value)}
+                  onChange={(event) => {
+                    const next = new URLSearchParams(searchParams);
+                    if (event.target.value === "all") next.delete("testId");
+                    else next.set("testId", event.target.value);
+                    setSearchParams(next, { replace: true });
+                  }}
                   className="px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-800 dark:text-white focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="all">All Tests & Practice Labs</option>
+                  {selectedTestFilter !== "all" &&
+                    !availableTests.some(
+                      (test) =>
+                        String(test.id || test._id) === selectedTestFilter,
+                    ) && (
+                      <option value={selectedTestFilter}>
+                        Test #{selectedTestFilter}
+                      </option>
+                    )}
                   {availableTests.map((test) => (
                     <option
                       key={test.id || test._id}
@@ -761,6 +783,14 @@ export default function LeaderboardResultsUnified() {
                     </option>
                   ))}
                 </select>
+                {canViewAttempts && selectedTestFilter !== "all" && (
+                  <Link
+                    to={`/admin/results?testId=${encodeURIComponent(selectedTestFilter)}`}
+                    className="shrink-0 px-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300"
+                  >
+                    View Attempts
+                  </Link>
+                )}
                 {testListOffset < testListTotal && (
                   <button
                     type="button"

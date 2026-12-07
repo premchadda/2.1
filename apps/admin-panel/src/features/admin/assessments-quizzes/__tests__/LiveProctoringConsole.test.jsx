@@ -32,6 +32,14 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
       riskScore: 0.9,
       riskTier: "CRITICAL",
       incidentCount: 4,
+      incidents: [
+        {
+          timestamp: "2026-01-01T10:00:00Z",
+          type: "tab_switch",
+          severity: "MEDIUM",
+          description: "Candidate switched tabs",
+        },
+      ],
       flagReason: "Multiple tab switches detected",
       isExamPaused: false,
     },
@@ -112,6 +120,24 @@ describe("LiveProctoringConsole Component (Admin Panel)", () => {
 
     expect(screen.getByText("Rohan Verma")).toBeDefined();
     expect(screen.queryByText("Ananya Patel")).toBeNull();
+  });
+
+  it("limits the embedded incidents view to candidates with recorded issues", async () => {
+    render(
+      <MemoryRouter>
+        <LiveProctoringConsole embeddedTestId={42} incidentsOnly />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Rohan Verma")).toBeInTheDocument();
+    expect(screen.queryByText("Ananya Patel")).not.toBeInTheDocument();
+    expect(screen.getByText("Candidate switched tabs")).toBeInTheDocument();
+    expect(
+      screen.getByText("Showing the latest 1 of 4 events."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Live Test ID")).not.toBeInTheDocument();
+    expect(apiClient.get).toHaveBeenCalledWith(
+      "/admin/live-tests/42/proctoring/candidates",
+    );
   });
 
   it("opens intervention modal and executes warning_banner intervention", async () => {

@@ -23,7 +23,8 @@ import { usePublicSettings } from "../../shared/hooks/usePublicSettings";
 function Signup() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, signup, loading, hasSessionHint, error } = useAuth();
+  const { user, signup, loading, hasSessionHint, authResolved, error } =
+    useAuth();
   const { isFeatureEnabled } = usePublicSettings();
   const registrationEnabled = isFeatureEnabled("userRegistration");
 
@@ -131,7 +132,7 @@ function Signup() {
   //   1) They just signed up successfully in this tab
   //   2) They hard-refreshed while authenticated (AuthProvider rehydrated `user`)
   //   3) They typed /signup while a session existed in httpOnly cookies only
-  if ((user || hasSessionHint) && !isSubmitting) {
+  if ((user || (hasSessionHint && authResolved)) && !isSubmitting) {
     return <Navigate to="/dashboard" replace state={{}} />;
   }
 
@@ -205,7 +206,12 @@ function Signup() {
         _form_rendered_at: formRenderedAt.current,
       });
 
-      if (result?.success) {
+      if (result?.registrationAccepted) {
+        navigate("/login", {
+          replace: true,
+          state: { message: result.message },
+        });
+      } else if (result?.success) {
         if (result.requiresVerification) {
           const targetEmail = result.email || email;
           navigate(

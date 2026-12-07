@@ -1,11 +1,10 @@
+import { curriculumEditorPath } from "./components/curriculumEditorPath";
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import {
   Plus,
   Edit2,
   Trash2,
-  X,
-  Save,
   Search,
   ChevronDown,
   ChevronRight,
@@ -36,17 +35,6 @@ import { apiClient } from "../../../shared/lib/dataService.js";
 import { toast } from "react-hot-toast";
 import { logger } from "@trstprep/shared-config";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
-import {
-  validateForm,
-  topicSchema,
-} from "../../../shared/lib/validationSchemas.js";
-
-const LEVEL_LABELS = {
-  subject: "Subject",
-  topic: "Topic",
-  subtopic: "Subtopic",
-};
-
 const LEVEL_ICONS = {
   subject: "📖",
   topic: "📚",
@@ -90,6 +78,7 @@ function renderNodeIcon(iconValue, level = "topic", className = "w-4 h-4") {
 }
 
 export default function SubjectHierarchyManager() {
+  const navigate = useNavigate();
   const [subjects, setSubjects] = useState([]);
   const [topics, setTopics] = useState([]);
   const [subtopics, setSubtopics] = useState([]);
@@ -98,21 +87,6 @@ export default function SubjectHierarchyManager() {
   const [searchQuery, setSearchQuery] = useState("");
   const [treeViewMode, setTreeViewMode] = useState("standard"); // "standard" | "virtualized"
   const [expandedNodes, setExpandedNodes] = useState({});
-  const [showForm, setShowForm] = useState(false);
-  const [editingItem, setEditingItem] = useState(null);
-  const [formLevel, setFormLevel] = useState("subject");
-  const [formParentId, setFormParentId] = useState(null);
-  const [formData, setFormData] = useState({
-    name: "",
-    slug: "",
-    description: "",
-    icon: "",
-    order: 0,
-    isActive: true,
-    parentId: "",
-    chapterId: "",
-  });
-
   useEffect(() => {
     fetchAllData();
   }, []);
@@ -157,234 +131,17 @@ export default function SubjectHierarchyManager() {
     }
   };
 
-  const generateSlug = (name) => {
-    return name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "");
-  };
-
   const toggleExpand = (nodeId) => {
     setExpandedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
   };
 
-  const openCreateForm = (level, parentId = null) => {
-    const parentStr = parentId != null ? String(parentId) : null;
-    setFormLevel(level);
-    setFormParentId(parentStr);
-    setEditingItem(null);
-    setFormData({
-      name: "",
-      slug: "",
-      description: "",
-      icon: "",
-      order: 0,
-      isActive: true,
-      parentId: parentStr || "",
-      chapterId: "",
-    });
-    setShowForm(true);
+  const openCreateForm = (level, parentId) => {
+    navigate(curriculumEditorPath(`${level}s`, { parentId }));
   };
 
   const openEditForm = (item, level) => {
-    setFormLevel(level);
-    setEditingItem(item);
-    const resolvedParent =
-      level === "subtopic"
-        ? (item.topicId ??
-          item.topic_id ??
-          item.parentTopic ??
-          item.parentId ??
-          null)
-        : level === "topic"
-          ? (item.subjectId ?? item.subject_id ?? item.subject ?? null)
-          : null;
-    const parentStr = resolvedParent != null ? String(resolvedParent) : null;
-    const chId =
-      level === "topic" ? (item.chapterId ?? item.chapter_id ?? "") : "";
-    setFormParentId(parentStr);
-    setFormData({
-      name: item.name || "",
-      slug: item.slug || "",
-      description: item.description || "",
-      icon: item.icon || "",
-      order:
-        item.order ??
-        item.order_index ??
-        item.orderIndex ??
-        item.displayOrder ??
-        item.display_order ??
-        0,
-      isActive:
-        item.isActive !== undefined
-          ? Boolean(item.isActive)
-          : item.is_active !== undefined
-            ? Boolean(item.is_active)
-            : true,
-      parentId: parentStr || "",
-      chapterId: chId ? String(chId) : "",
-    });
-    setShowForm(true);
-  };
-
-  const closeForm = () => {
-    setShowForm(false);
-    setEditingItem(null);
-    setFormParentId(null);
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!formData.name.trim()) {
-      toast.error("Name is required");
-      return;
-    }
-    const selectedChapterObj =
-      formLevel === "topic" && formData.chapterId
-        ? chapters.find(
-            (c) => String(c.id || c._id) === String(formData.chapterId),
-          )
-        : null;
-    const chapterDerivedSubjectId =
-      selectedChapterObj?.subjectId ??
-      selectedChapterObj?.subject_id ??
-      selectedChapterObj?.studyMaterialId ??
-      selectedChapterObj?.study_material_id ??
-      selectedChapterObj?.subject ??
-      "";
-    if (
-      formLevel !== "subject" &&
-      !formParentId &&
-      !chapterDerivedSubjectId &&
-      !editingItem?.subject &&
-      !editingItem?.subjectId &&
-      !editingItem?.subject_id &&
-      !editingItem?.parentTopic &&
-      !editingItem?.parentId
-    ) {
-      toast.error(
-        `Please select a parent ${formLevel === "subtopic" ? "topic" : "subject"}`,
-      );
-      return;
-    }
-
-    const slug = formData.slug || generateSlug(formData.name);
-
-    if (formLevel === "topic") {
-      const effectiveSubjectId = String(
-        formParentId ||
-          chapterDerivedSubjectId ||
-          editingItem?.subjectId ||
-          editingItem?.subject_id ||
-          editingItem?.subject ||
-          "",
-      );
-      const validationData = {
-        name: formData.name,
-        slug,
-        subjectId: effectiveSubjectId,
-        description: formData.description,
-        order: Number(formData.order) || 0,
-        isActive: formData.isActive !== false,
-      };
-      const result = validateForm(topicSchema, validationData);
-      if (!result.success) {
-        const firstError = Object.values(result.errors)[0];
-        toast.error(firstError);
-        return;
-      }
-    }
-
-    try {
-      if (formLevel === "subject") {
-        const payload = {
-          name: formData.name,
-          slug,
-          description: formData.description,
-          icon: formData.icon,
-          order: Number(formData.order) || 0,
-          isActive: formData.isActive !== false,
-        };
-        if (editingItem) {
-          await apiClient.put(
-            `/admin/subjects/${editingItem._id || editingItem.id}`,
-            payload,
-          );
-          toast.success("Subject updated");
-        } else {
-          await apiClient.post("/admin/subjects", payload);
-          toast.success("Subject created");
-        }
-      } else if (formLevel === "topic") {
-        const rawSubjectId =
-          formParentId ||
-          chapterDerivedSubjectId ||
-          editingItem?.subjectId ||
-          editingItem?.subject_id ||
-          editingItem?.subject ||
-          null;
-        const payload = {
-          name: formData.name,
-          slug,
-          description: formData.description,
-          icon: formData.icon,
-          order: Number(formData.order) || 0,
-          isActive: formData.isActive !== false,
-          subjectId: rawSubjectId,
-          subject_id: rawSubjectId,
-          subject: rawSubjectId,
-          ...(formData.chapterId
-            ? {
-                chapterId: formData.chapterId,
-                chapter_id: formData.chapterId,
-              }
-            : { chapterId: null, chapter_id: null }),
-        };
-        if (editingItem) {
-          await apiClient.put(
-            `/admin/topics/${editingItem._id || editingItem.id}`,
-            payload,
-          );
-          toast.success("Topic updated");
-        } else {
-          await apiClient.post("/admin/topics", payload);
-          toast.success("Topic created");
-        }
-      } else if (formLevel === "subtopic") {
-        const rawTopicId =
-          formParentId ||
-          editingItem?.topicId ||
-          editingItem?.topic_id ||
-          editingItem?.parentTopic ||
-          editingItem?.parentId ||
-          null;
-        const payload = {
-          name: formData.name,
-          slug,
-          description: formData.description,
-          icon: formData.icon,
-          order: Number(formData.order) || 0,
-          isActive: formData.isActive !== false,
-          topicId: rawTopicId,
-        };
-        if (editingItem) {
-          await apiClient.put(
-            `/admin/subtopics/${editingItem._id || editingItem.id}`,
-            payload,
-          );
-          toast.success("Subtopic updated");
-        } else {
-          await apiClient.post("/admin/subtopics", payload);
-          toast.success("Subtopic created");
-        }
-      }
-
-      closeForm();
-      await fetchAllData();
-    } catch (error) {
-      logger.error("Failed to save:", error);
-      toast.error(error.response?.data?.message || "Failed to save");
-    }
+    const record = item._id ?? item.id;
+    if (record != null) navigate(curriculumEditorPath(`${level}s`, { record }));
   };
 
   const handleDelete = async (item, level, rawNode = null) => {
@@ -505,23 +262,6 @@ export default function SubjectHierarchyManager() {
     );
     return { subjects: matchingSubjects, topics: matchingTopics };
   }, [searchQuery, subjects, topics]);
-
-  // Revived: parentOptions was undefined crash - compute based on formLevel
-  const parentOptions = useMemo(() => {
-    if (formLevel === "topic") {
-      return subjects.map((s) => ({
-        id: String(s._id || s.id),
-        label: s.name || s.title || "Unnamed Subject",
-      }));
-    }
-    if (formLevel === "subtopic") {
-      return topics.map((t) => ({
-        id: String(t._id || t.id),
-        label: t.name || t.title || "Unnamed Topic",
-      }));
-    }
-    return [];
-  }, [formLevel, subjects, topics]);
 
   const renderSubtopicTree = (subtopic, depth = 1, visited = new Set()) => {
     const subtopicId = subtopic.id || subtopic._id;
@@ -1296,286 +1036,6 @@ export default function SubjectHierarchyManager() {
           )}
         </div>
       )}
-
-      {/* Form Modal */}
-      {showForm &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-gray-700">
-              <div className="p-5 sm:p-6">
-                <div className="flex justify-between items-center mb-6 border-b border-gray-100 dark:border-gray-700 pb-4">
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white">
-                    {editingItem
-                      ? `Edit ${LEVEL_LABELS[formLevel]}`
-                      : `Add ${LEVEL_LABELS[formLevel]}`}
-                  </h2>
-                  <button
-                    onClick={closeForm}
-                    className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="name"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Name *
-                    </label>
-                    <input
-                      id="name"
-                      type="text"
-                      required
-                      value={formData.name}
-                      onChange={(e) => {
-                        const name = e.target.value;
-                        setFormData((prev) => ({
-                          ...prev,
-                          name,
-                          slug: editingItem ? prev.slug : generateSlug(name),
-                        }));
-                      }}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder={`e.g., ${formLevel === "subject" ? "Mathematics" : formLevel === "topic" ? "Algebra" : "Quadratic Equations"}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="slug"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Slug
-                    </label>
-                    <input
-                      id="slug"
-                      type="text"
-                      value={formData.slug}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          slug: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono text-sm bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder="auto-generated-from-name"
-                    />
-                  </div>
-
-                  {formLevel !== "subject" && (
-                    <div>
-                      <label
-                        htmlFor="parent"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Parent {formLevel === "subtopic" ? "Topic" : "Subject"}
-                      </label>
-                      <select
-                        id="parent"
-                        value={formParentId || formData.parentId || ""}
-                        onChange={(e) => {
-                          const val = e.target.value || null;
-                          setFormParentId(val);
-                          setFormData((prev) => ({
-                            ...prev,
-                            parentId: val || "",
-                          }));
-                        }}
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                        aria-label="Parent selection"
-                      >
-                        <option value="">None (Top Level)</option>
-                        {parentOptions.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {formLevel === "topic" && (
-                    <div>
-                      <label
-                        htmlFor="topic-chapter"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Linked Chapter (Optional)
-                      </label>
-                      <select
-                        id="topic-chapter"
-                        value={formData.chapterId}
-                        onChange={(e) => {
-                          const nextChId = e.target.value;
-                          const chObj = chapters.find(
-                            (c) => String(c.id || c._id) === String(nextChId),
-                          );
-                          const chSubId =
-                            chObj?.subjectId ??
-                            chObj?.subject_id ??
-                            chObj?.studyMaterialId ??
-                            chObj?.study_material_id ??
-                            chObj?.subject;
-                          setFormData((prev) => ({
-                            ...prev,
-                            chapterId: nextChId,
-                            ...(chSubId && !formParentId
-                              ? { parentId: String(chSubId) }
-                              : {}),
-                          }));
-                          if (chSubId && !formParentId) {
-                            setFormParentId(String(chSubId));
-                          }
-                        }}
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      >
-                        <option value="">No chapter link</option>
-                        {chapters
-                          .filter((ch) => {
-                            const activeSubId =
-                              formParentId || formData.parentId;
-                            if (!activeSubId) return true;
-                            const chSubId = String(
-                              ch.subjectId ??
-                                ch.subject_id ??
-                                ch.studyMaterialId ??
-                                ch.study_material_id ??
-                                ch.subject ??
-                                "",
-                            );
-                            return (
-                              !chSubId ||
-                              chSubId === String(activeSubId) ||
-                              String(ch.id || ch._id) ===
-                                String(formData.chapterId)
-                            );
-                          })
-                          .map((ch) => {
-                            const id = String(ch.id || ch._id);
-                            return (
-                              <option key={id} value={id}>
-                                {ch.title || ch.name}
-                              </option>
-                            );
-                          })}
-                      </select>
-                    </div>
-                  )}
-
-                  <div>
-                    <label
-                      htmlFor="description"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Description
-                    </label>
-                    <textarea
-                      id="description"
-                      value={formData.description}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          description: e.target.value,
-                        }))
-                      }
-                      rows={3}
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder="Brief description..."
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="icon-lucide-name"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Icon (Emoji or Lucide name)
-                      </label>
-                      <input
-                        id="icon-lucide-name"
-                        type="text"
-                        value={formData.icon}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            icon: e.target.value,
-                          }))
-                        }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                        placeholder="e.g., 📚 or BookOpen"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="display-order"
-                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                      >
-                        Display Order
-                      </label>
-                      <input
-                        id="display-order"
-                        type="number"
-                        value={formData.order ?? 0}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            order: parseInt(e.target.value, 10) || 0,
-                          }))
-                        }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="isActive"
-                      checked={formData.isActive !== false}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          isActive: e.target.checked,
-                        }))
-                      }
-                      className="w-4 h-4 text-indigo-600 rounded border-gray-300 dark:border-gray-600 focus:ring-indigo-500"
-                    />
-
-                    <label
-                      htmlFor="isActive"
-                      className="text-sm font-medium text-gray-700 dark:text-gray-300"
-                    >
-                      Active
-                    </label>
-                  </div>
-
-                  <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
-                    <button
-                      type="button"
-                      onClick={closeForm}
-                      className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="flex items-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"
-                    >
-                      <Save className="w-4 h-4" />
-                      {editingItem ? "Update" : "Create"}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }

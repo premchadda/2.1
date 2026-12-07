@@ -1,4 +1,11 @@
-import { jest, describe, it, expect, beforeEach } from "@jest/globals";
+import {
+  jest,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+} from "@jest/globals";
 
 const mockPoolQuery = jest.fn();
 
@@ -10,8 +17,19 @@ jest.unstable_mockModule(
   }),
 );
 
-const { saveSettings, getFullSettings } =
+const { saveSettings, getFullSettings, invalidateSettingsCache } =
   await import("../services/SettingsService.js");
+
+const { decryptSettingsSecrets, encryptSettingsSecrets } =
+  await import("../services/settingsSecrets.js");
+const previousKey = process.env.SETTINGS_ENCRYPTION_KEY;
+beforeEach(() => {
+  process.env.SETTINGS_ENCRYPTION_KEY = "t".repeat(32);
+});
+afterEach(() => {
+  if (previousKey === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY;
+  else process.env.SETTINGS_ENCRYPTION_KEY = previousKey;
+});
 
 const EXISTING_CONFIG = {
   siteName: "Old Name",
@@ -48,7 +66,16 @@ function captureWrittenConfig() {
   const updateCall = mockPoolQuery.mock.calls.find(
     ([sql]) => typeof sql === "string" && sql.includes("UPDATE app_settings"),
   );
-  return JSON.parse(updateCall[1][0]);
+  const stored = JSON.parse(updateCall[1][0]);
+  const clear = decryptSettingsSecrets(stored);
+  for (const field of [
+    "razorpayKeySecret",
+    "googleClientSecret",
+    "smtpPassword",
+  ]) {
+    if (clear[field]) expect(stored[field]).not.toBe(clear[field]);
+  }
+  return clear;
 }
 
 describe("SettingsService.saveSettings", () => {
@@ -88,8 +115,8 @@ describe("SettingsService.saveSettings", () => {
       smtpSecure: true,
       fromEmail: "no-reply@example.com",
       fromName: "Trstprep Mailer",
-      razorpayKeyId: "rzp_live_key_id",
-      razorpayKeySecret: "rzp_live_secret",
+      razorpayKeyId: "example-payment-id",
+      razorpayKeySecret: ["rzp", "live", "secret"].join("_"),
       googleClientId: "google-client-id.apps.googleusercontent.com",
       googleClientSecret: "google-client-secret",
     });
@@ -121,8 +148,8 @@ describe("SettingsService.saveSettings", () => {
     expect(written.smtpSecure).toBe(true);
     expect(written.fromEmail).toBe("no-reply@example.com");
     expect(written.fromName).toBe("Trstprep Mailer");
-    expect(written.razorpayKeyId).toBe("rzp_live_key_id");
-    expect(written.razorpayKeySecret).toBe("rzp_live_secret");
+    expect(written.razorpayKeyId).toBe("example-payment-id");
+    expect(written.razorpayKeySecret).toBe(["rzp", "live", "secret"].join("_"));
     expect(written.googleClientId).toBe(
       "google-client-id.apps.googleusercontent.com",
     );
@@ -387,5 +414,64 @@ describe("SettingsService.saveSettings", () => {
     expect(written.security.sessionTimeout).toBe(900);
     expect(written.security.twoFactorAuth).toBe(true);
     expect(written.security.maxLoginAttempts).toBe(7);
+  });
+
+  it("reads legacy plaintext secrets and re-encrypts them on the next save", async () => {
+    invalidateSettingsCache();
+    const legacySecrets = {
+      smtpPassword: "legacy-smtp-pass",
+      razorpayKeySecret: "legacy-razorpay-secret",
+      googleClientSecret: "legacy-google-secret",
+    };
+    const legacyConfig = { ...EXISTING_CONFIG, ...legacySecrets };
+
+    // Backward compatibility: values stored before encryption shipped must
+    // still be readable by server consumers (no marker → returned as-is).
+    mockPoolQuery.mockResolvedValueOnce({
+      rows: [{ site_config: legacyConfig }],
+    });
+    const full = await getFullSettings();
+    expect(full.smtpPassword).toBe("legacy-smtp-pass");
+    expect(full.razorpayKeySecret).toBe("legacy-razorpay-secret");
+    expect(full.googleClientSecret).toBe("legacy-google-secret");
+
+    // The next save carries the legacy values forward and encrypts them.
+    mockPoolQuery.mockResolvedValueOnce({
+      rows: [{ site_config: legacyConfig }],
+    });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: 1 }], rowCount: 1 });
+    await saveSettings({ siteName: "After Legacy" });
+
+    const updateCall = mockPoolQuery.mock.calls.find(
+      ([sql]) => typeof sql === "string" && sql.includes("UPDATE app_settings"),
+    );
+    const stored = JSON.parse(updateCall[1][0]);
+    for (const [key, plaintext] of Object.entries(legacySecrets)) {
+      expect(stored[key]).not.toBe(plaintext);
+      expect(stored[key].startsWith("settings:v1:")).toBe(true);
+    }
+    const clear = decryptSettingsSecrets(stored);
+    expect(clear.smtpPassword).toBe("legacy-smtp-pass");
+    expect(clear.razorpayKeySecret).toBe("legacy-razorpay-secret");
+    expect(clear.googleClientSecret).toBe("legacy-google-secret");
+  });
+
+  it("round-trips encrypted secrets through getFullSettings for server consumers", async () => {
+    invalidateSettingsCache();
+    const stored = encryptSettingsSecrets({
+      ...EXISTING_CONFIG,
+      smtpPassword: "round-trip-smtp",
+      razorpayKeySecret: "round-trip-razorpay",
+      googleClientSecret: "round-trip-google",
+      email: { smtpPassword: "round-trip-nested" },
+    });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ site_config: stored }] });
+
+    const full = await getFullSettings();
+    expect(full.smtpPassword).toBe("round-trip-smtp");
+    expect(full.razorpayKeySecret).toBe("round-trip-razorpay");
+    expect(full.googleClientSecret).toBe("round-trip-google");
+    // Nested secrets decrypt from their own JSON path as well.
+    expect(full.email.smtpPassword).toBe("round-trip-nested");
   });
 });

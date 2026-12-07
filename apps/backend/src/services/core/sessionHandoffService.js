@@ -9,14 +9,26 @@ import { getIO } from "../../infrastructure/websocket/websocketManager.js";
 
 // In-memory registry with TTL for fast, reliable lookup
 const handoffStore = new Map();
-const pinIndex = new Map();
+const pinIndex = new Map(); // `${userId}:${pin}` -> token
+// Attempt -> Set<evictedSourceSessionId> for server-side device fencing
+const evictedSourceSessions = new Map();
+
+function pinKey(userId, pin) {
+  return `${String(userId)}:${String(pin).trim()}`;
+}
+
+export function isSourceSessionEvicted(attemptId, sessionId) {
+  if (!attemptId || !sessionId) return false;
+  const set = evictedSourceSessions.get(String(attemptId));
+  return Boolean(set && set.has(String(sessionId)));
+}
 
 // Periodic sweep of expired sessions (every 60s)
 const sweepTimer = setInterval(() => {
   const now = Date.now();
   for (const [token, record] of handoffStore.entries()) {
     if (now > record.expiresAt) {
-      pinIndex.delete(record.pin);
+      pinIndex.delete(pinKey(record.userId, record.pin));
       handoffStore.delete(token);
     }
   }
@@ -71,12 +83,15 @@ export async function createHandoffSession(
     claimed: false,
     claimedAt: null,
     claimedByDevice: null,
+    sourceSessionId: options.sourceSessionId
+      ? String(options.sourceSessionId)
+      : null,
     createdAt: now,
     expiresAt,
   };
 
   handoffStore.set(token, record);
-  pinIndex.set(pin, token);
+  pinIndex.set(pinKey(userId, pin), token);
 
   return {
     handoffToken: token,
@@ -92,11 +107,16 @@ export async function createHandoffSession(
  * @param {Object} claimData { handoffToken, pin, targetDevice }
  */
 export async function claimHandoffSession(userId, claimData = {}) {
-  const { handoffToken, pin, targetDevice = "mobile" } = claimData;
+  const {
+    handoffToken,
+    pin,
+    targetDevice = "mobile",
+    targetSessionId,
+  } = claimData;
 
   let token = handoffToken;
   if (!token && pin) {
-    token = pinIndex.get(String(pin).trim());
+    token = pinIndex.get(pinKey(userId, pin));
   }
 
   if (!token) {
@@ -109,7 +129,7 @@ export async function claimHandoffSession(userId, claimData = {}) {
   }
 
   if (Date.now() > record.expiresAt) {
-    pinIndex.delete(record.pin);
+    pinIndex.delete(pinKey(record.userId, record.pin));
     handoffStore.delete(token);
     throw new Error("Handoff session has expired");
   }
@@ -122,10 +142,20 @@ export async function claimHandoffSession(userId, claimData = {}) {
     throw new Error("Unauthorized: handoff session belongs to another user");
   }
 
-  // Mark session as claimed
+  // Mark session as claimed and fence the evicted source session server-side
   record.claimed = true;
   record.claimedAt = new Date().toISOString();
   record.claimedByDevice = targetDevice;
+  if (
+    record.sourceSessionId &&
+    (!targetSessionId || String(targetSessionId) !== record.sourceSessionId)
+  ) {
+    const key = String(record.attemptId);
+    if (!evictedSourceSessions.has(key)) {
+      evictedSourceSessions.set(key, new Set());
+    }
+    evictedSourceSessions.get(key).add(record.sourceSessionId);
+  }
 
   // Evict the source device session to prevent dual-device concurrent testing
   try {
@@ -160,11 +190,19 @@ export async function claimHandoffSession(userId, claimData = {}) {
 /**
  * Checks the status of a handoff session
  */
-export function getHandoffStatus(handoffToken) {
+export function getHandoffStatus(handoffToken, userId) {
   if (!handoffToken) return { status: "not_found" };
 
   const record = handoffStore.get(handoffToken);
   if (!record) return { status: "not_found" };
+
+  if (userId !== undefined && String(record.userId) !== String(userId)) {
+    const err = new Error(
+      "Unauthorized: handoff session belongs to another user",
+    );
+    err.statusCode = 403;
+    throw err;
+  }
 
   const now = Date.now();
   if (now > record.expiresAt) {
@@ -198,7 +236,7 @@ export function revokeHandoff(userId, handoffToken) {
     throw new Error("Unauthorized to revoke this handoff session");
   }
 
-  pinIndex.delete(record.pin);
+  pinIndex.delete(pinKey(record.userId, record.pin));
   handoffStore.delete(handoffToken);
   return true;
 }
@@ -207,7 +245,7 @@ export function revokeHandoff(userId, handoffToken) {
  * Test helper to reset internal store
  */
 export function _clearHandoffStore() {
-  handoffStore.clear;
   handoffStore.clear();
   pinIndex.clear();
+  evictedSourceSessions.clear();
 }

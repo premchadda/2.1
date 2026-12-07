@@ -1,3 +1,5 @@
+import certificateService from "../../services/certificateService.js";
+import { asyncHandler } from "../../middleware/asyncHandler.js";
 /**
  * Admin Router — Aggregates and mounts all modular admin routers (V2.1 Modularization)
  *
@@ -86,6 +88,18 @@ router.use((req, res, next) => {
 });
 
 // ── Root Admin Routes (/api/admin/*) ───────────────────────────────────────
+router.post(
+  "/certificates/:hash/revoke",
+  asyncHandler(async (req, res) => {
+    if (!/^[a-f0-9]{64}$/.test(req.params.hash))
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid certificate hash" });
+    const revoked = await certificateService.revokeCertificate(req.params.hash);
+    return res.status(revoked ? 200 : 404).json({ success: revoked });
+  }),
+);
+
 router.use(adminActivityRoutes);
 router.use(adminAssetsRoutes);
 router.use(adminBulkOpsRoutes);

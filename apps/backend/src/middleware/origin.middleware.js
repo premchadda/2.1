@@ -193,11 +193,9 @@ export const validateOrigin = (req, res, next) => {
   // No Origin and no Referer → same-origin or non-browser client. Allow; CSRF tokens still gate mutations.
   if (!origin) return next();
 
-  let originHost;
   let originHostname;
   try {
     const parsedOrigin = new URL(origin);
-    originHost = parsedOrigin.host;
     originHostname = parsedOrigin.hostname;
   } catch {
     return res.status(403).json({
@@ -308,8 +306,7 @@ export const restrictAdminOrigin = (req, res, next) => {
   // CSRF tokens + auth still gate mutations downstream.
   if (!origin) return next();
 
-  let originHost;
-  let originHostname;
+  let originHost, originHostname;
   try {
     const parsedOrigin = new URL(origin);
     originHost = parsedOrigin.host;

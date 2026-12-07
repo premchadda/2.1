@@ -9,24 +9,52 @@ import { idsMatch } from "../../shared/utils/db-utils.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { sanitizeUserContent } from "../../middleware/htmlSanitizer.js";
+import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
+import { requireCommunityGroupAccess } from "../../services/core/groupAccess.js";
 
 const router = express.Router();
+
+// Admin-configured availability gate (SettingsService coming-soon config).
+// "doubtForum" is the page key the frontend uses for /community.
+router.use(requireFeatureAvailable("doubtForum"));
 
 // @route   GET /api/community
 // @desc    Get community overview (stats, top groups, recent posts)
 // @access  Public
 router.get("/", optionalAuth, async (req, res) => {
   try {
-    const groups = await dbHelpers.find("communityGroups", { isActive: true });
-    const posts = await dbHelpers.find("communityPosts", { isActive: true });
+    const groups =
+      (await dbHelpers.find("communityGroups", { isActive: true })) || [];
+    const posts =
+      (await dbHelpers.find("communityPosts", { isActive: true })) || [];
+
+    // The overview is public: never surface private groups or their posts to
+    // anonymous visitors / non-members. Members still see their own groups.
+    const canSeeGroup = (group) => {
+      if (group.isPublic !== false) return true;
+      if (!req.user?.id) return false;
+      if (req.user.isAdmin || req.user.role === "admin") return true;
+      const members = Array.isArray(group.members) ? group.members : [];
+      return members.some((id) => String(id) === String(req.user.id));
+    };
+    const visibleGroups = groups.filter(canSeeGroup);
+    const hiddenGroupIds = new Set(
+      groups
+        .filter((group) => !canSeeGroup(group))
+        .map((group) => String(group._id ?? group.id)),
+    );
+    const visiblePosts = posts.filter(
+      (post) => !post.groupId || !hiddenGroupIds.has(String(post.groupId)),
+    );
+
     res.json({
       success: true,
       data: {
-        groups: (groups || []).slice(0, 10),
-        posts: (posts || []).slice(0, 10),
+        groups: visibleGroups.slice(0, 10),
+        posts: visiblePosts.slice(0, 10),
         stats: {
-          totalGroups: groups?.length || 0,
-          totalPosts: posts?.length || 0,
+          totalGroups: visibleGroups.length,
+          totalPosts: visiblePosts.length,
           activeMembers: 0,
         },
       },
@@ -96,18 +124,17 @@ router.get("/groups", async (req, res) => {
 
 // @route   GET /api/community/groups/:id
 // @desc    Get a single community group
-// @access  Public
-router.get("/groups/:id", async (req, res) => {
+// @access  Public (Private groups require membership)
+router.get("/groups/:id", optionalAuth, async (req, res) => {
   try {
-    const group = await dbHelpers.findById("communityGroups", req.params.id);
-
-    if (!group || (group.isActive === false && !req.user?.isAdmin)) {
+    const access = await requireCommunityGroupAccess(req.params.id, req.user);
+    if (!access.ok) {
       return res
-        .status(404)
-        .json({ success: false, message: "Group not found" });
+        .status(access.status)
+        .json({ success: false, message: access.message });
     }
 
-    res.json({ success: true, data: group });
+    res.json({ success: true, data: access.group });
   } catch (error) {
     res
       .status(500)
@@ -248,6 +275,17 @@ router.post("/groups/:id/join", protect, async (req, res) => {
         .json({ success: false, message: "Group not found" });
     }
 
+    if (
+      group.isPublic === false &&
+      !req.user?.isAdmin &&
+      req.user?.role !== "admin"
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Invite required to join this private group",
+      });
+    }
+
     const members = group.members || [];
     if (members.some((id) => String(id) === String(req.user.id))) {
       return res
@@ -334,29 +372,11 @@ router.get("/groups/:id/posts", optionalAuth, async (req, res) => {
     const pageNum = parseInt(page);
     const limitNum = parseInt(limit);
 
-    const group = await dbHelpers.findById("communityGroups", req.params.id);
-    if (!group || group.isActive === false) {
+    const access = await requireCommunityGroupAccess(req.params.id, req.user);
+    if (!access.ok) {
       return res
-        .status(404)
-        .json({ success: false, message: "Group not found" });
-    }
-
-    // Check access for private groups
-    if (group.isPublic === false) {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Login required to view private group posts",
-        });
-      }
-      const isMember = group.members?.some(
-        (id) => String(id) === String(req.user.id),
-      );
-      if (!isMember) {
-        return res
-          .status(403)
-          .json({ success: false, message: "Join the group to view posts" });
-      }
+        .status(access.status)
+        .json({ success: false, message: access.message });
     }
 
     const posts = await dbHelpers.find("communityPosts", {
@@ -465,9 +485,24 @@ router.post(
 // ===== GROUP COMMENTS =====
 // @route   GET /api/community/posts/:postId/comments
 // @desc    Get comments on a community post
-// @access  Public
-router.get("/posts/:postId/comments", async (req, res) => {
+// @access  Public (Private group posts require membership)
+router.get("/posts/:postId/comments", optionalAuth, async (req, res) => {
   try {
+    const post = await dbHelpers.findById("communityPosts", req.params.postId);
+    if (!post || (post.isActive === false && !req.user?.isAdmin)) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Post not found" });
+    }
+    if (post.groupId) {
+      const access = await requireCommunityGroupAccess(post.groupId, req.user);
+      if (!access.ok) {
+        return res
+          .status(access.status)
+          .json({ success: false, message: access.message });
+      }
+    }
+
     const comments = await dbHelpers.find("communityComments", {
       postId: req.params.postId,
       isActive: true,
@@ -498,6 +533,30 @@ router.post(
         return res
           .status(400)
           .json({ success: false, message: "Comment content is required" });
+      }
+
+      const post = await dbHelpers.findById(
+        "communityPosts",
+        req.params.postId,
+      );
+      if (!post || (post.isActive === false && !req.user?.isAdmin)) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Post not found" });
+      }
+      if (post.groupId) {
+        const access = await requireCommunityGroupAccess(
+          post.groupId,
+          req.user,
+          {
+            requireMembership: true,
+          },
+        );
+        if (!access.ok) {
+          return res
+            .status(access.status)
+            .json({ success: false, message: access.message });
+        }
       }
 
       const comment = await dbHelpers.insertOne("communityComments", {
@@ -544,10 +603,20 @@ router.post("/posts/:postId/vote", protect, async (req, res) => {
     }
 
     const post = await dbHelpers.findById("communityPosts", req.params.postId);
-    if (!post) {
+    if (!post || (post.isActive === false && !req.user?.isAdmin)) {
       return res
         .status(404)
         .json({ success: false, message: "Post not found" });
+    }
+    if (post.groupId) {
+      const access = await requireCommunityGroupAccess(post.groupId, req.user, {
+        requireMembership: true,
+      });
+      if (!access.ok) {
+        return res
+          .status(access.status)
+          .json({ success: false, message: access.message });
+      }
     }
 
     // Check for existing vote

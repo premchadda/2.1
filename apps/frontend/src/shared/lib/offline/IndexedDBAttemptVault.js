@@ -12,46 +12,158 @@ import { logger } from "@trstprep/shared-config";
 import { API_URL } from "../apiBase.js";
 
 const DB_NAME = "trstprep_attempt_vault";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 // SEC-CLIENT-06: Web Cryptography API AES-GCM encryption for offline stored attempts & answers
-let vaultCryptoKey = null;
+//
+// The AES key is a NON-EXTRACTABLE CryptoKey. It is persisted in IndexedDB
+// (CryptoKey is structured-cloneable), keyed per account, so no raw key bytes
+// ever exist in JS-readable storage: a same-tab XSS can call decrypt through
+// this module but cannot exfiltrate the key material itself. The previous
+// design kept a hex-encoded raw key in sessionStorage, which any script in the
+// tab could read and use to decrypt the whole vault offline.
+const VAULT_KEY_STORE = "vaultKeys";
+const LEGACY_KEY_PREFIX = "trstprep_vault_key:";
 
-async function getVaultEncryptionKey() {
-  if (vaultCryptoKey) return vaultCryptoKey;
-  if (typeof window === "undefined" || !window.crypto?.subtle) return null;
+// ownerId -> CryptoKey for this tab. Avoids an IndexedDB round-trip on every
+// answer save.
+const vaultKeyCache = new Map();
 
+// The vault key is namespaced by the account that owns the tab's current
+// session. Without this, account B on the same tab inherited account A's key
+// and could decrypt A's offline attempt payloads from IndexedDB.
+function getVaultOwnerId() {
   try {
-    const KEY_STORAGE_KEY = "trstprep_vault_key";
-    let rawKeyHex = sessionStorage.getItem(KEY_STORAGE_KEY);
-    if (!rawKeyHex) {
-      const rawBytes = new Uint8Array(32);
-      window.crypto.getRandomValues(rawBytes);
-      rawKeyHex = Array.from(rawBytes)
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      sessionStorage.setItem(KEY_STORAGE_KEY, rawKeyHex);
+    const raw =
+      sessionStorage.getItem("trstprep_user_profile") ||
+      localStorage.getItem("trstprep_user_profile");
+    if (!raw) return "guest";
+    const user = JSON.parse(raw);
+    return String(user?.id ?? user?._id ?? user?.email ?? "guest");
+  } catch {
+    return "guest";
+  }
+}
+
+function readStoredVaultKey(db, ownerId) {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_KEY_STORE, "readonly");
+      const req = tx.objectStore(VAULT_KEY_STORE).get(ownerId);
+      req.onsuccess = () => resolve(req.result?.key || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
     }
+  });
+}
+
+function writeStoredVaultKey(db, ownerId, key) {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_KEY_STORE, "readwrite");
+      tx.objectStore(VAULT_KEY_STORE).put({
+        ownerId,
+        key,
+        createdAt: Date.now(),
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Migrates a key written by the old sessionStorage design into a
+ * non-extractable CryptoKey. Returns null when there is nothing to migrate.
+ */
+async function importLegacyVaultKey(ownerId) {
+  try {
+    const rawKeyHex = sessionStorage.getItem(`${LEGACY_KEY_PREFIX}${ownerId}`);
+    if (!rawKeyHex) return null;
+    const pairs = rawKeyHex.match(/.{1,2}/g) || [];
     const rawBytes = new Uint8Array(
-      rawKeyHex.match(/.{1,2}/g).map((byte) => parseInt(byte, 16)),
-    );
-    vaultCryptoKey = await window.crypto.subtle.importKey(
+      pairs.map((byte) => parseInt(byte, 16)),
+    ).filter((byte) => Number.isFinite(byte));
+    if (rawBytes.length !== 32) return null;
+    const key = await window.crypto.subtle.importKey(
       "raw",
       rawBytes,
       { name: "AES-GCM" },
       false,
       ["encrypt", "decrypt"],
     );
-    return vaultCryptoKey;
+    rawBytes.fill(0);
+    return key;
   } catch {
     return null;
   }
 }
 
-async function encryptVaultPayload(data) {
+/**
+ * Returns the per-account vault key as a non-extractable CryptoKey.
+ *
+ * @param {string} ownerId account id (see getVaultOwnerId)
+ * @param {IDBDatabase|null} db open vault database, or null when IndexedDB is
+ *   unavailable
+ *
+ * Exported for the regression test that asserts no raw key material is ever
+ * written to sessionStorage/localStorage.
+ */
+export async function getVaultCryptoKey(ownerId, db = null) {
+  const id = String(ownerId ?? "guest");
+  if (vaultKeyCache.has(id)) return vaultKeyCache.get(id);
+  if (typeof window === "undefined" || !window.crypto?.subtle) return null;
+
+  try {
+    let key = db ? await readStoredVaultKey(db, id) : null;
+
+    if (!key) {
+      const legacyKey = await importLegacyVaultKey(id);
+      if (legacyKey) {
+        key = legacyKey;
+        // Only drop the legacy raw key once its replacement is durable (or
+        // when there is no IndexedDB to persist into at all).
+        const persisted = db ? await writeStoredVaultKey(db, id, key) : true;
+        if (persisted) {
+          try {
+            sessionStorage.removeItem(`${LEGACY_KEY_PREFIX}${id}`);
+          } catch {
+            // storage unavailable: nothing else we can do
+          }
+        }
+      }
+    }
+
+    if (!key) {
+      key = await window.crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false, // non-extractable: no raw bytes can be exported from JS
+        ["encrypt", "decrypt"],
+      );
+      if (db) await writeStoredVaultKey(db, id, key);
+    }
+
+    if (!key) return null;
+    vaultKeyCache.set(id, key);
+    return key;
+  } catch {
+    return null;
+  }
+}
+
+/** Test-only: clears the in-memory key cache between cases. */
+export function clearVaultKeyCache() {
+  vaultKeyCache.clear();
+}
+
+async function encryptVaultPayload(data, db) {
   try {
     if (typeof window === "undefined" || !window.crypto?.subtle) return null;
-    const key = await getVaultEncryptionKey();
+    const key = await getVaultCryptoKey(getVaultOwnerId(), db);
     if (!key) return null;
     const iv = window.crypto.getRandomValues(new Uint8Array(12));
     const encoded = new TextEncoder().encode(JSON.stringify(data));
@@ -69,11 +181,11 @@ async function encryptVaultPayload(data) {
   }
 }
 
-async function decryptVaultPayload(encrypted) {
+async function decryptVaultPayload(encrypted, db) {
   try {
     if (!encrypted || !encrypted.iv || !encrypted.data) return null;
     if (typeof window === "undefined" || !window.crypto?.subtle) return null;
-    const key = await getVaultEncryptionKey();
+    const key = await getVaultCryptoKey(getVaultOwnerId(), db);
     if (!key) return null;
     const iv = new Uint8Array(encrypted.iv);
     const ciphertext = new Uint8Array(encrypted.data);
@@ -141,11 +253,32 @@ export class IndexedDBAttemptVault {
             });
             queueStore.createIndex("attemptId", "attemptId", { unique: false });
           }
+
+          // v2: per-account non-extractable CryptoKey material. CryptoKey is
+          // structured-cloneable, so IndexedDB stores it without exposing raw
+          // bytes to JS.
+          if (!db.objectStoreNames.contains(VAULT_KEY_STORE)) {
+            db.createObjectStore(VAULT_KEY_STORE, { keyPath: "ownerId" });
+          }
         };
 
         request.onsuccess = (event) => {
           this.db = event.target.result;
+          // A newer tab may need to upgrade the schema (e.g. the v2 vault key
+          // store): release our connection instead of blocking it forever.
+          this.db.onversionchange = () => {
+            this.db?.close();
+            this.db = null;
+          };
           resolve(true);
+        };
+
+        request.onblocked = () => {
+          // Another tab still holds an older connection. Don't hang the vault
+          // forever waiting for the upgrade: use the in-memory store until this
+          // tab reloads.
+          this.db = null;
+          resolve(false);
         };
 
         request.onerror = (err) => {
@@ -184,7 +317,7 @@ export class IndexedDBAttemptVault {
       return record;
     }
 
-    const encrypted = await encryptVaultPayload(record);
+    const encrypted = await encryptVaultPayload(record, this.db);
     const dbRecord = encrypted
       ? {
           attemptId: String(attempt.attemptId),
@@ -232,7 +365,7 @@ export class IndexedDBAttemptVault {
         req.onsuccess = async () => {
           const res = req.result;
           if (res && res._encryptedData) {
-            const dec = await decryptVaultPayload(res._encryptedData);
+            const dec = await decryptVaultPayload(res._encryptedData, this.db);
             resolve(dec || res);
           } else {
             resolve(res || null);
@@ -294,7 +427,7 @@ export class IndexedDBAttemptVault {
       return record;
     }
 
-    const encrypted = await encryptVaultPayload(record);
+    const encrypted = await encryptVaultPayload(record, this.db);
     const dbRecord = encrypted
       ? {
           id,
@@ -354,7 +487,7 @@ export class IndexedDBAttemptVault {
         req.onsuccess = async () => {
           const res = req.result;
           if (res && res._encryptedData) {
-            const dec = await decryptVaultPayload(res._encryptedData);
+            const dec = await decryptVaultPayload(res._encryptedData, this.db);
             resolve(dec || res);
           } else {
             resolve(res || null);
@@ -405,7 +538,10 @@ export class IndexedDBAttemptVault {
           const decrypted = await Promise.all(
             items.map(async (item) => {
               if (item && item._encryptedData) {
-                const dec = await decryptVaultPayload(item._encryptedData);
+                const dec = await decryptVaultPayload(
+                  item._encryptedData,
+                  this.db,
+                );
                 return dec || item;
               }
               return item;

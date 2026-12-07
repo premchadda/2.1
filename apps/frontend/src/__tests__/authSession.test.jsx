@@ -6,6 +6,12 @@ import {
   getInitialUser,
   USER_CACHE_KEY,
 } from "../shared/providers/AuthContext";
+import {
+  EXPLICIT_SIGNOUT_KEY,
+  markExplicitSignOut,
+  clearExplicitSignOut,
+  hasExplicitSignOut,
+} from "../shared/providers/authSession";
 
 describe("applyAuthSession & auth storage (dual-storage with rememberMe)", () => {
   beforeEach(() => {
@@ -81,5 +87,16 @@ describe("applyAuthSession & auth storage (dual-storage with rememberMe)", () =>
     expect(localStorage.getItem("trstprep_refresh_token")).toBeNull();
     expect(localStorage.getItem("trstprep_answers_123")).toBeNull();
     expect(localStorage.getItem("trstprep_user_profile")).toBeNull();
+  });
+
+  it("marks explicit local sign-out and suppresses auth restoration", () => {
+    saveUserCache({ id: "1", name: "Student" }, true);
+    markExplicitSignOut();
+
+    expect(hasExplicitSignOut()).toBe(true);
+    expect(localStorage.getItem(EXPLICIT_SIGNOUT_KEY)).toBe("1");
+
+    clearExplicitSignOut();
+    expect(hasExplicitSignOut()).toBe(false);
   });
 });

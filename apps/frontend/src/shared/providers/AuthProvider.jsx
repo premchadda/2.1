@@ -45,6 +45,10 @@ import {
   saveUserCache,
   applyAuthSession,
   clearAuthTokens,
+  EXPLICIT_SIGNOUT_KEY,
+  markExplicitSignOut,
+  clearExplicitSignOut,
+  hasExplicitSignOut,
 } from "./authSession";
 
 export function AuthProvider({ children }) {
@@ -54,7 +58,7 @@ export function AuthProvider({ children }) {
   // throws), so the purge degrades to a no-op instead of crashing auth.
   const queryClient = useContext(QueryClientContext);
 
-  const initialCachedUser = getInitialUser();
+  const initialCachedUser = hasExplicitSignOut() ? null : getInitialUser();
   const [user, setUser] = useState(initialCachedUser);
   // A cached user is only an optimistic hint; protected routes must wait for
   // the authoritative /api/auth/me validation before rendering.
@@ -71,6 +75,9 @@ export function AuthProvider({ children }) {
   // returning user straight to /dashboard instead of flashing the public
   // homepage. It is a hint only — /api/auth/me remains authoritative.
   const [hasSessionHint, setHasSessionHint] = useState(getInitialSessionHint);
+  const [logoutStatus, setLogoutStatus] = useState(
+    hasExplicitSignOut() ? "local_signout" : "none",
+  );
 
   // Keep the hint in sync with the real outcome in one place:
   //  - any authenticated user  -> marker written (instant fast-path next visit)
@@ -169,6 +176,8 @@ export function AuthProvider({ children }) {
    * login or a logout.
    */
   const endSession = useCallback(async () => {
+    clearExplicitSignOut();
+    setLogoutStatus("none");
     try {
       await purgeUserCaches();
     } catch {
@@ -186,6 +195,27 @@ export function AuthProvider({ children }) {
     } catch {
       // event dispatch is advisory only
     }
+  }, [purgeUserCaches, resetClientAuthState]);
+
+  /**
+   * Tear down a DEAD session (fatal 401/419, cross-tab sign-out). Unlike
+   * endSession() this also drops the tokens and the cached
+   * profile, so it is only ever used when the session is already gone — never
+   * right after a login.
+   *
+   * Centralizing it here guarantees every fatal-401 path clears the same
+   * state: the retained bearer, Web Storage tokens, the cached user, the React
+   * Query cache and the service-worker user-state entries. Leaving any one of
+   * them behind lets the next user on a shared browser see the previous
+   * account's profile/dashboard/notifications when offline or on a slow
+   * network.
+   */
+  const teardownSession = useCallback(async () => {
+    resetClientAuthState();
+    clearAuthTokens();
+    saveUserCache(null);
+    setUser(null);
+    await purgeUserCaches();
   }, [purgeUserCaches, resetClientAuthState]);
 
   const refreshToken = useCallback(async () => {
@@ -221,15 +251,12 @@ export function AuthProvider({ children }) {
       logger.error("Token refresh failed:", err);
       const status = getErrorStatus(err) ?? err?.status;
       if (status === 401 || status === 419) {
-        clearAuthTokens();
-        saveUserCache(null);
-        setUser(null);
-        purgeUserCaches();
+        teardownSession();
         return { success: false, error: "Session expired" };
       }
       return { success: false, error: "Service temporarily unavailable" };
     }
-  }, []);
+  }, [teardownSession]);
 
   const retrySessionCheck = useCallback(() => {
     setSessionCheckFailed(false);
@@ -247,6 +274,16 @@ export function AuthProvider({ children }) {
 
     const checkAuth = async (attempt = 0) => {
       if (!isCurrent()) return;
+      if (hasExplicitSignOut()) {
+        clearAuthTokens();
+        resetClientAuthState();
+        setUser(null);
+        saveUserCache(null);
+        setLoading(false);
+        setAuthResolved(true);
+        setLogoutStatus("local_signout");
+        return;
+      }
       try {
         const { data } = await api.get("/api/auth/me", {
           signal: controller.signal,
@@ -264,11 +301,7 @@ export function AuthProvider({ children }) {
           setUser(frontendUser);
           saveUserCache(frontendUser, prefersPersistentStorage());
         } else {
-          resetClientAuthState();
-          clearAuthTokens();
-          setUser(null);
-          saveUserCache(null);
-          purgeUserCaches();
+          teardownSession();
         }
         setLoading(false);
         setAuthResolved(true);
@@ -291,11 +324,7 @@ export function AuthProvider({ children }) {
           return;
         }
         if (isAuthError) {
-          resetClientAuthState();
-          clearAuthTokens();
-          setUser(null);
-          saveUserCache(null);
-          purgeUserCaches();
+          teardownSession();
           setAuthResolved(true);
         } else {
           setSessionCheckFailed(true);
@@ -309,21 +338,16 @@ export function AuthProvider({ children }) {
       clearTimeout(retryTimer);
       controller.abort();
     };
-  }, [purgeUserCaches, resetClientAuthState, sessionCheckRun]);
+  }, [resetClientAuthState, teardownSession, sessionCheckRun]);
 
   useEffect(() => {
     const handleUnauthorized = () => {
       const wasLoggedIn = Boolean(user || getInitialUser());
-      // FIX 2: forget the retained rotated bearer before anything else can
-      // reuse it — otherwise the dead account's Authorization header keeps
-      // outranking the next account's httpOnly cookie.
-      resetClientAuthState();
-      clearAuthTokens();
-      saveUserCache(null);
-      setUser(null);
-      // FIX 1: a 401 is a session boundary. Anything still cached under a
-      // user-less query key belongs to the account that just died.
-      purgeUserCaches();
+      // A 401 is a session boundary: forget the retained rotated bearer (it
+      // would outrank the next account's httpOnly cookie), the tokens and the
+      // cached profile, and purge anything cached under a user-less query key
+      // that belongs to the account that just died.
+      teardownSession();
       if (wasLoggedIn) {
         toast.error("Your session has expired. Please sign in again.", {
           id: "session-expired-toast",
@@ -333,29 +357,31 @@ export function AuthProvider({ children }) {
 
     window.addEventListener("unauthorized", handleUnauthorized);
     return () => window.removeEventListener("unauthorized", handleUnauthorized);
-  }, [user, purgeUserCaches, resetClientAuthState]);
+  }, [user, teardownSession]);
 
   // SEC-API-08: Cross-tab logout synchronization via storage event listener
   useEffect(() => {
     const handleStorageChange = (e) => {
       if (
         (e.key === SESSION_HINT_KEY && e.newValue === null) ||
+        (e.key === EXPLICIT_SIGNOUT_KEY && e.newValue === "1") ||
         (e.key === USER_CACHE_KEY && e.newValue === null)
       ) {
         // Sibling tab logged out — purge state immediately
         authSequenceRef.current++;
-        resetClientAuthState();
-        clearAuthTokens();
-        saveUserCache(null);
-        setUser(null);
-        purgeUserCaches();
+        teardownSession();
         setAuthResolved(true);
         setLoading(false);
+        setLogoutStatus(
+          e.key === EXPLICIT_SIGNOUT_KEY
+            ? "server_revocation_failed"
+            : "local_signout",
+        );
       }
     };
     window.addEventListener("storage", handleStorageChange);
     return () => window.removeEventListener("storage", handleStorageChange);
-  }, [purgeUserCaches, resetClientAuthState]);
+  }, [teardownSession]);
 
   useEffect(() => {
     setSessionActive(authResolved && Boolean(user));
@@ -413,6 +439,7 @@ export function AuthProvider({ children }) {
         csrfToken: newCsrfToken,
         rememberMe,
       });
+      clearExplicitSignOut();
       const frontendUser = mapUserToFrontend(userData);
       clearDashboardCache();
       setUser(frontendUser);
@@ -545,6 +572,13 @@ export function AuthProvider({ children }) {
         ...botContext,
       });
       const payload = response.data?.data || {};
+      if (payload.registrationAccepted) {
+        return {
+          success: true,
+          registrationAccepted: true,
+          message: response.data.message,
+        };
+      }
       const userData = payload.user;
       if (payload.requiresEmailVerification)
         return {
@@ -595,25 +629,63 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     authSequenceRef.current++;
+    // Local sign-out is fully under our control, so it happens FIRST: a hung
+    // or unreachable API must never keep the user signed in after an explicit
+    // logout. The explicit-sign-out marker also suppresses /me restoration on
+    // reload until a later explicit login clears it.
+    const csrfToken = getCsrfToken();
+    markExplicitSignOut();
+    setLogoutStatus("server_revocation_pending");
+    clearDashboardCache();
+    resetClientAuthState();
+    clearAuthTokens();
+    saveUserCache(null);
+    setUser(null);
+    setError(null);
+    setAuthResolved(true);
+    await purgeUserCaches();
+    if (typeof window !== "undefined")
+      window.dispatchEvent(new CustomEvent("trstprep:data-invalidated"));
+
+    // Revoke server-side (cookie + session) with a bounded wait. The CSRF
+    // token is passed explicitly because the local store was just cleared.
+    let serverRevoked = false;
     try {
-      await api.post("/api/auth/logout");
+      await api.post(
+        "/api/auth/logout",
+        {},
+        {
+          timeout: 8000,
+          headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {},
+        },
+      );
+      serverRevoked = true;
     } catch (err) {
       logger.error("Logout API call failed:", err);
-    } finally {
-      clearDashboardCache();
-      // FIX 2: drop the retained rotated bearer for the account signing out.
-      resetClientAuthState();
-      clearAuthTokens();
-      saveUserCache(null);
-      setUser(null);
-      setError(null);
-      setAuthResolved(true);
-      // FIX 1: purge AFTER saveUserCache(null) so the profile write/clear has
-      // already settled before the caches go.
-      await purgeUserCaches();
-      if (typeof window !== "undefined")
-        window.dispatchEvent(new CustomEvent("trstprep:data-invalidated"));
     }
+
+    if (serverRevoked) {
+      clearExplicitSignOut();
+      setLogoutStatus("server_revocation_confirmed");
+      return {
+        success: true,
+        localSignout: true,
+        serverRevoked: true,
+        error: null,
+      };
+    }
+
+    setLogoutStatus("server_revocation_failed");
+    toast("Signed out locally, but server revocation could not be confirmed.", {
+      id: "logout-server-failed",
+      icon: "⚠️",
+    });
+    return {
+      success: false,
+      localSignout: true,
+      serverRevoked: false,
+      error: "Server logout failed",
+    };
   };
 
   const revokeOtherSessions = async () => {
@@ -641,6 +713,12 @@ export function AuthProvider({ children }) {
       saveUserCache(updatedUser);
       return { success: true, user: updatedUser };
     } catch (err) {
+      const status = getErrorStatus(err) ?? err?.status;
+      if (status === 401 || status === 419) {
+        // A 401 here means the session died mid-edit: tear it down instead of
+        // leaving the previous account's caches for the next user.
+        teardownSession();
+      }
       return { success: false, error: err.message };
     }
   };
@@ -713,6 +791,7 @@ export function AuthProvider({ children }) {
     socket,
     on,
     emit,
+    logoutStatus,
     login,
     verify2FA,
     googleLogin,

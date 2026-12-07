@@ -56,16 +56,120 @@ export function validateQuestion(question, index = 0) {
   };
 }
 
+const MAX_SPREADSHEET_BYTES = 25 * 1024 * 1024;
+const MAX_DECOMPRESSED_ZIP_BYTES = 100 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 500;
+const MAX_SPREADSHEET_SHEETS = 20;
+const MAX_SPREADSHEET_ROWS = 50_000;
+
+/**
+ * Inspect ZIP central directory uncompressed sizes without decompressing,
+ * rejecting zip-bomb / decompression-amplification payloads.
+ */
+function assertSafeZipBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 22) return;
+  // Only inspect PKZIP containers (XLSX/XLSM/ODS); legacy XLS (OLE2) is not ZIP.
+  if (
+    buffer[0] !== 0x50 ||
+    buffer[1] !== 0x4b ||
+    buffer[2] !== 0x03 ||
+    buffer[3] !== 0x04
+  ) {
+    return;
+  }
+
+  // Locate End of Central Directory (0x06054b50) scanning backwards up to 65KB+22
+  const minOffset = Math.max(0, buffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= minOffset; i--) {
+    if (
+      buffer[i] === 0x50 &&
+      buffer[i + 1] === 0x4b &&
+      buffer[i + 2] === 0x05 &&
+      buffer[i + 3] === 0x06
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("Malformed ZIP spreadsheet container");
+  }
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(
+      `Spreadsheet archive exceeds maximum entry limit (${MAX_ZIP_ENTRIES})`,
+    );
+  }
+  if (cdOffset + cdSize > buffer.length) {
+    throw new Error("Malformed ZIP central directory bounds");
+  }
+
+  let offset = cdOffset;
+  let totalUncompressed = 0;
+  for (let i = 0; i < totalEntries && offset + 46 <= cdOffset + cdSize; i++) {
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error("Invalid ZIP central directory entry");
+    }
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const fileNameLen = buffer.readUInt16LE(offset + 28);
+    const extraLen = buffer.readUInt16LE(offset + 30);
+    const commentLen = buffer.readUInt16LE(offset + 32);
+
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > MAX_DECOMPRESSED_ZIP_BYTES) {
+      throw new Error(
+        `Spreadsheet decompressed size exceeds ${MAX_DECOMPRESSED_ZIP_BYTES / (1024 * 1024)} MB safety limit`,
+      );
+    }
+    offset += 46 + fileNameLen + extraLen + commentLen;
+  }
+}
+
+export function safeReadWorkbook(XLSX, buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error("Empty spreadsheet buffer");
+  }
+  if (buffer.length > MAX_SPREADSHEET_BYTES) {
+    throw new Error(
+      `Spreadsheet exceeds ${MAX_SPREADSHEET_BYTES / (1024 * 1024)} MB limit`,
+    );
+  }
+  assertSafeZipBuffer(buffer);
+  const workbook = XLSX.read(buffer, {
+    type: "buffer",
+    sheetRows: MAX_SPREADSHEET_ROWS + 1,
+  });
+  if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+    throw new Error("Spreadsheet contains no worksheets");
+  }
+  if (workbook.SheetNames.length > MAX_SPREADSHEET_SHEETS) {
+    throw new Error(
+      `Spreadsheet exceeds maximum worksheet limit (${MAX_SPREADSHEET_SHEETS})`,
+    );
+  }
+  return workbook;
+}
+
 /**
  * Parse Excel buffer into question objects.
  * Expects columns: question, option_1, option_2, option_3, option_4, answer, explanation
  */
 export async function parseExcelData(buffer, _filename) {
   const XLSX = await import("xlsx-js-style");
-  const workbook = XLSX.read(buffer, { type: "buffer" });
+  const workbook = safeReadWorkbook(XLSX, buffer);
   const sheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
   const data = XLSX.utils.sheet_to_json(sheet);
+  if (data.length > MAX_SPREADSHEET_ROWS) {
+    throw new Error(
+      `Spreadsheet exceeds maximum row limit (${MAX_SPREADSHEET_ROWS})`,
+    );
+  }
 
   return data.map((row) => ({
     id: row.id || row.ID || row.external_id || row.externalQuestionId || null,
@@ -197,9 +301,15 @@ export function extractQuestionsFromParsedJSON(data) {
  */
 export async function parseSpreadsheetBuffer(buffer) {
   const XLSX = await import("xlsx");
-  const workbook = XLSX.read(buffer, { type: "buffer" });
+  const workbook = safeReadWorkbook(XLSX, buffer);
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  if (rows.length > MAX_SPREADSHEET_ROWS) {
+    throw new Error(
+      `Spreadsheet exceeds maximum row limit (${MAX_SPREADSHEET_ROWS})`,
+    );
+  }
+  return rows;
 }
 
 /**
@@ -305,9 +415,10 @@ export async function batchImport(rows, config = {}, onProgress = null) {
     questions: [],
   };
 
-  const client = await pool.connect();
+  let client;
 
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
 
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
@@ -448,10 +559,10 @@ export async function batchImport(rows, config = {}, onProgress = null) {
 
     await client.query("COMMIT");
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client?.query("ROLLBACK");
     throw err;
   } finally {
-    client.release();
+    client?.release();
   }
 
   return results;

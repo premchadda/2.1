@@ -726,7 +726,8 @@ export const adminAPI = {
   },
 
   // Live Tests
-  getLiveTests: () => apiClient.get("/admin/live-tests"),
+  getLiveTests: (params, signal) =>
+    apiClient.get("/admin/live-tests", { params, signal }),
   createLiveTest: (data) => apiClient.post("/admin/live-tests", data),
   updateLiveTest: (id, data) =>
     apiClient.put(`/admin/live-tests/${requireId(id, "id")}`, data),

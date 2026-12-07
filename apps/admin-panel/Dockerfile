@@ -4,18 +4,25 @@ WORKDIR /app
 ARG VITE_API_URL
 ENV VITE_API_URL=${VITE_API_URL}
 
-RUN npm install -g pnpm
+RUN npm install -g pnpm@11.25.0
 
-COPY package*.json pnpm-lock.yaml* ./
-RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else npm ci; fi
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/frontend/package.json apps/frontend/package.json
+COPY apps/admin-panel/package.json apps/admin-panel/package.json
+COPY apps/backend/package.json apps/backend/package.json
+COPY packages/shared-config/package.json packages/shared-config/package.json
+COPY packages/shared-hooks/package.json packages/shared-hooks/package.json
+RUN CI=true pnpm --filter trstprep-admin... install --frozen-lockfile
 
-COPY . .
-RUN if [ -f pnpm-lock.yaml ]; then pnpm run build; else npm run build; fi
+COPY apps/admin-panel apps/admin-panel
+COPY packages/shared-config packages/shared-config
+COPY packages/shared-hooks packages/shared-hooks
+RUN pnpm --filter trstprep-admin run build
 
 # FIX 2.17: Run as non-root user in production
 FROM nginx:1.27.3-alpine
-COPY --from=builder /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/apps/admin-panel/dist /usr/share/nginx/html
+COPY apps/admin-panel/nginx.conf /etc/nginx/conf.d/default.conf
 RUN chown -R nginx:nginx /usr/share/nginx/html && \
     chown -R nginx:nginx /var/cache/nginx && \
     chown -R nginx:nginx /var/log/nginx && \

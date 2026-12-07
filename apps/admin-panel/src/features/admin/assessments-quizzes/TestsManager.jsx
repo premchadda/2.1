@@ -62,6 +62,7 @@ import {
   getSectionName,
   getSeriesExamId,
   getSeriesExamCategoryId,
+  buildTestCategoryPayloadFields,
 } from "./components/questionHelpers.js";
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import ExamHierarchyFilters from "./components/ExamHierarchyFilters";
@@ -94,6 +95,7 @@ const toIsoOrNull = (val) => {
   return Number.isNaN(d.getTime()) ? String(val).trim() : d.toISOString();
 };
 import TestFormModal from "./components/TestFormModal";
+import { isStageInSeriesScope } from "./components/seriesStageScope.js";
 import TestRevisionsDrawer from "./components/TestRevisionsDrawer";
 import {
   validateForm,
@@ -1267,10 +1269,11 @@ function TestsManager() {
   const [pendingAssignTest, setPendingAssignTest] = useState(null);
 
   useEffect(() => {
-    if (deepLinkAppliedRef.current || loading || seriesList.length === 0)
-      return;
+    if (deepLinkAppliedRef.current || loading) return;
     const testIdParam = searchParams.get("testId");
-    const assignMode = searchParams.get("assignMode") === "true";
+    const shouldEdit =
+      searchParams.get("assignMode") === "true" ||
+      searchParams.get("edit") === "true";
     const seriesId = searchParams.get("seriesId");
     const stageId = searchParams.get("stageId");
     if (!testIdParam && !seriesId && !stageId) return;
@@ -1313,10 +1316,19 @@ function TestsManager() {
         if (resolvedStageId) setActiveStageId(String(resolvedStageId));
         if (linkedSeries) setSelectedSeries(linkedSeries);
         setHighlightedTestId(resolvedTestId);
-        if (assignMode) {
-          setPendingAssignTest(normalizedTarget);
-        }
         deepLinkAppliedRef.current = true;
+        if (shouldEdit) {
+          setPendingAssignTest(normalizedTarget);
+          setSearchParams(
+            (previous) => {
+              const next = new URLSearchParams(previous);
+              if (tabId) next.set("tab", tabId);
+              next.delete("edit");
+              return next;
+            },
+            { replace: true },
+          );
+        }
       };
 
       const foundLocal = tests.find((t) => idsEqual(getTestId(t), testIdParam));
@@ -1337,7 +1349,10 @@ function TestsManager() {
         })
         .catch((err) => {
           logger.error("Failed to hydrate testId deep link:", err);
-          if (!cancelled) deepLinkAppliedRef.current = true;
+          if (!cancelled) {
+            deepLinkAppliedRef.current = true;
+            if (shouldEdit) toast.error("Could not open the assessment.");
+          }
         });
 
       return () => {
@@ -1355,6 +1370,7 @@ function TestsManager() {
         if (categoryId) setActiveExamCategoryId(String(categoryId));
         if (examId) setActiveExamId(String(examId));
         setSelectedSeries(series);
+        if (stageId) setActiveStageId(stageId);
         deepLinkAppliedRef.current = true;
       }
       return;
@@ -1368,6 +1384,7 @@ function TestsManager() {
     tests,
     seriesList,
     searchParams,
+    setSearchParams,
     flatTestCategories,
     activeTestCategory,
   ]);
@@ -1864,7 +1881,7 @@ function TestsManager() {
     setFormData(DEFAULT_TEST_FORM);
   };
 
-  const openCreateForm = () => {
+  const openCreateForm = ({ seriesId, stageId, categoryId } = {}) => {
     const type =
       activeTestCategory === "pyp"
         ? "pyp"
@@ -1873,18 +1890,17 @@ function TestsManager() {
           : activeTestCategory === "live-tests"
             ? "live-tests"
             : "mock-tests";
+    const selectedCategory = categoryId ?? selectedTestSubCategoryId;
+    const hasCategory =
+      selectedCategory &&
+      selectedCategory !== "all" &&
+      selectedCategory !== UNASSIGNED_SUBCATEGORY_ID;
     let l1 = "",
       l2 = "",
       l3 = "",
       l4 = "";
-    if (
-      selectedTestSubCategoryId !== "all" &&
-      selectedTestSubCategoryId !== UNASSIGNED_SUBCATEGORY_ID
-    ) {
-      const path = getCategoryPath(
-        selectedTestSubCategoryId,
-        flatTestCategories,
-      );
+    if (hasCategory) {
+      const path = getCategoryPath(selectedCategory, flatTestCategories);
       const subPath = path.length > 1 ? path.slice(1) : path;
       if (subPath.length >= 1) l1 = String(getEntityId(subPath[0]) || "");
       if (subPath.length >= 2) l2 = String(getEntityId(subPath[1]) || "");
@@ -1893,18 +1909,12 @@ function TestsManager() {
     }
     setFormData({
       ...DEFAULT_TEST_FORM,
-      testSeriesId: selectedSeries
-        ? String(getSeriesId(selectedSeries) || "")
-        : "",
-      stageId: activeStageId ? String(activeStageId) : "",
+      testSeriesId: seriesId ?? String(getSeriesId(selectedSeries) ?? ""),
+      stageId: stageId ?? String(activeStageId || ""),
       type,
       status: "draft",
       isLive: activeTestCategory === "live-tests",
-      testCategoryId:
-        selectedTestSubCategoryId !== "all" &&
-        selectedTestSubCategoryId !== UNASSIGNED_SUBCATEGORY_ID
-          ? selectedTestSubCategoryId
-          : "",
+      testCategoryId: hasCategory ? selectedCategory : "",
       subCategoryLevel1: l1,
       subCategoryLevel2: l2,
       subCategoryLevel3: l3,
@@ -1914,6 +1924,26 @@ function TestsManager() {
     setEditingRelationshipSummary(null);
     setShowForm(true);
   };
+
+  useEffect(() => {
+    if (loading || searchParams.get("create") !== "true") return;
+    openCreateForm({
+      seriesId: searchParams.get("seriesId"),
+      stageId: searchParams.get("stageId"),
+      categoryId: searchParams.get("categoryId"),
+    });
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete("create");
+        next.delete("categoryId");
+        return next;
+      },
+      { replace: true },
+    );
+    // The URL flag is consumed once when the assessment data is ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, searchParams, setSearchParams]);
 
   const applySectionPreset = async () => {
     const testId = editingId;
@@ -2196,6 +2226,21 @@ function TestsManager() {
           : editingTest
             ? getStageIdFromTest(editingTest) || activeStageId || null
             : activeStageId || null;
+      const stageScopeSeries =
+        seriesList.find((s) => idsEqual(getSeriesId(s), targetSeriesId)) ||
+        (idsEqual(getSeriesId(selectedSeries), targetSeriesId)
+          ? selectedSeries
+          : null);
+      if (
+        targetStageId &&
+        stageScopeSeries &&
+        !isStageInSeriesScope(stageScopeSeries, targetStageId, stages)
+      ) {
+        toast.error(
+          "The selected stage does not belong to the selected test series. Pick a valid stage or choose 'No specific stage'.",
+        );
+        return;
+      }
       const liveCatRecord = flatTestCategories.find(
         (c) => c.slug === "live-tests" || c.name === "Live Tests",
       );
@@ -2214,9 +2259,22 @@ function TestsManager() {
               ? defaultLiveId
               : null;
       const chosenStageIds = getTestStageIds(targetStageId, data.stageIds);
+      const chosenTestCategory = getTestCategoryRecord(
+        chosenTestCategoryId,
+        flatTestCategories,
+      );
+      // Relationship id and descriptive label are derived separately: the
+      // deepest selected category stays the relationship, subCategory only
+      // carries the child picked below the first cascade level (never an id
+      // copy), so the backend cannot mistake it for the category itself.
+      const { testCategoryId: resolvedTestCategoryId, subCategory } =
+        buildTestCategoryPayloadFields(
+          { ...data, testCategoryId: chosenTestCategoryId },
+          flatTestCategories,
+        );
       if (
         !isTestCategoryEligible(
-          getTestCategoryRecord(chosenTestCategoryId, flatTestCategories),
+          chosenTestCategory,
           targetSeriesId,
           chosenStageIds,
           flatTestCategories,
@@ -2243,8 +2301,8 @@ function TestsManager() {
         stageIds: chosenStageIds,
         category:
           getSeriesExamCategoryId(currentSeries) || activeExamCategoryId || "",
-        testCategoryId: chosenTestCategoryId,
-        subCategory: chosenTestCategoryId,
+        testCategoryId: resolvedTestCategoryId,
+        subCategory,
         type: data.isLive ? "live-tests" : data.type || "mock-tests",
         status: data.status || editingTest?.status || "draft",
         duration: parsedDuration,
@@ -3746,7 +3804,7 @@ function TestsManager() {
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={openCreateForm}
+                    onClick={() => openCreateForm()}
                     className="py-2.5 px-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -4403,7 +4461,7 @@ function TestsManager() {
         applySectionPreset={applySectionPreset}
         seriesList={seriesList}
         selectedSeries={selectedSeries}
-        stages={stagesForActiveExam.length > 0 ? stagesForActiveExam : stages}
+        stages={stages}
       />
 
       <BulkUploadModal

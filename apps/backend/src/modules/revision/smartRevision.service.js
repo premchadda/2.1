@@ -126,9 +126,10 @@ Create a ${options.days || 14}-day revision plan that:
   async getWrongQuestions(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -152,7 +153,7 @@ Create a ${options.days || 14}-day revision plan that:
 
       return result.rows;
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -179,9 +180,10 @@ Create a ${options.days || 14}-day revision plan that:
   async addToRevisionQueue(userId, questionId, priority = "medium") {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const priorityMap = { low: 0, medium: 1, high: 2 };
       const priorityInt =
         priorityMap[priority] !== undefined ? priorityMap[priority] : 1;
@@ -221,7 +223,7 @@ Create a ${options.days || 14}-day revision plan that:
 
       return { action: "added", priority, nextReview };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -231,9 +233,10 @@ Create a ${options.days || 14}-day revision plan that:
   async getDueRevisions(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -278,7 +281,7 @@ Create a ${options.days || 14}-day revision plan that:
         priority: priorityStrMap[row.priority] || "medium",
       }));
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -288,9 +291,10 @@ Create a ${options.days || 14}-day revision plan that:
   async completeRevision(userId, questionId, remembered = true) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       // Get current revision — earliest-due pending row, so the reschedule
       // always targets the row the user was actually shown. review_count is
       // the dedicated column promoted out of metadata JSONB by migration 136
@@ -385,7 +389,7 @@ Create a ${options.days || 14}-day revision plan that:
         reviewCount: reviewCount + 1,
       };
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -395,9 +399,10 @@ Create a ${options.days || 14}-day revision plan that:
   async getRevisionStats(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const result = await client.query(
         `
         SELECT
@@ -414,7 +419,7 @@ Create a ${options.days || 14}-day revision plan that:
 
       return result.rows[0];
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 
@@ -427,9 +432,10 @@ Create a ${options.days || 14}-day revision plan that:
   ) {
     const { pool, dbHelpers } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    const client = await pool.connect();
+    let client;
 
     try {
+      client = await pool.connect();
       const params = [userId];
       let idx = 2;
 
@@ -480,7 +486,7 @@ Create a ${options.days || 14}-day revision plan that:
         return safe;
       });
     } finally {
-      client.release();
+      if (client) client.release();
     }
   },
 };

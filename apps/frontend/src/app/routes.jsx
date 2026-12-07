@@ -27,8 +27,8 @@ const LANDING_PATHS = new Set(["/", "/home"]);
  * loading → public Home → /dashboard (the flash this fixes).
  */
 function RootRoute({ element }) {
-  const { user, isAuthenticated, hasSessionHint } = useAuth();
-  if (user || isAuthenticated || hasSessionHint) {
+  const { user, isAuthenticated, hasSessionHint, authResolved } = useAuth();
+  if (user || isAuthenticated || (authResolved && hasSessionHint)) {
     return <Navigate to="/dashboard" replace />;
   }
   return element;

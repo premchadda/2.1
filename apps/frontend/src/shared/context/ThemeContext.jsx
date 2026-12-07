@@ -21,13 +21,6 @@ function applyThemeDom(isDark) {
     root.classList.remove("dark");
     root.setAttribute("data-theme", "light");
   }
-  try {
-    localStorage.setItem("trstprep_theme", isDark ? "dark" : "light");
-  } catch (e) {
-    if (import.meta.env.DEV)
-      logger.warn("[Theme] Unable to persist theme preference:", e);
-  }
-
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       root.classList.remove("disable-transitions");
@@ -49,6 +42,14 @@ export function ThemeProvider({ children }) {
           ? valueOrUpdater(prev)
           : valueOrUpdater;
       applyThemeDom(next);
+      // Persist only explicit choices: usePublicSettings treats a stored value
+      // as "the user decided" and must not override it with the admin default.
+      try {
+        localStorage.setItem("trstprep_theme", next ? "dark" : "light");
+      } catch (e) {
+        if (import.meta.env.DEV)
+          logger.warn("[Theme] Unable to persist theme preference:", e);
+      }
       return next;
     });
   }, []);

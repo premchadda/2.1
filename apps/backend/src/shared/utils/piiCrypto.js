@@ -13,19 +13,26 @@ import crypto from "crypto";
 
 const ALGO = "aes-256-gcm";
 
+// Explicit, machine-readable configuration failure so callers and ops can tell
+// a missing encryption key apart from a decryption error.
+const piiKeyConfigError = () =>
+  Object.assign(
+    new Error(
+      "DB_ENCRYPTION_KEY (or PGCRYPTO_KEY) must be configured with at least 16 characters in production",
+    ),
+    { code: "PII_ENCRYPTION_KEY_MISSING" },
+  );
+
 export const getKey = () => {
   const raw = process.env.DB_ENCRYPTION_KEY || process.env.PGCRYPTO_KEY;
   if (!raw || raw.length < 16) {
-    if (process.env.NODE_ENV !== "production") {
-      // Deterministic dev/test fallback so encryption functions during local test suites
-      return crypto
-        .createHash("sha256")
-        .update("trstprep-dev-encryption-key-for-local-testing-32-chars")
-        .digest();
-    }
-    throw new Error(
-      "DB_ENCRYPTION_KEY (or PGCRYPTO_KEY) must be configured with at least 16 characters in production",
-    );
+    // Fail closed in production: never fall back to reversible obfuscation.
+    if (process.env.NODE_ENV === "production") throw piiKeyConfigError();
+    // Deterministic dev/test fallback so encryption functions during local test suites
+    return crypto
+      .createHash("sha256")
+      .update("trstprep-dev-encryption-key-for-local-testing-32-chars")
+      .digest();
   }
   // Derive a stable 32-byte key from the secret.
   return crypto.createHash("sha256").update(raw).digest();
@@ -43,6 +50,9 @@ export const encryptPii = (plaintext) => {
   const value = String(plaintext);
   const key = getKey();
   if (!key) {
+    // getKey() already throws in production; keep this guard so the reversible
+    // dev obfuscation can never be emitted there if that ever changes.
+    if (process.env.NODE_ENV === "production") throw piiKeyConfigError();
     // Dev-only obfuscation; not secure. Emits a header so it is obviously not ciphertext.
     return "dev:" + Buffer.from(value, "utf8").toString("base64");
   }

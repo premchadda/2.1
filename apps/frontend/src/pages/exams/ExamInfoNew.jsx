@@ -8,6 +8,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link } from "react-router-dom";
+import { useAuth } from "../../shared/providers/AuthContext";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import {
   getExamCategories,
@@ -18,6 +19,7 @@ import {
   getExamYearlyData,
 } from "../../shared/lib/dataService";
 import { toast } from "react-hot-toast";
+import ExamDetailSkeleton from "../../shared/components/common/ExamDetailSkeleton";
 import {
   Bell,
   Layout,
@@ -51,10 +53,13 @@ import {
   Layers,
   ClipboardList,
   GitBranch,
+  X,
 } from "lucide-react";
 import {
   STATIC_EXAM_CONTENT,
   DEFAULT_EXAM_CONTENT as DEFAULT_CONTENT,
+  getIndicativeFallbackFields,
+  resolveExamSyllabus,
 } from "../../shared/config/examFallbackContent";
 
 // Static classes per exam-status color (Tailwind needs literals)
@@ -144,6 +149,9 @@ const normalizeImportantDates = (raw) => {
 };
 
 function ExamInfoNew() {
+  const { user } = useAuth();
+  const accountKey = user?.id || user?._id || user?.email || "guest";
+  const examBookmarksKey = `bookmarkedExams:${accountKey}`;
   const { examId } = useParams();
   const navigate = useNavigate();
 
@@ -171,6 +179,8 @@ function ExamInfoNew() {
   const [reportCategory, setReportCategory] = useState("");
   const [reportDetails, setReportDetails] = useState("");
   const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [indicativeNoticeDismissed, setIndicativeNoticeDismissed] =
+    useState(false);
 
   useEffect(() => {
     return () => {
@@ -211,41 +221,31 @@ function ExamInfoNew() {
       const updatesList = updatesData.data?.data || [];
       const yearlyMap = yearlyRes.data?.data || {};
 
-      // Fetch real previous-year papers for this exam from the PYP API
-      try {
-        const pypRes = await api.get(
+      const [pypResult, faqResult, infoResult] = await Promise.allSettled([
+        api.get(
           `/api/previous-year-papers?exam=${encodeURIComponent(examId)}&limit=50`,
-        );
-        if (!signal?.aborted) {
-          const pypData = pypRes.data?.data || pypRes.data || [];
+        ),
+        api.get("/api/faqs"),
+        api.get("/api/exam-info"),
+      ]);
+
+      if (!signal?.aborted) {
+        if (pypResult.status === "fulfilled") {
+          const pypData =
+            pypResult.value.data?.data || pypResult.value.data || [];
           setPypPapers(Array.isArray(pypData) ? pypData : []);
         }
-      } catch (pypErr) {
-        if (import.meta.env.DEV)
-          logger.warn("Failed to fetch previous year papers", pypErr);
-        if (!signal?.aborted) setPypPapers([]);
-      }
-
-      // Fetch real FAQs from the public API — no hardcoded fallback
-      try {
-        const faqRes = await api.get("/api/faqs");
-        if (!signal?.aborted) {
-          const faqData = faqRes.data?.data || faqRes.data || [];
+        if (faqResult.status === "fulfilled") {
+          const faqData =
+            faqResult.value.data?.data || faqResult.value.data || [];
           setFaqs(Array.isArray(faqData) ? faqData : []);
         }
-      } catch (faqErr) {
-        if (import.meta.env.DEV) logger.warn("Failed to fetch FAQs", faqErr);
-        if (!signal?.aborted) setFaqs([]);
       }
 
-      let allExamInfo = [];
-      try {
-        const infoRes = await api.get("/api/exam-info");
-        allExamInfo = infoRes.data?.data || [];
-      } catch (err) {
-        if (import.meta.env.DEV)
-          logger.warn("Failed to fetch exam info from DB", err);
-      }
+      const allExamInfo =
+        infoResult.status === "fulfilled"
+          ? infoResult.value.data?.data || []
+          : [];
 
       // Try to find the specific exam info
       const dynamicInfo = allExamInfo.find((e) => e.examId === examId);
@@ -297,10 +297,20 @@ function ExamInfoNew() {
         (matchedKey ? STATIC_EXAM_CONTENT[matchedKey] : null) ||
         DEFAULT_CONTENT;
 
+      // Curated guide content (examFallbackContent) fills any field the
+      // database does not provide. Those fields are indicative, not
+      // authoritative, so track exactly which ones came from the guide.
+      const indicativeFields = getIndicativeFallbackFields(
+        dynamicInfo,
+        staticContent,
+      );
+
       // Merge data giving priority to dynamic info
       const mergedExamData = {
         ...baseExam,
         ...dynamicInfo,
+        isIndicative: indicativeFields.length > 0,
+        indicativeFields,
         static: {
           ...staticContent,
           overview: dynamicInfo?.description || staticContent.overview,
@@ -309,7 +319,10 @@ function ExamInfoNew() {
           basicAgeLimit: dynamicInfo?.ageLimit || staticContent.basicAgeLimit,
           selectionProcess:
             dynamicInfo?.selectionProcess || staticContent.selectionProcess,
-          syllabus: dynamicInfo?.syllabus || staticContent.syllabus || "",
+          syllabus: resolveExamSyllabus(
+            dynamicInfo?.syllabus ?? baseExam?.syllabus,
+            staticContent.syllabus,
+          ),
           // if there are more fields like notification etc., they are in mergedExamData root
         },
       };
@@ -336,7 +349,7 @@ function ExamInfoNew() {
       // Check bookmarks
       try {
         const bookmarks = JSON.parse(
-          localStorage.getItem("bookmarkedExams") || "[]",
+          localStorage.getItem(examBookmarksKey) || "[]",
         );
         setIsBookmarked(bookmarks.includes(examId));
       } catch {
@@ -356,16 +369,27 @@ function ExamInfoNew() {
   const toggleBookmark = useCallback(() => {
     let bookmarks;
     try {
-      bookmarks = JSON.parse(localStorage.getItem("bookmarkedExams") || "[]");
+      bookmarks = JSON.parse(localStorage.getItem(examBookmarksKey) || "[]");
     } catch {
       bookmarks = [];
     }
     const newBookmarks = isBookmarked
       ? bookmarks.filter((id) => id !== examId)
       : [...bookmarks, examId];
-    localStorage.setItem("bookmarkedExams", JSON.stringify(newBookmarks));
+    localStorage.setItem(examBookmarksKey, JSON.stringify(newBookmarks));
     setIsBookmarked(!isBookmarked);
-  }, [examId, isBookmarked]);
+  }, [examBookmarksKey, examId, isBookmarked]);
+
+  useEffect(() => {
+    try {
+      const bookmarks = JSON.parse(
+        localStorage.getItem(examBookmarksKey) || "[]",
+      );
+      setIsBookmarked(Array.isArray(bookmarks) && bookmarks.includes(examId));
+    } catch {
+      setIsBookmarked(false);
+    }
+  }, [accountKey, examBookmarksKey, examId]);
 
   // Share exam (Web Share API + clipboard fallback)
   const handleShare = useCallback(async () => {
@@ -487,146 +511,7 @@ function ExamInfoNew() {
   ];
 
   if (loading) {
-    return (
-      <div
-        className="min-h-screen bg-gray-50 dark:bg-gray-900"
-        role="status"
-        aria-busy="true"
-        aria-label="Loading exam details"
-      >
-        <span className="sr-only">Loading exam details...</span>
-
-        {/* Breadcrumb Skeleton */}
-        <div
-          aria-hidden="true"
-          className="hidden sm:block bg-white dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700 py-3"
-        >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="h-4 w-56 rounded skeleton-enhanced" />
-          </div>
-        </div>
-
-        {/* Hero Banner Skeleton */}
-        <div
-          aria-hidden="true"
-          className="bg-gradient-to-br from-[#0f0c29] via-[#302b63] to-[#24243e] py-4 md:py-10"
-        >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
-            <div className="flex items-center gap-2 flex-wrap">
-              {[1, 2, 3].map((yr) => (
-                <div
-                  key={yr}
-                  className="h-7 w-16 rounded-full skeleton-enhanced opacity-35"
-                />
-              ))}
-              <div className="ml-auto h-7 w-28 rounded-full skeleton-enhanced opacity-35" />
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-              <div className="w-12 h-12 md:w-16 md:h-16 rounded-xl md:rounded-2xl skeleton-enhanced opacity-40 shrink-0" />
-              <div className="flex-1 space-y-2.5">
-                <div className="h-4 w-24 rounded-md skeleton-enhanced opacity-30" />
-                <div className="h-8 md:h-10 w-72 max-w-full rounded-xl skeleton-enhanced opacity-40" />
-                <div className="h-4 w-96 max-w-full rounded-lg skeleton-enhanced opacity-25" />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 md:flex md:flex-wrap gap-2 md:gap-3">
-              {[1, 2, 3, 4].map((chip) => (
-                <div
-                  key={chip}
-                  className="h-12 md:w-36 rounded-xl skeleton-enhanced opacity-30"
-                />
-              ))}
-            </div>
-
-            <div className="flex flex-wrap gap-2 md:gap-3">
-              <div className="h-9 w-36 rounded-xl skeleton-enhanced opacity-40" />
-              <div className="h-9 w-24 rounded-xl skeleton-enhanced opacity-30" />
-              <div className="h-9 w-24 rounded-xl skeleton-enhanced opacity-30" />
-            </div>
-          </div>
-        </div>
-
-        {/* Tabs & Two-Column Content Skeleton */}
-        <div
-          aria-hidden="true"
-          className="max-w-7xl mx-auto px-3 py-4 sm:py-6 pb-10 md:pb-8"
-        >
-          <div className="bg-white/95 dark:bg-gray-900/95 border-b border-gray-100 dark:border-gray-700 mb-5 py-2 flex gap-2 overflow-hidden">
-            {[1, 2, 3, 4, 5, 6, 7].map((tab) => (
-              <div
-                key={tab}
-                className="h-7 w-24 shrink-0 rounded-md skeleton-enhanced"
-              />
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-8">
-            <div className="lg:col-span-2 space-y-4 sm:space-y-6">
-              {/* Overview Card */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-indigo-100 dark:border-indigo-800/60 p-4 sm:p-6 shadow-sm space-y-4">
-                <div className="h-6 w-40 rounded-lg skeleton-enhanced" />
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((cell) => (
-                    <div
-                      key={cell}
-                      className="h-14 rounded-lg skeleton-enhanced"
-                    />
-                  ))}
-                </div>
-                <div className="flex flex-wrap gap-2 pt-3 border-t border-gray-100 dark:border-gray-700">
-                  <div className="h-9 w-28 rounded-lg skeleton-enhanced" />
-                  <div className="h-9 w-36 rounded-lg skeleton-enhanced" />
-                  <div className="h-9 w-32 rounded-lg skeleton-enhanced" />
-                </div>
-              </div>
-
-              {/* Latest Updates / Key Dates Strip */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-5 space-y-3">
-                <div className="h-5 w-36 rounded skeleton-enhanced" />
-                {[1, 2, 3].map((row) => (
-                  <div
-                    key={row}
-                    className="h-4 w-full rounded skeleton-enhanced"
-                  />
-                ))}
-              </div>
-
-              {/* About Card */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6 space-y-3">
-                <div className="h-6 w-44 rounded skeleton-enhanced" />
-                <div className="h-4 w-full rounded skeleton-enhanced" />
-                <div className="h-4 w-5/6 rounded skeleton-enhanced" />
-                <div className="h-4 w-2/3 rounded skeleton-enhanced" />
-              </div>
-            </div>
-
-            {/* Right Sidebar */}
-            <div className="space-y-4 sm:space-y-6">
-              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3">
-                <div className="h-5 w-32 rounded skeleton-enhanced" />
-                {[1, 2, 3].map((item) => (
-                  <div key={item} className="flex justify-between items-center">
-                    <div className="h-3.5 w-24 rounded skeleton-enhanced" />
-                    <div className="h-3.5 w-16 rounded skeleton-enhanced" />
-                  </div>
-                ))}
-              </div>
-              <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-5 space-y-3">
-                <div className="h-5 w-40 rounded skeleton-enhanced" />
-                {[1, 2, 3].map((btn) => (
-                  <div
-                    key={btn}
-                    className="h-11 w-full rounded-xl skeleton-enhanced"
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+    return <ExamDetailSkeleton />;
   }
 
   if (error === "Exam not found") {
@@ -854,6 +739,33 @@ function ExamInfoNew() {
 
       {/* Main Content */}
       <div className="max-w-7xl mx-auto px-3 py-4 sm:py-6 pb-10 md:pb-8">
+        {examData?.isIndicative && !indicativeNoticeDismissed && (
+          <div
+            role="note"
+            className="mb-4 flex items-start gap-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-900/20 px-3 py-2.5 sm:px-4"
+          >
+            <Info
+              className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
+            <p className="flex-1 text-[11px] sm:text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+              <span className="font-bold">Indicative information:</span>{" "}
+              {examData.indicativeFields?.length
+                ? `the ${examData.indicativeFields.join(", ")} shown here comes from our general exam guide, not the latest official notification.`
+                : "some details here come from our general exam guide, not the latest official notification."}{" "}
+              Verify dates, eligibility and vacancies with the official
+              notification before applying.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIndicativeNoticeDismissed(true)}
+              aria-label="Dismiss indicative information notice"
+              className="shrink-0 rounded-md p-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {/* ── Tab Navigation ── sticky, compact mode ── */}
         <div className="sticky top-0 z-30 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-700 shadow-sm mb-5 -mx-3 sm:-mx-4 lg:-mx-8 px-3 sm:px-4 lg:px-8">
           <div className="overflow-x-auto scrollbar-thin">
@@ -1165,6 +1077,22 @@ function ExamInfoNew() {
             {/* Syllabus Tab */}
             {activeTab === "syllabus" && (
               <div className="space-y-6">
+                {examData?.static?.syllabus?.text && (
+                  <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-gray-700 dark:bg-gray-800 sm:p-6">
+                    <h2 className="mb-3 text-xl font-bold">Syllabus</h2>
+                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700 dark:text-gray-300">
+                      {examData.static.syllabus.text}
+                    </p>
+                  </div>
+                )}
+                {!examData?.static?.syllabus?.text &&
+                  !examData?.static?.syllabus?.tier1 &&
+                  !examData?.static?.syllabus?.tier2 && (
+                    <p className="rounded-2xl border border-gray-100 p-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-400">
+                      The syllabus has not been published yet. Check the
+                      official exam notification for the latest details.
+                    </p>
+                  )}
                 {examData?.static?.syllabus?.tier1 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
@@ -1454,10 +1382,10 @@ function ExamInfoNew() {
                         </div>
                       );
                     })()}
-                    {examData?.syllabus ? (
+                    {examData?.static?.syllabus?.text ? (
                       <div className="prose prose-indigo max-w-none">
                         <pre className="whitespace-pre-wrap font-sans text-sm text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-900 rounded-xl p-4 border border-gray-100 dark:border-gray-700">
-                          {examData.syllabus}
+                          {examData.static.syllabus.text}
                         </pre>
                       </div>
                     ) : (

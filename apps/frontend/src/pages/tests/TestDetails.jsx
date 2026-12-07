@@ -1051,12 +1051,9 @@ function TestDetails() {
           if (Array.isArray(testsData)) {
             testsData.forEach((test) => {
               const tid = String(
-                test.id ??
-                  test._id ??
-                  test.public_id ??
-                  test.slug ??
-                  Math.random(),
+                test.id ?? test._id ?? test.public_id ?? test.slug ?? "",
               );
+              if (!tid) return;
               if (!seenIds.has(tid)) {
                 seenIds.add(tid);
                 uniqueTests.push(test);
@@ -1234,7 +1231,7 @@ function TestDetails() {
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgba(100,116,139,0.22)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
         />
 
-        <div className="relative z-10 mx-auto px-2 sm:px-4 lg:px-4 pb-6 pt-2 md:pt-0">
+        <div className="relative z-10 mx-auto px-2 sm:px-4 lg:px-4 pt-3 sm:pt-4 md:pt-5 pb-6">
           {/* Hero Skeleton */}
           <div className="bg-white/90 dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 mb-6 shadow-sm">
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 md:gap-6">
@@ -1436,7 +1433,7 @@ function TestDetails() {
         <meta property="og:type" content="website" />
         <meta property="og:image" content="/og-image.png" />
       </Helmet>
-      <div className="mx-auto px-2 sm:px-4 lg:px-4 pb-6">
+      <div className="mx-auto px-2 sm:px-4 lg:px-4 pt-3 sm:pt-4 md:pt-5 pb-6">
         {/* Coming Soon Banner */}
         {showComingSoonBanner && (
           <div className="bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-900/20 dark:to-orange-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 mb-4">
@@ -1475,7 +1472,7 @@ function TestDetails() {
         )}
 
         {/* FULL WIDTH HERO SECTION */}
-        <div className="relative bg-gradient-to-br from-indigo-50 via-slate-50 to-indigo-100 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-950 rounded-2xl sm:rounded-3xl border border-indigo-100 dark:border-indigo-950/40 p-4 sm:p-6 md:p-8 mb-6 mt-2 md:mt-0 shadow-card dark:shadow-2xl transition-all duration-300">
+        <div className="relative bg-gradient-to-br from-indigo-50 via-slate-50 to-indigo-100 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-950 rounded-2xl sm:rounded-3xl border border-indigo-100 dark:border-indigo-950/40 p-4 sm:p-6 md:p-8 mb-6 shadow-card dark:shadow-2xl transition-all duration-300">
           {/* Animated Glow Background Effects */}
           <div className="absolute inset-0 overflow-hidden pointer-events-none z-0 rounded-2xl sm:rounded-3xl">
             <div className="absolute -top-40 -left-40 w-96 h-96 bg-indigo-400/10 dark:bg-indigo-500/15 rounded-full blur-3xl animate-pulse duration-[8000ms]" />

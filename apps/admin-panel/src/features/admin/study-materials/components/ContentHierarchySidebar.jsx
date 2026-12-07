@@ -2,9 +2,13 @@ import { Book, ChevronRight } from "lucide-react";
 import { FormSelect } from "../../../../shared/components/common/FormField";
 
 export default function ContentHierarchySidebar({
-  catalog = [],
+  subjects = [],
+  studyMaterials = [],
+  selectedSubjectId = "",
+  selectedMaterialId = "",
+  onSubjectChange,
+  onMaterialChange,
   selectedContext,
-  selectContext = () => {},
   selectedChapterId = "",
   setSelectedChapterId = () => {},
   selectedTopicId = "",
@@ -20,25 +24,15 @@ export default function ContentHierarchySidebar({
     ? filteredContent
     : [];
 
-  const contextOptions = [
-    { type: "subject", group: "Subjects" },
-    { type: "material", group: "Study materials" },
-  ]
-    .map(({ type, group }) => ({
-      group,
-      options: catalog
-        .filter((entry) => entry.type === type)
-        .map((entry) => {
-          const inactive =
-            entry.isActive === false || entry.is_active === false;
-          const baseLabel = entry.title || entry.name || "Untitled";
-          return {
-            value: entry.contextKey,
-            label: inactive ? `${baseLabel} (Inactive)` : baseLabel,
-          };
-        }),
-    }))
-    .filter(({ options }) => options.length > 0);
+  const toOptions = (rows) =>
+    rows.map((record) => {
+      const inactive = record.isActive === false || record.is_active === false;
+      const label = record.title || record.name || "Untitled";
+      return {
+        value: record.id,
+        label: inactive ? `${label} (Inactive)` : label,
+      };
+    });
   const selectedChapter = safeChapters.find(
     (c) => String(c?._id || c?.id) === selectedChapterId,
   );
@@ -56,17 +50,27 @@ export default function ContentHierarchySidebar({
 
         <div className="mb-3">
           <FormSelect
-            label="Subject or study material"
-            value={selectedContext?.contextKey ?? ""}
-            onChange={(e) => selectContext(e.target.value)}
-            options={contextOptions}
-            placeholder="All content"
+            label="Subject"
+            value={selectedSubjectId}
+            onChange={(event) => onSubjectChange(event.target.value)}
+            options={toOptions(subjects)}
+            placeholder="All subjects"
+          />
+        </div>
+
+        <div className="mb-3">
+          <FormSelect
+            label="Study material scope"
+            value={selectedMaterialId}
+            onChange={(event) => onMaterialChange(event.target.value)}
+            options={toOptions(studyMaterials)}
+            placeholder="All study materials"
           />
         </div>
 
         <div className="mb-3">
           <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
-            2. Chapter
+            Chapter
             {!selectedContext && (
               <span className="ml-1 text-gray-400 dark:text-gray-500 font-normal normal-case">
                 (pick a context first)
@@ -92,7 +96,7 @@ export default function ContentHierarchySidebar({
 
         <div>
           <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
-            3. Topic
+            Topic
             {!selectedChapterId && (
               <span className="ml-1 text-gray-400 dark:text-gray-500 font-normal normal-case">
                 (pick chapter first)

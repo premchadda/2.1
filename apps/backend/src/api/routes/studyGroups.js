@@ -1,5 +1,5 @@
 import express from "express";
-import { protect } from "../../middleware/auth.middleware.js";
+import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
 import { idsMatch } from "../../services/core/common.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -9,10 +9,15 @@ import {
   submitDuelAnswer,
   getDuelStatus,
 } from "../../services/core/studyMatchmakerService.js";
+import { requireStudyGroupAccess } from "../../services/core/groupAccess.js";
 import { sanitizeUserContent } from "../../middleware/htmlSanitizer.js";
 import { broadcastToRoom } from "../../infrastructure/websocket/websocketManager.js";
+import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 
 const router = express.Router();
+
+// Admin-configured availability gate (SettingsService coming-soon config).
+router.use(requireFeatureAvailable("studyGroups"));
 
 // @route   GET /api/study-groups
 // @desc    Get all study groups
@@ -88,19 +93,19 @@ router.get("/", async (req, res) => {
 
 // @route   GET /api/study-groups/:id
 // @desc    Get single study group with members
-// @access  Public
-router.get("/:id", async (req, res, next) => {
+// @access  Public (Private groups require membership)
+router.get("/:id", optionalAuth, async (req, res, next) => {
   try {
     const { id } = req.params;
     if (id === "my" || id === "categories") return next();
 
-    const group = await dbHelpers.findById("studyGroups", id);
-
-    if (!group) {
+    const access = await requireStudyGroupAccess(id, req.user);
+    if (!access.ok) {
       return res
-        .status(404)
-        .json({ success: false, message: "Study group not found" });
+        .status(access.status)
+        .json({ success: false, message: access.message });
     }
+    const group = access.group;
 
     // Get members
     const members = await dbHelpers.find("studyGroupMembers", {
@@ -264,10 +269,17 @@ router.post("/:id/join", protect, async (req, res) => {
 
     const group = await dbHelpers.findById("studyGroups", id);
 
-    if (!group) {
+    if (!group || group.isActive === false) {
       return res
         .status(404)
         .json({ success: false, message: "Study group not found" });
+    }
+
+    if (group.isPrivate && !req.user?.isAdmin && req.user?.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Invite required to join a private study group",
+      });
     }
 
     // Check if already a member
@@ -492,10 +504,20 @@ router.get("/categories", async (req, res) => {
 // @route   GET /api/study-groups/:id/messages
 // @desc    Get messages in a study group
 // @access  Public / Private
-router.get("/:id/messages", async (req, res) => {
+router.get("/:id/messages", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { limit = 50, offset = 0 } = req.query;
+
+    // Private group chat is members-only (401 anonymous / 403 non-member).
+    // Public group chat stays readable so prospective members can see what the
+    // circle is about before joining.
+    const access = await requireStudyGroupAccess(id, req.user);
+    if (!access.ok) {
+      return res
+        .status(access.status)
+        .json({ success: false, message: access.message });
+    }
 
     const messages = await dbHelpers.find("studyGroupMessages", {
       groupId: id,
@@ -551,6 +573,15 @@ router.post(
           .json({ success: false, message: "Message content is required" });
       }
 
+      const access = await requireStudyGroupAccess(id, req.user, {
+        requireMembership: true,
+      });
+      if (!access.ok) {
+        return res
+          .status(access.status)
+          .json({ success: false, message: access.message });
+      }
+
       const newMsg = await dbHelpers.insertOne("studyGroupMessages", {
         groupId: id,
         userId: req.user.id,
@@ -593,9 +624,15 @@ router.post(
 // ===== GROUP POSTS =====
 // @route   GET /api/study-groups/:id/posts
 // @desc    Get discussion posts for a study group
-router.get("/:id/posts", async (req, res) => {
+router.get("/:id/posts", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
+    const access = await requireStudyGroupAccess(id, req.user);
+    if (!access.ok) {
+      return res
+        .status(access.status)
+        .json({ success: false, message: access.message });
+    }
     const posts = await dbHelpers.find("communityPosts", {
       groupId: id,
       isActive: true,
@@ -635,6 +672,14 @@ router.get("/:id/posts", async (req, res) => {
 router.post("/:id/posts", protect, sanitizeUserContent(), async (req, res) => {
   try {
     const { id } = req.params;
+    const access = await requireStudyGroupAccess(id, req.user, {
+      requireMembership: true,
+    });
+    if (!access.ok) {
+      return res
+        .status(access.status)
+        .json({ success: false, message: access.message });
+    }
     // NOTE: a `tags` field used to be accepted on post creation and never
     // persisted. It was removed rather than left implying tagging works.
     const { title, content, postType = "discussion" } = req.body;
@@ -673,11 +718,17 @@ router.post("/:id/posts", protect, sanitizeUserContent(), async (req, res) => {
 
 // @route   GET /api/study-groups/:id/posts/:postId
 // @desc    Get single post with comments
-router.get("/:id/posts/:postId", async (req, res) => {
+router.get("/:id/posts/:postId", optionalAuth, async (req, res) => {
   try {
-    const { postId } = req.params;
+    const { id, postId } = req.params;
+    const access = await requireStudyGroupAccess(id, req.user);
+    if (!access.ok) {
+      return res
+        .status(access.status)
+        .json({ success: false, message: access.message });
+    }
     const post = await dbHelpers.findById("communityPosts", postId);
-    if (!post) {
+    if (!post || String(post.groupId) !== String(id)) {
       return res
         .status(404)
         .json({ success: false, message: "Post not found" });
@@ -719,13 +770,29 @@ router.post(
   sanitizeUserContent(),
   async (req, res) => {
     try {
-      const { postId } = req.params;
+      const { id, postId } = req.params;
       const { content } = req.body;
 
       if (!content || !content.trim()) {
         return res
           .status(400)
           .json({ success: false, message: "Comment content is required" });
+      }
+
+      const access = await requireStudyGroupAccess(id, req.user, {
+        requireMembership: true,
+      });
+      if (!access.ok) {
+        return res
+          .status(access.status)
+          .json({ success: false, message: access.message });
+      }
+
+      const post = await dbHelpers.findById("communityPosts", postId);
+      if (!post || String(post.groupId) !== String(id)) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Post not found" });
       }
 
       const comment = await dbHelpers.insertOne("communityComments", {
@@ -755,9 +822,17 @@ router.post(
 // @desc    Like / toggle upvote on a group post
 router.post("/:id/posts/:postId/like", protect, async (req, res) => {
   try {
-    const { postId } = req.params;
+    const { id, postId } = req.params;
+    const access = await requireStudyGroupAccess(id, req.user, {
+      requireMembership: true,
+    });
+    if (!access.ok) {
+      return res
+        .status(access.status)
+        .json({ success: false, message: access.message });
+    }
     const post = await dbHelpers.findById("communityPosts", postId);
-    if (!post) {
+    if (!post || String(post.groupId) !== String(id)) {
       return res
         .status(404)
         .json({ success: false, message: "Post not found" });
@@ -786,9 +861,9 @@ router.post("/:id/posts/:postId/like", protect, async (req, res) => {
 // @desc    Pin / unpin a group post
 router.put("/:id/posts/:postId/pin", protect, async (req, res) => {
   try {
-    const { postId } = req.params;
+    const { id, postId } = req.params;
     const post = await dbHelpers.findById("communityPosts", postId);
-    if (!post) {
+    if (!post || String(post.groupId) !== String(id)) {
       return res
         .status(404)
         .json({ success: false, message: "Post not found" });
@@ -796,14 +871,14 @@ router.put("/:id/posts/:postId/pin", protect, async (req, res) => {
 
     // Verify requester is author or group admin
     const requesterMember = await dbHelpers.findOne("studyGroupMembers", {
-      groupId: req.params.id,
+      groupId: id,
       userId: req.user.id,
       isActive: { $ne: false },
     });
     const hasAuthor = Boolean(post.userId || post.authorId);
     const isAuthor = hasAuthor
       ? idsMatch(post.userId || post.authorId, req.user.id)
-      : true;
+      : false;
     const isGroupAdmin = requesterMember?.role === "admin" || req.user?.isAdmin;
     if (!isAuthor && !isGroupAdmin) {
       return res.status(403).json({
@@ -895,10 +970,16 @@ router.post("/duels/create", protect, async (req, res) => {
       name: opponentName || `Player #${opponentId}`,
     };
     const duel = createQuizDuel(initiator, opponent, { subject });
+    const sanitizedDuel = {
+      ...duel,
+      questions: (duel.questions || []).map(
+        ({ correctOption: _co, ...rest }) => rest,
+      ),
+    };
 
     res.status(201).json({
       success: true,
-      data: duel,
+      data: sanitizedDuel,
     });
   } catch (error) {
     res
@@ -912,14 +993,14 @@ router.post("/duels/create", protect, async (req, res) => {
 // @access  Protected
 router.get("/duels/:duelId", protect, async (req, res) => {
   try {
-    const duel = getDuelStatus(req.params.duelId);
+    const duel = getDuelStatus(req.params.duelId, req.user.id);
     res.json({
       success: true,
       data: duel,
     });
   } catch (error) {
     res
-      .status(404)
+      .status(error?.status || 404)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });

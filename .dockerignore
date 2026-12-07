@@ -1,0 +1,15 @@
+.git
+**/node_modules
+**/dist
+**/coverage
+**/.env
+**/.env.*
+!**/.env.example
+Dev Files
+.venv
+graphify-out
+supabase_data
+**/*.log
+**/uploads
+**/.email-spool
+**/storage

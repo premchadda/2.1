@@ -8,6 +8,7 @@ import { ThemeProvider } from "./shared/context/ThemeContext.jsx";
 import { setSharedApiClient } from "@trstprep/shared-hooks";
 import { adminAPI } from "./shared/lib/dataService.js";
 import App from "./App.jsx";
+import AdminPwaUpdatePrompt from "./shared/components/pwa/AdminPwaUpdatePrompt.jsx";
 import "./styles/tokens.css";
 import "./styles/index.css";
 import { setQueryClient } from "./shared/lib/queryClientRegistry.js";
@@ -87,6 +88,7 @@ function Main() {
                   },
                 }}
               />
+              <AdminPwaUpdatePrompt />
               <App />
             </ThemeProvider>
           </AuthProvider>

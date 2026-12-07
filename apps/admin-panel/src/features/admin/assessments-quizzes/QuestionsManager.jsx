@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Trash2,
   Save,
@@ -45,9 +45,9 @@ import QuestionForm from "./components/QuestionForm";
 import {
   alignOptionTranslations,
   getChoiceOptionIds,
+  getEditorAnswer,
 } from "./components/questionOptionEdits";
 import ActivityLogModal from "./components/ActivityLogModal";
-import SimpleTestModal from "./components/SimpleTestModal";
 import QuestionPreviewDrawer from "./components/QuestionPreviewDrawer";
 import QuestionVersionHistoryModal from "./components/QuestionVersionHistoryModal";
 import TestPreviewDrawer from "./components/TestPreviewDrawer";
@@ -59,12 +59,7 @@ import SeriesWorkspaceModal from "./components/SeriesWorkspaceModal";
 import AuditQuestionsView from "./components/AuditQuestionsView";
 import ImportHistoryModal from "./components/ImportHistoryModal";
 import PassagesModal from "./components/PassagesModal";
-import {
-  getTestCategoryRecord,
-  getTestStageIds,
-  isTestCategoryEligible,
-  resolveTestCategoryTabId,
-} from "../../../shared/utils/categoryHelpers.js";
+import { resolveTestCategoryTabId } from "../../../shared/utils/categoryHelpers.js";
 
 import {
   QUESTION_CATEGORIES,
@@ -133,24 +128,8 @@ const DEFAULT_FORM_DATA = {
   expectedVersion: null,
 };
 
-const DEFAULT_TEST_FORM = {
-  title: "",
-  description: "",
-  duration: 60,
-  totalQuestions: 0,
-  totalMarks: 100,
-  passingMarks: 33,
-  negativeMarking: 0.5,
-  difficulty: "medium",
-  type: "mock",
-  status: "draft",
-  tags: "",
-  isPro: false,
-  isComingSoon: false,
-  isLive: false,
-};
-
 function QuestionsManager() {
+  const navigate = useNavigate();
   const {
     categories: examCategories,
     exams: examsFromHook,
@@ -160,6 +139,7 @@ function QuestionsManager() {
   } = useExamCategories();
   const [searchParams, setSearchParams] = useSearchParams();
   const [questions, setQuestions] = useState([]);
+  const [allTestCategories, setAllTestCategories] = useState([]);
   const [subjects, setSubjects] = useState([]);
   const [chapters, setChapters] = useState([]);
   const [topics, setTopics] = useState([]);
@@ -225,10 +205,6 @@ function QuestionsManager() {
     setSubCategoryPath(clean);
     setSelectedTestSubCategoryId(clean[clean.length - 1] || "all");
   }, []);
-  const [showTestForm, setShowTestForm] = useState(false);
-  const [editingTestId, setEditingTestId] = useState(null);
-  const [testFormData, setTestFormData] = useState(DEFAULT_TEST_FORM);
-  const [testSaving, setTestSaving] = useState(false);
   const [showTestBulkUpload, setShowTestBulkUpload] = useState(false);
   const [_errors, setErrors] = useState({});
   const [testQuestionsLoading, setTestQuestionsLoading] = useState(false);
@@ -504,7 +480,6 @@ function QuestionsManager() {
 
   // Trash view state
   const [showTrash, setShowTrash] = useState(false);
-  const [allTestCategories, setAllTestCategories] = useState([]);
   const [trashedQuestions, setTrashedQuestions] = useState([]);
   const [questionStats, setQuestionStats] = useState(null);
 
@@ -1057,7 +1032,6 @@ function QuestionsManager() {
       });
     }
     setSelectedIds([]);
-    resetTestForm();
     setShowTestBulkUpload(false);
   }, [
     selectedSeries,
@@ -1078,30 +1052,6 @@ function QuestionsManager() {
     });
     return map;
   }, [testsList]);
-
-  const editingTest = useMemo(
-    () =>
-      testsList.find((test) => idsEqual(getTestId(test), editingTestId)) ||
-      null,
-    [testsList, editingTestId],
-  );
-
-  useEffect(() => {
-    if (!showTestForm || !editingTestId) return;
-    if (!editingTest) {
-      resetTestForm();
-      return;
-    }
-    if (
-      selectedSeries &&
-      !idsEqual(
-        getSeriesId(selectedSeries),
-        getTestSeriesIdFromTest(editingTest),
-      )
-    ) {
-      resetTestForm();
-    }
-  }, [showTestForm, editingTestId, editingTest, selectedSeries]);
 
   const filteredSeriesList = useMemo(() => {
     return testSeriesList.filter((series) => {
@@ -1452,6 +1402,7 @@ function QuestionsManager() {
       options: paddedOptions,
       optionsHi: normalizedQ.optionsHi || [],
       optionIds: getChoiceOptionIds(normalizedQ),
+      correctOption: getEditorAnswer(normalizedQ),
       explanationHi:
         normalizedQ.explanationHi ?? normalizedQ.explanation_hi ?? "",
       tags: normalizedQ.tags || [],
@@ -1830,168 +1781,25 @@ function QuestionsManager() {
       : null;
   };
 
-  const resetTestForm = () => {
-    setTestFormData(DEFAULT_TEST_FORM);
-    setEditingTestId(null);
-    setShowTestForm(false);
-  };
-
   const openCreateTestForm = () => {
-    const type =
-      activeCategory === "pyp"
-        ? "pyp"
-        : activeCategory === "practice"
-          ? "practice"
-          : "mock";
-    setTestFormData({ ...DEFAULT_TEST_FORM, type });
-    setEditingTestId(null);
-    setShowTestForm(true);
+    const seriesId = getSeriesId(selectedSeries);
+    if (seriesId == null) return;
+    const tab =
+      activeCategory === "pyp" || activeCategory === "practice"
+        ? activeCategory
+        : "mock-tests";
+    const params = new URLSearchParams({ create: "true", tab, seriesId });
+    if (activeStageId) params.set("stageId", activeStageId);
+    const categoryId = getLinkedTestCategoryId();
+    if (categoryId != null) params.set("categoryId", categoryId);
+    navigate(`/admin/tests?${params}`);
   };
 
   const openEditTestForm = (test) => {
-    setTestFormData({
-      ...DEFAULT_TEST_FORM,
-      title: test.title || test.name || "",
-      description: test.description || "",
-      duration: test.duration || test.time_limit || 60,
-      totalQuestions: test.totalQuestions || test.total_questions || 0,
-      totalMarks: test.totalMarks || test.total_marks || 100,
-      passingMarks: test.passingMarks || test.passing_marks || 33,
-      negativeMarking: test.negativeMarking ?? test.negative_marking ?? 0.5,
-      difficulty: test.difficulty || "medium",
-      status: test.status || "draft",
-      type:
-        test.type ||
-        (activeCategory === "pyp"
-          ? "pyp"
-          : activeCategory === "practice"
-            ? "practice"
-            : "mock"),
-      tags: Array.isArray(test.tags) ? test.tags.join(", ") : test.tags || "",
-      isPro: Boolean(test.isPro || test.is_pro),
-      isComingSoon: Boolean(test.isComingSoon || test.is_coming_soon),
-      isLive: Boolean(test.isLive || test.is_live),
-    });
-    setEditingTestId(getTestId(test));
-    setShowTestForm(true);
-  };
-
-  const handleTestSubmit = async (event) => {
-    event.preventDefault();
-    if (!selectedSeries) return;
-    try {
-      setTestSaving(true);
-      const seriesId = editingTest
-        ? getTestSeriesIdFromTest(editingTest) || getSeriesId(selectedSeries)
-        : getSeriesId(selectedSeries);
-      const testCategoryId = editingTest
-        ? (editingTest.testCategoryId ?? editingTest.test_category_id)
-        : getLinkedTestCategoryId();
-      const stageId = editingTest
-        ? getStageIdFromTest(editingTest) || activeStageId || null
-        : activeStageId || null;
-      if (
-        !isTestCategoryEligible(
-          getTestCategoryRecord(testCategoryId, flatTestCategories),
-          seriesId,
-          getTestStageIds(
-            stageId,
-            editingTest?.stageIds ?? editingTest?.stage_ids,
-          ),
-          flatTestCategories,
-        )
-      ) {
-        toast.error(
-          "The test category is unavailable for the selected series and stages. Use Assessments to change the category or stage.",
-        );
-        return;
-      }
-      const baseSlug = (testFormData.title || "")
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "");
-      const payload = {
-        title: testFormData.title,
-        description: testFormData.description,
-        slug: editingTestId ? undefined : `${baseSlug}-${Date.now()}`,
-        test_series_id: seriesId,
-        stage_id: stageId,
-        category:
-          getSeriesExamCategoryId(selectedSeries) || activeExamCategoryId || "",
-        exam_id: getSeriesExamId(selectedSeries) || activeExamId || null,
-        test_category_id: testCategoryId,
-        type: testFormData.type,
-        duration: Number(testFormData.duration) || 60,
-        total_questions: Number(testFormData.totalQuestions) || 0,
-        total_marks: Number(testFormData.totalMarks) || 0,
-        passing_marks: Number(testFormData.passingMarks) || 0,
-        negative_marking: Number(testFormData.negativeMarking) || 0,
-        difficulty: testFormData.difficulty,
-        status: testFormData.status || editingTest?.status || "draft",
-        is_pro: Boolean(testFormData.isPro),
-        is_coming_soon: Boolean(testFormData.isComingSoon),
-        is_live: Boolean(testFormData.isLive),
-        tags: testFormData.tags
-          ? testFormData.tags
-              .split(",")
-              .map((tag) => tag.trim())
-              .filter(Boolean)
-          : [],
-      };
-      // Preserve explicit null on edit for clearable nullable FKs (stage_id, exam_id, test_category_id)
-      Object.keys(payload).forEach((key) => {
-        if (
-          editingTestId &&
-          payload[key] === null &&
-          (key === "stage_id" ||
-            key === "exam_id" ||
-            key === "test_category_id")
-        ) {
-          return;
-        }
-        if (
-          (key === "slug" || key.endsWith("_id") || key === "category") &&
-          (payload[key] === undefined ||
-            payload[key] === null ||
-            payload[key] === "")
-        ) {
-          delete payload[key];
-        }
-      });
-
-      if (editingTestId) {
-        await adminAPI.updateTest(editingTestId, payload);
-        toast.success("Test updated successfully");
-      } else {
-        await adminAPI.createTest(payload);
-        toast.success("Test created successfully");
-      }
-      resetTestForm();
-      await refreshTests();
-    } catch (error) {
-      logger.error("Failed to save test:", error);
-
-      // Extract validation errors if present
-      const validationErrors = error.response?.data?.error?.errors;
-      if (
-        validationErrors &&
-        Array.isArray(validationErrors) &&
-        validationErrors.length > 0
-      ) {
-        const errorMessages = validationErrors
-          .map((e) => `${e.field}: ${e.message}`)
-          .join(", ");
-        toast.error(`Validation error: ${errorMessages}`);
-      } else {
-        toast.error(
-          error.response?.data?.message ||
-            error.message ||
-            "Failed to save test",
-        );
-      }
-    } finally {
-      setTestSaving(false);
-    }
+    const testId = getTestId(test);
+    if (testId == null) return;
+    const params = new URLSearchParams({ testId, edit: "true" });
+    navigate(`/admin/tests?${params}`);
   };
 
   const handleTestBulkUpload = async (file) => {
@@ -2639,7 +2447,6 @@ function QuestionsManager() {
           workspaceTests={workspaceTests}
           selectedTest={selectedTest}
           setSelectedTest={setSelectedTest}
-          resetTestForm={resetTestForm}
           openCreateTestForm={openCreateTestForm}
           openEditTestForm={openEditTestForm}
           handleTestPreview={handleTestPreview}
@@ -2668,22 +2475,6 @@ function QuestionsManager() {
           onReorderQuestion={handleReorderQuestion}
           onAttachQuestions={handleAttachQuestions}
           questions={questions}
-        />
-
-        <SimpleTestModal
-          isOpen={showTestForm}
-          editingTestId={editingTestId}
-          selectedSeries={selectedSeries}
-          activeStageId={activeStageId}
-          selectedTestSubCategoryId={selectedTestSubCategoryId}
-          testFormData={testFormData}
-          setTestFormData={setTestFormData}
-          handleTestSubmit={handleTestSubmit}
-          resetTestForm={resetTestForm}
-          testSaving={testSaving}
-          selectedStageLabel={selectedStageLabel}
-          activeCatLabel={activeCatLabel}
-          selectedTestSubCategoryRecord={selectedTestSubCategoryRecord}
         />
 
         {showTestBulkUpload &&

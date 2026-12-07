@@ -450,7 +450,14 @@ router.put("/roles/:id", protect, admin, async (req, res) => {
     }
 
     // Update permissions if provided
-    if (permissions && Array.isArray(permissions)) {
+    if (permissions !== undefined) {
+      if (!Array.isArray(permissions) || permissions.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          success: false,
+          error: "At least one permission is required",
+        });
+      }
       // Wildcard guard (same rule as role creation above).
       const updateWantsWildcard = permissions.some((p) => {
         if (typeof p === "string") return p.trim() === "*";
@@ -732,6 +739,15 @@ router.post("/roles/:id/assign", protect, admin, async (req, res) => {
     });
   }
 
+  // Block self-unassignment: an admin must not remove their own restrictive role
+  // to fall back to DEFAULT_ADMIN_TIER_PERMISSIONS.
+  if (user_ids.map(String).includes(String(req.user?.id))) {
+    return res.status(403).json({
+      success: false,
+      error: "Cannot unassign roles from your own account",
+    });
+  }
+
   // Block self-assign: an admin must not grant roles to their own account
   // through this endpoint (prevents privilege self-escalation).
   if (user_ids.map(String).includes(String(req.user?.id))) {
@@ -761,43 +777,78 @@ router.post("/roles/:id/assign", protect, admin, async (req, res) => {
       });
     }
 
-    // Block wildcard-powerful grants: if the target role carries the "*"
-    // permission, the granter must hold "*" themselves.
+    // Block wildcard-powerful and out-of-scope grants: caller must hold
+    // every permission carried by the target role (including "*").
     const rolePerms = await client.query(
-      `SELECT p.name FROM role_permissions rp
+      `SELECT p.name, p.resource, p.action FROM role_permissions rp
        JOIN permissions p ON p.id = rp.permission_id
        WHERE rp.role_id = $1`,
       [id],
     );
-    const grantsWildcard = rolePerms.rows.some((r) => r.name === "*");
-    const granterPerms = req.user?.permissions || [];
-    if (granterPerms.length === 0) {
+    if (rolePerms.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        error: "Cannot assign a role that has no permissions",
+      });
+    }
+    const grantsWildcard = rolePerms.rows.some(
+      (r) => r.name === "*" || `${r.resource}:${r.action}` === "*:*",
+    );
+    const granterPermsSet = new Set(
+      Array.isArray(req.user?.permissions) ? req.user.permissions : [],
+    );
+    if (granterPermsSet.size === 0 && req.user?.id) {
       try {
         const { rows: granterRows } = await client.query(
-          `SELECT DISTINCT p.name
+          `SELECT DISTINCT p.name, p.resource, p.action
            FROM user_roles ur
            JOIN role_permissions rp ON rp.role_id = ur.role_id
            JOIN permissions p ON p.id = rp.permission_id
            WHERE ur.user_id = $1`,
           [req.user.id],
         );
-        granterPerms.push(...granterRows.map((r) => r.name));
+        for (const r of granterRows) {
+          if (r.name) granterPermsSet.add(r.name);
+          if (r.resource && r.action) {
+            granterPermsSet.add(`${r.resource}:${r.action}`);
+          }
+        }
       } catch (grantErr) {
-        // Non-fatal: default to the empty set so a wildcard grant stays denied.
+        // Non-fatal: default to the empty set so unauthorized grants stay denied.
         console.warn(
           "[Roles] Failed to load granter permissions (defaulting to none):",
           grantErr?.message,
         );
       }
     }
-    // No explicit grants means the default admin tier, which never includes
-    // "*", so a wildcard grant is denied below.
-    if (grantsWildcard && !granterPerms.includes("*")) {
+    const callerHasWildcard =
+      granterPermsSet.has("*") || granterPermsSet.has("*:*");
+    if (grantsWildcard && !callerHasWildcard) {
       await client.query("ROLLBACK");
       return res.status(403).json({
         success: false,
         error: "Wildcard grant requires wildcard permission",
       });
+    }
+    if (!callerHasWildcard) {
+      const unauthorized = rolePerms.rows.filter((r) => {
+        const resAction =
+          r.resource && r.action ? `${r.resource}:${r.action}` : null;
+        const resWildcard = r.resource ? `${r.resource}:*` : null;
+        return !(
+          (r.name && granterPermsSet.has(r.name)) ||
+          (resAction && granterPermsSet.has(resAction)) ||
+          (resWildcard && granterPermsSet.has(resWildcard))
+        );
+      });
+      if (unauthorized.length > 0) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          success: false,
+          error: "Cannot assign a role containing permissions you do not hold",
+        });
+      }
     }
 
     // Assign role to users (ignore duplicates)
@@ -855,6 +906,15 @@ router.delete("/roles/:id/unassign", protect, admin, async (req, res) => {
     return res.status(400).json({
       success: false,
       error: "user_ids array is required",
+    });
+  }
+
+  // Block self-unassignment: an admin must not remove their own restrictive role
+  // to fall back to DEFAULT_ADMIN_TIER_PERMISSIONS.
+  if (user_ids.map(String).includes(String(req.user?.id))) {
+    return res.status(403).json({
+      success: false,
+      error: "Cannot unassign roles from your own account",
     });
   }
 

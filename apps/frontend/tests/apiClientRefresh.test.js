@@ -4,7 +4,6 @@ import {
   clearCsrfToken,
   getCsrfToken,
   isValidApiEndpoint,
-  ValidationError,
 } from "@trstprep/shared-config";
 
 function axiosError(

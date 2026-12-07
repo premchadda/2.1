@@ -1,6 +1,7 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import analyticsService from "./analyticsService.js";
 import { safeNumber } from "./common.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const normalizeText = (value) => String(value || "").toLowerCase();
 
@@ -253,12 +254,29 @@ export const getRecommendationsForUser = async (userId, { limit = 6 } = {}) => {
 export const refreshRecommendationsFromEvent = async ({ userId, testId }) => {
   if (!userId) {
     if (!testId) return { refreshed: 0 };
-    // Fetch only distinct user IDs who attempted this specific test — canonical attempts table.
+    // Fetch only distinct user IDs who attempted this specific test — canonical
+    // attempts table. Soft-deleted/inactive users are skipped: queued
+    // recalculation must never keep processing accounts that are gone.
     const { rows } = await pool.query(
-      `SELECT DISTINCT user_id FROM attempts WHERE test_id = $1`,
+      `SELECT DISTINCT a.user_id,
+              (u.id IS NOT NULL
+               AND u.is_active = true
+               AND COALESCE(u.is_deleted, false) = false
+               AND u.deleted_at IS NULL) AS eligible
+       FROM attempts a
+       LEFT JOIN users u ON u.id = a.user_id
+       WHERE a.test_id = $1`,
       [testId],
     );
-    const usersForTest = rows.map((r) => r.user_id).filter(Boolean);
+    const usersForTest = rows
+      .filter((row) => row.eligible && row.user_id)
+      .map((row) => row.user_id);
+    const skipped = rows.length - usersForTest.length;
+    if (skipped > 0) {
+      logger.warn(
+        `[Recommendations] Skipped ${skipped} soft-deleted or inactive user(s) while refreshing test ${testId}`,
+      );
+    }
     await Promise.all(
       usersForTest.map((entryUserId) =>
         getRecommendationsForUser(entryUserId, { limit: 6 }),

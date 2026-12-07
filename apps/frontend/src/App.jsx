@@ -19,6 +19,7 @@ import ErrorBoundary from "./shared/components/common/ErrorBoundary";
 import MaintenanceMode from "./shared/components/common/MaintenanceMode";
 import PwaUpdatePrompt from "./shared/components/pwa/PwaUpdatePrompt";
 import { PageSkeleton } from "./shared/components/common/LoadingSkeleton.jsx";
+import ExamDetailSkeleton from "./shared/components/common/ExamDetailSkeleton";
 import { createRoute, wrapElement } from "./app/routes.jsx";
 
 // PERF-03: Route-level code splitting via React.lazy with automatic retries.
@@ -90,6 +91,7 @@ const TestSeries = lazy(() => import("./pages/tests/TestSeries"));
 const TestDetails = lazy(() => import("./pages/tests/TestDetails"));
 const TestInterface = lazy(() => import("./pages/tests/TestInterface"));
 const TestResult = lazy(() => import("./pages/tests/TestResult"));
+const CatalogQuiz = lazy(() => import("./pages/tests/CatalogQuiz"));
 const TestInstructions = lazy(() => import("./pages/tests/TestInstructions"));
 const SeriesLeaderboard = lazy(() => import("./pages/tests/SeriesLeaderboard"));
 const LiveTests = lazy(() => import("./pages/tests/LiveTests"));
@@ -184,6 +186,10 @@ function ConditionalGoogleProvider({ children }) {
 // <RouteErrorBoundary> + optional <ProtectedRoute>/<FeatureGate>.
 const standaloneRoutes = [
   createRoute("/verify-email", <EmailVerification />),
+  createRoute("/catalog-quiz/:quizId", <CatalogQuiz />, { protected: true }),
+  createRoute("/quizzes/tests/:quizId/instructions", <CatalogQuiz />, {
+    protected: true,
+  }),
   createRoute("/:seriesSlug/tests/:testId/instructions", <TestInstructions />, {
     protected: true,
   }),
@@ -217,20 +223,8 @@ const layoutRoutes = [
   // goes straight to /dashboard instead of hitting the 404 NotFound page.
   createRoute("/home", <Home />),
   createRoute("/index.html", <Navigate to="/" replace />),
-  createRoute(
-    "/login",
-    <>
-      <Home />
-      <Login />
-    </>,
-  ),
-  createRoute(
-    "/signup",
-    <>
-      <Home />
-      <Signup />
-    </>,
-  ),
+  createRoute("/login", <Login />),
+  createRoute("/signup", <Signup />),
   createRoute("/dashboard", <Dashboard />, { protected: true }),
   createRoute("/dashboard/ai-planner", <AIStudyPlanner />, { protected: true }),
   createRoute("/ai-tutor", <AIStudyPlanner />, { protected: true }),
@@ -274,8 +268,10 @@ const layoutRoutes = [
   createRoute("/exam/:examId/compare", <ExamCompare />),
   createRoute("/tag/:tag", <TagPage />),
   createRoute("/videos", <Videos />, { pageKey: "videos" }),
-  createRoute("/videos/:subjectSlug/:chapterSlug/:videoId", <VideoDetail />),
-  createRoute("/videos/:id", <VideoDetail />),
+  createRoute("/videos/:subjectSlug/:chapterSlug/:videoId", <VideoDetail />, {
+    pageKey: "videos",
+  }),
+  createRoute("/videos/:id", <VideoDetail />, { pageKey: "videos" }),
   createRoute("/analysis", <Analysis />, {
     protected: true,
     featureKey: "analytics",
@@ -309,7 +305,9 @@ const layoutRoutes = [
   createRoute("/current-affairs", <CurrentAffairs />, {
     pageKey: "currentAffairs",
   }),
-  createRoute("/current-affairs/:caId", <CurrentAffairsDetail />),
+  createRoute("/current-affairs/:caId", <CurrentAffairsDetail />, {
+    pageKey: "currentAffairs",
+  }),
   createRoute("/previous-year-papers", <PreviousYearPapers />),
   createRoute("/pyps", <PypsLanding />),
   createRoute("/pyps/:examCategory/:examSlug", <LegacyPypsExamRedirect />),
@@ -356,25 +354,38 @@ const layoutRoutes = [
   createRoute("/offline", <Offline />),
 ];
 
+const EXAM_DETAIL_PATHS = [
+  /^\/exam\/[^/]+\/?$/,
+  /^\/exams\/category\/[^/]+\/exam\/[^/]+\/?$/,
+];
+
 function App() {
   const location = useLocation();
   const background = ["/login", "/signup"].includes(location.pathname)
     ? location.state?.backgroundLocation
     : null;
+  // Exam detail pages have a tall dark hero. The generic fallback reserves a
+  // much shorter strip, so swapping it for the page moved everything down by
+  // ~350px (measured CLS 0.64). Reserve the real geometry from the first paint.
+  const isExamDetail = EXAM_DETAIL_PATHS.some((re) =>
+    re.test(location.pathname),
+  );
 
   return (
     <ErrorBoundary>
       <ConditionalGoogleProvider>
-        <a
-          href="#main-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[9999] focus:px-4 focus:py-2 focus:bg-indigo-600 focus:text-white focus:rounded-lg focus:shadow-lg focus:outline-none font-medium"
-        >
-          Skip to main content
-        </a>
         <MaintenanceMode>
           <ScrollToTop />
           <PwaUpdatePrompt />
-          <Suspense fallback={<PageSkeleton />}>
+          <Suspense
+            fallback={
+              isExamDetail ? (
+                <ExamDetailSkeleton withChrome />
+              ) : (
+                <PageSkeleton />
+              )
+            }
+          >
             <Routes location={background || location}>
               {standaloneRoutes.map(({ path, element }) => (
                 <Route key={path} path={path} element={element} />

@@ -1,6 +1,8 @@
 import { emitDomainEvent, validateDomainEvent } from "../events/eventBus.js";
 import { validateDomainEvent as assertDomainEventContract } from "../events/eventSchemas.js";
 import { pool } from "../database/postgres-helpers.js";
+import { sweepStaleAttempts } from "../../modules/attempts/attemptCleaner.service.js";
+import * as dbReplicas from "../../../config/database-replicas.js";
 
 let pollerTimeout = null;
 let consecutiveFailures = 0;
@@ -31,8 +33,15 @@ export const startOutboxPoller = (intervalMs = 5000) => {
     isPolling = true;
     let client = null;
     try {
-      client = await pool.connect();
+      const workerPool =
+        typeof dbReplicas.getServicePool === "function"
+          ? dbReplicas.getServicePool()
+          : pool;
+      client = await workerPool.connect();
       await client.query("BEGIN");
+      if (typeof dbReplicas.applyServiceGucs === "function") {
+        await dbReplicas.applyServiceGucs(client);
+      }
 
       // Select up to 100 pending events using SELECT FOR UPDATE SKIP LOCKED for high-concurrency safety
       const res = await client.query(`
@@ -190,34 +199,9 @@ export const startAttemptCleaner = (intervalMs = 60000) => {
       // Auto-abandon inactive attempts:
       // 1. IN_PROGRESS with no activity/heartbeat for 30 minutes
       // 2. PAUSED with no activity/resume for 24 hours (prevents freezing timers indefinitely - VULN-CLIENT-05)
-      // Uses subquery with FOR UPDATE SKIP LOCKED to prevent race conditions in multi-instance deployments.
-      // Capped at 500 rows per sweep so a post-outage backlog can't hold a long write txn.
-      const result = await client.query(`
-        UPDATE attempts
-        SET status = 'abandoned', is_completed = true, submitted_at = NOW(), updated_at = NOW()
-        WHERE id IN (
-          SELECT id
-          FROM attempts
-          WHERE (
-            ((LOWER(status) = 'in_progress')
-             AND COALESCE(last_heartbeat_at, last_activity_at, updated_at, created_at) < NOW() - INTERVAL '30 minutes')
-            OR
-            ((LOWER(status) = 'paused')
-             AND COALESCE(last_heartbeat_at, last_activity_at, updated_at, created_at) < NOW() - INTERVAL '24 hours')
-          )
-          ORDER BY COALESCE(last_heartbeat_at, last_activity_at, updated_at, created_at) ASC
-          LIMIT 500
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id
-      `);
-
-      if (result.rows.length > 0) {
-        console.log(
-          `🧹 [Attempt Cleaner] Auto-abandoned ${result.rows.length} inactive or orphaned test attempts:`,
-          result.rows.map((r) => r.id),
-        );
-      }
+      // The sweep marks attempts abandoned (never completed) so they stay out of
+      // leaderboards and performance analytics.
+      await sweepStaleAttempts({ client });
     } catch (err) {
       console.error(
         "❌ [Attempt Cleaner] Error auto-cleaning stale attempts:",
