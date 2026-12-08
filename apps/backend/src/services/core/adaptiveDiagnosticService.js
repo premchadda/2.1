@@ -1,3 +1,7 @@
+import {
+  proQuestionTestSql,
+  liveQuestionTestSql,
+} from "../../modules/tests/questionPlacements.js";
 /**
  * Adaptive Diagnostic Mock Test Generator
  *
@@ -95,22 +99,13 @@ export async function generateAdaptiveDiagnosticTest(
     OR (
       NOT (COALESCE(questions.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
       AND COALESCE(questions.source_config->>'isPro', 'false') <> 'true'
-      AND NOT EXISTS (
-        SELECT 1 FROM tests t_pro
-        WHERE t_pro.id = questions.test_id AND t_pro.is_pro = true
-      )
+      AND NOT ${proQuestionTestSql("questions.id")}
       AND NOT EXISTS (
         SELECT 1 FROM study_materials sm_pro
         WHERE sm_pro.id = questions.study_material_id AND sm_pro.is_pro = true
       )
     )
-  ) AND NOT EXISTS (
-    SELECT 1 FROM tests t_live
-    WHERE t_live.id = questions.test_id
-      AND COALESCE(t_live.is_deleted, false) = false
-      AND (t_live.is_live = true OR t_live.type IN ('live', 'live-tests') OR t_live.test_type IN ('live', 'live-tests'))
-      AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
-  )`;
+  ) AND NOT ${liveQuestionTestSql("questions.id")}`;
 
   // Helper to query active questions for topics
   async function fetchQuestionsForTopics(topics, count) {
