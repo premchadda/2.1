@@ -23,7 +23,7 @@ paths:
                   type: string
       responses:
         '200':
-          description: Successful login or 2FA challenge
+          description: Successful cookie session or 2FA challenge. Session JSON credentials require explicit non-browser bearer mode.
 
   /api/auth/login/2fa:
     post:
@@ -45,7 +45,7 @@ paths:
                   type: string
       responses:
         '200':
-          description: Successful authentication with tokens and cookies
+          description: Successful cookie session. Session JSON credentials require explicit non-browser bearer mode.
 
   /api/tests/{id}:
     get:

@@ -1487,16 +1487,16 @@ tr:hover td {
 <div class="stat-grid">
 <div class="stat"><div class="stat-value">3+1</div><div class="stat-label">Apps + Worker</div></div>
 <div class="stat"><div class="stat-value">2</div><div class="stat-label">Packages</div></div>
-<div class="stat"><div class="stat-value"><span data-brain="migration_files">176</span></div><div class="stat-label">Migration Files</div></div>
+<div class="stat"><div class="stat-value"><span data-brain="migration_files">178</span></div><div class="stat-label">Migration Files</div></div>
 <div class="stat"><div class="stat-value"><span data-brain="api_mounts">73</span></div><div class="stat-label">API Mount Entries</div></div>
-<div class="stat"><div class="stat-value"><span data-brain="frontend_pages">121</span></div><div class="stat-label">Frontend Page Files</div></div>
+<div class="stat"><div class="stat-value"><span data-brain="frontend_pages">122</span></div><div class="stat-label">Frontend Page Files</div></div>
 <div class="stat"><div class="stat-value">36</div><div class="stat-label">Admin Manager Files</div></div>
 <div class="stat"><div class="stat-value">53</div><div class="stat-label">Unit Test Files</div></div>
 <div class="stat"><div class="stat-value">4</div><div class="stat-label">CI Workflows</div></div>
 <div class="stat"><div class="stat-value"><span data-brain="backend_route_files">86</span></div><div class="stat-label">Route Files (api)</div></div>
-<div class="stat"><div class="stat-value"><span data-brain="backend_src_files">701</span></div><div class="stat-label">Backend Source Files</div></div>
-<div class="stat"><div class="stat-value"><span data-brain="frontend_src_files">366</span></div><div class="stat-label">Frontend Source Files</div></div>
-<div class="stat"><div class="stat-value"><span data-brain="admin_src_files">244</span></div><div class="stat-label">Admin Source Files</div></div>
+<div class="stat"><div class="stat-value"><span data-brain="backend_src_files">708</span></div><div class="stat-label">Backend Source Files</div></div>
+<div class="stat"><div class="stat-value"><span data-brain="frontend_src_files">373</span></div><div class="stat-label">Frontend Source Files</div></div>
+<div class="stat"><div class="stat-value"><span data-brain="admin_src_files">247</span></div><div class="stat-label">Admin Source Files</div></div>
 <div class="stat"><div class="stat-value"><span data-brain="backend_module_route_files">33</span></div><div class="stat-label">Module Route Files</div></div>
 <div class="stat"><div class="stat-value">10</div><div class="stat-label">Compose Services</div></div>
 </div>
@@ -1532,9 +1532,9 @@ tr:hover td {
 <div class="snapshot-grid">
 <div class="snapshot-item"><h3>Repository identity</h3><p><code>trstprep-monorepo</code> v2.1.0, pnpm workspaces, Turborepo ^2.11.9, ESM, Node &gt;=22, pnpm 11.25.0. Current HEAD: <code><span data-brain="head">06c76a0</span></code>. The monorepo root <code>package.json</code> defines workspace globs for <code>apps/*</code> and <code>packages/*</code>, with Turborepo task pipelines for <code>build</code>, <code>lint</code>, <code>test</code>, and <code>dev</code>. All packages use <code>"type": "module"</code> for native ESM imports.</p></div>
 <div class="snapshot-item"><h3>Graph coverage</h3><p><span data-brain="graph_nodes">12010</span> nodes, <span data-brain="graph_edges">27855</span> edges, and <span data-brain="graph_communities">606</span> communities (refreshed <span data-brain="refreshed">7 Dec 2026</span> after deduplication collapsed thousands of noisy duplicate labels — the earlier 15,828-node count included ~6.4k near-duplicate entity labels). The graph identifies the god nodes (dbHelpers 127 edges, PostgresHelpers 272, protect() 101, sanitizeErrorMessage() 94, admin() 72, responseCache() 47, getRedisClient() 43) and cross-domain hyperedges. Query the graph at <code>graphify-out/</code> instead of grepping blindly.</p></div>
-<div class="snapshot-item"><h3>Application surface</h3><p><code>apps/backend/src</code>: <span data-brain="backend_src_files">701</span> files (<span data-brain="backend_route_files">86</span> route files, module directories, <span data-brain="backend_middleware">28</span> middleware, 14 core services, AI services, import services); <code>apps/frontend/src</code>: <span data-brain="frontend_src_files">366</span> files (<span data-brain="frontend_pages">121</span> page components, common components, hooks, lib files); <code>apps/admin-panel/src</code>: <span data-brain="admin_src_files">244</span> files (36 manager files, common components, hooks). Counts exclude graphify-out artifact directories.</p></div>
-<div class="snapshot-item"><h3>Backend shape</h3><p><span data-brain="backend_route_files">86</span> API route files in <code>api/routes/</code> + <span data-brain="backend_module_route_files">33</span> module route files in <code>modules/*/</code>. The composition root (<code>app-port5001.js</code>, 1,256 lines) mounts <span data-brain="api_mounts">73</span> canonical <code>/api</code> route entries, plus the sessions router and extracted admin routes. Middleware stack: <span data-brain="backend_middleware">28</span> middleware files handling auth, CSRF, rate limiting, audit, caching, compression, and error handling. Entry point starts 3 background jobs (scheduler, outbox poller, attempt cleaner) and 6 BullMQ queues at boot.</p></div>
-<div class="snapshot-item"><h3>Data evolution</h3><p><span data-brain="migration_files">176</span> migration files present (numbered 000–146 with retired-number gaps), auto-run at boot via <code>migrationRunner.js</code>. Sequence currently reaches migration 146 (drop stale bypasses); 130–146 add cutoffs, slow-endpoint/speed indexes, audit remediation, lifecycle/shuffle seed, practice revision and recommendations reconciliation, FortSpy video columns, audit-drift hardening, single-admin convergence (144), convergence backstops (145), and stale bypass cleanup (146). PostgreSQL/Supabase is accessed through write (<code>DATABASE_URL</code>) and optional read (<code>DATABASE_READ_URL</code>) pools with <code>warmPools()</code> at startup. Redis supports BullMQ queues, Socket.IO adapter, session cache, rate limiting, and pub/sub messaging.</p></div>
+<div class="snapshot-item"><h3>Application surface</h3><p><code>apps/backend/src</code>: <span data-brain="backend_src_files">708</span> files (<span data-brain="backend_route_files">86</span> route files, module directories, <span data-brain="backend_middleware">29</span> middleware, 14 core services, AI services, import services); <code>apps/frontend/src</code>: <span data-brain="frontend_src_files">373</span> files (<span data-brain="frontend_pages">122</span> page components, common components, hooks, lib files); <code>apps/admin-panel/src</code>: <span data-brain="admin_src_files">247</span> files (36 manager files, common components, hooks). Counts exclude graphify-out artifact directories.</p></div>
+<div class="snapshot-item"><h3>Backend shape</h3><p><span data-brain="backend_route_files">86</span> API route files in <code>api/routes/</code> + <span data-brain="backend_module_route_files">33</span> module route files in <code>modules/*/</code>. The composition root (<code>app-port5001.js</code>, 1,256 lines) mounts <span data-brain="api_mounts">73</span> canonical <code>/api</code> route entries, plus the sessions router and extracted admin routes. Middleware stack: <span data-brain="backend_middleware">29</span> middleware files handling auth, CSRF, rate limiting, audit, caching, compression, and error handling. Entry point starts 3 background jobs (scheduler, outbox poller, attempt cleaner) and 6 BullMQ queues at boot.</p></div>
+<div class="snapshot-item"><h3>Data evolution</h3><p><span data-brain="migration_files">178</span> migration files present (numbered 000–146 with retired-number gaps), auto-run at boot via <code>migrationRunner.js</code>. Sequence currently reaches migration 146 (drop stale bypasses); 130–146 add cutoffs, slow-endpoint/speed indexes, audit remediation, lifecycle/shuffle seed, practice revision and recommendations reconciliation, FortSpy video columns, audit-drift hardening, single-admin convergence (144), convergence backstops (145), and stale bypass cleanup (146). PostgreSQL/Supabase is accessed through write (<code>DATABASE_URL</code>) and optional read (<code>DATABASE_READ_URL</code>) pools with <code>warmPools()</code> at startup. Redis supports BullMQ queues, Socket.IO adapter, session cache, rate limiting, and pub/sub messaging.</p></div>
 <div class="snapshot-item"><h3>Verification surface</h3><p>35 backend unit tests (Jest), 11 frontend tests (Vitest), 7 admin tests (Vitest), 4 GitHub Actions workflows (ci.yml, security.yml, no-env.yml, data-guard.yml), and k6 load-test assets (smoke.js, api.js, auth.js, realtime.js) under <code>tests/load/</code>. Pre-commit hooks via .husky + .lintstagedrc.json run linting on staged files.</p></div>
 </div>
 <div class="callout">
@@ -1570,9 +1570,9 @@ tr:hover td {
         <canvas id="chart-codebase"></canvas>
       </div>
       <div class="chart-legend-row">
-        <span><b style="color:#00f5d4">BE:</b> <span data-brain="backend_src_files">701</span></span>
-        <span><b style="color:#38bdf8">FE:</b> <span data-brain="frontend_src_files">366</span></span>
-        <span><b style="color:#a855f7">Admin:</b> <span data-brain="admin_src_files">244</span></span>
+        <span><b style="color:#00f5d4">BE:</b> <span data-brain="backend_src_files">708</span></span>
+        <span><b style="color:#38bdf8">FE:</b> <span data-brain="frontend_src_files">373</span></span>
+        <span><b style="color:#a855f7">Admin:</b> <span data-brain="admin_src_files">247</span></span>
         <span><b style="color:#f59e0b">Scripts:</b> <span data-brain="scripts_files">229</span></span>
       </div>
     </div>
@@ -1613,7 +1613,7 @@ tr:hover td {
         <canvas id="chart-database"></canvas>
       </div>
       <div class="chart-legend-row">
-        <span><b>Migrations:</b> <span data-brain="migration_files">176</span></span>
+        <span><b>Migrations:</b> <span data-brain="migration_files">178</span></span>
         <span><b>API Mounts:</b> <span data-brain="api_mounts">73</span></span>
         <span><b>Questions:</b> 45.1k</span>
       </div>
@@ -1636,7 +1636,7 @@ tr:hover td {
       <div class="chart-legend-row">
         <span><b>Routes:</b> <span data-brain="backend_route_files">86</span></span>
         <span><b>Module Routes:</b> <span data-brain="backend_module_route_files">33</span></span>
-        <span><b>Middleware:</b> <span data-brain="backend_middleware">28</span></span>
+        <span><b>Middleware:</b> <span data-brain="backend_middleware">29</span></span>
       </div>
     </div>
   </div>
@@ -1646,11 +1646,11 @@ tr:hover td {
 <div class="card">
 <div class="card-title">Architecture layers and ownership</div>
 <table><thead><tr><th>Layer</th><th>Primary source of truth</th><th>Responsibility</th><th>Current scale</th><th>Key files</th></tr></thead><tbody>
-<tr><td>Experience</td><td><code>apps/frontend/src</code></td><td>Learner-facing SPA: authentication, dashboard, test-taking, practice sessions, PYP browsing, study material consumption, community forums, payments, and profile management. Route-level code splitting via <code>React.lazy()</code> with <code>RouteErrorBoundary</code> per route. TanStack Query manages server-state with optimistic updates and background refetching. Routes are declared in <code>src/app/routes.jsx</code> and rendered from <code>App.jsx</code> (332 lines).</td><td><span data-brain="frontend_src_files">366</span> source files / <span data-brain="frontend_pages">121</span> page files</td><td><code>App.jsx</code> + <code>app/routes.jsx</code>, <code>pages/</code>, <code>shared/lib/</code> (API/domain clients)</td></tr>
-<tr><td>Operations UI</td><td><code>apps/admin-panel/src/features/admin</code></td><td>Admin CRUD for all entities, content hierarchy management, bulk imports, analytics dashboards, moderation queues, system settings, audit trail viewing, and role-based access control. All route components are lazy-loaded. Zod schemas validate all form inputs.</td><td><span data-brain="admin_src_files">244</span> source files / 36 manager files</td><td><code>features/admin/</code> (12 domain dirs), <code>shared/components/</code>, <code>shared/hooks/</code></td></tr>
+<tr><td>Experience</td><td><code>apps/frontend/src</code></td><td>Learner-facing SPA: authentication, dashboard, test-taking, practice sessions, PYP browsing, study material consumption, community forums, payments, and profile management. Route-level code splitting via <code>React.lazy()</code> with <code>RouteErrorBoundary</code> per route. TanStack Query manages server-state with optimistic updates and background refetching. Routes are declared in <code>src/app/routes.jsx</code> and rendered from <code>App.jsx</code> (332 lines).</td><td><span data-brain="frontend_src_files">373</span> source files / <span data-brain="frontend_pages">122</span> page files</td><td><code>App.jsx</code> + <code>app/routes.jsx</code>, <code>pages/</code>, <code>shared/lib/</code> (API/domain clients)</td></tr>
+<tr><td>Operations UI</td><td><code>apps/admin-panel/src/features/admin</code></td><td>Admin CRUD for all entities, content hierarchy management, bulk imports, analytics dashboards, moderation queues, system settings, audit trail viewing, and role-based access control. All route components are lazy-loaded. Zod schemas validate all form inputs.</td><td><span data-brain="admin_src_files">247</span> source files / 36 manager files</td><td><code>features/admin/</code> (12 domain dirs), <code>shared/components/</code>, <code>shared/hooks/</code></td></tr>
 <tr><td>Application API</td><td><code>apps/backend/src/app-port5001.js</code></td><td>Express composition root: env validation, security middleware, route mounting, boot jobs (scheduler, outbox poller, attempt cleaner), database migrations, Redis/queue initialization, WebSocket setup, graceful shutdown. <span data-brain="api_mounts">73</span> canonical <code>/api</code> mount entries plus extracted admin routes.</td><td>1,256 lines / <span data-brain="api_mounts">73</span> API mount entries</td><td><code>app-port5001.js</code> (entry), <code>api/routes/</code> (<span data-brain="backend_route_files">86</span> files), <code>api/docs/</code> (Swagger)</td></tr>
 <tr><td>Domain services</td><td><code>apps/backend/src/modules</code> and <code>services</code></td><td>Business logic: auth (JWT, TOTP 2FA, phone OTP), test engine (attempt lifecycle, anti-cheat, scoring), practice sessions, Node Engine (learning graph, spaced repetition), AI (mentor, explanations, RAG), search (semantic + keyword), payments (Razorpay), live tests, community, analytics, and content moderation.</td><td>module directories / <span data-brain="backend_module_route_files">33</span> module route files</td><td><code>modules/</code> (auth, ai, adaptive, live, etc.), <code>services/core/</code> (14 files), <code>services/ai/</code>, <code>services/import/</code></td></tr>
-<tr><td>Persistence &amp; events</td><td><code>infrastructure/database</code>, <code>infrastructure/queue</code>, <code>infrastructure/websocket</code></td><td>PostgreSQL dual-pool access, pgvector for semantic search, migration runner (auto-runs <span data-brain="migration_files">176</span> files at boot), query builder, repository pattern, Redis/BullMQ (6 queues), outbox poller with <code>SELECT FOR UPDATE SKIP LOCKED</code>, Socket.IO with Redis adapter for multi-node broadcasting.</td><td><span data-brain="migration_files">176</span> migration files / dual-pool configuration</td><td><code>infrastructure/database/postgres-helpers.js</code>, <code>infrastructure/queue/queueManager.js</code>, <code>infrastructure/websocket/websocketManager.js</code></td></tr>
+<tr><td>Persistence &amp; events</td><td><code>infrastructure/database</code>, <code>infrastructure/queue</code>, <code>infrastructure/websocket</code></td><td>PostgreSQL dual-pool access, pgvector for semantic search, migration runner (auto-runs <span data-brain="migration_files">178</span> files at boot), query builder, repository pattern, Redis/BullMQ (6 queues), outbox poller with <code>SELECT FOR UPDATE SKIP LOCKED</code>, Socket.IO with Redis adapter for multi-node broadcasting.</td><td><span data-brain="migration_files">178</span> migration files / dual-pool configuration</td><td><code>infrastructure/database/postgres-helpers.js</code>, <code>infrastructure/queue/queueManager.js</code>, <code>infrastructure/websocket/websocketManager.js</code></td></tr>
 <tr><td>Shared contracts</td><td><code>packages/shared-config</code> and <code>packages/shared-hooks</code></td><td>API client with CSRF injection and JWT refresh retry, error class hierarchy, CSRF token store, logger (pino-based, stdout → Grafana Loki), 9 reusable hooks, ThemeContext for dark mode, and API client configuration.</td><td>32 package files</td><td><code>packages/shared-config/src/</code> (apiClient, errors, logger), <code>packages/shared-hooks/src/</code> (9 hooks + ThemeContext)</td></tr>
 </tbody></table>
 </div>
@@ -1728,7 +1728,7 @@ tr:hover td {
 │   │   │   │                      auth (JWT+2FA+OTP), tests (state machine), ai (OpenRouter),
 │   │   │   │                      adaptive (difficulty), live (real-time), nodeEngine (learning graph),
 │   │   │   │                      ranking, revision, search, embeddings, math, templates, builders</span>
-│   │   │   ├── middleware/        <span style="color:#606078"><span data-brain="backend_middleware">28</span> middleware — auth (protect/admin/optionalAuth), CSRF (DB-backed),
+│   │   │   ├── middleware/        <span style="color:#606078"><span data-brain="backend_middleware">29</span> middleware — auth (protect/admin/optionalAuth), CSRF (DB-backed),
 │   │   │   │                      rate limiting (factory pattern), audit, caching, compression,
 │   │   │   │                      error handling, image optimization, HTML sanitization</span>
 │   │   │   ├── services/
@@ -1740,7 +1740,7 @@ tr:hover td {
 │   │   │   │                      test content storage</span>
 │   │   │   ├── infrastructure/
 │   │   │   │   ├── cache/         <span style="color:#606078">Redis client (ioredis, status-aware) + in-memory fallback</span>
-│   │   │   │   ├── database/      <span style="color:#606078">postgres-helpers (dual pool), migrationRunner (<span data-brain="migration_files">176</span> files),
+│   │   │   │   ├── database/      <span style="color:#606078">postgres-helpers (dual pool), migrationRunner (<span data-brain="migration_files">178</span> files),
 │   │   │   │   │                  qb (query builder), db/ (constants, helpers, relationships),
 │   │   │   │   │                  auditTrailManager</span>
 │   │   │   │   ├── email/         <span style="color:#606078">Nodemailer SMTP — verification, reset, welcome emails</span>
@@ -1885,7 +1885,7 @@ tr:hover td {
 29. <strong>notFoundHandler</strong> — 404 for unmatched routes<br>
 30. <strong>errorHandler</strong> — centralized error response with sanitized messages<br>
 31. <strong>testConnection(5 retries)</strong> — verifies DB connectivity with exponential backoff<br>
-32. <strong>runMigrations</strong> — auto-runs <span data-brain="migration_files">176</span> migration files in sequence<br>
+32. <strong>runMigrations</strong> — auto-runs <span data-brain="migration_files">178</span> migration files in sequence<br>
 33. <strong>warmPools</strong> — initializes read/write connection pools<br>
 34. <strong>initRedis</strong> — establishes Redis connection with status monitoring<br>
 35. <strong>initQueues</strong> — creates 6 BullMQ queues (analytics, leaderboard, notifications, recommendations, dead-letter, events)<br>
@@ -2114,7 +2114,7 @@ tr:hover td {
 </div>
 
 <div class="panel" id="backend-middleware">
-<p style="color:var(--text3);font-size:0.8rem;margin-bottom:1rem"><span data-brain="backend_middleware">28</span> middleware files in <code>src/middleware/</code>. Middleware is the security boundary layer — every request passes through multiple middleware before reaching route handlers. The order is defined in <code>app-port5001.js</code> and must not be changed without reviewing the full guard stack.</p>
+<p style="color:var(--text3);font-size:0.8rem;margin-bottom:1rem"><span data-brain="backend_middleware">29</span> middleware files in <code>src/middleware/</code>. Middleware is the security boundary layer — every request passes through multiple middleware before reaching route handlers. The order is defined in <code>app-port5001.js</code> and must not be changed without reviewing the full guard stack.</p>
 <table><thead><tr><th>Middleware</th><th>File</th><th>Purpose</th><th>Configuration</th></tr></thead><tbody>
 <tr><td>protect</td><td>auth.middleware.js</td><td>JWT verify + session check (Redis cached) + isActive + emailVerified; sessionId embedded in JWT at login (2FA-aware). Returns 401 with specific error codes for expired/invalid/missing tokens.</td><td>Bearer token from httpOnly cookie or Authorization header. Session cached in Redis with TTL matching JWT expiry.</td></tr>
 <tr><td>admin</td><td>auth.middleware.js</td><td>Requires <code>req.user.isAdmin</code> — must run after protect(). Returns 403 if user is not an admin.</td><td>Depends on protect() having attached user to req.</td></tr>
@@ -2190,7 +2190,7 @@ tr:hover td {
 <tr><td>Outbox Poller + Attempt Cleaner</td><td>infrastructure/queue/outboxPoller.js</td><td><span class="badge badge-green">STARTS AT BOOT</span></td><td>SELECT FOR UPDATE SKIP LOCKED over outbox_events, 5s polling, 60s backoff; startAttemptCleaner sweeps stale paused attempts. Both started at app-port5001.js:880-881, stopped gracefully.</td></tr>
 <tr><td>Storage</td><td>infrastructure/storage/</td><td><span class="badge badge-green">Implemented</span></td><td>storageProvider.js local/S3/Supabase with fallback + presigned URLs; upload.js multer instance used by admin-assets</td></tr>
 <tr><td>WebSocket</td><td>infrastructure/websocket/websocketManager.js</td><td><span class="badge badge-green">Implemented</span></td><td>Socket.IO + Redis adapter (@socket.io/redis-adapter), JWT auth, rooms (user/test/notifications/admin), rate limit, heartbeat, eviction tests</td></tr>
-<tr><td>Database</td><td>infrastructure/database/</td><td><span class="badge badge-green">Implemented</span></td><td>postgres-helpers.js: pool (write DATABASE_URL + read DATABASE_READ_URL fallback), initTables() runtime DDL, reconcileRelationships(), warmPools(); migrationRunner.js auto-runs <span data-brain="migration_files">176</span> migration files at boot; qb.js query builder; db/ (constants, helpers, relationships); auditTrailManager.js</td></tr>
+<tr><td>Database</td><td>infrastructure/database/</td><td><span class="badge badge-green">Implemented</span></td><td>postgres-helpers.js: pool (write DATABASE_URL + read DATABASE_READ_URL fallback), initTables() runtime DDL, reconcileRelationships(), warmPools(); migrationRunner.js auto-runs <span data-brain="migration_files">178</span> migration files at boot; qb.js query builder; db/ (constants, helpers, relationships); auditTrailManager.js</td></tr>
 <tr><td>Logger</td><td>infrastructure/logger/logger.js</td><td><span class="badge badge-green">Implemented</span></td><td>pino-based (stdout) → Grafana Loki via docker logging driver</td></tr>
 <tr><td>Repository</td><td>infrastructure/repository/base.repository.js</td><td><span class="badge badge-green">Implemented</span></td><td>Base repository pattern</td></tr>
 </tbody></table>
@@ -2454,11 +2454,11 @@ Sidebar (collapsible) + mobile drawer + AdminBottomNav. Top bar: breadcrumbs, Cm
 <!-- 6. DATABASE -->
 <div class="section" id="database">
 <h2 class="section-title">6. Database</h2>
-<p class="section-desc">PostgreSQL/Supabase + pgvector — <span data-brain="migration_files">176</span> migration files (000–146, auto-run on boot), 6 seeders, RLS auto-trigger, soft-delete trio, dual-ID system. Recent schema work includes certificates (094), two_factor_secrets (064), Node Engine V2 (106), Practice Lab v2 (107), embeddings/document_chunks/AI tables (075–076), dead_letter_jobs (075), PII-at-rest encryption (088), response-time/index improvements (122, 124, 126), negative-marking defaults (125), subject performance indexes + taxonomy FK cascades (126–129), and cutoffs, audit remediation, lifecycle/shuffle seed, practice revision and recommendations reconciliation, FortSpy video columns, and audit-drift hardening (130–143), plus single-admin convergence (144), convergence backstops (145), and stale bypass cleanup (146). The database uses a dual-pool architecture: write pool via <code>DATABASE_URL</code> and read pool via <code>DATABASE_READ_URL</code> with automatic fallback to primary.</p>
+<p class="section-desc">PostgreSQL/Supabase + pgvector — <span data-brain="migration_files">178</span> migration files (000–146, auto-run on boot), 6 seeders, RLS auto-trigger, soft-delete trio, dual-ID system. Recent schema work includes certificates (094), two_factor_secrets (064), Node Engine V2 (106), Practice Lab v2 (107), embeddings/document_chunks/AI tables (075–076), dead_letter_jobs (075), PII-at-rest encryption (088), response-time/index improvements (122, 124, 126), negative-marking defaults (125), subject performance indexes + taxonomy FK cascades (126–129), and cutoffs, audit remediation, lifecycle/shuffle seed, practice revision and recommendations reconciliation, FortSpy video columns, and audit-drift hardening (130–143), plus single-admin convergence (144), convergence backstops (145), and stale bypass cleanup (146). The database uses a dual-pool architecture: write pool via <code>DATABASE_URL</code> and read pool via <code>DATABASE_READ_URL</code> with automatic fallback to primary.</p>
 <input type="text" class="search-box" placeholder="Search tables..." oninput="filterTable(this,'database')">
 <div class="tabs" id="db-tabs">
 <button class="tab active" data-tab="db-tables">Tables</button>
-<button class="tab" data-tab="db-migrations">Migrations (<span data-brain="migration_files">176</span>)</button>
+<button class="tab" data-tab="db-migrations">Migrations (<span data-brain="migration_files">178</span>)</button>
 <button class="tab" data-tab="db-seeders">Seeders</button>
 <button class="tab" data-tab="db-relations">Relationships</button>
 </div>
@@ -2529,7 +2529,7 @@ Sidebar (collapsible) + mobile drawer + AdminBottomNav. Top bar: breadcrumbs, Cm
 </div>
 
 <div class="panel" id="db-migrations">
-<p style="color:var(--text3);font-size:0.8rem;margin-bottom:1rem"><span data-brain="migration_files">176</span> .sql files are present in the backend migration directory (numbered 000–146 with retired-number gaps). They auto-run on boot through migrationRunner.js + runMigrations(); CI also runs scripts/run-migrations.mjs explicitly. Secondary migrations in docs/legacy-migrations are historical only.</p>
+<p style="color:var(--text3);font-size:0.8rem;margin-bottom:1rem"><span data-brain="migration_files">178</span> .sql files are present in the backend migration directory (numbered 000–146 with retired-number gaps). They auto-run on boot through migrationRunner.js + runMigrations(); CI also runs scripts/run-migrations.mjs explicitly. Secondary migrations in docs/legacy-migrations are historical only.</p>
 <table><thead><tr><th>Migration</th><th>Purpose</th></tr></thead><tbody>
 <tr><td>000_baseline_functions / 000a_enable_rls_policies</td><td>Extensions, 13 baseline functions, RLS event trigger + baseline policies</td></tr>
 <tr><td>001–003</td><td>RBAC/audit/email nav tables, audit extension, user_sessions</td></tr>
@@ -2730,7 +2730,7 @@ subjects → subject_parts → units → chapters → topics → subtopics → v
 <tr><td>Security stack</td><td>Compromised-secret startup blocklist (SHA-256), admin IP allowlist + API key + origin guard + RBAC permissions, CSRF (DB-backed with 30s grace), progressive lockout, audit logs, PII-at-rest encryption (pgcrypto), Sentry, 30s request timeout, hardened helmet CSP.</td><td><code>app-port5001.js</code> (startup blocklist), <code>middleware/origin.middleware.js</code>, <code>middleware/adminIpAllowlist.middleware.js</code>, <code>middleware/audit.middleware.js</code>, migration 088</td></tr>
 <tr><td>Infra</td><td>12-defined (11 + init-only) compose (dual backend, redis, postgres, nginx, TLS, Prometheus/Grafana/Loki), readiness file, pino→Loki logging, pool warming, read replica URL, security hardening (read_only, cap_drop, no-new-privileges).</td><td><code>docker-compose.yml</code>, <code>deploy/</code> directory, <code>infrastructure/logger/logger.js</code>, <code>infrastructure/database/postgres-helpers.js</code></td></tr>
 <tr><td>Frontend</td><td>Route-level code splitting (React.lazy), RouteErrorBoundary per route, lazy pages, SEO slug routes for tests/PYPs/videos, telemetry + offline queue, bilingual (Hindi/English) support.</td><td><code>App.jsx</code> (402 lines), <code>shared/lib/telemetry/</code>, <code>shared/lib/language.js</code>, route table in this document</td></tr>
-<tr><td>Database</td><td><span data-brain="migration_files">176</span> migration files auto-run at boot, 6 seeders, RLS auto-trigger, initTables + FK reconciliation, pgvector for semantic search, dual-pool architecture.</td><td><code>infrastructure/database/migrationRunner.js</code>, <code>infrastructure/database/postgres-helpers.js</code>, migration files 000-146</td></tr>
+<tr><td>Database</td><td><span data-brain="migration_files">178</span> migration files auto-run at boot, 6 seeders, RLS auto-trigger, initTables + FK reconciliation, pgvector for semantic search, dual-pool architecture.</td><td><code>infrastructure/database/migrationRunner.js</code>, <code>infrastructure/database/postgres-helpers.js</code>, migration files 000-146</td></tr>
 </tbody></table>
 </div>
 

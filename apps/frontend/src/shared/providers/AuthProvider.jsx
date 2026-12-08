@@ -220,29 +220,8 @@ export function AuthProvider({ children }) {
 
   const refreshToken = useCallback(async () => {
     try {
-      // Send stored refresh token as cross-origin fallback (cookies may be blocked)
-      let fallbackRefreshToken;
-      try {
-        fallbackRefreshToken =
-          sessionStorage.getItem("trstprep_refresh_token") ||
-          localStorage.getItem("trstprep_refresh_token") ||
-          undefined;
-      } catch {}
-
-      const body = fallbackRefreshToken
-        ? { refreshToken: fallbackRefreshToken }
-        : {};
-      const response = await api.post("/api/auth/refresh", body);
-      const {
-        csrfToken: newCsrfToken,
-        token: newToken,
-        refreshToken: newRefreshToken,
-      } = response.data?.data || {};
-      applyAuthSession({
-        csrfToken: newCsrfToken,
-        token: newToken,
-        refreshToken: newRefreshToken,
-      });
+      const response = await api.post("/api/auth/refresh", {});
+      applyAuthSession({ csrfToken: response.data?.data?.csrfToken });
       // A successful rotation proves the session is alive — restore the
       // first-paint marker so the next visit can skip the login round-trip.
       markSessionHint();
@@ -427,15 +406,11 @@ export function AuthProvider({ children }) {
       }
       const {
         user: userData,
-        token: accessToken,
-        refreshToken: bodyRefreshToken,
         csrfToken: newCsrfToken,
         sessionId: serverSessionId,
       } = response.data.data || {};
       if (serverSessionId) currentSessionIdRef.current = serverSessionId;
       applyAuthSession({
-        token: accessToken,
-        refreshToken: bodyRefreshToken || response.data?.data?.refreshToken,
         csrfToken: newCsrfToken,
         rememberMe,
       });
@@ -474,15 +449,8 @@ export function AuthProvider({ children }) {
         credential,
         rememberMe,
       });
-      const {
-        user: userData,
-        csrfToken: newCsrfToken,
-        token: accessToken,
-        refreshToken: bodyRefreshToken,
-      } = response.data.data;
+      const { user: userData, csrfToken: newCsrfToken } = response.data.data;
       applyAuthSession({
-        token: accessToken,
-        refreshToken: bodyRefreshToken,
         csrfToken: newCsrfToken,
         rememberMe,
       });
@@ -520,15 +488,8 @@ export function AuthProvider({ children }) {
       if (isBackupCode) body.backupCode = code;
       else body.token = code;
       const response = await api.post("/api/auth/login/2fa", body);
-      const {
-        user: userData,
-        csrfToken: newCsrfToken,
-        token: accessToken,
-        refreshToken: bodyRefreshToken,
-      } = response.data.data;
+      const { user: userData, csrfToken: newCsrfToken } = response.data.data;
       applyAuthSession({
-        token: accessToken,
-        refreshToken: bodyRefreshToken,
         csrfToken: newCsrfToken,
         rememberMe,
       });
@@ -591,8 +552,6 @@ export function AuthProvider({ children }) {
         };
       if (userData) {
         applyAuthSession({
-          token: payload.token,
-          refreshToken: payload.refreshToken,
           csrfToken: payload.csrfToken,
           rememberMe: false,
         });
@@ -731,10 +690,8 @@ export function AuthProvider({ children }) {
     return true;
   };
 
-  // SEC-API-04: Explicitly pass token or identifier to WebSocket client
-  const { isConnected, socket, on, emit } = useWebSocket(isAuthenticated, {
-    token: user?.token || user?.id ? String(user.token || user.id) : null,
-  });
+  // The socket uses the same HttpOnly session cookie as browser API calls.
+  const { isConnected, socket, on, emit } = useWebSocket(isAuthenticated);
   useEffect(() => {
     if (!socket) return;
     const cleanupNotification = on("notification:new", (data) => {

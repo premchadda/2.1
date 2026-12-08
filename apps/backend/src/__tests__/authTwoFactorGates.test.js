@@ -106,8 +106,8 @@ jest.unstable_mockModule("../services/SessionCaptureService.js", () => ({
   captureSession: (...args) => mockCaptureSession(...args),
   invalidateSession: jest.fn(),
   setSessionRefreshHash: (...args) => mockSetSessionRefreshHash(...args),
-  getSessionForRefresh: jest.fn(),
-  verifyRefreshTokenForSession: jest.fn(),
+  getSessionForRefresh: async () => ({ is_active: true }),
+  verifyRefreshTokenForSession: () => ({ ok: true }),
   rotateSessionRefreshHash: jest.fn(),
 }));
 
@@ -206,7 +206,10 @@ beforeEach(() => {
 
 // ── #30: Google OAuth 2FA gate ───────────────────────────────────────────────
 describe("Google OAuth login (#30)", () => {
-  const runGoogleLogin = async (body = { credential: "google-id-token" }) => {
+  const runGoogleLogin = async (
+    body = { credential: "google-id-token" },
+    headers = {},
+  ) => {
     mockVerifyIdToken.mockResolvedValue({
       getPayload: () => ({
         email: "user@example.com",
@@ -216,6 +219,7 @@ describe("Google OAuth login (#30)", () => {
       }),
     });
     const req = makeReq(body);
+    Object.assign(req.headers, headers);
     const res = makeRes();
     const next = jest.fn();
     await authController.googleLogin(req, res, next);
@@ -258,6 +262,40 @@ describe("Google OAuth login (#30)", () => {
     expect(mockSetAuthCookies).toHaveBeenCalled();
   });
 
+  it("returns cookies and CSRF, not session credentials, to browsers", async () => {
+    const { res } = await runGoogleLogin(undefined, {
+      "x-auth-mode": "bearer",
+      "sec-fetch-mode": "cors",
+      "x-client-app": "student-web",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toMatchObject({
+      csrfToken: "csrf-token",
+      sessionId: "sess-test-1",
+    });
+    expect(res.body.data).not.toHaveProperty("token");
+    expect(res.body.data).not.toHaveProperty("refreshToken");
+    expect(mockSetAuthCookies).toHaveBeenCalledWith(
+      res,
+      expect.objectContaining({
+        token: "access-token",
+        refreshToken: "refresh-token",
+      }),
+    );
+  });
+
+  it("keeps JSON credentials for explicitly opted-in non-browser API clients", async () => {
+    const { res } = await runGoogleLogin(undefined, {
+      "x-auth-mode": "bearer",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toMatchObject({
+      token: "access-token",
+      refreshToken: "refresh-token",
+      csrfToken: "csrf-token",
+    });
+  });
+
   it("fails closed (no session) when the 2FA lookup errors", async () => {
     mockPoolQuery.mockRejectedValue(new Error("db unavailable"));
 
@@ -273,13 +311,59 @@ describe("Google OAuth login (#30)", () => {
 
 // ── #50: sessionless tokens must never survive a password reset ─────────────
 describe("Refresh token session binding (#50)", () => {
+  it.each([true, false])(
+    "rotates the session for cookie and bearer transport (%s)",
+    async (browser) => {
+      const refreshToken = jwt.sign(
+        {
+          id: 7,
+          role: "user",
+          sessionId: "sess-test-1",
+          refreshTokenVersion: 0,
+        },
+        process.env.JWT_REFRESH_SECRET,
+        { expiresIn: "30d" },
+      );
+      const req = browser
+        ? {
+            ...makeReq(),
+            headers: { origin: "https://fixture.test" },
+            cookies: { refreshToken },
+          }
+        : {
+            ...makeReq({ refreshToken }),
+            headers: { "x-auth-mode": "bearer" },
+          };
+      const res = makeRes();
+      const next = jest.fn();
+      await authController.refreshToken(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.csrfToken).toBe("csrf-token");
+      if (browser) {
+        expect(res.body.data).not.toHaveProperty("token");
+        expect(res.body.data).not.toHaveProperty("refreshToken");
+      } else {
+        expect(res.body.data).toMatchObject({
+          token: "access-token",
+          refreshToken: "refresh-token",
+        });
+      }
+      expect(mockSetAuthCookies).toHaveBeenCalled();
+    },
+  );
+
   it("rejects a sessionless refresh token before any user/session lookup", async () => {
     const refreshToken = jwt.sign(
       { id: 7, role: "user", refreshTokenVersion: 0 },
       process.env.JWT_REFRESH_SECRET,
       { expiresIn: "30d" },
     );
-    const req = { body: { refreshToken }, cookies: {}, headers: {} };
+    const req = {
+      body: { refreshToken },
+      cookies: {},
+      headers: { "x-auth-mode": "bearer" },
+    };
     const res = makeRes();
 
     await authController.refreshToken(req, res, jest.fn());
@@ -346,6 +430,9 @@ describe("2FA login verification replay (#52)", () => {
     const first = await runLogin2FA(tempToken, code);
     expect(first.res.statusCode).toBe(200);
     expect(first.res.body.success).toBe(true);
+    expect(first.res.body.data).not.toHaveProperty("token");
+    expect(first.res.body.data).not.toHaveProperty("refreshToken");
+    expect(first.res.body.data.csrfToken).toBe("csrf-token");
     expect(mockConsumeTwoFactorProof).toHaveBeenCalledTimes(1);
 
     const replay = await runLogin2FA(tempToken, code);

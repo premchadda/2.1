@@ -241,6 +241,49 @@ describe("test question history", () => {
     );
   });
 
+  it("freezes optional authoring speed guidance without leaking it during the attempt", async () => {
+    const client = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 21 }] }),
+    };
+    await saveAttemptQuestionSnapshots(client, 21, [
+      {
+        id: 14,
+        questionText: "Fast question",
+        options: ["A", "B"],
+        correctOption: 0,
+        source_config: {
+          speed_drill: {
+            speed_tip: "Use the unit digit.",
+            target_seconds: 25,
+            predicted_weight: "High",
+            method: "Check the units first",
+            trap: "Do not multiply first",
+          },
+        },
+      },
+    ]);
+    const [snapshot] = JSON.parse(client.query.mock.calls[1][1][1]);
+    expect(snapshot.metadata.reviewSpeedGuidance).toEqual({
+      speedTip: "Use the unit digit.",
+      targetSeconds: 25,
+      predictedWeight: "High",
+      method: "Check the units first",
+      trap: "Do not multiply first",
+    });
+    client.query
+      .mockResolvedValueOnce({ rows: [snapshot] })
+      .mockResolvedValueOnce({ rows: [] });
+    const [saved] = await fetchAttemptSnapshotQuestions(21, client);
+    expect(saved).toMatchObject(snapshot.metadata.reviewSpeedGuidance);
+    const active = sanitizeQuestionForAttempt(saved);
+    for (const key of Object.keys(snapshot.metadata.reviewSpeedGuidance)) {
+      expect(active).not.toHaveProperty(key);
+    }
+  });
+
   it("fails closed if persisted snapshot rows are not visible", async () => {
     const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
     await expect(

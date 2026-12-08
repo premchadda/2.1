@@ -5,6 +5,10 @@
       "destination": "https://trstprep-v-1.onrender.com/api/:path*"
     },
     {
+      "source": "/socket.io/:path*",
+      "destination": "https://trstprep-v-1.onrender.com/socket.io/:path*"
+    },
+    {
       "source": "/uploads/:path*",
       "destination": "https://trstprep-v-1.onrender.com/uploads/:path*"
     },

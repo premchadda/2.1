@@ -10,6 +10,7 @@ import PDFViewer from "../../shared/components/common/PDFViewer";
 import ContentReader from "../../shared/components/common/ContentReader";
 import {
   getChapterPath,
+  getChapterResources,
   getChapterIdentifier,
   getStudyProgressMap,
 } from "./studyMaterialUtils";
@@ -156,6 +157,7 @@ function StudyMaterialDetail() {
     isOpen: false,
     data: null,
   });
+  const [loadError, setLoadError] = useState(false);
   const [proLockModal, setProLockModal] = useState({
     isOpen: false,
     title: "",
@@ -167,12 +169,17 @@ function StudyMaterialDetail() {
     const controller = new AbortController();
     const fetchSubject = async () => {
       try {
+        setLoading(true);
+        setLoadError(false);
+        setSubject(null);
         const subjectData = await getStudyMaterialById(subjectId);
         if (controller.signal.aborted) return;
         setSubject(subjectData);
       } catch (error) {
-        if (error.name !== "AbortError")
+        if (!controller.signal.aborted && error.name !== "AbortError") {
+          setLoadError(error.status !== 404 && error.response?.status !== 404);
           logger.error("Failed to fetch subject:", error);
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -401,7 +408,7 @@ function StudyMaterialDetail() {
       <div className="min-h-screen flex items-center justify-center dark:bg-gray-900">
         <div className="text-center">
           <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
-            Subject Not Found
+            {loadError ? "Unable to Load Study Material" : "Subject Not Found"}
           </h1>
           <Link to="/study" className="text-brand-start hover:underline">
             Back to Study Materials
@@ -426,25 +433,16 @@ function StudyMaterialDetail() {
       ? [...chaptersFromUnits, ...extraChapters]
       : subject.chapters || [];
 
-  const totalVideos = chaptersList.reduce(
-    (acc, c) =>
-      acc + (c.videoCount || c.videosList?.length || c.videos?.length || 0),
-    0,
-  );
-  const totalNotes = chaptersList.reduce(
-    (acc, c) => acc + (c.pdfCount || c.pdfsList?.length || c.pdfs?.length || 0),
-    0,
-  );
-  const totalTests = chaptersList.reduce(
-    (acc, c) =>
-      acc +
-      (c.testCount ||
-        c.testsCount ||
-        c.testsList?.length ||
-        c.tests?.length ||
-        0),
-    0,
-  );
+  const resources = (chapter, kind) =>
+    getChapterResources(chapter, kind, Boolean(subject.isLocked));
+  const countFor = (kind) =>
+    chaptersList.reduce(
+      (sum, chapter) => sum + resources(chapter, kind).length,
+      0,
+    );
+  const totalVideos = countFor("video");
+  const totalNotes = countFor("pdf");
+  const totalTests = countFor("test");
 
   const totalChapters = chaptersList.length;
   const totalTopics = chaptersList.reduce(
@@ -463,19 +461,15 @@ function StudyMaterialDetail() {
 
   const tabs = [
     { id: "all", label: "All", count: totalChapters },
-    { id: "videos", label: "Videos", count: subject.videos || totalVideos },
-    { id: "notes", label: "Notes", count: subject.pdf || totalNotes },
-    { id: "tests", label: "Tests", count: subject.tests || totalTests },
+    { id: "videos", label: "Videos", count: totalVideos },
+    { id: "notes", label: "Notes", count: totalNotes },
+    { id: "tests", label: "Tests", count: totalTests },
   ];
 
   const renderChapterItems = (chapter) => {
-    const videoItems = (chapter.videosList || chapter.videos || []).filter(
-      Boolean,
-    );
-    const pdfItems = (chapter.pdfsList || chapter.pdfs || []).filter(Boolean);
-    const testItems = (chapter.testsList || chapter.tests || []).filter(
-      Boolean,
-    );
+    const videoItems = resources(chapter, "video");
+    const pdfItems = resources(chapter, "pdf");
+    const testItems = resources(chapter, "test");
 
     return (
       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -664,7 +658,7 @@ function StudyMaterialDetail() {
         content:
           contentData.htmlContent ||
           contentData.content ||
-          '<div class="flex flex-col items-center justify-center py-10 text-center"><div class="w-16 h-16 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl flex items-center justify-center mb-4"><span class="text-xl sm:text-2xl lg:text-3xl">📄</span></div><h3 class="text-xl font-bold text-gray-900 dark:text-white mb-2">Content Loading...</h3><p class="text-gray-500 dark:text-gray-400 max-w-xs">We are preparing these detailed notes for you. Check back shortly!</p></div>',
+          '<div class="flex flex-col items-center justify-center py-10 text-center"><div class="w-16 h-16 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl flex items-center justify-center mb-4"><span class="text-xl sm:text-2xl lg:text-3xl">📄</span></div><h3 class="text-xl font-bold text-gray-900 dark:text-white mb-2">No notes published</h3><p class="text-gray-500 dark:text-gray-400 max-w-xs">There is no published text for this resource.</p></div>',
         tags: contentData.tags || [],
         featuredImage: contentData.featuredImage,
       },
@@ -763,7 +757,7 @@ function StudyMaterialDetail() {
                   <span className="text-white/30">·</span>
                   <span className="flex items-center gap-1">
                     <Video className="w-3 h-3 md:w-3.5 md:h-3.5 text-white/50" />{" "}
-                    {subject.videos || totalVideos} Videos
+                    {totalVideos} Videos
                   </span>
                   {/* Progress inline on all screen sizes */}
                   <span className="text-white/30">·</span>
@@ -791,21 +785,21 @@ function StudyMaterialDetail() {
                   key: "videos",
                   icon: Video,
                   color: "blue",
-                  count: subject.videos || totalVideos,
+                  count: totalVideos,
                   label: "Videos",
                 },
                 {
                   key: "notes",
                   icon: FileText,
                   color: "green",
-                  count: subject.pdf || totalNotes,
+                  count: totalNotes,
                   label: "Notes",
                 },
                 {
                   key: "tests",
                   icon: BookOpen,
                   color: "purple",
-                  count: subject.tests || totalTests,
+                  count: totalTests,
                   label: "Tests",
                 },
               ].map((stat) => {
@@ -1113,29 +1107,15 @@ function StudyMaterialDetail() {
                                       chapter.name === "General")
                                       ? "Additional Resources"
                                       : chapter.title || chapter.name;
-                                  const videoItems = (
-                                    chapter.videosList ||
-                                    chapter.videos ||
-                                    []
-                                  ).filter(Boolean);
-                                  const pdfItems = (
-                                    chapter.pdfsList ||
-                                    chapter.pdfs ||
-                                    []
-                                  ).filter(Boolean);
-                                  const testItems = (
-                                    chapter.testsList ||
-                                    chapter.tests ||
-                                    []
-                                  ).filter(Boolean);
-                                  const vCount =
-                                    chapter.videoCount ||
-                                    videoItems.length ||
-                                    0;
-                                  const pCount =
-                                    chapter.pdfCount || pdfItems.length || 0;
-                                  const tCount =
-                                    chapter.testCount || testItems.length || 0;
+                                  const videoItems = resources(
+                                    chapter,
+                                    "video",
+                                  );
+                                  const pdfItems = resources(chapter, "pdf");
+                                  const testItems = resources(chapter, "test");
+                                  const vCount = videoItems.length;
+                                  const pCount = pdfItems.length;
+                                  const tCount = testItems.length;
                                   return (
                                     <div
                                       key={chapterIdentifier}
@@ -1467,21 +1447,9 @@ function StudyMaterialDetail() {
                     chapter.id ?? chapter._id ?? `extra-${index}`;
                   const globalIdx = `extra-${chapterId}`;
                   const isExpanded = isChapterExpanded(globalIdx);
-                  const videoItems = (
-                    chapter.videosList ||
-                    chapter.videos ||
-                    []
-                  ).filter(Boolean);
-                  const pdfItems = (
-                    chapter.pdfsList ||
-                    chapter.pdfs ||
-                    []
-                  ).filter(Boolean);
-                  const testItems = (
-                    chapter.testsList ||
-                    chapter.tests ||
-                    []
-                  ).filter(Boolean);
+                  const videoItems = resources(chapter, "video");
+                  const pdfItems = resources(chapter, "pdf");
+                  const testItems = resources(chapter, "test");
                   return (
                     <div
                       key={chapterId}
@@ -1506,12 +1474,11 @@ function StudyMaterialDetail() {
                             <div className="flex items-center gap-3 mt-0.5">
                               <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 flex items-center gap-1">
                                 <Video className="w-2.5 h-2.5" />{" "}
-                                {chapter.videoCount || videoItems.length || 0}{" "}
-                                Videos
+                                {videoItems.length} Videos
                               </span>
                               <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 flex items-center gap-1">
                                 <FileText className="w-2.5 h-2.5" />{" "}
-                                {chapter.pdfCount || pdfItems.length || 0} Notes
+                                {pdfItems.length} Notes
                               </span>
                             </div>
                           </div>
@@ -1775,19 +1742,9 @@ function StudyMaterialDetail() {
               const globalIdx = `f-${chapterIdentifier}`;
               const isExpanded = isChapterExpanded(globalIdx);
               const progress = getChapterProgress(chapter);
-              const videoItems = (
-                chapter.videosList ||
-                chapter.videos ||
-                []
-              ).filter(Boolean);
-              const pdfItems = (chapter.pdfsList || chapter.pdfs || []).filter(
-                Boolean,
-              );
-              const testItems = (
-                chapter.testsList ||
-                chapter.tests ||
-                []
-              ).filter(Boolean);
+              const videoItems = resources(chapter, "video");
+              const pdfItems = resources(chapter, "pdf");
+              const testItems = resources(chapter, "test");
 
               return (
                 <div
@@ -1817,13 +1774,12 @@ function StudyMaterialDetail() {
                         </h4>
                         <div className="flex items-center gap-3 mt-1">
                           <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 flex items-center gap-1 uppercase tracking-tight">
-                            <Play className="w-2.5 h-2.5" />{" "}
-                            {chapter.videoCount || videoItems.length || 0}{" "}
+                            <Play className="w-2.5 h-2.5" /> {videoItems.length}{" "}
                             Videos
                           </span>
                           <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 flex items-center gap-1 uppercase tracking-tight">
                             <FileText className="w-2.5 h-2.5" />{" "}
-                            {chapter.pdfCount || pdfItems.length || 0} Notes
+                            {pdfItems.length} Notes
                           </span>
                         </div>
                       </div>

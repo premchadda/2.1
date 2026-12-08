@@ -36,7 +36,7 @@ export async function saveCategoryAssignments(db, categoryId, pairs) {
 export async function getScopedCategoryTree(db, seriesId, stageId) {
   const { rows } = await db.query(
     `SELECT c.id,c.slug,COALESCE(a.local_label,c.name) AS name,
-    a.parent_category_id AS parent_id,a.is_visible,a.sort_order,a.series_id,a.stage_id
+    a.parent_category_id AS parent_id,a.local_label,a.is_visible,a.sort_order,a.series_id,a.stage_id
     FROM series_stage_categories a JOIN test_categories c ON c.id=a.category_id
     WHERE a.series_id=$1 AND a.stage_id=$2 AND COALESCE(c.is_deleted,false)=false
       AND COALESCE(c.is_active,true) ORDER BY a.sort_order,c.id`,

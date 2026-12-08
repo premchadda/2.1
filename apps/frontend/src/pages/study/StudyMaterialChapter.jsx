@@ -26,9 +26,6 @@ import {
   Lightbulb,
   CheckCircle2,
   Layers,
-  Award,
-  Zap,
-  Info,
   ListChecks,
   HelpCircle,
   Crown,
@@ -48,6 +45,7 @@ import PDFViewer from "../../shared/components/common/PDFViewer";
 import VideoPlayer from "../../shared/components/common/VideoPlayer";
 import {
   getChapterPath,
+  getChapterResources,
   matchesChapterIdentifier,
   recordChapterVisit,
 } from "./studyMaterialUtils";
@@ -76,82 +74,43 @@ const isStudyAssetLocked = (item, kind = "video", subjectLocked = false) => {
   return isProFlag && !hasSource;
 };
 
-const getPreferredTab = (chapter) => {
-  const topicCount = chapter?.topicCount || chapter?.topics?.length || 0;
-  const videoCount = chapter?.videoCount || chapter?.videosList?.length || 0;
-  const pdfCount = chapter?.pdfCount || chapter?.pdfsList?.length || 0;
-  const testCount = chapter?.testCount || chapter?.testsList?.length || 0;
-
-  if (topicCount > 0) return "overview";
-  if (videoCount > 0) return "videos";
-  if (pdfCount > 0) return "notes";
-  if (testCount > 0) return "tests";
+const getPreferredTab = (chapter, subjectLocked) => {
+  if (chapter?.topics?.length > 0) return "overview";
+  if (getChapterResources(chapter, "video", subjectLocked).length)
+    return "videos";
+  if (getChapterResources(chapter, "pdf", subjectLocked).length) return "notes";
+  if (getChapterResources(chapter, "test", subjectLocked).length)
+    return "tests";
   return "overview";
 };
 
-const getTopicDetails = (topic, chapter, subject, index = 0) => {
-  const topicName = topic?.name || topic?.title || `Topic ${index + 1}`;
-  const chapterName = chapter?.title || chapter?.name || "Chapter";
-
-  const rawDesc = topic?.description || topic?.summary || topic?.content || "";
-  const isGenericDesc =
-    !rawDesc ||
-    rawDesc.includes("Topic outline available") ||
-    rawDesc.includes("structured topic outline") ||
-    rawDesc.includes("Media resources can be added");
-
-  const description = !isGenericDesc
-    ? rawDesc
-    : `Comprehensive study of ${topicName} in ${chapterName}. Master fundamental concepts, standard formulas, shortcuts, and high-frequency examination patterns.`;
-
-  const objectives =
-    Array.isArray(topic?.objectives) && topic.objectives.length > 0
-      ? topic.objectives
-      : Array.isArray(topic?.keyPoints) && topic.keyPoints.length > 0
-        ? topic.keyPoints
-        : [
-            `Master core definitions, key rules, and theoretical fundamentals of ${topicName}`,
-            `Learn standard application formulas, shortcuts, and calculation methods`,
-            `Analyze high-yield question formats asked in recent competitive exams`,
-            `Identify common traps, edge cases, and time-saving elimination techniques`,
-          ];
-
-  const highlights =
-    Array.isArray(topic?.highlights) && topic.highlights.length > 0
-      ? topic.highlights
-      : [
-          {
-            title: "Core Concept",
-            detail:
-              topic?.coreConcept ||
-              `Build strong clarity on the basic axioms and definitions of ${topicName}.`,
-          },
-          {
-            title: "Exam Application",
-            detail:
-              topic?.examApplication ||
-              "Apply formula shortcuts and fast verification methods to solve questions in under 45 seconds.",
-          },
-          {
-            title: "Common Mistake to Avoid",
-            detail:
-              topic?.commonMistake ||
-              "Avoid misinterpreting variable bounds and watch for sign errors in multi-step questions.",
-          },
-        ];
-
+const getTopicDetails = (topic, index) => {
+  const description = topic?.description || topic?.summary || topic?.content;
+  const isEmptyOutline =
+    typeof description !== "string" ||
+    /topic outline available|structured topic outline|media resources can be added/i.test(
+      description,
+    );
   return {
-    name: topicName,
-    description,
-    objectives,
-    highlights,
-    estimatedTime: topic?.duration || topic?.estimatedTime || "20-30 mins",
-    weightage:
-      topic?.weightage ||
-      (index === 0 ? "High" : index % 2 === 0 ? "Very High" : "Moderate"),
-    expectedQuestions:
-      topic?.expectedQuestions ||
-      (index === 0 ? "2-3 Questions" : "1-2 Questions"),
+    name: topic?.name || topic?.title || `Topic ${index + 1}`,
+    description: isEmptyOutline ? "" : description,
+    objectives:
+      Array.isArray(topic?.objectives) && topic.objectives.length
+        ? topic.objectives
+        : Array.isArray(topic?.keyPoints)
+          ? topic.keyPoints
+          : [],
+    highlights:
+      Array.isArray(topic?.highlights) && topic.highlights.length
+        ? topic.highlights
+        : [
+            { title: "Core Concept", detail: topic?.coreConcept },
+            { title: "Exam Application", detail: topic?.examApplication },
+            { title: "Common Mistake to Avoid", detail: topic?.commonMistake },
+          ].filter(({ detail }) => detail),
+    estimatedTime: topic?.duration || topic?.estimatedTime,
+    weightage: topic?.weightage,
+    expectedQuestions: topic?.expectedQuestions,
   };
 };
 
@@ -257,32 +216,11 @@ export default function StudyMaterialChapter() {
         : 0);
   const chapterTopics = chapter?.topics || [];
 
-  const currentTopic = chapterTopics[activeTopicIndex];
-  const currentTopicId = currentTopic
-    ? String(currentTopic.id || currentTopic._id)
-    : null;
-
-  const chapterVideos = (chapter?.videosList || []).filter(
-    (v) =>
-      !currentTopicId ||
-      (!v.topicId && !v.topic_id) ||
-      String(v.topicId || v.topic_id) === currentTopicId,
-  );
-  const chapterPdfs = (chapter?.pdfsList || []).filter(
-    (p) =>
-      !currentTopicId ||
-      (!p.topicId && !p.topic_id) ||
-      String(p.topicId || p.topic_id) === currentTopicId,
-  );
-  const chapterTests = (chapter?.testsList || []).filter(
-    (t) =>
-      !currentTopicId ||
-      (!t.topicId && !t.topic_id) ||
-      String(t.topicId || t.topic_id) === currentTopicId,
-  );
-
-  const displayedVideos =
-    chapterVideos.length > 0 ? chapterVideos : chapter?.videosList || [];
+  const subjectLocked = Boolean(subject?.isLocked);
+  const chapterVideos = getChapterResources(chapter, "video", subjectLocked);
+  const chapterPdfs = getChapterResources(chapter, "pdf", subjectLocked);
+  const chapterTests = getChapterResources(chapter, "test", subjectLocked);
+  const displayedVideos = chapterVideos;
   const activeVideo =
     videoPlayer.data ||
     (displayedVideos.length > 0 ? displayedVideos[0] : null);
@@ -294,9 +232,9 @@ export default function StudyMaterialChapter() {
 
   useEffect(() => {
     if (!chapter) return;
-    setActiveTab(getPreferredTab(chapter));
+    setActiveTab(getPreferredTab(chapter, subjectLocked));
     setActiveTopicIndex(0);
-  }, [chapter]);
+  }, [chapter, subjectLocked]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1462,8 +1400,6 @@ export default function StudyMaterialChapter() {
                           {(() => {
                             const details = getTopicDetails(
                               chapterTopics[activeTopicIndex],
-                              chapter,
-                              subject,
                               activeTopicIndex,
                             );
                             const activeTopicIdStr = chapterTopics[
@@ -1474,25 +1410,19 @@ export default function StudyMaterialChapter() {
                                     chapterTopics[activeTopicIndex]._id,
                                 )
                               : null;
-                            const topicSpecificVideos = (
-                              chapter?.videosList || []
-                            ).filter(
+                            const topicSpecificVideos = chapterVideos.filter(
                               (v) =>
                                 activeTopicIdStr &&
                                 String(v.topicId || v.topic_id) ===
                                   activeTopicIdStr,
                             );
-                            const topicSpecificPdfs = (
-                              chapter?.pdfsList || []
-                            ).filter(
+                            const topicSpecificPdfs = chapterPdfs.filter(
                               (p) =>
                                 activeTopicIdStr &&
                                 String(p.topicId || p.topic_id) ===
                                   activeTopicIdStr,
                             );
-                            const topicSpecificTests = (
-                              chapter?.testsList || []
-                            ).filter(
+                            const topicSpecificTests = chapterTests.filter(
                               (t) =>
                                 activeTopicIdStr &&
                                 String(t.topicId || t.topic_id) ===
@@ -1512,36 +1442,18 @@ export default function StudyMaterialChapter() {
                                         {chapter.title || "Chapter"}
                                       </span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                                      <Clock className="w-3.5 h-3.5" />
-                                      <span>{details.estimatedTime}</span>
-                                      <span className="text-gray-300 dark:text-gray-600">
-                                        •
-                                      </span>
-                                      <Award
-                                        className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400"
-                                        aria-hidden="true"
-                                      />
-                                      <span className="text-amber-600 dark:text-amber-400">
-                                        {details.weightage} weightage
-                                      </span>
-                                      <span className="text-gray-300 dark:text-gray-600">
-                                        •
-                                      </span>
-                                      <Zap
-                                        className="w-3.5 h-3.5 text-purple-500 dark:text-purple-400"
-                                        aria-hidden="true"
-                                      />
-                                      <span>{details.expectedQuestions}</span>
-                                      <span
-                                        className="inline-flex items-center"
-                                        title={`Includes ${details.objectives.length} learning objectives and ${details.highlights.length} exam tips`}
-                                      >
-                                        <Info
-                                          className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500"
-                                          aria-label="About this topic"
-                                        />
-                                      </span>
+                                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                                      {details.estimatedTime && (
+                                        <span>{details.estimatedTime}</span>
+                                      )}
+                                      {details.weightage && (
+                                        <span>
+                                          {details.weightage} weightage
+                                        </span>
+                                      )}
+                                      {details.expectedQuestions && (
+                                        <span>{details.expectedQuestions}</span>
+                                      )}
                                     </div>
                                   </div>
 
@@ -1550,7 +1462,8 @@ export default function StudyMaterialChapter() {
                                   </h3>
 
                                   <p className="mt-1 text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-                                    {details.description}
+                                    {details.description ||
+                                      "This topic is listed in the chapter. A detailed explanation has not been published yet."}
                                   </p>
 
                                   {/* Quick Jump Action Bar */}
@@ -1654,57 +1567,61 @@ export default function StudyMaterialChapter() {
                                 {/* Key Learning Objectives & Exam Insights Grid */}
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                                   {/* What You Will Learn */}
-                                  <div className="rounded-xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm">
-                                    <div className="flex items-center gap-1.5 mb-2 text-emerald-700 dark:text-emerald-400">
-                                      <CheckCircle2 className="w-4 h-4" />
-                                      <h4 className="text-xs font-bold text-gray-900 dark:text-white">
-                                        What You&apos;ll Learn
-                                      </h4>
-                                      <span className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                                        <ListChecks
-                                          className="w-3 h-3"
-                                          aria-hidden="true"
-                                        />
-                                        {details.objectives.length}
-                                      </span>
+                                  {details.objectives.length > 0 && (
+                                    <div className="rounded-xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm">
+                                      <div className="flex items-center gap-1.5 mb-2 text-emerald-700 dark:text-emerald-400">
+                                        <CheckCircle2 className="w-4 h-4" />
+                                        <h4 className="text-xs font-bold text-gray-900 dark:text-white">
+                                          What You&apos;ll Learn
+                                        </h4>
+                                        <span className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                          <ListChecks
+                                            className="w-3 h-3"
+                                            aria-hidden="true"
+                                          />
+                                          {details.objectives.length}
+                                        </span>
+                                      </div>
+                                      <ul className="space-y-2">
+                                        {details.objectives.map((obj, i) => (
+                                          <li
+                                            key={i}
+                                            className="flex items-start gap-2 text-xs text-gray-700 dark:text-gray-300 leading-relaxed"
+                                          >
+                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
+                                            <span>{obj}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
                                     </div>
-                                    <ul className="space-y-2">
-                                      {details.objectives.map((obj, i) => (
-                                        <li
-                                          key={i}
-                                          className="flex items-start gap-2 text-xs text-gray-700 dark:text-gray-300 leading-relaxed"
-                                        >
-                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
-                                          <span>{obj}</span>
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
+                                  )}
 
                                   {/* Key Concepts & Exam Tips */}
-                                  <div className="rounded-xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm">
-                                    <div className="flex items-center gap-1.5 mb-2 text-amber-600 dark:text-amber-400">
-                                      <Lightbulb className="w-4 h-4" />
-                                      <h4 className="text-xs font-bold text-gray-900 dark:text-white">
-                                        Key Concepts & Exam Tips
-                                      </h4>
+                                  {details.highlights.length > 0 && (
+                                    <div className="rounded-xl border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm">
+                                      <div className="flex items-center gap-1.5 mb-2 text-amber-600 dark:text-amber-400">
+                                        <Lightbulb className="w-4 h-4" />
+                                        <h4 className="text-xs font-bold text-gray-900 dark:text-white">
+                                          Key Concepts & Exam Tips
+                                        </h4>
+                                      </div>
+                                      <div className="space-y-2">
+                                        {details.highlights.map((h, i) => (
+                                          <div
+                                            key={i}
+                                            className="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-100 dark:border-gray-700"
+                                          >
+                                            <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 block mb-0.5">
+                                              {h.title}
+                                            </span>
+                                            <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+                                              {h.detail}
+                                            </p>
+                                          </div>
+                                        ))}
+                                      </div>
                                     </div>
-                                    <div className="space-y-2">
-                                      {details.highlights.map((h, i) => (
-                                        <div
-                                          key={i}
-                                          className="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-100 dark:border-gray-700"
-                                        >
-                                          <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 block mb-0.5">
-                                            {h.title}
-                                          </span>
-                                          <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
-                                            {h.detail}
-                                          </p>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1718,7 +1635,7 @@ export default function StudyMaterialChapter() {
                           </h3>
                           <p className="text-gray-500 dark:text-gray-400 text-sm max-w-md mx-auto mt-1">
                             {chapter.description ||
-                              "Welcome to this study chapter. Explore the video lectures, notes, and tests using the tabs above."}
+                              "A chapter summary has not been published yet."}
                           </p>
                         </div>
                       )}

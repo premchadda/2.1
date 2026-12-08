@@ -643,6 +643,8 @@ export function mapQuestionToFrontend(backendQuestion) {
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,
     correct_option: resolvedCorrect,
+    targetSeconds:
+      backendQuestion.targetSeconds ?? backendQuestion.target_seconds ?? null,
     speedTip: backendQuestion.speedTip ?? backendQuestion.speed_tip ?? null,
     predictedWeight:
       backendQuestion.predictedWeight ??

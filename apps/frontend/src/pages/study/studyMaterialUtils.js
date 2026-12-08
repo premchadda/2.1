@@ -196,3 +196,51 @@ export function formatTimeAgo(timestamp) {
   if (days < 7) return `${days}d ago`;
   return new Date(timestamp).toLocaleDateString();
 }
+
+// Display counts from concrete chapter listings, never orphaned aggregate fields.
+export function getStudyResourceCount(value) {
+  if (Array.isArray(value)) return value.filter(Boolean).length;
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+export function getChapterResources(chapter, kind, subjectLocked = false) {
+  const options = {
+    video: [chapter?.videosList, chapter?.videos],
+    pdf: [chapter?.pdfsList, chapter?.pdfs],
+    test: [chapter?.testsList, chapter?.tests],
+  };
+  const list = options[kind]?.find(Array.isArray) ?? [];
+  return list.filter((item) => {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      item.isActive === false ||
+      item.is_active === false ||
+      item.isDeleted ||
+      item.is_deleted
+    )
+      return false;
+    if (kind === "test")
+      return Boolean(
+        item.slug ?? item.publicId ?? item.testId ?? item._id ?? item.id,
+      );
+    const source =
+      kind === "pdf"
+        ? item.pdfUrl || item.pdf_url || item.url
+        : item.videoUrl ||
+          item.video_url ||
+          item.url ||
+          item.fortspyId ||
+          item.fortspy_id;
+    if (typeof source === "string" ? source.trim() : source) return true;
+    // The API intentionally strips sources from entitled-only assets for free users.
+    const locked =
+      item.isLocked ||
+      item.requiresPro ||
+      item.isPro ||
+      item.is_pro ||
+      subjectLocked;
+    return Boolean(locked && (item.publicId || item.id || item._id));
+  });
+}

@@ -49,7 +49,6 @@ const STEPS = [
   { id: "basic", label: "Basic", icon: FileText, color: "indigo" },
   { id: "details", label: "Details", icon: BookOpen, color: "purple" },
   { id: "eligibility", label: "Eligibility", icon: User, color: "pink" },
-  { id: "dates", label: "Dates", icon: Calendar, color: "amber" },
   { id: "process", label: "Process", icon: Award, color: "emerald" },
 ];
 
@@ -76,14 +75,10 @@ export default function ExamInfoManager() {
     description: "",
     categoryId: "",
     icon: "",
-    notification: "",
-    importantDates: "",
-    seriesId: "",
     eligibility: "",
     ageLimit: "",
     syllabus: "",
     displayOrder: 0,
-    year: new Date().getFullYear(),
     isActive: true,
   });
 
@@ -155,18 +150,10 @@ export default function ExamInfoManager() {
 
     try {
       let response;
-      const rawSeries = formData.seriesId;
-      const normalizedSeriesId =
-        rawSeries !== "" && rawSeries !== null && rawSeries !== undefined
-          ? /^\d+$/.test(String(rawSeries).trim())
-            ? Number(rawSeries)
-            : String(rawSeries).trim()
-          : null;
       const examData = {
         ...formData,
         examId: formData.examId.trim(),
         title: formData.title.trim(),
-        seriesId: normalizedSeriesId,
       };
 
       if (editingId) {
@@ -203,19 +190,10 @@ export default function ExamInfoManager() {
       description: item.description || "",
       categoryId: item.categoryId || item.category_id || "",
       icon: item.icon || "",
-      notification: item.notification || "",
-      importantDates: item.importantDates || item.important_dates || "",
-      seriesId:
-        item.seriesId !== null && item.seriesId !== undefined
-          ? String(item.seriesId)
-          : item.series_id !== null && item.series_id !== undefined
-            ? String(item.series_id)
-            : "",
       eligibility: item.eligibility || "",
       ageLimit: item.ageLimit || item.age_limit || "",
       syllabus: item.syllabus || "",
       displayOrder: item.displayOrder ?? item.display_order ?? 0,
-      year: item.year || new Date().getFullYear(),
       isActive:
         item.isActive !== undefined
           ? item.isActive
@@ -257,14 +235,10 @@ export default function ExamInfoManager() {
     description: "",
     categoryId: defaultCategoryId,
     icon: "",
-    notification: "",
-    importantDates: "",
-    seriesId: "",
     eligibility: "",
     ageLimit: "",
     syllabus: "",
     displayOrder: 0,
-    year: new Date().getFullYear(),
     isActive: true,
   });
 
@@ -440,13 +414,9 @@ export default function ExamInfoManager() {
       case "basic":
         return formData.title && formData.examId && formData.categoryId;
       case "details":
-        return (
-          formData.description || formData.fullName || formData.notification
-        );
+        return formData.description || formData.fullName;
       case "eligibility":
         return formData.eligibility || formData.ageLimit;
-      case "dates":
-        return formData.importantDates || formData.notification;
       case "process":
         return formData.syllabus;
       default:
@@ -737,7 +707,7 @@ export default function ExamInfoManager() {
                             </span>
                             {exam.seriesId && (
                               <span className="text-purple-600 dark:text-purple-400 text-[11px] whitespace-nowrap font-medium">
-                                Series:{" "}
+                                Legacy series:{" "}
                                 {testSeries.find(
                                   (s) =>
                                     String(s.id ?? s._id ?? "") ===
@@ -752,7 +722,7 @@ export default function ExamInfoManager() {
                             )}
                             {exam.year && (
                               <span className="text-amber-600 dark:text-amber-400 text-[11px] whitespace-nowrap font-medium">
-                                {exam.year}
+                                Legacy year: {exam.year}
                               </span>
                             )}
                           </div>
@@ -1009,45 +979,16 @@ export default function ExamInfoManager() {
                             className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
                           />
                         </div>
-                        <div>
-                          <label
-                            htmlFor="test-series-id"
-                            className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                        <p className="text-sm text-gray-500 sm:col-span-2">
+                          Manage annual dates and vacancies in{" "}
+                          <a
+                            className="text-indigo-600 underline"
+                            href="/admin/exam-seasons"
                           >
-                            Test Series
-                          </label>
-                          <select
-                            id="test-series-id"
-                            value={formData.seriesId ?? ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                seriesId: e.target.value,
-                              })
-                            }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
-                          >
-                            <option value="">None (Optional)</option>
-                            {formData.seriesId &&
-                              !testSeries.some(
-                                (s) =>
-                                  String(s.id ?? s._id ?? "") ===
-                                  String(formData.seriesId),
-                              ) && (
-                                <option value={String(formData.seriesId)}>
-                                  Series #{formData.seriesId}
-                                </option>
-                              )}
-                            {testSeries.map((s) => {
-                              const sid = String(s.id ?? s._id ?? "");
-                              return (
-                                <option key={sid} value={sid}>
-                                  {s.title || s.name || `Series #${sid}`}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        </div>
+                            Exam Seasons
+                          </a>
+                          . Link a series to its cycle from Test Series.
+                        </p>
                         <div>
                           <label
                             htmlFor="full-name"
@@ -1084,28 +1025,6 @@ export default function ExamInfoManager() {
                               setFormData({
                                 ...formData,
                                 displayOrder: parseInt(e.target.value) || 0,
-                              })
-                            }
-                            className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="year"
-                            className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                          >
-                            Year
-                          </label>
-                          <input
-                            id="year"
-                            type="number"
-                            value={formData.year}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                year:
-                                  parseInt(e.target.value) ||
-                                  new Date().getFullYear(),
                               })
                             }
                             className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
@@ -1159,27 +1078,6 @@ export default function ExamInfoManager() {
                           }
                           rows={5}
                           placeholder="Detailed description of the exam..."
-                          className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="notification-details"
-                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                        >
-                          Notification Details
-                        </label>
-                        <textarea
-                          id="notification-details"
-                          value={formData.notification}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              notification: e.target.value,
-                            })
-                          }
-                          rows={5}
-                          placeholder="Notification information, vacancies, etc."
                           className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm"
                         />
                       </div>
@@ -1237,40 +1135,7 @@ export default function ExamInfoManager() {
                     </div>
                   )}
 
-                  {/* Step 4: Important Dates */}
-                  {currentStep === "dates" && (
-                    <div className="space-y-4">
-                      <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
-                        Important Dates
-                      </h3>
-                      <div>
-                        <label
-                          htmlFor="all-important-dates"
-                          className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                        >
-                          All Important Dates
-                        </label>
-                        <textarea
-                          id="all-important-dates"
-                          value={formData.importantDates}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              importantDates: e.target.value,
-                            })
-                          }
-                          rows={8}
-                          placeholder="Notification date: DD/MM/YYYY&#10;Application start: DD/MM/YYYY&#10;Application end: DD/MM/YYYY&#10;Admit card: DD/MM/YYYY&#10;Exam date: DD/MM/YYYY&#10;Result date: DD/MM/YYYY"
-                          className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-2 focus:ring-indigo-500 text-sm font-mono"
-                        />
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 bg-amber-50 dark:bg-amber-900/20 p-2 rounded-lg">
-                        Tip: Enter each date on a new line
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Step 5: Selection Process */}
+                  {/* Step 4: Selection Process */}
                   {currentStep === "process" && (
                     <div className="space-y-4">
                       <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">

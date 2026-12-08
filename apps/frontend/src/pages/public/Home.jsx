@@ -17,6 +17,7 @@ const HomeSections = lazy(() => import("./home/HomeSections"));
 import { useDraggableScroll } from "../../shared/hooks/useDraggableScroll";
 import { checkIsLiveExpired } from "../../shared/utils/testClassification";
 import { dedupeById } from "../../shared/utils/dedupeById";
+import { getPublicTestimonials } from "../../shared/utils/publicCatalog";
 
 const categoryThemes = {
   ssc: {
@@ -185,8 +186,9 @@ function Home() {
         ...homeQueryDefaults,
       },
       {
-        queryKey: ["home-catalog", "stats", isAuthenticated],
-        queryFn: () => examAPI.getPublicStats(),
+        queryKey: ["public-stats"],
+        queryFn: async () =>
+          (await examAPI.getPublicStats()).data?.data ?? null,
         ...homeQueryDefaults,
       },
       {
@@ -229,15 +231,7 @@ function Home() {
     () => dedupeById(categoriesQuery.data?.data?.data),
     [categoriesQuery.data],
   );
-  const platformStats = useMemo(() => {
-    const s = statsQuery.data?.data?.data;
-    return {
-      activeLearners: s?.activeLearners || 0,
-      mockTests: s?.mockTests || 0,
-      examsCovered: s?.examsCovered || 0,
-      satisfaction: s?.satisfaction || null,
-    };
-  }, [statsQuery.data]);
+  const platformStats = statsQuery.data;
   const liveTests = useMemo(() => {
     const raw = liveQuery.data?.data?.data || liveQuery.data?.data || [];
     return dedupeById(
@@ -252,8 +246,11 @@ function Home() {
   }, [quizzesQuery.data]);
   const testimonials = useMemo(() => {
     const raw = testimonialsQuery.data?.data || testimonialsQuery.data || [];
-    return dedupeById(raw, (t) => t?._id ?? t?.id ?? t?.name).slice(0, 3);
-  }, [testimonialsQuery.data]);
+    return dedupeById(
+      getPublicTestimonials(raw, examCategories),
+      (t) => t?._id ?? t?.id ?? t?.name,
+    ).slice(0, 3);
+  }, [testimonialsQuery.data, examCategories]);
 
   const liveTestsLoading =
     homeQueriesEnabled && (liveQuery.isPending || quizzesQuery.isPending);
@@ -338,34 +335,9 @@ function Home() {
       .slice(0, isMobile ? 4 : 8);
   }, [testSeriesWithStats, isMobile]);
 
-  const totalMockTestsCount = useMemo(() => {
-    if (platformStats.mockTests > 0) return platformStats.mockTests;
-    const seriesTestsSum = testSeriesWithStats.reduce(
-      (sum, s) => sum + (Number(s.totalTests) || 0),
-      0,
-    );
-    return seriesTestsSum > 0 ? seriesTestsSum : 0;
-  }, [platformStats.mockTests, testSeriesWithStats]);
-
-  const totalCategoriesCount = useMemo(() => {
-    return examCategories.length > 0
-      ? examCategories.length
-      : platformStats.examsCovered > 0
-        ? platformStats.examsCovered
-        : 0;
-  }, [examCategories, platformStats.examsCovered]);
-
-  const totalActiveLearnersCount = useMemo(() => {
-    if (platformStats.activeLearners > 0) return platformStats.activeLearners;
-    const enrolledUsersSum = testSeriesWithStats.reduce((sum, s) => {
-      const u =
-        typeof s.users === "string"
-          ? parseInt(s.users.replace(/[^\d]/g, "")) || 0
-          : Number(s.users) || 0;
-      return sum + u;
-    }, 0);
-    return enrolledUsersSum > 0 ? enrolledUsersSum : 0;
-  }, [platformStats.activeLearners, testSeriesWithStats]);
+  const totalMockTestsCount = platformStats?.mockTests ?? null;
+  const totalCategoriesCount = platformStats?.examCategories ?? null;
+  const totalActiveLearnersCount = platformStats?.activeLearners ?? null;
 
   const getExamIcon = (categoryId) => {
     const icons = {

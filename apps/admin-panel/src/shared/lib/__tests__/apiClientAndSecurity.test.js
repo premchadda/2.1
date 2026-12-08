@@ -9,9 +9,14 @@ import {
   apiClient,
   clearStoredTokens,
   isValidApiEndpoint,
+  setLastRefreshTimestamp,
   fetchFromAPI,
-  setMemoryToken,
 } from "../apiClient.js";
+import {
+  applyAuthSession,
+  clearAuthTokens,
+  ADMIN_SESSION_HINT_KEY,
+} from "../../providers/authSession.js";
 import { isSafeImageUrl } from "../sanitizeHtml.js";
 import { DataService } from "../dataService.js";
 
@@ -96,11 +101,14 @@ describe("Admin Panel Security & apiClient Validation", () => {
     afterEach(() => {
       apiClient.defaults.adapter = originalAdapter;
       clearStoredTokens();
+      clearAuthTokens();
+      setLastRefreshTimestamp(0);
       clearCsrfToken();
     });
 
     test("strips a duplicated API prefix and retries a CSRF error with the rotated token", async () => {
-      setMemoryToken("fixture-admin-token");
+      sessionStorage.setItem("trstprep_token", "legacy-stored-token");
+      localStorage.setItem("trstprep_refresh_token", "legacy-stored-refresh");
       setCsrfToken("old-token");
       const requests = [];
       apiClient.defaults.adapter = async (config) => {
@@ -137,17 +145,53 @@ describe("Admin Panel Security & apiClient Validation", () => {
         {
           url: "/fixture",
           client: "admin-web",
-          bearer: "Bearer fixture-admin-token",
+          bearer: undefined,
           csrf: "old-token",
         },
         {
           url: "/fixture",
           client: "admin-web",
-          bearer: "Bearer fixture-admin-token",
+          bearer: undefined,
           csrf: "rotated-token",
         },
       ]);
       expect(getCsrfToken()).toBe("success-token");
+    });
+
+    test("refreshes a remembered cookie session even without a cached admin profile", async () => {
+      applyAuthSession({ rememberMe: true });
+      expect(localStorage.getItem(ADMIN_SESSION_HINT_KEY)).toBe("1");
+      expect(sessionStorage.getItem(ADMIN_SESSION_HINT_KEY)).toBeNull();
+      let calls = 0;
+      let refreshes = 0;
+      apiClient.defaults.adapter = async (config) => {
+        if (config.url === "/auth/refresh") {
+          refreshes++;
+          expect(JSON.parse(config.data)).toEqual({});
+          return {
+            config,
+            status: 200,
+            headers: {},
+            data: {
+              data: { token: "ignored-legacy-token", csrfToken: "new-csrf" },
+            },
+          };
+        }
+        if (++calls === 1) {
+          throw Object.assign(new Error("Session access expired"), {
+            config,
+            response: { status: 401, headers: {}, data: {} },
+          });
+        }
+        expect(config.headers.Authorization).toBeUndefined();
+        return { config, status: 200, headers: {}, data: { success: true } };
+      };
+      await expect(apiClient.get("/auth/me")).resolves.toMatchObject({
+        status: 200,
+      });
+      expect(calls).toBe(2);
+      expect(refreshes).toBe(1);
+      expect(getCsrfToken()).toBe("new-csrf");
     });
 
     test("leaves the multipart content type and boundary to the adapter", async () => {

@@ -15,7 +15,6 @@ import {
   Clock,
   Zap,
   Sparkles,
-  Award,
   User,
   AlertCircle,
   RefreshCw,
@@ -757,10 +756,6 @@ function HomeSections(props) {
                       <span className="text-brand-start dark:text-indigo-400 text-xs md:text-sm font-bold flex items-center gap-1.5 group-hover:gap-2.5 transition-all">
                         Start Learning <ArrowRight className="w-3.5 h-3.5" />
                       </span>
-                      <span className="text-[10px] bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300 px-2 py-0.5 rounded-full font-bold border border-green-200 dark:border-green-800 inline-flex items-center gap-1">
-                        <Award className="w-3 h-3" aria-hidden="true" />
-                        Free Notes
-                      </span>
                     </div>
                   </Link>
                 ))}
@@ -833,7 +828,14 @@ function HomeSections(props) {
                     <div className="bg-white dark:bg-gray-700/50 rounded-2xl md:rounded-3xl p-5 md:p-7 border border-gray-100 dark:border-gray-600 transition-all duration-300 hover:shadow-2xl hover:-translate-y-1.5 md:hover:-translate-y-2">
                       <div className="flex gap-0.5 text-amber-400 mb-3 md:mb-4">
                         {[
-                          ...Array(Math.min(Number(review.rating) || 0, 5)),
+                          ...Array(
+                            Math.round(
+                              Math.min(
+                                5,
+                                Math.max(0, Number(review.rating) || 0),
+                              ),
+                            ),
+                          ),
                         ].map((_, j) => (
                           <svg
                             key={j}

@@ -105,10 +105,7 @@ const getUnitSubjectId = (unit) =>
 const getSubjectParentId = (subject) => subject?.parentId ?? subject?.parent_id;
 const getChapterUnitId = (chapter) => chapter?.unitId ?? chapter?.unit_id;
 const getChapterSubjectId = (chapter) =>
-  chapter?.subjectId ??
-  chapter?.subject_id ??
-  chapter?.studyMaterialId ??
-  chapter?.study_material_id;
+  chapter?.subjectId ?? chapter?.subject_id;
 const getTopicChapterId = (topic) => topic?.chapterId ?? topic?.chapter_id;
 const getSubtopicTopicId = (subtopic) =>
   subtopic?.topicId ?? subtopic?.topic_id;

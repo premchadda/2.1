@@ -1,6 +1,16 @@
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { getExamCategories } from "../../lib/dataService";
+import { getPublishedExamLinks } from "../../utils/publicCatalog";
 
 export default function Footer({ isLeftNavMode = false }) {
+  const { data: categories } = useQuery({
+    queryKey: ["footer-exam-categories"],
+    queryFn: () => getExamCategories(),
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  });
+  const examLinks = getPublishedExamLinks(categories).slice(0, 4);
   return (
     <footer
       role="contentinfo"
@@ -22,8 +32,7 @@ export default function Footer({ isLeftNavMode = false }) {
               </span>
             </div>
             <p className="text-gray-400 text-xs leading-relaxed max-w-sm mb-3">
-              India&apos;s high-yield AI test preparation platform for SSC,
-              Railways, Banking, and State Government exams.
+              Mock tests, study resources, and practice for competitive exams.
             </p>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-900/40 border border-indigo-700/40 text-[11px] font-semibold text-indigo-300">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -141,38 +150,16 @@ export default function Footer({ isLeftNavMode = false }) {
               Exam Categories
             </h4>
             <ul className="space-y-2 text-[11px] md:text-xs">
-              <li>
-                <Link
-                  to="/exams?category=ssc"
-                  className="hover:text-white transition-colors"
-                >
-                  SSC (CGL, CHSL, GD)
-                </Link>
-              </li>
-              <li>
-                <Link
-                  to="/exams?category=railways"
-                  className="hover:text-white transition-colors"
-                >
-                  Railways (NTPC, Group D)
-                </Link>
-              </li>
-              <li>
-                <Link
-                  to="/exams?category=banking"
-                  className="hover:text-white transition-colors"
-                >
-                  Banking (IBPS, SBI, PO)
-                </Link>
-              </li>
-              <li>
-                <Link
-                  to="/exams?category=upsc"
-                  className="hover:text-white transition-colors"
-                >
-                  UPSC &amp; State PSCs
-                </Link>
-              </li>
+              {examLinks.map(({ id, label }) => (
+                <li key={id}>
+                  <Link
+                    to={`/exams/category/${encodeURIComponent(id)}`}
+                    className="hover:text-white transition-colors"
+                  >
+                    {label}
+                  </Link>
+                </li>
+              ))}
               <li>
                 <Link
                   to="/exams"

@@ -213,3 +213,12 @@ export default {
   isPiiEncryptionEnabled,
   getKey,
 };
+
+// Matching on encrypted phone strings never works: the IV is random.
+// Keep a domain-separated HMAC which cannot be reversed without the PII key.
+export function getPhoneLookup(phone) {
+  return crypto
+    .createHmac("sha256", getKey())
+    .update(`trstprep:phone:v1:${String(phone).trim()}`, "utf8")
+    .digest("hex");
+}

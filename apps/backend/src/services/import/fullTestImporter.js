@@ -1,3 +1,4 @@
+import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { applyIdentityGucs } from "../../../config/database-replicas.js";
 import {
@@ -1545,6 +1546,7 @@ export async function importFullTest(input, config = {}) {
               externalQuestionId: officialPaperId
                 ? getOfficialQuestionId(q)
                 : String(q.id || ""),
+              ...getReviewSpeedGuidance(q),
               sourceConfig: {
                 ...(q.source &&
                 typeof q.source === "object" &&
@@ -1865,6 +1867,7 @@ export async function importFullTest(input, config = {}) {
             !Array.isArray(q.source)
               ? q.source
               : {}),
+            ...getReviewSpeedGuidance(q),
             ...(!isChoice || Array.isArray(correctOption)
               ? { correctAnswerValue: correctOption }
               : {}),
@@ -2494,6 +2497,14 @@ export function validateJsonSchema(json) {
     "explanation_text",
     "explanationText",
     "difficulty",
+    "speedTip",
+    "speed_tip",
+    "predictedWeight",
+    "predicted_weight",
+    "method",
+    "trap",
+    "targetSeconds",
+    "target_seconds",
     "estimatedTime",
     "estimated_time",
     "marks",

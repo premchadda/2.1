@@ -534,6 +534,8 @@ export {
   readResponseCsrfToken,
 } from "./apiTransport.js";
 
+export { clearLegacyAuthStorage } from "./legacyAuthStorage.js";
+
 // ===== LOGGER =====
 export { logger } from "./logger.js";
 

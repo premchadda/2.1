@@ -89,7 +89,10 @@ export default function SeasonRolloverPanel({ exams: propExams = [] }) {
   useEffect(() => {
     const controller = new AbortController();
     apiClient
-      .get(basePath, { signal: controller.signal })
+      .get(basePath, {
+        params: { includeInactive: true },
+        signal: controller.signal,
+      })
       .then(({ data }) => {
         if (controller.signal.aborted) return;
         if (!Array.isArray(data?.data)) throw new Error("Invalid season list");

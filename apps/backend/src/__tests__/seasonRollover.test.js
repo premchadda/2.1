@@ -361,6 +361,8 @@ describe("saved season rollover", () => {
         if (sql.includes("INSERT INTO test_category_series"))
           return { rows: [] };
         if (sql.includes("UPDATE test_categories")) return { rows: [] };
+        if (sql.includes("INSERT INTO series_stage_categories"))
+          return { rows: [] };
         if (
           sql.includes("SELECT id, series_id, slug, title, status FROM tests")
         ) {
@@ -422,6 +424,13 @@ describe("saved season rollover", () => {
       scopeCount: 1,
     });
 
+    const scopeWrite = queries.find(({ sql }) =>
+      sql.includes("INSERT INTO series_stage_categories"),
+    );
+    expect(scopeWrite.params).toEqual([
+      701,
+      '[{"category_id":31,"stage_id":11}]',
+    ]);
     // Verify historical 2026 series/tests/attempts are never mutated or deleted
     expect(
       queries.some(({ sql }) =>

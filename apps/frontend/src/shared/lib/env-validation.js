@@ -39,7 +39,7 @@ const WARNINGS = [
   {
     key: "VITE_SITE_URL",
     description:
-      "Public site URL (optional — SEO canonical URLs fall back to https://trstprep.com)",
+      "Public site URL (optional — SEO canonical URLs fall back to the stable Vercel deployment)",
   },
   {
     key: "VITE_SUPPORT_EMAIL",

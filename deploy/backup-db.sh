@@ -1,66 +1,106 @@
 #!/bin/bash
-# ==============================================================================
-# Trstprep PostgreSQL Backup Script (H30: no backup strategy anywhere)
-#
-# - Dumps all databases / the application DB to timestamped plain + custom dumps
-# - Retains 7 daily and 4 weekly backups (rotate automatically)
-# - Designed to be run from cron, e.g.:
-#     0 2 * * *  /path/to/deploy/backup-db.sh >> /var/log/trstprep-backup.log 2>&1
-#
-# Requires: pg_dump, pg_dumpall (provided by the postgresql-client package).
-# Set DATABASE_URL (or the individual PG* vars) in the environment / .env.
-# ==============================================================================
+# Run from cron on a host with PostgreSQL client tools. Keep BACKUP_DIR on an
+# encrypted volume: dumps contain application data. DATABASE_URL selects a
+# single database; without it, PG* variables select a cluster to enumerate.
+# Cluster mode includes global roles by default (password hashes excluded).
+# Set BACKUP_GLOBALS=1 to include roles for a DATABASE_URL backup.
 set -euo pipefail
 umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/trstprep}"
-RETENTION_DAYS="${RETENTION_DAYS:-7}"      # daily dumps kept
-RETENTION_WEEKS="${RETENTION_WEEKS:-4}"    # weekly (Sunday) dumps kept
-TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-DAY_OF_WEEK="$(date +%u)"                   # 1=Mon ... 7=Sun
+RETENTION_DAYS="${RETENTION_DAYS:-7}"
+RETENTION_WEEKS="${RETENTION_WEEKS:-4}"
+for period in "$RETENTION_DAYS" "$RETENTION_WEEKS"; do
+  if [[ ! "$period" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "[backup] Retention values must be positive integers (1–9999)." >&2
+    exit 2
+  fi
+done
 
-mkdir -p "$BACKUP_DIR"
+private_dir() {
+  if [[ -L "$1" ]]; then
+    echo "[backup] Refusing symbolic-link backup directory: $1" >&2
+    exit 2
+  fi
+  mkdir -p -- "$1"
+  if [[ ! -O "$1" ]]; then
+    echo "[backup] Backup directory must be owned by the current user: $1" >&2
+    exit 2
+  fi
+  chmod 700 -- "$1"
+}
+private_dir "$BACKUP_DIR"
+daily="$BACKUP_DIR/daily"
+weekly="$BACKUP_DIR/weekly"
+private_dir "$daily"
+private_dir "$weekly"
 
-# Prefer an explicit DATABASE_URL; otherwise build from PG* env vars.
-if [ -n "${DATABASE_URL:-}" ]; then
-  export PGCONNECT_TIMEOUT=10
-  CONNECT_OPTS=(--dbname "$DATABASE_URL")
+stamp="$(date -u +%Y%m%dT%H%M%S)"
+day="$(date -u +%u)"
+pending="$(mktemp -d "$daily/.pending-XXXXXXXX")"
+weekly_pending=""
+cleanup() {
+  if [[ -n "$pending" ]]; then rm -rf -- "$pending"; fi
+  if [[ -n "$weekly_pending" ]]; then rm -rf -- "$weekly_pending"; fi
+}
+trap cleanup EXIT
+
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+export PGHOST="${PGHOST:-localhost}" PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
+connect=()
+include_globals="${BACKUP_GLOBALS:-1}"
+if [[ -n "${DATABASE_URL:-}" ]]; then
+  connect=(--dbname "$DATABASE_URL")
+  include_globals="${BACKUP_GLOBALS:-0}"
+fi
+
+echo "[backup] $(date -Iseconds) starting database backup"
+if [[ "$include_globals" == "1" ]]; then
+  pg_dumpall "${connect[@]}" --globals-only --no-role-passwords | gzip > "$pending/globals.sql.gz"
+  gzip -t "$pending/globals.sql.gz"
+fi
+
+dump_database() {
+  output="$1"
+  shift
+  pg_dump "$@" --format=custom --no-owner --file "$output"
+  pg_restore --list "$output" > /dev/null
+}
+
+if [[ -n "${DATABASE_URL:-}" ]]; then
+  dump_database "$pending/database.dump" "${connect[@]}"
 else
-  CONNECT_OPTS=(--host "${PGHOST:-localhost}" --port "${PGPORT:-5432}" --username "${PGUSER:-postgres}")
+  psql --dbname=postgres -X -A -t -0 -v ON_ERROR_STOP=1 \
+    -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname;" \
+    > "$pending/databases.nul"
+  index=0
+  while IFS= read -r -d '' db; do
+    index=$((index + 1))
+    dump_database "$pending/database-$index.dump" --dbname "$db"
+  done < "$pending/databases.nul"
+  if [[ "$index" == 0 ]]; then
+    echo "[backup] No databases returned; refusing to publish a backup." >&2
+    exit 1
+  fi
 fi
 
-echo "[backup] $(date -Iseconds) starting database dump -> $BACKUP_DIR"
-
-# 1. Full cluster roles + globals (custom format, smaller, faster to restore)
-if command -v pg_dumpall >/dev/null 2>&1; then
-  echo "[backup] dumping globals/roles ..."
-  pg_dumpall "${CONNECT_OPTS[@]}" --globals-only \
-    | gzip > "$BACKUP_DIR/globals-${TIMESTAMP}.sql.gz"
+# Publish complete sets only. A UTC Sunday snapshot has its own retention
+# directory so ordinary daily pruning cannot touch it.
+suffix="${pending##*-}"
+name="snapshot-${stamp}-${suffix}"
+if [[ "$day" == "7" ]]; then
+  weekly_pending="$(mktemp -d "$weekly/.pending-XXXXXXXX")"
+  cp -p -- "$pending/"* "$weekly_pending/"
+  mv -T -- "$weekly_pending" "$weekly/$name"
+  weekly_pending=""
 fi
+mv -T -- "$pending" "$daily/$name"
+pending=""
 
-# 2. Per-database custom-format dump (restorable with pg_restore)
-if [ -n "${DATABASE_URL:-}" ]; then
-  DBNAME="$(echo "$DATABASE_URL" | sed -E 's#.*/([^?]+)(\?.*)?$#\1#')"
-  echo "[backup] dumping database '$DBNAME' ..."
-  pg_dump "${CONNECT_OPTS[@]}" --format=custom --no-owner --clean --if-exists \
-    > "$BACKUP_DIR/${DBNAME}-${TIMESTAMP}.dump"
-else
-  # Fall back to dumping every database reported by psql
-  for db in $(psql "${CONNECT_OPTS[@]}" -At -c "SELECT datname FROM pg_database WHERE datistemplate=false AND datallowconn;"); do
-    echo "[backup] dumping database '$db' ..."
-    pg_dump "${CONNECT_OPTS[@]}" --format=custom --no-owner --clean --if-exists --dbname="$db" \
-      > "$BACKUP_DIR/${db}-${TIMESTAMP}.dump"
-  done
-fi
-
-# 3. Retention: prune daily dumps older than RETENTION_DAYS (keep Sunday weekly copies longer)
-echo "[backup] applying retention (daily=${RETENTION_DAYS}d, weekly=${RETENTION_WEEKS}w) ..."
-find "$BACKUP_DIR" -name '*.dump' -mtime "+$RETENTION_DAYS" ! -name "*-sun-*.*" -delete 2>/dev/null || true
-find "$BACKUP_DIR" -name 'globals-*.sql.gz' -mtime "+$RETENTION_DAYS" -delete 2>/dev/null || true
-# Weekly (Sunday) dumps kept for RETENTION_WEEKS weeks
-if [ "$DAY_OF_WEEK" = "7" ]; then
-  find "$BACKUP_DIR" -name '*.dump' -mtime "+$((RETENTION_WEEKS * 7))" -delete 2>/dev/null || true
-fi
-
-echo "[backup] $(date -Iseconds) done. Latest backups:"
-ls -1t "$BACKUP_DIR" | head -n 5
+# Only rotate complete snapshots managed by this script; leave any legacy
+# loose dumps in BACKUP_DIR untouched for an operator to review/migrate.
+find "$daily" -mindepth 1 -maxdepth 1 -type d -name 'snapshot-*' \
+  -mtime "+$((RETENTION_DAYS - 1))" -exec rm -rf -- {} +
+find "$weekly" -mindepth 1 -maxdepth 1 -type d -name 'snapshot-*' \
+  -mtime "+$((RETENTION_WEEKS * 7 - 1))" -exec rm -rf -- {} +
+echo "[backup] $(date -Iseconds) completed $name"

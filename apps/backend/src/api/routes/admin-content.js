@@ -55,6 +55,7 @@ function formatStudyMaterialRow(material) {
     content;
   return {
     ...material,
+    subjectId: material.subjectId ?? material.subject_id ?? null,
     isPro: Boolean(material.isPro ?? material.is_pro ?? false),
     ...(content !== null && content !== undefined ? { content } : {}),
     ...(htmlContent !== null && htmlContent !== undefined
@@ -90,7 +91,7 @@ function buildAdminActiveQuery(reqQuery) {
   return { includeInactive: true };
 }
 
-async function fetchGroupedStudyMaterialCounts(materialIds, materials = null) {
+async function fetchGroupedStudyMaterialCounts(materialIds) {
   const countsById = new Map();
   const numericIds = materialIds
     .map((id) => Number(id))
@@ -100,34 +101,6 @@ async function fetchGroupedStudyMaterialCounts(materialIds, materials = null) {
   for (const id of numericIds) {
     countsById.set(id, { topics: 0, videos: 0, pdf: 0, tests: 0 });
   }
-
-  const subjectIdToMaterialIds = new Map();
-  if (Array.isArray(materials) && materials.length > 0) {
-    for (const m of materials) {
-      const mid = Number(m._id ?? m.id);
-      if (!Number.isInteger(mid) || mid <= 0) continue;
-      const rawSid = m.subjectId ?? m.subject_id;
-      if (rawSid !== undefined && rawSid !== null && rawSid !== "") {
-        const sid = Number(rawSid);
-        if (Number.isInteger(sid) && sid > 0) {
-          if (!subjectIdToMaterialIds.has(sid)) {
-            subjectIdToMaterialIds.set(sid, []);
-          }
-          subjectIdToMaterialIds.get(sid).push(mid);
-        }
-      } else if (m.subjectId === undefined && m.subject_id === undefined) {
-        if (!subjectIdToMaterialIds.has(mid)) {
-          subjectIdToMaterialIds.set(mid, []);
-        }
-        subjectIdToMaterialIds.get(mid).push(mid);
-      }
-    }
-  } else {
-    for (const id of numericIds) {
-      subjectIdToMaterialIds.set(id, [id]);
-    }
-  }
-  const testSubjectIds = [...subjectIdToMaterialIds.keys()];
 
   const runGroupedCount = async (sql, idsParam = numericIds) => {
     if (!idsParam.length || !dbHelpers.pool?.query) return [];
@@ -174,17 +147,16 @@ async function fetchGroupedStudyMaterialCounts(materialIds, materials = null) {
           AND COALESCE(is_deleted, false) = false
         GROUP BY study_material_id
       `),
-      runGroupedCount(
-        `
-        SELECT subject_id AS mid, COUNT(*)::int AS cnt
-        FROM tests
-        WHERE subject_id = ANY($1::int[])
-          AND COALESCE(is_active, true) = true
-          AND COALESCE(is_deleted, false) = false
-        GROUP BY subject_id
-      `,
-        testSubjectIds,
-      ),
+      runGroupedCount(`
+        SELECT material.id AS mid, COUNT(t.id)::int AS cnt
+        FROM study_materials material
+        JOIN tests t ON t.subject_id = material.subject_id
+        WHERE material.id = ANY($1::int[])
+          AND NOT COALESCE(material.is_deleted, false)
+          AND COALESCE(t.is_active, true)
+          AND NOT COALESCE(t.is_deleted, false)
+        GROUP BY material.id
+      `),
     ]);
 
   for (const r of topicRows) {
@@ -204,12 +176,8 @@ async function fetchGroupedStudyMaterialCounts(materialIds, materials = null) {
     if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
   }
   for (const r of directTestRows) {
-    const mappedMids = subjectIdToMaterialIds.get(Number(r.mid)) || [];
-    const cnt = parseInt(r.cnt, 10) || 0;
-    for (const mid of mappedMids) {
-      const entry = countsById.get(mid);
-      if (entry) entry.tests += cnt;
-    }
+    const entry = countsById.get(Number(r.mid));
+    if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
   }
 
   return countsById;
@@ -274,7 +242,6 @@ router.get(
     );
     const countsById = await fetchGroupedStudyMaterialCounts(
       materials.map((m) => m._id || m.id),
-      materials,
     );
 
     const materialsWithCounts = materials.map((material) => {

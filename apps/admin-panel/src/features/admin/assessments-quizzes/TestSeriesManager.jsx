@@ -20,6 +20,7 @@ import {
   FileText,
   AlertTriangle,
 } from "lucide-react";
+import SeriesStageCategories from "./components/SeriesStageCategories.jsx";
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import { adminAPI } from "../../../shared/lib/dataService.js";
 
@@ -236,6 +237,7 @@ export default function TestSeriesManager() {
   const [activeExamFilter, setActiveExamFilter] = useState(null); // null = show all, or exam ID
   const [stages, setStages] = useState([]);
   const [examSeasons, setExamSeasons] = useState([]);
+  const [editingCategoriesId, setEditingCategoriesId] = useState(null);
   const [orphanedTests, setOrphanedTests] = useState([]);
   const [showOrphanModal, setShowOrphanModal] = useState(false);
   const [reassignSelections, setReassignSelections] = useState({});
@@ -1688,6 +1690,21 @@ export default function TestSeriesManager() {
                       ))}
                     </div>
 
+                    {String(editingCategoriesId) === String(seriesId(item)) && (
+                      <SeriesStageCategories
+                        seriesId={item.id ?? item._id}
+                        stages={stages.filter(
+                          (stage) =>
+                            (item.stages ?? [])
+                              .map(String)
+                              .includes(String(stage._id ?? stage.id)) ||
+                            String(item.stage_id ?? item.stageId ?? "") ===
+                              String(stage._id ?? stage.id),
+                        )}
+                        onClose={() => setEditingCategoriesId(null)}
+                      />
+                    )}
+
                     {/* Bottom Actions Row */}
                     <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-gray-100 dark:border-gray-750 pl-6.5">
                       <button
@@ -1702,6 +1719,24 @@ export default function TestSeriesManager() {
                         title={item.isPinned ? "Unpin" : "Pin"}
                       >
                         <Pin className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingCategoriesId(
+                            String(editingCategoriesId) ===
+                              String(seriesId(item))
+                              ? null
+                              : seriesId(item),
+                          )
+                        }
+                        aria-expanded={
+                          String(editingCategoriesId) === String(seriesId(item))
+                        }
+                        className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-indigo-600 dark:border-gray-700 dark:text-indigo-300"
+                      >
+                        Stage categories
                       </button>
 
                       <button

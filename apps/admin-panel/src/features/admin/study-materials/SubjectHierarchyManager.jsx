@@ -225,15 +225,7 @@ export default function SubjectHierarchyManager() {
   const getSubjectChapters = useCallback(
     (subjectId) => {
       return chapters.filter(
-        (c) =>
-          String(
-            c.subjectId ??
-              c.subject_id ??
-              c.studyMaterialId ??
-              c.study_material_id ??
-              c.subject ??
-              "",
-          ) === String(subjectId),
+        (c) => String(c.subjectId ?? c.subject_id ?? "") === String(subjectId),
       );
     },
     [chapters],

@@ -1,20 +1,27 @@
 import { useEffect, useState, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { io } from "socket.io-client";
-import { API_BASE_URL, DEV_SOCKET_FALLBACK_URL } from "../lib/apiBase.js";
+import {
+  API_BASE_URL,
+  DEV_SOCKET_FALLBACK_URL,
+  resolveAdminApiOrigin,
+} from "../lib/apiBase.js";
 
+// On hosted Vercel, the REST cookie belongs to the app origin. Keep
+// Socket.IO there too; polling works over the same HTTP rewrite without an
+// origin-specific bearer token or depending on proxy upgrade support.
+const useHostedProxy = import.meta.env.PROD && !API_BASE_URL;
+const configuredSocketUrl = import.meta.env.VITE_SOCKET_URL;
+const customSocketUrl =
+  configuredSocketUrl && resolveAdminApiOrigin(configuredSocketUrl, true);
+const useProxyPolling = useHostedProxy && !customSocketUrl;
 const SOCKET_URL = (() => {
-  if (import.meta.env.VITE_SOCKET_URL) return import.meta.env.VITE_SOCKET_URL;
-  // Unify with REST base: if API_BASE_URL is explicit (prod), use it; else dev proxy via window origin or backend URL
+  if (useProxyPolling)
+    return typeof window !== "undefined" ? window.location.origin : "";
+  if (configuredSocketUrl) return configuredSocketUrl;
   if (API_BASE_URL) return API_BASE_URL;
   if (import.meta.env.VITE_BACKEND_URL) return import.meta.env.VITE_BACKEND_URL;
-  if (typeof window !== "undefined") {
-    // When API_BASE_URL is "" (dev proxy same-origin), socket should also use same origin so /socket.io proxy works.
-    // In PROD this is the served origin (correct for same-origin deploys) — never localhost.
-    return window.location.origin;
-  }
-  // SSR / no-window: localhost fallback exists DEV-only; PROD has no origin
-  // to inherit, so return "" (no silent wrong-host connection).
+  if (typeof window !== "undefined") return window.location.origin;
   return import.meta.env.DEV ? DEV_SOCKET_FALLBACK_URL : "";
 })();
 
@@ -50,7 +57,7 @@ export const useWebSocket = (enabled = true) => {
 
     if (!sharedSocket) {
       sharedSocket = io(SOCKET_URL, {
-        transports: ["websocket"],
+        transports: useProxyPolling ? ["polling"] : ["websocket"],
         withCredentials: true,
         reconnection: true,
         reconnectionAttempts: Infinity,

@@ -264,22 +264,37 @@ const VideoSkeleton = () => (
 );
 
 // ── Empty State ─────────────────────────────────────────────
-const EmptyState = ({ onClear, query }) => (
+const EmptyState = ({ onClear, query, hasFilters }) => (
   <div className="text-center py-8 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 shadow-sm">
     <div className="text-3xl sm:text-4xl lg:text-5xl mb-4">📺</div>
     <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-      {query ? `No Videos Found for "${query}"` : "No Videos Found"}
+      {query
+        ? `No videos found for "${query}"`
+        : hasFilters
+          ? "No videos match your filters"
+          : "No videos published yet"}
     </h3>
     <p className="text-slate-500 dark:text-slate-400 mt-2 text-sm max-w-sm mx-auto">
-      Try searching for general chapter concepts like "Number System",
-      "Percentages", or clear active filters.
+      {hasFilters
+        ? "Try another search or clear the active filters."
+        : "You can still explore the study curriculum and its published resources."}
     </p>
-    <button
-      onClick={onClear}
-      className="mt-4 px-4 py-2 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-semibold text-xs rounded-xl hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-all cursor-pointer border border-rose-200 dark:border-rose-800/50"
-    >
-      Clear all filters
-    </button>
+    {hasFilters ? (
+      <button
+        type="button"
+        onClick={onClear}
+        className="mt-4 px-4 py-2 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-semibold text-xs rounded-xl hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-all cursor-pointer border border-rose-200 dark:border-rose-800/50"
+      >
+        Clear all filters
+      </button>
+    ) : (
+      <Link
+        to="/study"
+        className="mt-4 inline-flex rounded-xl bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-600 dark:bg-rose-950/40 dark:text-rose-400"
+      >
+        Browse study resources
+      </Link>
+    )}
   </div>
 );
 
@@ -475,7 +490,8 @@ function Videos() {
 
   // Trending videos (top by views)
   const trendingVideos = useMemo(() => {
-    return [...allVideos]
+    return allVideos
+      .filter((video) => Number(video.views) > 0)
       .sort((a, b) => (b.views || 0) - (a.views || 0))
       .slice(0, 8);
   }, [allVideos]);
@@ -895,10 +911,10 @@ function Videos() {
                         <Flame className="w-4 h-4" />
                       </div>
                       <h2 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wide">
-                        Trending Lectures
+                        Most Viewed Lectures
                       </h2>
                       <span className="text-xs text-slate-400">
-                        Most watched this week
+                        Based on total views
                       </span>
                     </div>
                     <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 scrollbar-thin">
@@ -1060,7 +1076,11 @@ function Videos() {
                       </div>
                     )
                   ) : (
-                    <EmptyState onClear={clearFilters} query={searchQuery} />
+                    <EmptyState
+                      onClear={clearFilters}
+                      query={searchQuery}
+                      hasFilters={hasFilters}
+                    />
                   )}
                 </div>
               </>

@@ -152,6 +152,9 @@ export function createApiClient(options = {}) {
     // SEC-CLIENT-05: Reading unvalidated bearer token from Web Storage is disabled by
     // default so httpOnly cookies remain primary and cannot be overridden by rogue scripts.
     allowStorageToken = false,
+    // Web apps opt out even when rolling out against an older backend that
+    // still includes a token in its refresh JSON response.
+    allowBearerRefresh = true,
   } = options;
   const baseHeaders = headers || { "Content-Type": "application/json" };
   // Empty baseURL keeps same-origin relative requests (documented default);
@@ -365,10 +368,11 @@ export function createApiClient(options = {}) {
               // Mark successful refresh time for sibling tabs
               setLastRefreshTimestamp(Date.now());
 
-              const newAccessToken =
-                refreshRes?.data?.data?.token || refreshRes?.data?.token;
+              const newAccessToken = allowBearerRefresh
+                ? refreshRes?.data?.data?.token || refreshRes?.data?.token
+                : null;
+              lastRefreshedToken = newAccessToken || null;
               if (newAccessToken) {
-                lastRefreshedToken = newAccessToken;
                 originalRequest.headers = originalRequest.headers || {};
                 originalRequest.headers["Authorization"] =
                   `Bearer ${newAccessToken}`;

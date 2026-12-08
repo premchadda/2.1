@@ -583,6 +583,77 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(mockUpdateById).not.toHaveBeenCalled();
   });
 
+  it("persists cycles by their canonical slug, rejects cross-exam links, and clears links explicitly", async () => {
+    const base = await startTestApp();
+    const send = (path, method, payload) =>
+      fetch(`${base}/api/admin${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FROM exam_seasons") ? [{ id: 40, exam_id: 12 }] : [],
+    }));
+    const invalid = await send("/test-series", "POST", {
+      title: "Test Series",
+      examId: 4,
+      seasonId: "ssc-2027",
+    });
+    expect(invalid.status).toBe(400);
+    expect(mockInsertOne).not.toHaveBeenCalled();
+    const saved = await send("/test-series", "POST", {
+      title: "Test Series",
+      examId: 12,
+      seasonId: "ssc-2027",
+    });
+    expect(saved.status).toBe(201);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("LOWER(season_slug)"),
+      ["ssc-2027"],
+    );
+    expect(mockInsertOne).toHaveBeenCalledWith(
+      "testSeries",
+      expect.objectContaining({ exam_id: 12, season_id: 40 }),
+    );
+
+    mockFindSeriesByIdentifier.mockResolvedValue({
+      id: 7,
+      examId: 12,
+      seasonId: 40,
+    });
+    const stale = await send("/test-series/7", "PUT", { examId: 4 });
+    expect(stale.status).toBe(400);
+    const cleared = await send("/test-series/7", "PUT", {
+      examId: 4,
+      season_id: null,
+    });
+    expect(cleared.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "testSeries",
+      7,
+      expect.objectContaining({ exam_id: 4, season_id: null }),
+    );
+  });
+
+  it("adds canonical subject IDs to linked materials and legacy chapters without equating both IDs", async () => {
+    const base = await startTestApp();
+    mockColumnExists.mockResolvedValue(true);
+    mockFind.mockResolvedValueOnce([{ id: 4, subject_id: 17, title: "Notes" }]);
+    const materials = await fetch(`${base}/api/admin/study-materials`);
+    expect(materials.status).toBe(200);
+    expect((await materials.json()).data[0]).toMatchObject({
+      id: 4,
+      subjectId: 17,
+    });
+    mockPoolQuery.mockClear();
+    const chapters = await fetch(`${base}/api/admin/chapters?subjectId=17`);
+    expect(chapters.status).toBe(200);
+    const [sql, values] = mockPoolQuery.mock.calls[0];
+    expect(values).toEqual([17]);
+    expect(sql).toContain("m.id = subject_chapters.study_material_id");
+    expect(sql).toContain("SELECT m.subject_id FROM study_materials");
+  });
+
   it("admin-test-series: excludes live tests from totalTests and soft-deletes in transaction hiding orphaned tests", async () => {
     const base = await startTestApp();
 

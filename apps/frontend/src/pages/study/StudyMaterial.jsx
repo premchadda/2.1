@@ -6,7 +6,6 @@ import { useAuth } from "../../shared/providers/AuthContext";
 import {
   getStudyMaterials,
   getUserAnalytics,
-  forceRefreshAll,
 } from "../../shared/lib/dataService";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
@@ -31,7 +30,11 @@ import {
 } from "lucide-react";
 import ComingSoon from "../../shared/components/common/ComingSoon";
 import SearchBox from "../../shared/components/common/SearchBox";
-import { getStudyProgressMap, formatTimeAgo } from "./studyMaterialUtils";
+import {
+  getStudyProgressMap,
+  formatTimeAgo,
+  getStudyResourceCount,
+} from "./studyMaterialUtils";
 
 // Display order and metadata for "Browse by Category" groups
 const GROUP_ORDER = [
@@ -57,6 +60,9 @@ const GROUP_META = {
 
 function StudyMaterial() {
   const { user } = useAuth();
+  const userId = user?.id ?? user?._id;
+  const accountId = userId ?? user?.email ?? null;
+  const [refreshCount, setRefreshCount] = useState(0);
   const [subjects, setSubjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -68,7 +74,7 @@ function StudyMaterial() {
   });
   const [searchTerm, setSearchTerm] = useState("");
   const [studyHistory, setStudyHistory] = useState([]);
-  const [popularMaterials, setPopularMaterials] = useState([]);
+  const [resourceHighlights, setResourceHighlights] = useState([]);
 
   // Fetch study materials and user analytics
   useEffect(() => {
@@ -78,19 +84,18 @@ function StudyMaterial() {
         setError(null);
         setLoading(true);
 
-        // Fetch materials and user analytics in parallel
-        const [materials, analytics] = await Promise.all([
-          getStudyMaterials(),
-          user
-            ? getUserAnalytics({ userId: user.id || user._id }).catch(
-                () => null,
-              )
-            : Promise.resolve(null),
-        ]);
-
+        // Analytics may be slow or unavailable, but is not required to show the catalog.
+        setStudyHistory([]);
+        const analyticsPromise = userId
+          ? getUserAnalytics({ userId }).catch(() => null)
+          : Promise.resolve(null);
+        const materials = await getStudyMaterials({
+          forceRefresh: refreshCount > 0,
+        });
         if (controller.signal.aborted) return;
+        if (!Array.isArray(materials))
+          throw new Error("Unexpected study catalog response");
 
-        const accountId = user?.id || user?._id || user?.email || null;
         const progressMap = getStudyProgressMap(accountId);
 
         // Enrich materials with real reading progress if available
@@ -187,6 +192,21 @@ function StudyMaterial() {
           }
         }
 
+        setStudyHistory(historyList.slice(0, 6));
+        const resourcesFor = (subject) =>
+          getStudyResourceCount(subject.videos) +
+          getStudyResourceCount(subject.pdf) +
+          getStudyResourceCount(subject.tests);
+        setResourceHighlights(
+          enrichedMaterials
+            .filter((subject) => resourcesFor(subject) > 0)
+            .sort((a, b) => resourcesFor(b) - resourcesFor(a))
+            .slice(0, 4),
+        );
+        setLoading(false);
+
+        const analytics = await analyticsPromise;
+        if (controller.signal.aborted) return;
         // 2. Add subjects with test practice activity (clearly labeled as Practice, NOT Chapters)
         if (analytics?.subjectWise && enrichedMaterials.length > 0) {
           const testInteracted = analytics.subjectWise.filter(
@@ -218,20 +238,8 @@ function StudyMaterial() {
         }
 
         setStudyHistory(historyList.slice(0, 6));
-
-        // Process popular materials: sort by total content (videos + pdfs + tests)
-        // Content depth is used as the popularity proxy until real view counts exist
-        const popular = [...materials]
-          .sort((a, b) => {
-            const scoreA = (a.videos || 0) + (a.pdf || 0) + (a.tests || 0);
-            const scoreB = (b.videos || 0) + (b.pdf || 0) + (b.tests || 0);
-            return scoreB - scoreA;
-          })
-          .slice(0, 4);
-
-        setPopularMaterials(popular);
       } catch (err) {
-        if (err.name !== "AbortError") {
+        if (!controller.signal.aborted && err.name !== "AbortError") {
           logger.error("Failed to fetch study materials:", err);
           setError("Failed to load study materials. Please try again.");
         }
@@ -241,23 +249,9 @@ function StudyMaterial() {
     };
     fetchData();
     return () => controller.abort();
-  }, []);
+  }, [accountId, userId, refreshCount]);
 
-  // Manual refresh handler
-  const handleRefresh = async () => {
-    setLoading(true);
-    try {
-      await forceRefreshAll();
-      const materials = await getStudyMaterials(true);
-      setSubjects(materials);
-      setLastUpdated(new Date());
-      setError(null);
-    } catch {
-      setError("Failed to refresh data. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleRefresh = () => setRefreshCount((count) => count + 1);
 
   const toggleGroup = (groupName) => {
     setExpandedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }));
@@ -499,10 +493,10 @@ function StudyMaterial() {
     return (
       <ComingSoon
         title="No Study Materials Yet"
-        message="Study materials haven't been published for this subject yet. Our content team is adding new resources regularly."
+        message="No study subjects have been published here yet. You can still browse the exam catalog."
         submessage="Get notified when new study materials are available."
-        backLink="/"
-        backText="Back to Home"
+        backLink="/exams"
+        backText="Browse Exams"
         showNotificationButton={true}
         notificationTopic="feature:study-materials"
         icon={BookX}
@@ -974,19 +968,18 @@ function StudyMaterial() {
           {/* Sidebar (Right) */}
           <aside className="lg:col-span-4 relative">
             <div className="space-y-8 z-10">
-              {/* Popular Today Section */}
+              {/* Browse subjects with published resources */}
               <section className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 p-6 shadow-sm">
                 <div className="flex items-center justify-between mb-6">
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
                     <TrendingUp className="w-5 h-5 text-emerald-500" />
-                    Popular Today
+                    Subjects with Resources
                   </h2>
-                  <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
                 </div>
 
                 <div className="space-y-5">
-                  {popularMaterials.length > 0 ? (
-                    popularMaterials.map((item, idx) => (
+                  {resourceHighlights.length > 0 ? (
+                    resourceHighlights.map((item, idx) => (
                       <Link
                         key={item._id || idx}
                         to={`/study/${item.slug || item._id}`}
@@ -1030,11 +1023,12 @@ function StudyMaterial() {
                           </div>
                           <div className="flex items-center gap-2 mt-1">
                             <span className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                              <Video className="w-3 h-3" /> {item.videos || 0}
+                              <Video className="w-3 h-3" />{" "}
+                              {getStudyResourceCount(item.videos)}
                             </span>
                             <span className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
                               <TrendingUp className="w-3 h-3 text-emerald-500" />{" "}
-                              {item.pdf || 0} PDFs
+                              {getStudyResourceCount(item.pdf)} PDFs
                             </span>
                           </div>
                         </div>
@@ -1044,7 +1038,7 @@ function StudyMaterial() {
                   ) : (
                     <div className="py-2 text-center">
                       <p className="text-xs text-gray-500 dark:text-gray-400 italic">
-                        Exploring trending topics...
+                        No videos, notes, or tests have been published here yet.
                       </p>
                     </div>
                   )}
@@ -1058,8 +1052,7 @@ function StudyMaterial() {
                     </span>
                   </div>
                   <p className="text-[10px] text-indigo-700 dark:text-indigo-300 leading-relaxed">
-                    Completing 2 topics daily can help you cover the entire GS
-                    syllabus in 45 days.
+                    Set a daily study goal that fits your schedule.
                   </p>
                   <Link
                     to="/settings"

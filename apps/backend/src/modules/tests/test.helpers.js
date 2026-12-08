@@ -1,3 +1,4 @@
+import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
@@ -300,6 +301,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         testId: content.testId,
         test_id: content.testId,
         sourceConfig: q.sourceConfig ?? q.source,
+        ...getReviewSpeedGuidance(q),
         imageAssetId: q.imageAssetId ?? q.image_asset_id,
         imageUrl: q.imageUrl ?? q.image_url ?? q.image,
         isActive: true,
@@ -672,6 +674,7 @@ export const fetchAttemptSnapshotQuestions = async (
           sectionId: r.section_id,
           section_id: r.section_id,
           orderIndex: r.order_index,
+          ...getReviewSpeedGuidance({ metadata: meta }),
           metadata: meta,
         };
       });
@@ -920,6 +923,7 @@ export const saveAttemptQuestionSnapshots = async (
       metadata: {
         snapshotFormat: 2,
         ...revisions,
+        reviewSpeedGuidance: getReviewSpeedGuidance(q),
         sourceQuestionId: id,
         publicQuestionId: q.publicId ?? q.public_id ?? null,
         publicQuestionIdUuid: q.publicIdUuid ?? q.public_id_uuid ?? null,
@@ -1262,6 +1266,14 @@ export const sanitizeQuestionForAttempt = (question) => {
     sourceConfig,
     source_config,
     answerKeyRevisionId,
+    speedTip,
+    speed_tip,
+    predictedWeight,
+    predicted_weight,
+    method,
+    trap,
+    targetSeconds,
+    target_seconds,
     ...safeQuestion
   } = question;
 
@@ -1945,9 +1957,6 @@ export const buildResultPayload = (
       communityStatsMap[`idx_${idx}`] ??
       null;
 
-    const source = q.sourceConfig ?? q.source_config ?? {};
-    const drillMetadata = source.speedDrill ?? source.speed_drill ?? source;
-
     return {
       id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
       text: getQuestionText(q),
@@ -1977,20 +1986,7 @@ export const buildResultPayload = (
       chapter: q.chapter || q.chapterName || null,
       subtopic: q.subtopic || null,
       difficulty: q.difficulty || "Medium",
-      speedTip:
-        q.speedTip ??
-        q.speed_tip ??
-        drillMetadata.speedTip ??
-        drillMetadata.speed_tip ??
-        null,
-      predictedWeight:
-        q.predictedWeight ??
-        q.predicted_weight ??
-        drillMetadata.predictedWeight ??
-        drillMetadata.predicted_weight ??
-        null,
-      method: q.method ?? drillMetadata.method ?? null,
-      trap: q.trap ?? drillMetadata.trap ?? null,
+      ...getReviewSpeedGuidance(q),
       explanation: q.explanation || "",
       marks: qMarks,
       negativeMarks: qNeg,

@@ -1,17 +1,19 @@
 /**
- * Centralized API base URL resolver for Admin Panel.
- * Normalizes hostnames and handles with or without trailing /api cleanly.
- *
- * PROD CONTRACT (intentional divergence from frontend fallback behavior):
- * VITE_API_URL is REQUIRED in production builds — env-validation.js
- * (validateEnvVars, called at app init) throws the hard error for a missing
- * var. This module never throws at import time: a module-evaluation throw
- * white-screens the whole bundle before any error boundary can render, so
- * a missing var degrades to same-origin "" with a loud logger.error and
- * each request then fails visibly. In DEV, "" is returned so the Vite
- * dev-server proxy (same-origin /api) keeps working without extra config.
+ * Normalizes custom API origins. The hosted Render upstream uses Vercel's
+ * same-origin /api rewrite so the session cookie is first-party, including
+ * in browsers that block third-party cookies. Local development continues to
+ * use the Vite proxy when an explicit origin is not configured.
  */
 import { logger } from "@trstprep/shared-config";
+
+export const HOSTED_API_UPSTREAM = "https://trstprep-v-1.onrender.com";
+
+export function resolveAdminApiOrigin(url, production = false) {
+  const origin = String(url || "")
+    .replace(/\/+$/, "")
+    .replace(/\/api$/, "");
+  return production && origin === HOSTED_API_UPSTREAM ? "" : origin;
+}
 
 /**
  * DEV-only fallback origins. Only ever use these behind an
@@ -60,8 +62,7 @@ export const API_BASE_URL = (() => {
     url = process.env.VITE_API_URL || process.env.API_URL || "";
   }
 
-  // Strip trailing /api or trailing slash so it's always the normalized host origin
-  return (url || "").replace(/\/api\/?$/, "").replace(/\/+$/, "");
+  return resolveAdminApiOrigin(url, import.meta.env?.PROD);
 })();
 
 /** Convenience: full /api prefix URL */

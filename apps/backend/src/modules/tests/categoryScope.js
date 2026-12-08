@@ -189,10 +189,13 @@ export const validateSeriesStageScopes = async (db, value) => {
     `SELECT 1 FROM jsonb_to_recordset($1::jsonb) AS pair("seriesId" int, "stageId" int)
      LEFT JOIN test_series s ON s.id = pair."seriesId"
      LEFT JOIN stages st ON st.id = pair."stageId"
+     LEFT JOIN exams e ON e.id = s.exam_id
      WHERE s.id IS NULL OR st.id IS NULL
        OR to_jsonb(s)->>'is_deleted' = 'true' OR to_jsonb(st)->>'is_deleted' = 'true'
        OR s.is_active IS FALSE OR st.is_active IS FALSE
-       OR s.exam_id IS DISTINCT FROM st.exam_id
+       OR (s.exam_id IS DISTINCT FROM st.exam_id AND NOT COALESCE(
+         to_jsonb(st)->'exam_ids' ?| ARRAY[e.id::text, e.slug::text, e.exam_id::text, e.public_id::text], false
+       ))
        OR NOT (st.id = COALESCE(s.stage_id,0) OR st.id = ANY(COALESCE(s.stages,'{}'::int[])))
      LIMIT 1`,
     [JSON.stringify(scopes)],

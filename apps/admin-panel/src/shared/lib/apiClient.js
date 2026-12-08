@@ -1,19 +1,16 @@
-// Admin-panel API client (documented fork of @trstprep/shared-config createApiClient).
-// Kept as a fork (not delegated) because admin needs: in-memory bearer cache
-// with legacy sessionStorage/localStorage mirrors + rotation persistence,
-// leading "/api/" prefix normalization (shared endpoint strings), the
-// "admin-web" X-Client-App header, CSRF 403 single-retry, 401/419 refresh
-// queue that strips stale bearer on cookie-only refresh, and fetchFromAPI.
-// Reuse the shared HTTP transport helpers without replacing admin-specific
-// auth and refresh policies with the student factory defaults.
-// Admin enrollment flows already delegate to adminAPI (shared/lib/api/),
-// which re-exports this instance — keep that delegation.
+// Cookie-only admin HTTP transport. The admin-specific cross-tab lock,
+// single CSRF retry, endpoint prefix behavior and error mapping stay local.
 import axios from "axios";
 import { API_BASE_URL } from "./apiBase.js";
 import { withRefreshLock } from "./refreshLock.js";
 import {
+  ADMIN_USER_CACHE_KEY,
+  ADMIN_SESSION_HINT_KEY,
+} from "../providers/authSession.js";
+import {
   attachCsrfToken,
   clearMultipartContentType,
+  clearLegacyAuthStorage,
   createRefreshQueue,
   getCsrfToken,
   hasUnsafeApiUrlPrefix,
@@ -30,15 +27,8 @@ import {
 
 const apiUrl = `${API_BASE_URL}/api`;
 
-// In-memory token cache (consulted first). Web storage mirrors below are
-// legacy migration paths only: sessionStorage is the session-scoped fallback,
-// localStorage is read-only legacy (never create new entries there, as any
-// XSS could exfiltrate long-lived tokens; httpOnly cookies are preferred).
-let memoryToken = null;
-let memoryRefreshToken = null;
-// When this tab last adopted a refresh token (login / rotation / storage
-// sync). Used to detect that a sibling tab rotated the token afterwards.
-let memoryRefreshTokenCachedAt = 0;
+// Remove bearer credentials persisted by old bundles before any request.
+clearLegacyAuthStorage();
 
 const REFRESH_TIMESTAMP_KEY = "trstprep_admin_last_refresh_timestamp";
 
@@ -66,87 +56,12 @@ export const setLastRefreshTimestamp = (ts = Date.now()) => {
 
 export { isValidApiEndpoint };
 
-export const getMemoryToken = () => memoryToken;
-export const setMemoryToken = (token) => {
-  memoryToken = token || null;
-};
-export const getMemoryRefreshToken = () => memoryRefreshToken;
-export const getMemoryRefreshTokenCachedAt = () => memoryRefreshTokenCachedAt;
-export const setMemoryRefreshToken = (token) => {
-  memoryRefreshToken = token || null;
-  memoryRefreshTokenCachedAt = memoryRefreshToken ? Date.now() : 0;
-};
+export const clearStoredTokens = clearLegacyAuthStorage;
 
-const readStoredToken = () => memoryToken || null;
-
-// Re-read on every use (never cache the value across an await / lock): the
-// in-memory cache is authoritative, with sessionStorage/localStorage kept as
-// legacy read-only mirrors (they are never written with tokens anymore).
-const readStoredRefreshToken = () => {
-  if (memoryRefreshToken) return memoryRefreshToken;
-  try {
-    return (
-      (typeof sessionStorage !== "undefined" &&
-        sessionStorage.getItem("trstprep_refresh_token")) ||
-      (typeof localStorage !== "undefined" &&
-        localStorage.getItem("trstprep_refresh_token")) ||
-      null
-    );
-  } catch {
-    return null;
-  }
-};
-
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => {
-    if (e.key === "trstprep_token") {
-      memoryToken = e.newValue || null;
-      if (!e.newValue && typeof sessionStorage !== "undefined") {
-        sessionStorage.removeItem("trstprep_token");
-      }
-    }
-    if (e.key === "trstprep_refresh_token") {
-      setMemoryRefreshToken(e.newValue);
-      if (!e.newValue && typeof sessionStorage !== "undefined") {
-        sessionStorage.removeItem("trstprep_refresh_token");
-      }
-    }
-  });
-}
-
-const persistRotatedTokens = (newToken, newRefreshToken) => {
-  if (newToken) memoryToken = newToken;
-  if (newRefreshToken) setMemoryRefreshToken(newRefreshToken);
-  try {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.removeItem("trstprep_token");
-      sessionStorage.removeItem("trstprep_refresh_token");
-    }
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem("trstprep_token");
-      localStorage.removeItem("trstprep_refresh_token");
-    }
-  } catch {
-    // ignore storage access errors
-  }
-};
-
-export const clearStoredTokens = () => {
-  memoryToken = null;
-  memoryRefreshToken = null;
-  memoryRefreshTokenCachedAt = 0;
-  try {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.removeItem("trstprep_token");
-      sessionStorage.removeItem("trstprep_refresh_token");
-    }
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem("trstprep_token");
-      localStorage.removeItem("trstprep_refresh_token");
-    }
-  } catch {
-    // ignore storage access errors
-  }
+const dropReplayAuthorization = (request) => {
+  if (!request?.headers) return;
+  delete request.headers.Authorization;
+  delete request.headers.authorization;
 };
 
 const apiClient = axios.create({
@@ -177,14 +92,6 @@ apiClient.interceptors.request.use(
       config.url = config.url.replace(/^\/?api\//, "/");
     }
     clearMultipartContentType(config);
-    if (!config.headers["Authorization"] && !config.headers["authorization"]) {
-      try {
-        const token = readStoredToken();
-        if (token) config.headers["Authorization"] = `Bearer ${token}`;
-      } catch {
-        // ignore storage access errors
-      }
-    }
     attachCsrfToken(config);
     return config;
   },
@@ -247,13 +154,12 @@ apiClient.interceptors.response.use(
         "/auth/refresh",
       ].some((path) => originalRequest?.url?.startsWith(path));
       const hasAnySessionHint = () => {
-        if (readStoredToken() || readStoredRefreshToken()) return true;
         try {
           return Boolean(
-            sessionStorage.getItem("trstprep_user") ||
-            localStorage.getItem("trstprep_user") ||
-            sessionStorage.getItem("trstprep_refresh_token") ||
-            localStorage.getItem("trstprep_refresh_token"),
+            sessionStorage.getItem(ADMIN_SESSION_HINT_KEY) ||
+            localStorage.getItem(ADMIN_SESSION_HINT_KEY) ||
+            sessionStorage.getItem(ADMIN_USER_CACHE_KEY) ||
+            localStorage.getItem(ADMIN_USER_CACHE_KEY),
           );
         } catch {
           return true;
@@ -277,57 +183,25 @@ apiClient.interceptors.response.use(
           isRefreshing = true;
 
           const executeRefresh = async () => {
-            // CLIENT-02: this runs while holding the cross-tab refresh lock.
-            // Re-read the token and the sibling-rotation marker HERE, never
-            // before the lock: another admin tab may have rotated the refresh
-            // token while this tab was waiting, and replaying the old token
-            // can make the server revoke the whole session.
-            const latestRefreshToken = readStoredRefreshToken();
+            // After taking the lock, let a sibling tab's recent cookie
+            // rotation satisfy this request without refreshing again.
             const lastRefresh = getLastRefreshTimestamp();
             if (lastRefresh && lastRefresh >= requestTimestamp) {
-              // A sibling tab already refreshed after this request started.
-              // Retry against the shared cookie session instead of refreshing
-              // again (never replay the pre-lock token).
               isRefreshing = false;
               refreshQueue.finish(null);
-              if (originalRequest.headers) {
-                delete originalRequest.headers["Authorization"];
-                delete originalRequest.headers["authorization"];
-              }
+              dropReplayAuthorization(originalRequest);
               return apiClient(originalRequest);
             }
-            // The token may have been rotated even before this request
-            // started; sending it would still be a replay.
-            const tokenRotatedElsewhere = Boolean(
-              lastRefresh &&
-              memoryRefreshTokenCachedAt &&
-              lastRefresh > memoryRefreshTokenCachedAt,
-            );
             try {
-              const body =
-                latestRefreshToken && !tokenRotatedElsewhere
-                  ? { refreshToken: latestRefreshToken }
-                  : {};
-              const refreshResponse = await apiClient.post(
+              await apiClient.post(
                 "/auth/refresh",
-                body,
-                { _authRefreshAttempted: true },
+                {},
+                {
+                  _authRefreshAttempted: true,
+                },
               );
               setLastRefreshTimestamp(Date.now());
-              const newToken =
-                refreshResponse?.data?.data?.token ||
-                refreshResponse?.data?.token;
-              const newRefreshToken =
-                refreshResponse?.data?.data?.refreshToken ||
-                refreshResponse?.data?.refreshToken;
-              persistRotatedTokens(newToken, newRefreshToken);
-              if (newToken) {
-                originalRequest.headers = originalRequest.headers || {};
-                originalRequest.headers["Authorization"] = `Bearer ${newToken}`;
-              } else if (originalRequest.headers) {
-                delete originalRequest.headers["Authorization"];
-                delete originalRequest.headers["authorization"];
-              }
+              dropReplayAuthorization(originalRequest);
               isRefreshing = false;
               refreshQueue.finish(null);
               return apiClient(originalRequest);
@@ -354,15 +228,7 @@ apiClient.interceptors.response.use(
           });
         }
         return refreshQueue.wait().then(() => {
-          if (originalRequest.headers) {
-            const token = readStoredToken();
-            if (token) {
-              originalRequest.headers["Authorization"] = `Bearer ${token}`;
-            } else {
-              delete originalRequest.headers["Authorization"];
-              delete originalRequest.headers["authorization"];
-            }
-          }
+          dropReplayAuthorization(originalRequest);
           return apiClient(originalRequest);
         });
       }

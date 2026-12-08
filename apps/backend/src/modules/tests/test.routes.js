@@ -334,7 +334,16 @@ router.get(
         return `$${params.length}`;
       };
 
-      if (isPypSlug(tag)) {
+      if (tag === "speed-drill") {
+        conditions.push(
+          "NOT COALESCE(is_deleted, false)",
+          "NOT COALESCE(is_live, false)",
+          "NOT COALESCE(is_coming_soon, false)",
+          "series_id IS NOT NULL AND duration > 0 AND total_questions > 0",
+          `EXISTS (SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
+            WHERE LOWER(tag_value) = 'speed-drill')`,
+        );
+      } else if (isPypSlug(tag)) {
         conditions.push("is_pyq = true");
       } else {
         switch (tag) {

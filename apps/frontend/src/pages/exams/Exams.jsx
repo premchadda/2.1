@@ -413,36 +413,26 @@ function Exams() {
 
   const { data: publicStats } = useQuery({
     queryKey: ["public-stats"],
-    queryFn: async () => {
-      try {
-        const response = await api.get("/api/public-stats");
-        return response.data?.data ?? null;
-      } catch {
-        return null;
-      }
-    },
+    queryFn: async () =>
+      (await api.get("/api/public-stats")).data?.data ?? null,
     staleTime: 1000 * 60 * 10,
   });
 
   const siteStats = useMemo(() => {
-    const examsCount =
-      examCategories.length > 0 ? examCategories.length : allExams.length;
-    const mockTests =
-      publicStats?.mockTests ||
-      allExams.reduce((sum, e) => sum + (e.totalTests || e.testsCount || 0), 0);
-    const activeLearners = publicStats?.activeLearners || 0;
-    const freeTestsCount = allExams.reduce(
-      (sum, e) => sum + (e.freeTests || 0),
-      0,
-    );
-
+    const exams = new Set(
+      allExams.map((e) => String(e.examId ?? e.id ?? e.slug)),
+    ).size;
+    const display = (value) =>
+      value == null ? "—" : Number(value).toLocaleString();
     return {
-      exams: examsCount > 0 ? `${examsCount}` : "0",
-      tests: mockTests > 0 ? `${mockTests}+` : "0",
-      aspirants: activeLearners > 0 ? `${activeLearners}+` : "0",
-      free: freeTestsCount > 0 ? `${freeTestsCount}` : "Free",
+      exams: display(exams),
+      tests: display(publicStats?.mockTests),
+      aspirants: display(publicStats?.activeLearners),
+      free: display(
+        allExams.reduce((sum, exam) => sum + (Number(exam.freeTests) || 0), 0),
+      ),
     };
-  }, [allExams, examCategories, publicStats]);
+  }, [allExams, publicStats]);
 
   if (isLoading && examCategories.length === 0) {
     return (
@@ -635,7 +625,7 @@ function Exams() {
                 icon: <Target className="w-3 h-3 text-indigo-300" />,
               },
               {
-                label: "Tests",
+                label: "Mock Tests",
                 value: siteStats.tests,
                 icon: <Zap className="w-3 h-3 text-yellow-300" />,
               },

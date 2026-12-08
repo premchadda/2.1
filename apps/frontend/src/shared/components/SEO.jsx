@@ -29,8 +29,8 @@ export default function SEO({
   canonicalUrl: canonicalUrlProp,
 }) {
   const { isFeatureEnabled } = usePublicSettings();
-  // M32: siteUrl must be environment-driven, not hardcoded (was 'https://trstprep.com').
-  const siteUrl = import.meta.env.VITE_SITE_URL || "https://trstprep.com";
+  // Vite resolves the same configured site origin used in discovery assets.
+  const siteUrl = import.meta.env.VITE_SITE_URL;
   const ogImageResolved = ogImage || `${siteUrl}/icons/icon-512.png`;
   const computedCanonical = `${siteUrl}${path.startsWith("/") ? path : "/" + path}`;
   const canonicalUrl = canonicalUrlProp || computedCanonical;

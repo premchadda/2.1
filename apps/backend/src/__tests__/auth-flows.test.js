@@ -293,6 +293,7 @@ describe("Phone signup email verification", () => {
 
   jest.unstable_mockModule("../shared/utils/piiCrypto.js", () => ({
     encryptPII: (value) => `enc:${value}`,
+    getPhoneLookup: (value) => `lookup:${value}`,
   }));
 
   jest.unstable_mockModule("../shared/utils/clientIp.js", () => ({
@@ -364,8 +365,8 @@ describe("Phone signup email verification", () => {
     expect(res.statusCode).toBe(200);
     const insertCall = findCall(/INSERT INTO users/i);
     expect(insertCall).toBeDefined();
-    // $6 is is_email_verified: phone possession must not verify a real email.
-    expect(insertCall[1][5]).toBe(false);
+    // $5 is is_email_verified: phone possession must not verify a real email.
+    expect(insertCall[1][4]).toBe(false);
   });
 
   test("keeps the synthetic <phone>@trstprep.local email verified by possession", async () => {
@@ -384,13 +385,13 @@ describe("Phone signup email verification", () => {
     expect(res.statusCode).toBe(200);
     const insertCall = findCall(/INSERT INTO users/i);
     expect(insertCall).toBeDefined();
-    expect(insertCall[1][5]).toBe(true);
+    expect(insertCall[1][4]).toBe(true);
   });
 
   test("never flips is_email_verified to true for an existing phone user", async () => {
     mockDbQuery.mockImplementation(async (sql) => {
       const s = String(sql);
-      if (/SELECT .* FROM users WHERE phone/i.test(s)) {
+      if (/SELECT .* FROM users WHERE \(phone_lookup/i.test(s)) {
         return {
           rows: [
             {
@@ -426,7 +427,7 @@ describe("Phone signup email verification", () => {
   const mockExistingPhoneUser = () => {
     mockDbQuery.mockImplementation(async (sql) => {
       const s = String(sql);
-      if (/SELECT .* FROM users WHERE phone/i.test(s)) {
+      if (/SELECT .* FROM users WHERE \(phone_lookup/i.test(s)) {
         return {
           rows: [
             {

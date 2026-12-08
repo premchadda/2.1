@@ -4,6 +4,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { visualizer } from "rollup-plugin-visualizer";
 import path from "path";
 import { fileURLToPath } from "url";
+import { discoveryAssetsPlugin, resolveSiteOrigin } from "./scripts/generate-sitemap.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +110,7 @@ function suppressProxyErrors() {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
+  const siteOrigin = resolveSiteOrigin(env.VITE_SITE_URL);
   const backendUrl = env.VITE_BACKEND_URL || "http://localhost:5001";
   // Shared by the dev server and `vite preview` so the production bundle can
   // be exercised against the real API during browser audits.
@@ -145,7 +147,9 @@ export default defineConfig(({ mode }) => {
     // fallbacks, proxy errors) that are otherwise invisible in deployed browsers.
     // Do not re-add "console" here without routing those calls through a logger first.
     esbuild: mode === "production" ? { drop: ["debugger"] } : undefined,
+    define: { "import.meta.env.VITE_SITE_URL": JSON.stringify(siteOrigin) },
     plugins: [
+      discoveryAssetsPlugin(siteOrigin),
       suppressProxyErrors(),
       react(),
       ...(mode === "analyze"
@@ -249,6 +253,8 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [
+            /^\/(?:\.well-known\/)?security\.txt(?:\?|$)/,
+            /^\/(?:robots\.txt|sitemap\.xml)(?:\?|$)/,
             /^\/api\//,
             /^\/socket\.io\//,
             /^\/uploads\//,
