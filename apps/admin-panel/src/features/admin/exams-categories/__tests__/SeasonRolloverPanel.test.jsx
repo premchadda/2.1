@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import SeasonRolloverPanel from "../components/SeasonRolloverPanel";
 
 const { get, post, put, confirm, success } = vi.hoisted(() => ({
@@ -17,6 +17,10 @@ vi.mock("../../../../shared/components/common/ConfirmModal", () => ({
   confirmOnce: confirm,
 }));
 vi.mock("react-hot-toast", () => ({ toast: { success } }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 it("previews a year, saves its draft and publishes only after confirmation", async () => {
   const source = { id: 1, title: "Banking 2026", year: 2026, status: "active" };
@@ -125,4 +129,140 @@ it("edits validated source templates before generating a rollover", async () => 
   expect(put).toHaveBeenCalledWith("/admin/exam-seasons/12/configuration", {
     series,
   });
+});
+
+it("creates a season for an exam from the season editor", async () => {
+  const created = {
+    id: 9,
+    examId: 5,
+    title: "SSC CGL 2028",
+    seasonSlug: "ssc-cgl-2028",
+    year: 2028,
+    status: "open",
+    isActive: true,
+  };
+  get.mockResolvedValueOnce({ data: { data: [] } });
+  post.mockResolvedValueOnce({ data: { data: created } });
+
+  render(
+    <SeasonRolloverPanel exams={[{ id: 5, title: "SSC CGL", year: 2027 }]} />,
+  );
+  await screen.findByText("No published source seasons are available.");
+  fireEvent.click(screen.getByRole("button", { name: "New season" }));
+  await screen.findByText("Create Exam Season");
+
+  fireEvent.change(screen.getByLabelText("Exam *"), {
+    target: { value: "5" },
+  });
+  fireEvent.change(screen.getByLabelText("Season Title *"), {
+    target: { value: "SSC CGL 2028" },
+  });
+  fireEvent.change(screen.getByLabelText("Year *"), {
+    target: { value: "2028" },
+  });
+  fireEvent.change(screen.getByLabelText("Status"), {
+    target: { value: "open" },
+  });
+  fireEvent.change(screen.getByLabelText("Application Start"), {
+    target: { value: "2027-01-10" },
+  });
+  fireEvent.change(screen.getByLabelText("Application End"), {
+    target: { value: "2027-02-10" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Create season" }));
+
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith("Exam season created."),
+  );
+  expect(post).toHaveBeenCalledWith(
+    "/admin/exam-seasons",
+    expect.objectContaining({
+      examId: 5,
+      title: "SSC CGL 2028",
+      seasonSlug: "ssc-cgl-2028",
+      year: 2028,
+      status: "open",
+      applicationStartDate: "2027-01-10",
+      applicationEndDate: "2027-02-10",
+      isActive: true,
+    }),
+  );
+  expect(
+    await screen.findByRole("option", { name: "SSC CGL 2028 (2028)" }),
+  ).toBeTruthy();
+});
+
+it("edits an existing season's year, status and active flag", async () => {
+  const season = {
+    id: 12,
+    examId: 5,
+    title: "Banking 2027",
+    seasonSlug: "banking-2027",
+    year: 2027,
+    status: "upcoming",
+    isActive: true,
+  };
+  get.mockResolvedValueOnce({ data: { data: [season] } });
+  put.mockResolvedValueOnce({
+    data: {
+      data: {
+        ...season,
+        title: "Banking 2027 Revised",
+        year: 2028,
+        status: "open",
+        isActive: false,
+      },
+    },
+  });
+
+  render(
+    <SeasonRolloverPanel exams={[{ id: 5, title: "IBPS PO", year: 2027 }]} />,
+  );
+  await screen.findByRole("option", { name: "Banking 2027 (2027)" });
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  await screen.findByText("Edit Season: Banking 2027");
+
+  fireEvent.change(screen.getByLabelText("Season Title *"), {
+    target: { value: "Banking 2027 Revised" },
+  });
+  fireEvent.change(screen.getByLabelText("Year *"), {
+    target: { value: "2028" },
+  });
+  fireEvent.change(screen.getByLabelText("Status"), {
+    target: { value: "open" },
+  });
+  fireEvent.click(screen.getByLabelText("Active season"));
+  fireEvent.click(screen.getByRole("button", { name: "Save season" }));
+
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith("Exam season updated."),
+  );
+  expect(put).toHaveBeenCalledWith(
+    "/admin/exam-seasons/12",
+    expect.objectContaining({
+      examId: 5,
+      title: "Banking 2027 Revised",
+      year: 2028,
+      status: "open",
+      isActive: false,
+    }),
+  );
+  expect(
+    await screen.findByRole("option", { name: "Banking 2027 Revised (2028)" }),
+  ).toBeTruthy();
+});
+
+it("shows an explicit error instead of a blank page when seasons fail to load", async () => {
+  get.mockRejectedValueOnce({
+    response: { data: { message: "Seasons service unavailable" } },
+  });
+
+  render(<SeasonRolloverPanel />);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Seasons service unavailable",
+  );
+  expect(
+    screen.getByText("No published source seasons are available."),
+  ).toBeTruthy();
 });

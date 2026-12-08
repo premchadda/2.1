@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { fileURLToPath } from 'url'
+import logger from '../logger/logger.js';
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -295,7 +296,7 @@ let hasLoggedLocalFallbackWarning = false
 const logLocalFallbackWarningIfNeeded = () => {
   if (!hasLoggedLocalFallbackWarning && process.env.NODE_ENV === 'production') {
     hasLoggedLocalFallbackWarning = true
-    console.warn('[Storage] WARNING: Falling back to local filesystem storage. Uploaded files will be lost if this container is redeployed or scaled out.')
+    logger.warn('[Storage] WARNING: Falling back to local filesystem storage. Uploaded files will be lost if this container is redeployed or scaled out.')
   }
 }
 
@@ -312,7 +313,7 @@ export const storeUploadedAssetFile = async (file, { category = 'general', testI
       return await uploadS3(file, category, scope)
     } catch (error) {
       if (failClosed) throw error
-      console.warn('S3 upload failed, falling back to local:', error.message)
+      logger.warn('S3 upload failed, falling back to local:', error.message)
     }
   }
 
@@ -321,7 +322,7 @@ export const storeUploadedAssetFile = async (file, { category = 'general', testI
       return await uploadSupabase(file, category, scope)
     } catch (error) {
       if (failClosed) throw error
-      console.warn('Supabase upload failed, falling back to local:', error.message)
+      logger.warn('Supabase upload failed, falling back to local:', error.message)
     }
   }
 
@@ -341,7 +342,7 @@ const deleteLocal = async (storageKey) => {
   const fullPath = path.resolve(path.join(UPLOADS_BASE, storageKey))
   // Prevent path traversal: resolved path must be strictly within UPLOADS_BASE (not the directory itself)
   if (!fullPath.startsWith(resolvedUploads + path.sep)) {
-    console.error(`[Storage] Path traversal blocked: ${storageKey} resolves outside uploads dir`)
+    logger.error(`[Storage] Path traversal blocked: ${storageKey} resolves outside uploads dir`)
     return false
   }
   try {

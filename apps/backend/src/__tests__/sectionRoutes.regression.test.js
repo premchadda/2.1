@@ -86,6 +86,15 @@ const fakePoolQuery = async (sql, params = []) => {
     row.is_deleted = true;
     return { rows: [{ ...row }] };
   }
+  if (/UPDATE test_sections/.test(sql) && /SET is_active = true/.test(sql)) {
+    const row = sections.find(
+      (s) => s.id === Number(params[0]) && s.is_deleted,
+    );
+    if (!row) return { rows: [] };
+    row.is_active = true;
+    row.is_deleted = false;
+    return { rows: [{ ...row }] };
+  }
   if (/UPDATE test_sections/.test(sql) && /SET test_id = NULL/.test(sql)) {
     // The buggy path: unlink every section belonging to params[0].
     for (const s of sections) {
@@ -211,6 +220,29 @@ describe("standalone section input allowlist (#60)", () => {
       }),
     );
     expect(data).not.toHaveProperty("is_deleted");
+  });
+});
+
+describe("section restore (#90)", () => {
+  it("restores a trashed section through test_sections, not a generic trash lookup", async () => {
+    sections[0].is_active = false;
+    sections[0].is_deleted = true;
+
+    const response = await fetch(`${base}/7/restore`, { method: "PUT" });
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.success).toBe(true);
+    expect(body.data.is_deleted).toBe(false);
+    expect(sections.find((s) => s.id === 7).is_active).toBe(true);
+
+    // The restore is scoped by section id and runs against test_sections.
+    // The old bug delegated to dbHelpers.restoreFromTrash, whose hardcoded
+    // collection list has no test_sections entry, so restore always 404'd.
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE test_sections"),
+      ["7"],
+    );
   });
 });
 

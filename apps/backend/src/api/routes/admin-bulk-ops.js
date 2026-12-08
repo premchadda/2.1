@@ -43,6 +43,24 @@ const TEST_SERIES_ALLOWED_UPDATE_FIELDS = new Set([
 const filterBulkAllowed = (body, allowed) =>
   Object.fromEntries(Object.entries(body).filter(([k]) => allowed.has(k)));
 
+// Read-modify-write for a batch of series rows. Reads and writes are each
+// dispatched as a single wave (the pg pool bounds concurrency) instead of
+// being awaited row by row; each row's update stays independent.
+const mutateSeriesBatch = async (ids, buildUpdate) => {
+  const seriesList = await Promise.all(
+    ids.map((id) => dbHelpers.findById("testSeries", id)),
+  );
+  const updates = seriesList
+    .map((series, index) =>
+      series ? { id: ids[index], data: buildUpdate(series) } : null,
+    )
+    .filter(Boolean);
+  await Promise.all(
+    updates.map(({ id, data }) => dbHelpers.updateById("testSeries", id, data)),
+  );
+  return updates.length;
+};
+
 // ===== TEST SERIES BULK OPERATIONS =====
 router.post("/test-series/bulk-operation", async (req, res) => {
   try {
@@ -71,21 +89,22 @@ router.post("/test-series/bulk-operation", async (req, res) => {
     let updatedCount = 0;
 
     switch (operation) {
-      case "bulk-update":
-        for (const id of seriesIds) {
-          const updateResult = await dbHelpers.updateById(
-            "testSeries",
-            id,
-            filteredPayload,
-          );
-          if (updateResult) updatedCount++;
-        }
+      case "bulk-update": {
+        // Rows are independent: dispatch every update together and let the
+        // pg pool bound concurrency instead of awaiting them one at a time.
+        const updateResults = await Promise.all(
+          seriesIds.map((id) =>
+            dbHelpers.updateById("testSeries", id, filteredPayload),
+          ),
+        );
+        updatedCount = updateResults.filter(Boolean).length;
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
           invalidateResponseCache("tests-list-v2"),
         ]);
         break;
+      }
 
       case "bulk-delete": {
         const runTx =
@@ -93,33 +112,39 @@ router.post("/test-series/bulk-operation", async (req, res) => {
             ? dbHelpers.withTransaction.bind(dbHelpers)
             : async (cb) => cb(dbHelpers.pool);
         updatedCount = await runTx(async (client) => {
-          let deletedCount = 0;
-          for (const id of seriesIds) {
-            const deleted = await dbHelpers.softDelete(
-              "testSeries",
-              id,
-              req.user?.id,
-              client,
+          // Soft-delete every series first (one wave on the shared client),
+          // then orphan their tests in a second wave. Both stay inside the
+          // same transaction, so a failure still rolls the whole batch back.
+          const deletedRows = await Promise.all(
+            seriesIds.map((id) =>
+              dbHelpers.softDelete("testSeries", id, req.user?.id, client),
+            ),
+          );
+          const resolvedIds = deletedRows
+            .map((deleted, index) =>
+              deleted
+                ? Number(deleted._id ?? deleted.id ?? seriesIds[index])
+                : null,
+            )
+            .filter(
+              (resolvedId) => Number.isInteger(resolvedId) && resolvedId > 0,
             );
-            if (deleted) {
-              const resolvedId = Number(deleted._id ?? deleted.id ?? id);
-              if (Number.isInteger(resolvedId) && resolvedId > 0) {
-                await client.query(
-                  `UPDATE tests
-                   SET _orphaned = true,
-                       _deleted_series_id = $1,
-                       orphaned_at = NOW(),
-                       status = 'draft',
-                       is_live = false,
-                       updated_at = NOW()
-                   WHERE series_id = $1 AND is_active = true`,
-                  [resolvedId],
-                );
-              }
-              deletedCount++;
-            }
-          }
-          return deletedCount;
+          await Promise.all(
+            resolvedIds.map((resolvedId) =>
+              client.query(
+                `UPDATE tests
+                 SET _orphaned = true,
+                     _deleted_series_id = $1,
+                     orphaned_at = NOW(),
+                     status = 'draft',
+                     is_live = false,
+                     updated_at = NOW()
+                 WHERE series_id = $1 AND is_active = true`,
+                [resolvedId],
+              ),
+            ),
+          );
+          return deletedRows.filter(Boolean).length;
         });
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
@@ -133,15 +158,9 @@ router.post("/test-series/bulk-operation", async (req, res) => {
       }
 
       case "bulk-toggle-active":
-        for (const id of seriesIds) {
-          const series = await dbHelpers.findById("testSeries", id);
-          if (series) {
-            await dbHelpers.updateById("testSeries", id, {
-              isActive: !series.isActive,
-            });
-            updatedCount++;
-          }
-        }
+        updatedCount = await mutateSeriesBatch(seriesIds, (series) => ({
+          isActive: !series.isActive,
+        }));
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
@@ -149,15 +168,9 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         break;
 
       case "bulk-toggle-pro":
-        for (const id of seriesIds) {
-          const series = await dbHelpers.findById("testSeries", id);
-          if (series) {
-            await dbHelpers.updateById("testSeries", id, {
-              isPro: !series.isPro,
-            });
-            updatedCount++;
-          }
-        }
+        updatedCount = await mutateSeriesBatch(seriesIds, (series) => ({
+          isPro: !series.isPro,
+        }));
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
@@ -166,17 +179,12 @@ router.post("/test-series/bulk-operation", async (req, res) => {
 
       case "bulk-add-stages": {
         const stagesToAdd = payload.stages || [];
-        for (const id of seriesIds) {
-          const series = await dbHelpers.findById("testSeries", id);
-          if (series) {
-            const existingStages = Array.isArray(series.stages)
-              ? series.stages
-              : [];
-            const newStages = [...new Set([...existingStages, ...stagesToAdd])];
-            await dbHelpers.updateById("testSeries", id, { stages: newStages });
-            updatedCount++;
-          }
-        }
+        updatedCount = await mutateSeriesBatch(seriesIds, (series) => {
+          const existingStages = Array.isArray(series.stages)
+            ? series.stages
+            : [];
+          return { stages: [...new Set([...existingStages, ...stagesToAdd])] };
+        });
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
@@ -186,19 +194,14 @@ router.post("/test-series/bulk-operation", async (req, res) => {
 
       case "bulk-remove-stages": {
         const stagesToRemove = payload.stages || [];
-        for (const id of seriesIds) {
-          const series = await dbHelpers.findById("testSeries", id);
-          if (series) {
-            const existingStages = Array.isArray(series.stages)
-              ? series.stages
-              : [];
-            const newStages = existingStages.filter(
-              (s) => !stagesToRemove.includes(s),
-            );
-            await dbHelpers.updateById("testSeries", id, { stages: newStages });
-            updatedCount++;
-          }
-        }
+        updatedCount = await mutateSeriesBatch(seriesIds, (series) => {
+          const existingStages = Array.isArray(series.stages)
+            ? series.stages
+            : [];
+          return {
+            stages: existingStages.filter((s) => !stagesToRemove.includes(s)),
+          };
+        });
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
@@ -294,11 +297,14 @@ router.post("/tests/bulk-reassign", async (req, res) => {
     if (categoryId !== undefined) updateData.category = categoryId;
     if (subCategory !== undefined) updateData.subCategory = subCategory;
 
-    let updatedCount = 0;
-    for (const testId of testIds) {
-      const updated = await dbHelpers.updateById("tests", testId, updateData);
-      if (updated) updatedCount++;
-    }
+    // Rows are independent: dispatch every update together and let the pg
+    // pool bound concurrency instead of awaiting them one at a time.
+    const updateResults = await Promise.all(
+      testIds.map((testId) =>
+        dbHelpers.updateById("tests", testId, updateData),
+      ),
+    );
+    const updatedCount = updateResults.filter(Boolean).length;
 
     res.json({
       success: true,

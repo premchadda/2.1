@@ -71,28 +71,44 @@ export const addJob = async (
   options = {},
 ) => {
   if (!queueEnabled) {
-    // Fallback: persist to outbox_events so the job is not silently dropped
-    // when Redis is down; the outbox poller replays it via the event bus.
-    // Replay shape: event_type is the DOMAIN event name only (never
-    // "queue.job"), payload is the event payload. The envelope passed from
-    // emitDomainEvent is { name, payload, emittedAt } — unwrap it so the
-    // poller can call emitDomainEvent(event_type, payload) directly.
+    // Fallback: persist DOMAIN EVENT envelopes to outbox_events so the
+    // event is not silently dropped when Redis is down; the outbox poller
+    // replays it via the event bus. Replay shape: event_type is the DOMAIN
+    // event name only (never "queue.job"), payload is the event payload.
+    // The envelope passed from emitDomainEvent is { name, payload,
+    // emittedAt } — unwrap it so the poller can call
+    // emitDomainEvent(event_type, payload) directly. Raw queue jobs are not
+    // replayable as domain events and are dropped (issue #93).
     try {
-      const { pool } = await import("../database/postgres-helpers.js");
       const isEnvelope =
         payload &&
         typeof payload === "object" &&
         typeof payload.name === "string" &&
+        // Dotted names are queue-prefixed legacy shapes, not domain events:
+        // the poller rejects them, so never write them to the outbox.
+        !payload.name.includes(".") &&
         "payload" in payload;
-      const eventType = isEnvelope ? payload.name : `${queueName}.${jobName}`;
-      const eventPayload = isEnvelope ? payload.payload : payload;
+      if (!isEnvelope) {
+        // A raw queue job is NOT a domain event. Synthesising
+        // "<queue>.<job>" produced a row the poller can never replay
+        // (validateDomainEvent rejects dotted names) and that was then
+        // dead-lettered (issue #93). Dropping it is the only correct
+        // fallback: callers that need durability during a Redis outage
+        // must emit through emitDomainEvent(), which spools a replayable
+        // domain-event row.
+        logger.warn(
+          `[Queue] Redis down — dropping non-replayable job "${queueName}/${jobName}" (emit a domain event to spool it)`,
+        );
+        return null;
+      }
+      const { pool } = await import("../database/postgres-helpers.js");
       await pool.query(
         `INSERT INTO outbox_events (event_type, payload, status, retry_count)
          VALUES ($1, $2::jsonb, 'pending', 0)`,
-        [eventType, JSON.stringify(eventPayload ?? {})],
+        [payload.name, JSON.stringify(payload.payload ?? {})],
       );
       logger.warn(
-        `[Queue] Redis down — job "${jobName}" spooled to outbox_events for replay`,
+        `[Queue] Redis down — event "${payload.name}" spooled to outbox_events for replay`,
       );
     } catch (err) {
       logger.error("[Queue] Outbox fallback failed:", err.message);

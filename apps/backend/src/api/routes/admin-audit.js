@@ -3,6 +3,7 @@ import { protect, admin } from "../../middleware/auth.middleware.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { redactSensitiveValues } from "../../middleware/audit.middleware.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -184,7 +185,7 @@ router.get("/", responseCache("admin-audit-logs", 15), async (req, res) => {
       client?.release();
     }
   } catch (error) {
-    console.error("Get audit logs error:", error);
+    logger.error("Get audit logs error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to fetch audit logs",
@@ -312,7 +313,7 @@ router.get(
         client?.release();
       }
     } catch (error) {
-      console.error("Get audit stats error:", error);
+      logger.error("Get audit stats error:", error);
       res.status(500).json({
         success: false,
         error: "Failed to fetch audit statistics",
@@ -371,7 +372,7 @@ router.get("/:id", async (req, res) => {
 
     res.json({ success: true, data: safeRow });
   } catch (error) {
-    console.error("Get audit log detail error:", error);
+    logger.error("Get audit log detail error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to fetch audit log detail",
@@ -412,7 +413,7 @@ router.delete("/", admin, async (req, res) => {
       message: `Deleted ${rows.length} audit log entries older than ${days} days`,
     });
   } catch (error) {
-    console.error("Purge audit logs error:", error);
+    logger.error("Purge audit logs error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to purge audit logs",

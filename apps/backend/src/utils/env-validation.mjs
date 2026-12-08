@@ -106,6 +106,7 @@ for (const v of OPTIONAL_VARS) {
   if (!process.env[v]) warnings.push(`Missing optional env var: ${v}`)
 }
 
+// keep: pre-logger bootstrap - this validator runs before the app logger/env is initialized
 // Output warnings
 if (warnings.length > 0) {
   console.warn('\n⚠️  Environment Warnings:')

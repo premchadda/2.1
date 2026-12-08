@@ -5,6 +5,7 @@
  * idempotent and MUST NOT throw (so a maintenance blip never breaks the app).
  */
 import { pool } from '../../infrastructure/database/postgres-helpers.js'
+import logger from '../../infrastructure/logger/logger.js';
 
 const DEFAULT_RETENTION_DAYS = 30
 
@@ -21,12 +22,12 @@ export const purgeDeadLetterJobs = async (retentionDays = DEFAULT_RETENTION_DAYS
     )
     const removed = result.rowCount || 0
     if (removed > 0) {
-      console.log(`[Maintenance] Purged ${removed} dead_letter_jobs older than ${retentionDays}d`)
+      logger.info(`[Maintenance] Purged ${removed} dead_letter_jobs older than ${retentionDays}d`)
     }
     return removed
   } catch (error) {
     // Maintenance failures must never break the app or the scheduler.
-    console.error('[Maintenance] dead_letter_jobs purge failed:', error.message)
+    logger.error('[Maintenance] dead_letter_jobs purge failed:', error.message)
     return 0
   }
 }

@@ -1,7 +1,10 @@
 import {
   getQuestionCorrectOptionIds,
   getQuestionOptionIds,
+  isLegacySha256OptionId,
+  isUuidOptionId,
   reconcileQuestionOptionIds,
+  validateOptionIdsForWrite,
 } from "../modules/questions/questionOptionIdentity.js";
 import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
 import {
@@ -109,5 +112,71 @@ describe("question answer identity", () => {
     expect(prepared.correctOptionIds).toEqual(["b"]);
     expect(prepared.optionIds).toHaveLength(4);
     expect(prepared.optionIds).toContain("b");
+  });
+
+  it("enforces UUID generation and per-question uniqueness for new and edited options while preserving legacy SHA-256 reads", () => {
+    // New question without submittedIds generates unique UUIDs even for duplicate option text
+    const created = reconcileQuestionOptionIds(
+      {},
+      { options: ["Same", "Same", "Other"] },
+    );
+    expect(created.error).toBeUndefined();
+    expect(created.ids).toHaveLength(3);
+    expect(new Set(created.ids).size).toBe(3);
+    expect(created.ids.every((id) => isUuidOptionId(id))).toBe(true);
+
+    // Rejects non-null invalid / duplicate / whitespace submitted IDs
+    expect(
+      reconcileQuestionOptionIds({}, { options: ["A", "B"] }, [
+        "not-in-prior",
+        null,
+      ]),
+    ).toHaveProperty("error");
+    expect(
+      reconcileQuestionOptionIds(
+        { id: 8, options: ["A", "B"], option_ids: created.ids.slice(0, 2) },
+        { options: ["A", "B"] },
+        [created.ids[0], created.ids[0]],
+      ),
+    ).toHaveProperty("error");
+    expect(
+      reconcileQuestionOptionIds(
+        { id: 8, options: ["A", "B"], option_ids: ["   ", "valid"] },
+        { options: ["A", "B"] },
+        ["   ", null],
+      ),
+    ).toHaveProperty("error");
+
+    // Legacy question without persisted option_ids falls back to deterministic SHA-256 on read
+    const legacy = { id: 99, options: ["Alpha", "Beta"] };
+    const legacyIds = getQuestionOptionIds(legacy);
+    expect(legacyIds.every((id) => isLegacySha256OptionId(id))).toBe(true);
+
+    // Editing a legacy question preserves unchanged SHA-256 IDs and assigns a UUID to the new option
+    const editedLegacy = reconcileQuestionOptionIds(
+      legacy,
+      { options: ["Alpha", "Beta", "Gamma"] },
+      [legacyIds[0], legacyIds[1], null],
+    );
+    expect(editedLegacy.ids.slice(0, 2)).toEqual(legacyIds);
+    expect(isUuidOptionId(editedLegacy.ids[2])).toBe(true);
+    expect(
+      validateOptionIdsForWrite(editedLegacy.ids, {
+        priorIds: legacyIds,
+        expectedLength: 3,
+      }),
+    ).toEqual({ valid: true });
+
+    // Write validator rejects non-UUIDs that were not legacy SHA-256 carry-overs, and duplicates
+    expect(
+      validateOptionIdsForWrite(["not-a-uuid", editedLegacy.ids[2]], {
+        priorIds: legacyIds,
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateOptionIdsForWrite([editedLegacy.ids[2], editedLegacy.ids[2]], {
+        priorIds: legacyIds,
+      }).valid,
+    ).toBe(false);
   });
 });

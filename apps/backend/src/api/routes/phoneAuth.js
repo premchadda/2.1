@@ -32,6 +32,7 @@ import logger from "../../infrastructure/logger/logger.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { encryptPII } from "../../shared/utils/piiCrypto.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
+import { getRefreshSecret } from "../../modules/auth/refreshSecret.js";
 
 const router = express.Router();
 
@@ -56,13 +57,6 @@ let redisWarned = false;
 const phoneAttemptKey = (phoneNumber) => `phone:${String(phoneNumber)}`;
 
 // getClientIp is imported from ../../shared/utils/clientIp.js
-
-// Phone refresh secret — mirrors auth.controller getRefreshSecret (no predictable
-// fallback: JWT_REFRESH_SECRET must be set).
-function getPhoneRefreshSecret() {
-  if (process.env.JWT_REFRESH_SECRET) return process.env.JWT_REFRESH_SECRET;
-  throw new Error("JWT_REFRESH_SECRET must be set for phone session issuance.");
-}
 
 // Returns the active store backend or null.
 // shape: { type: 'redis', client } | { type: 'memory', map } | null
@@ -516,7 +510,7 @@ router.post(
       let refreshToken = null;
       try {
         refreshToken = generateToken(userId, phoneRole, {
-          secret: getPhoneRefreshSecret(),
+          secret: getRefreshSecret(),
           expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "30d",
           claims: { ...(sessionId ? { sessionId } : {}) },
         });

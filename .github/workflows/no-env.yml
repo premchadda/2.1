@@ -22,7 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "::group::Tracked .env file scan"
-          if git ls-files | grep -E '(^|/)\.env(\.[^.]+)?$|\.envrc$'; then
+          if git ls-files \
+            | grep -E '(^|/)\.env(\.[^/]+)?$|(^|/)\.envrc(\.[^/]+)?$' \
+            | grep -vE '(^|/)\.env(rc)?(\.[^/]+)?\.example$'; then
             echo "::error::A .env file is tracked by git. Remove it with 'git rm --cached <path>' and rotate the secrets."
             echo "::error::See docs/SECRET_ROTATION_RUNBOOK_2026-06-15.md for the rotation procedure."
             exit 1

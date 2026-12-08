@@ -5,7 +5,13 @@ import {
   validateCsrfToken,
   csrfCleanupInterval,
 } from "../middleware/csrf.middleware.js";
-import { isUserAdminRequest } from "../middleware/auth.middleware.js";
+import {
+  isUserAdminRequest,
+  setCachedSession,
+  setCachedUser,
+  invalidateSessionCache,
+  clearAuthCaches,
+} from "../middleware/auth.middleware.js";
 import { dbHelpers } from "../infrastructure/database/postgres-helpers.js";
 import {
   setCache,
@@ -169,9 +175,27 @@ describe("Worker M8 Security Remediation Verifications", () => {
       expect(isUserAdminRequest(req)).toBe(true);
     });
 
-    it("should verify admin token cryptographically when protect() has not yet run", () => {
-      const adminToken = jwt.sign(
+    it("should reject uncached/sessionless admin JWTs and verify active cached admin sessions before protect()", async () => {
+      clearAuthCaches();
+      const sessionlessToken = jwt.sign(
         { id: 42, isAdmin: true, role: "admin", type: "session" },
+        testSecret,
+        { algorithm: "HS256" },
+      );
+      expect(
+        isUserAdminRequest({
+          headers: { authorization: `Bearer ${sessionlessToken}` },
+        }),
+      ).toBe(false);
+
+      const adminToken = jwt.sign(
+        {
+          id: 42,
+          sessionId: "sess-remediation-42",
+          isAdmin: true,
+          role: "admin",
+          type: "session",
+        },
         testSecret,
         { algorithm: "HS256" },
       );
@@ -179,7 +203,23 @@ describe("Worker M8 Security Remediation Verifications", () => {
         headers: { authorization: `Bearer ${adminToken}` },
       };
 
+      // Cold cache must fail closed
+      expect(isUserAdminRequest(req)).toBe(false);
+
+      // Active session + active admin user in cache passes
+      await setCachedSession("sess-remediation-42", { isActive: true });
+      await setCachedUser(42, {
+        id: 42,
+        isActive: true,
+        isEmailVerified: true,
+        isAdmin: true,
+        role: "admin",
+      });
       expect(isUserAdminRequest(req)).toBe(true);
+
+      // Session revocation immediately revokes early exemption
+      await invalidateSessionCache("sess-remediation-42");
+      expect(isUserAdminRequest(req)).toBe(false);
     });
 
     it("should fail closed and reject forged or invalid tokens", () => {

@@ -3,6 +3,7 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -42,7 +43,7 @@ router.get(
       }
       res.json({ success: true, data: yearlyData });
     } catch (error) {
-      console.error("Get yearly data error:", error);
+      logger.error("Get yearly data error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -79,7 +80,7 @@ router.get(
       const years = yearlyData.map((data) => data.year).sort((a, b) => b - a);
       res.json({ success: true, data: years, count: years.length });
     } catch (error) {
-      console.error("Get years error:", error);
+      logger.error("Get years error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -157,7 +158,7 @@ router.get(
         },
       });
     } catch (error) {
-      console.error("Get updates error:", error);
+      logger.error("Get updates error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });

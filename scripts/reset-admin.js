@@ -3,19 +3,29 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
+export class ResetConfigurationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ResetConfigurationError";
+  }
+}
+
 export function validateResetConfiguration(env) {
-  if (!env.PGCRYPTO_KEY || env.PGCRYPTO_KEY.trim().length < 32) {
-    throw new Error(
-      "PGCRYPTO_KEY must be configured with at least 32 characters before resetting an admin",
+  // DB_ENCRYPTION_KEY is the app's canonical name; PGCRYPTO_KEY is the legacy
+  // alias migrationRunner still accepts. Never fall back to a literal key.
+  const cryptoKey = (env.DB_ENCRYPTION_KEY || env.PGCRYPTO_KEY || "").trim();
+  if (cryptoKey.length < 32) {
+    throw new ResetConfigurationError(
+      "DB_ENCRYPTION_KEY (or legacy PGCRYPTO_KEY) must be configured with at least 32 characters before resetting an admin. Add it to apps/backend/.env or export it in the shell.",
     );
   }
   const password = env.ADMIN_PASSWORD || env.ADMIN_DEFAULT_PASSWORD;
   if (!password || password.length < 12) {
-    throw new Error(
-      "Provide ADMIN_PASSWORD with at least 12 characters through the environment",
+    throw new ResetConfigurationError(
+      "Provide ADMIN_PASSWORD (or ADMIN_DEFAULT_PASSWORD) with at least 12 characters through the environment.",
     );
   }
-  return { cryptoKey: env.PGCRYPTO_KEY, password };
+  return { cryptoKey, password };
 }
 
 async function resetAdminPassword() {
@@ -83,8 +93,6 @@ async function resetAdminPassword() {
     } finally {
       client.release();
     }
-  } catch (error) {
-    throw error;
   } finally {
     await pool.end();
   }
@@ -98,10 +106,15 @@ if (
     path: fileURLToPath(new URL("../apps/backend/.env", import.meta.url)),
     quiet: true,
   });
-  resetAdminPassword().catch(() => {
-    console.error(
-      "Admin reset failed. Check PGCRYPTO_KEY, ADMIN_PASSWORD and database configuration.",
-    );
+  resetAdminPassword().catch((error) => {
+    if (error instanceof ResetConfigurationError) {
+      // Configuration messages are authored locally and never include secrets.
+      console.error(error.message);
+    } else {
+      console.error(
+        "Admin reset failed. Check the database configuration and try again.",
+      );
+    }
     process.exitCode = 1;
   });
 }

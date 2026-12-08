@@ -393,4 +393,321 @@ describe("live mock attempt integrity", () => {
       "Learner #2",
     ]);
   });
+
+  describe("BE-04 canonical question parity & active solution stripping", () => {
+    it("serializes full canonical question fields and strips solutions/answers in startAttempt", async () => {
+      const liveSession = {
+        test_id: 5,
+        duration: 60,
+        start_time: new Date(Date.now() - 60_000).toISOString(),
+        end_time: new Date(Date.now() + 3600_000).toISOString(),
+        max_participants: 1000,
+      };
+      jest.spyOn(liveMockService, "getById").mockResolvedValue(liveSession);
+      const startedAt = new Date(Date.now() - 30_000).toISOString();
+
+      makeClient((sql) => {
+        if (/FROM attempts WHERE user_id/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 21,
+                status: "in_progress",
+                is_completed: false,
+                started_at: startedAt,
+                answers: { 0: "Opt A" },
+              },
+            ],
+          };
+        }
+        if (/SELECT id, started_at, status/.test(sql)) {
+          return {
+            rows: [{ id: 21, started_at: startedAt, status: "in_progress" }],
+          };
+        }
+        if (/FROM test_questions tq/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 101,
+                public_id: "qst_101",
+                public_id_uuid: "00000000-0000-4000-8000-000000000101",
+                question_number: 1,
+                order_index: 1,
+                question_text: "Fill in {{blank:1}} carefully.",
+                question_text_hi: "{{blank:1}} को ध्यान से भरें।",
+                options: [
+                  { text: "Opt A", isCorrect: true },
+                  { text: "Opt B", is_correct: false },
+                ],
+                options_hi: [
+                  { text: "विकल्प ए", correct: true },
+                  { text: "विकल्प बी", correct: false },
+                ],
+                option_ids: [
+                  "11111111-1111-4111-8111-111111111111",
+                  "22222222-2222-4222-8222-222222222222",
+                ],
+                correct_option: 0,
+                correct_answer: 0,
+                correct_option_ids: ["11111111-1111-4111-8111-111111111111"],
+                explanation: "Secret solution explanation",
+                explanation_hi: "गुप्त व्याख्या",
+                solution: "Secret solution",
+                solution_image_url: "https://cdn.example/sol.png",
+                directions: "Choose the best word.",
+                directions_hi: "सबसे अच्छा शब्द चुनें।",
+                question_format: "cloze",
+                passage_id: 77,
+                passage_content: "Passage with {{blank:1}} and {{blank:2}}.",
+                passage_content_hi:
+                  "गद्यांश {{blank:1}} और {{blank:2}} के साथ।",
+                passage_title: "Cloze Passage",
+                passage_blanks: ["1", "2"],
+                question_version_id: 505,
+                question_version_number: 3,
+                question_type: "single_correct",
+                marks: 2,
+                negative_marks: 0.5,
+                difficulty: "medium",
+                section_id: 12,
+                section_name: "English",
+                section_path: "English > Cloze",
+                section_level: 2,
+                source_config: { secretAnswer: "Opt A" },
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await liveMockService.startAttempt(7, 5);
+      expect(res.attemptId).toBe(21);
+      expect(res.answers).toEqual({ 0: "Opt A" });
+      expect(res.serverTime).toBeDefined();
+      expect(res.questions).toHaveLength(1);
+
+      const q = res.questions[0];
+      expect(q.text).toBe("Fill in {{blank:1}} carefully.");
+      expect(q.questionText).toBe("Fill in {{blank:1}} carefully.");
+      expect(q.questionTextHi).toBe("{{blank:1}} को ध्यान से भरें।");
+      expect(q.question_text_hi).toBe("{{blank:1}} को ध्यान से भरें।");
+      expect(q.optionsHi).toEqual([
+        { text: "विकल्प ए" },
+        { text: "विकल्प बी" },
+      ]);
+      expect(q.options_hi).toEqual(q.optionsHi);
+      expect(q.optionIds).toEqual([
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+      ]);
+      expect(q.option_ids).toEqual(q.optionIds);
+      expect(q.passageId).toBe(77);
+      expect(q.passage).toBe("Passage with {{blank:1}} and {{blank:2}}.");
+      expect(q.passageHi).toBe("गद्यांश {{blank:1}} और {{blank:2}} के साथ।");
+      expect(q.passage_hi).toBe(q.passageHi);
+      expect(q.passageTitle).toBe("Cloze Passage");
+      expect(q.directions).toBe("Choose the best word.");
+      expect(q.directionsHi).toBe("सबसे अच्छा शब्द चुनें।");
+      expect(q.directions_hi).toBe("सबसे अच्छा शब्द चुनें।");
+      expect(q.questionFormat).toBe("cloze");
+      expect(q.question_format).toBe("cloze");
+      expect(q.isCloze).toBe(true);
+      expect(q.clozeMetadata).toMatchObject({
+        format: "cloze",
+        blankKeys: ["1", "2"],
+        blankCount: 2,
+      });
+      expect(q.passageBlanks).toEqual(["1", "2"]);
+      expect(q.questionVersionId).toBe(505);
+      expect(q.question_version_id).toBe(505);
+      expect(q.questionVersionNumber).toBe(3);
+      expect(q.questionRevisionId).toEqual(expect.any(String));
+      expect(q.type).toBe("single_correct");
+      expect(q.questionType).toBe("single_correct");
+
+      // All answers/solutions/correct flags must be stripped
+      expect(q.correctOption).toBeUndefined();
+      expect(q.correct_option).toBeUndefined();
+      expect(q.correctAnswer).toBeUndefined();
+      expect(q.correct_answer).toBeUndefined();
+      expect(q.correctOptionIds).toBeUndefined();
+      expect(q.correct_option_ids).toBeUndefined();
+      expect(q.explanation).toBeUndefined();
+      expect(q.explanationHi).toBeUndefined();
+      expect(q.explanation_hi).toBeUndefined();
+      expect(q.solution).toBeUndefined();
+      expect(q.solution_image_url).toBeUndefined();
+      expect(q.sourceConfig).toBeUndefined();
+      expect(q.source_config).toBeUndefined();
+      expect(q.options).toEqual([{ text: "Opt A" }, { text: "Opt B" }]);
+    });
+  });
+
+  describe("BE-03 startAttempt timing, terminal guards & deadline enforcement", () => {
+    it("preserves original started_at and enforces contest end_time on late-join/refresh", async () => {
+      const originalStart = new Date(Date.now() - 25 * 60_000);
+      const contestEnd = new Date(Date.now() + 10 * 60_000); // ends earlier than 60m duration!
+      jest.spyOn(liveMockService, "getById").mockResolvedValue({
+        test_id: 5,
+        duration: 60,
+        start_time: new Date(Date.now() - 50 * 60_000).toISOString(),
+        end_time: contestEnd.toISOString(),
+        max_participants: 1000,
+      });
+
+      const client = makeClient((sql) => {
+        if (/FROM attempts WHERE user_id/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 31,
+                status: "in_progress",
+                is_completed: false,
+                started_at: originalStart.toISOString(),
+                answers: {},
+              },
+            ],
+          };
+        }
+        if (/SELECT id, started_at, status/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 31,
+                started_at: originalStart.toISOString(),
+                status: "in_progress",
+              },
+            ],
+          };
+        }
+        if (/FROM test_questions tq/.test(sql)) return { rows: [] };
+        return { rows: [] };
+      });
+
+      const res = await liveMockService.startAttempt(7, 5);
+      expect(res.startedAt).toBe(originalStart.toISOString());
+      expect(res.deadlineAt).toBe(contestEnd.toISOString());
+      expect(
+        client.query.mock.calls.some(([sql]) => /UPDATE attempts/.test(sql)),
+      ).toBe(false);
+    });
+
+    it.each([
+      ["completed", { status: "completed" }],
+      ["submitted", { status: "submitted" }],
+      ["revoked", { status: "revoked" }],
+      ["expired", { status: "expired" }],
+      ["is_completed=true", { status: "in_progress", is_completed: true }],
+    ])("blocks terminal %s attempt on startAttempt", async (_label, row) => {
+      jest.spyOn(liveMockService, "getById").mockResolvedValue({
+        test_id: 5,
+        duration: 60,
+        start_time: new Date(Date.now() - 60_000).toISOString(),
+        end_time: new Date(Date.now() + 3600_000).toISOString(),
+      });
+      const client = makeClient((sql) => {
+        if (/FROM attempts WHERE user_id/.test(sql)) {
+          return {
+            rows: [{ id: 40, started_at: new Date().toISOString(), ...row }],
+          };
+        }
+        return { rows: [] };
+      });
+
+      await expect(liveMockService.startAttempt(7, 5)).rejects.toThrow(
+        "already completed",
+      );
+      expect(
+        client.query.mock.calls.some(([sql]) => /UPDATE attempts/.test(sql)),
+      ).toBe(false);
+    });
+
+    it("rejects refresh when attempt deadline has passed without mutating started_at", async () => {
+      const expiredStart = new Date(Date.now() - 90 * 60_000).toISOString();
+      jest.spyOn(liveMockService, "getById").mockResolvedValue({
+        test_id: 5,
+        duration: 60,
+        start_time: new Date(Date.now() - 120 * 60_000).toISOString(),
+        end_time: new Date(Date.now() + 30 * 60_000).toISOString(),
+      });
+      const client = makeClient((sql) => {
+        if (/FROM attempts WHERE user_id/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 41,
+                status: "in_progress",
+                is_completed: false,
+                started_at: expiredStart,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      await expect(liveMockService.startAttempt(7, 5)).rejects.toThrow(
+        "deadline has passed",
+      );
+      expect(
+        client.query.mock.calls.some(([sql]) => /UPDATE attempts/.test(sql)),
+      ).toBe(false);
+    });
+
+    it("rejects saveAnswer after server end_time deadline or on terminal attempts", async () => {
+      jest.spyOn(liveMockService, "getById").mockResolvedValue({
+        test_id: 5,
+        duration: 60,
+        end_time: new Date(Date.now() - 5_000).toISOString(),
+      });
+      makeClient((sql) => {
+        if (/FROM attempts\s+WHERE user_id/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 50,
+                status: "in_progress",
+                is_completed: false,
+                started_at: new Date(Date.now() - 120_000).toISOString(),
+                answers: {},
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const expiredSave = await liveMockService.saveAnswer(7, 5, {
+        questionIndex: 0,
+        answer: "A",
+      });
+      expect(expiredSave.success).toBe(false);
+      expect(expiredSave.code).toBe("DEADLINE_PASSED");
+
+      makeClient((sql) => {
+        if (/FROM attempts\s+WHERE user_id/.test(sql)) {
+          return {
+            rows: [
+              {
+                id: 51,
+                status: "submitted",
+                is_completed: true,
+                started_at: new Date(Date.now() - 120_000).toISOString(),
+                answers: {},
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+      const closedSave = await liveMockService.saveAnswer(7, 5, {
+        questionIndex: 0,
+        answer: "A",
+      });
+      expect(closedSave.success).toBe(false);
+      expect(closedSave.code).toBe("ATTEMPT_ALREADY_COMPLETED");
+    });
+  });
 });

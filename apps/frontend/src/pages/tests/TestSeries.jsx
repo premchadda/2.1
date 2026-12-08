@@ -750,7 +750,7 @@ function TestSeries() {
             {user && (
               <ScrollReveal direction="up" delay={0.04} distance={18}>
                 <section className="relative overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                  <div className="bg-gradient-to-r from-indigo-50/80 via-sky-50/55 to-indigo-50/50 dark:from-indigo-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-4 sm:px-5 py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+                  <div className="bg-gradient-to-r from-indigo-50/80 via-sky-50/55 to-indigo-50/50 dark:from-indigo-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
                         <CheckCircle className="w-4 h-4" />
@@ -769,7 +769,7 @@ function TestSeries() {
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 ml-auto sm:ml-0 shrink-0">
                       {enrolledSeries.length > 0 && (
                         <div
                           role="group"
@@ -821,10 +821,15 @@ function TestSeries() {
                       )}
                       <Link
                         to="/analysis"
-                        className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 border border-indigo-200/60 dark:border-indigo-800/50 px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors shrink-0"
+                        aria-label="View Progress"
+                        className="text-[11px] sm:text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 border border-indigo-200/60 dark:border-indigo-800/50 px-2 sm:px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
                       >
-                        <span>View Progress</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        <span className="sm:hidden">Progress</span>
+                        <span className="hidden sm:inline">View Progress</span>
+                        <ArrowRight
+                          className="w-3 h-3 sm:w-3.5 sm:h-3.5"
+                          aria-hidden="true"
+                        />
                       </Link>
                     </div>
                   </div>

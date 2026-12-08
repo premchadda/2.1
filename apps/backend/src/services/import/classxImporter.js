@@ -1,4 +1,9 @@
-import { lintQuestionImport } from "./questionImportLinter.js";
+import {
+  assertImportTargetAllowed,
+  buildLintFailures,
+  loadExistingQuestionsForTests,
+  normalizeTargetTestId,
+} from "./importGuards.js";
 /**
  * ClassX JSON Importer Service
  *
@@ -30,6 +35,7 @@ import {
   pool,
   execSavepoint,
 } from "../../infrastructure/database/postgres-helpers.js";
+import { syncTestPlacementStats } from "../../modules/tests/questionPlacements.js";
 
 const SOURCE_NAME = "classx";
 
@@ -136,10 +142,22 @@ export async function importClassXQuestions(rows, config = {}) {
   let client;
 
   try {
+    const targetTestId = normalizeTargetTestId(config.testId);
+    const effectiveConfig = { ...config, testId: targetTestId };
     client = await pool.connect();
     if (!dryRun) {
       await client.query("BEGIN");
     }
+    await assertImportTargetAllowed(client, targetTestId);
+
+    const mappedRows = rows.map((row, index) => ({
+      index,
+      mapped: mapClassXToQuestion(row, effectiveConfig),
+    }));
+    const lintFailures = buildLintFailures(
+      mappedRows,
+      await loadExistingQuestionsForTests(client, [targetTestId]),
+    );
 
     for (let i = 0; i < rows.length; i++) {
       const spName = `sp_q_${Number(i)}`;
@@ -147,9 +165,9 @@ export async function importClassXQuestions(rows, config = {}) {
         await execSavepoint(client, "SAVEPOINT", spName);
       }
       try {
-        const mapped = mapClassXToQuestion(rows[i], config);
+        const mapped = mappedRows[i].mapped;
 
-        if (!mapped || !lintQuestionImport([mapped]).valid) {
+        if (!mapped) {
           if (!dryRun) {
             await execSavepoint(client, "RELEASE SAVEPOINT", spName);
           }
@@ -158,6 +176,20 @@ export async function importClassXQuestions(rows, config = {}) {
             index: i,
             externalId: rows[i]?.id || null,
             message: "Invalid or missing question text",
+          });
+          continue;
+        }
+
+        const lintErrors = lintFailures.get(i);
+        if (lintErrors) {
+          if (!dryRun) {
+            await execSavepoint(client, "RELEASE SAVEPOINT", spName);
+          }
+          results.skipped++;
+          results.errors.push({
+            index: i,
+            externalId: rows[i]?.id || null,
+            message: `Lint failed: ${lintErrors.join("; ")}`,
           });
           continue;
         }
@@ -266,15 +298,10 @@ export async function importClassXQuestions(rows, config = {}) {
     }
 
     if (!dryRun) {
-      // Update test question count if we imported to a specific test
-      if (config.testId && results.imported > 0) {
-        await client.query(
-          `UPDATE tests SET
-            total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-            updated_at = NOW()
-           WHERE id = $1`,
-          [config.testId],
-        );
+      // Only count questions that are actually servable in the test (active
+      // placements). Imported drafts must not inflate a live test's totals.
+      if (targetTestId && results.imported > 0) {
+        await syncTestPlacementStats(client, targetTestId);
       }
 
       // Log the import
@@ -291,7 +318,7 @@ export async function importClassXQuestions(rows, config = {}) {
           JSON.stringify(results.errors.slice(0, 100)), // Cap errors at 100
           config.userId || null,
           JSON.stringify({
-            testId: config.testId,
+            testId: targetTestId,
             sectionId: config.sectionId,
             topicId: config.topicId,
             duplicates: results.duplicates,
@@ -343,8 +370,11 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
   let client;
 
   try {
+    const targetTestId = normalizeTargetTestId(config.testId);
+    const effectiveConfig = { ...config, testId: targetTestId };
     client = await pool.connect();
     await client.query("BEGIN");
+    await assertImportTargetAllowed(client, targetTestId);
 
     // Phase 1: Import tests
     for (const testRow of tests) {
@@ -398,19 +428,44 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
     }
 
     // Phase 2: Import questions linked to their tests
-    for (let i = 0; i < questions.length; i++) {
+    const mappedQuestions = questions.map((row, index) => {
+      const mapped = mapClassXToQuestion(row, effectiveConfig);
+      const resolvedTestId = mapped
+        ? mapped.sourceTestId
+          ? results.testIdMap[mapped.sourceTestId] || targetTestId || null
+          : targetTestId || null
+        : null;
+      return { index, mapped, resolvedTestId };
+    });
+    const lintFailures = buildLintFailures(
+      mappedQuestions,
+      await loadExistingQuestionsForTests(client, [
+        ...Object.values(results.testIdMap),
+        targetTestId,
+      ]),
+    );
+
+    for (let i = 0; i < mappedQuestions.length; i++) {
       try {
-        const row = questions[i];
-        const mapped = mapClassXToQuestion(row, config);
-        if (!mapped || !lintQuestionImport([mapped]).valid) {
+        const { mapped, resolvedTestId } = mappedQuestions[i];
+        if (!mapped) {
           results.questions.skipped++;
+          results.questions.errors.push({
+            index: i,
+            message: "Invalid or missing question text",
+          });
           continue;
         }
 
-        // Resolve test_id from the map
-        const resolvedTestId = mapped.sourceTestId
-          ? results.testIdMap[mapped.sourceTestId] || config.testId || null
-          : config.testId || null;
+        const lintErrors = lintFailures.get(i);
+        if (lintErrors) {
+          results.questions.skipped++;
+          results.questions.errors.push({
+            index: i,
+            message: `Lint failed: ${lintErrors.join("; ")}`,
+          });
+          continue;
+        }
 
         const insertResult = await client.query(
           `INSERT INTO questions (
@@ -466,15 +521,14 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
       }
     }
 
-    // Update test question counts
-    for (const testId of Object.values(results.testIdMap)) {
-      await client.query(
-        `UPDATE tests SET
-          total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-          updated_at = NOW()
-         WHERE id = $1`,
-        [testId],
-      );
+    // Update test question counts from active placements only: imported
+    // questions are drafts, so counting every junction row would let a draft
+    // test pass the publish gate with questions students can never see.
+    const touchedTestIds = new Set(
+      [...Object.values(results.testIdMap), targetTestId].filter(Boolean),
+    );
+    for (const testId of touchedTestIds) {
+      await syncTestPlacementStats(client, testId);
     }
 
     // Log the import

@@ -2,6 +2,7 @@
  * Input Validation Middleware and Utilities
  * Addresses Issue #6: Missing Input Validation
  */
+import logger from "../../infrastructure/logger/logger.js";
 
 // Validation helper functions
 const validators = {
@@ -318,7 +319,7 @@ export const validateBody = (schema) => {
   return (req, res, next) => {
     const result = schema.validate(req.body)
     if (!result.isValid) {
-      console.warn('[VALIDATION ERROR]', {
+      logger.warn('[VALIDATION ERROR]', {
         endpoint: req.path,
         method: req.method,
         errors: result.errors,

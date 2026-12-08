@@ -313,6 +313,34 @@ export function lintQuestionImport(
 }
 
 /**
+ * Flattens a lint report into a Map of 1-based question row → error messages.
+ * Row numbers refer to the order of the questions array passed to the linter,
+ * so callers that filter rows first must map them back to their source indexes.
+ */
+export function getInvalidQuestionRows(report = {}) {
+  const invalid = new Map();
+  const add = (row, message) => {
+    if (!Number.isInteger(row) || row <= 0) return;
+    const messages = invalid.get(row) || [];
+    messages.push(message);
+    invalid.set(row, messages);
+  };
+
+  for (const err of report.validationErrors || []) {
+    add(err.row, `${err.field || "question"}: ${err.error || "invalid"}`);
+  }
+  for (const dup of report.duplicateStems || []) {
+    add(
+      dup.row,
+      dup.message ||
+        `Duplicate of row ${dup.duplicateWithRow ?? dup.existingQuestionId ?? "?"}`,
+    );
+  }
+
+  return invalid;
+}
+
+/**
  * Asynchronously lints an array of questions, yielding to the Node.js event loop
  * via setImmediate every 50 questions to prevent blocking server threads on 1000+ item batches.
  */
@@ -549,4 +577,5 @@ export default {
   calculateDiceSimilarity,
   lintQuestionImport,
   lintQuestionImportAsync,
+  getInvalidQuestionRows,
 };

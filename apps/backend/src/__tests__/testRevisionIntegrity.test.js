@@ -1,0 +1,472 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { jest, describe, it, expect, beforeEach } from "@jest/globals";
+import express from "express";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const mockFindTest = jest.fn();
+const mockEnsureInitialRevision = jest.fn();
+const mockGetTestRevisionById = jest.fn();
+const mockFindAttemptByIdentifier = jest.fn();
+const mockPublishEvent = jest.fn();
+
+const mockClientQuery = jest.fn();
+const mockClientRelease = jest.fn();
+const mockPoolQuery = jest.fn();
+const mockDbFind = jest.fn();
+const mockDbInsertOne = jest.fn();
+const mockDbUpdateById = jest.fn();
+
+jest.unstable_mockModule(
+  "../infrastructure/database/postgres-helpers.js",
+  () => ({
+    pool: {
+      query: (...args) => mockPoolQuery(...args),
+      connect: jest.fn(async () => ({
+        query: (...args) => mockClientQuery(...args),
+        release: mockClientRelease,
+      })),
+    },
+    dbHelpers: {
+      pool: {
+        query: (...args) => mockPoolQuery(...args),
+        connect: jest.fn(async () => ({
+          query: (...args) => mockClientQuery(...args),
+          release: mockClientRelease,
+        })),
+      },
+      find: (...args) => mockDbFind(...args),
+      insertOne: (...args) => mockDbInsertOne(...args),
+      updateById: (...args) => mockDbUpdateById(...args),
+      toCamel: (row) => row,
+    },
+  }),
+);
+
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  applyIdentityGucs: jest.fn(async () => {}),
+}));
+
+jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
+  protect: (req, _res, next) => {
+    req.user = req.user || { id: 42, role: "student" };
+    next();
+  },
+  optionalAuth: (_req, _res, next) => next(),
+}));
+
+jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
+  responseCache: () => (_req, _res, next) => next(),
+  invalidateResponseCache: jest.fn(async () => {}),
+}));
+
+jest.unstable_mockModule("../shared/utils/attempt-limits.js", () => ({
+  checkAttemptLimit: jest.fn(() => ({ hasReached: false })),
+}));
+
+jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
+  isQueueEnabled: jest.fn(() => true),
+}));
+
+jest.unstable_mockModule("../services/core/index.js", () => ({
+  analyticsService: {},
+  leaderboardService: {},
+  notificationService: {},
+  recommendationService: {},
+  rankPredictionService: {
+    calculateCalibratedPercentile: jest.fn(() => ({})),
+    getExamPrior: jest.fn(() => ({})),
+  },
+}));
+
+jest.unstable_mockModule("../shared/utils/public-id-response.js", () => ({
+  getPublicResponseId: (_db, _collection, _row, fallback) => fallback,
+}));
+
+jest.unstable_mockModule("../services/EntitlementService.js", () => ({
+  EntitlementService: {
+    getTestEntitlement: jest.fn(() => ({ canAttempt: true })),
+  },
+}));
+
+jest.unstable_mockModule("../shared/utils/test-utils.js", () => ({
+  findTestByIdentifier: (...args) => mockFindTest(...args),
+}));
+
+const mockControllerRouter = express.Router();
+const mockCatalogQuizRouter = express.Router();
+
+jest.unstable_mockModule("../modules/tests/test.controller.js", () => ({
+  default: mockControllerRouter,
+}));
+
+jest.unstable_mockModule("../modules/tests/catalogQuiz.routes.js", () => ({
+  default: mockCatalogQuizRouter,
+  toPublicQuizDTO: (quiz) => quiz,
+}));
+
+jest.unstable_mockModule("../modules/tests/testRevisions.service.js", () => ({
+  ensureInitialRevision: (...args) => mockEnsureInitialRevision(...args),
+  getTestRevisionById: (...args) => mockGetTestRevisionById(...args),
+}));
+
+jest.unstable_mockModule("../services/core/sessionHandoffService.js", () => ({
+  isSourceSessionEvicted: jest.fn(() => false),
+}));
+
+jest.unstable_mockModule("../infrastructure/events/eventBus.js", () => ({
+  emitDomainEvent: (...args) => mockPublishEvent(...args),
+}));
+
+jest.unstable_mockModule("../shared/utils/identifier-utils.js", () => ({
+  findEntityByIdentifier: (...args) => mockFindAttemptByIdentifier(...args),
+  getInternalId: (entity) => entity?._id ?? entity?.id ?? null,
+}));
+
+const { default: testRouter } = await import("../modules/tests/test.routes.js");
+
+const invokeFinalHandler = async (router, method, path, reqOverrides = {}) => {
+  const layer = router.stack.find(
+    (entry) =>
+      entry.route &&
+      entry.route.path === path &&
+      entry.route.methods?.[method.toLowerCase()],
+  );
+  if (!layer) throw new Error(`Route ${method} ${path} not found`);
+  const handlers = layer.route.stack.map((s) => s.handle);
+  const handler = handlers[handlers.length - 1];
+
+  const req = {
+    method: method.toUpperCase(),
+    path,
+    query: {},
+    params: {},
+    body: {},
+    headers: {},
+    user: { id: 42, role: "student" },
+    ...reqOverrides,
+  };
+  let statusCode = 200;
+  let body = null;
+  const res = {
+    status(code) {
+      statusCode = code;
+      return res;
+    },
+    json(payload) {
+      body = payload;
+      return res;
+    },
+    setHeader: jest.fn(),
+    set: jest.fn(),
+    headersSent: false,
+  };
+
+  await handler(req, res, (err) => {
+    if (err) throw err;
+  });
+
+  return { statusCode, body };
+};
+
+const REV_ID = "11111111-1111-4111-8111-111111111111";
+const OPT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OPT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-07)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockClientQuery.mockResolvedValue({ rows: [] });
+    mockPoolQuery.mockResolvedValue({ rows: [] });
+    mockDbFind.mockResolvedValue([]);
+  });
+
+  it("BE-01 & BE-07: pins published revision BEFORE loading questions/timing/sections so draft edits cannot leak", async () => {
+    // Live test row was edited in draft (duration changed 30 -> 90, title changed, sections changed)
+    const liveEditedTest = {
+      id: 10,
+      _id: 10,
+      title: "Draft Edited Title",
+      status: "published",
+      duration: 90,
+      totalQuestions: 99,
+      timingConfig: { mode: "overall" },
+      isActive: true,
+    };
+    mockFindTest.mockResolvedValue(liveEditedTest);
+
+    const publishedRevision = {
+      id: REV_ID,
+      test_id: 10,
+      version_number: 1,
+      status: "published",
+      snapshot: {
+        format: 2,
+        test: {
+          id: 10,
+          title: "Published v1 Title",
+          status: "published",
+          duration: 30,
+          total_questions: 1,
+          marks_per_question: 2,
+          negative_marking: 0.5,
+          timing_config: { mode: "sectional", navigationMode: "free" },
+          shuffle_questions: false,
+          shuffle_options: false,
+        },
+        sections: [
+          {
+            id: 501,
+            name: "Published Section A",
+            duration: 30,
+            time_limit: 1800,
+            display_order: 1,
+          },
+        ],
+        placements: [
+          {
+            question_id: 701,
+            section_id: 501,
+            question_number: 1,
+            order_index: 1,
+            marks: 2,
+            negative_marks: 0.5,
+            question_text: "Published v1 Question",
+            options: ["4", "5"],
+            option_ids: [OPT_A, OPT_B],
+            correct_option_ids: [OPT_A],
+            correct_option: 0,
+          },
+        ],
+      },
+    };
+
+    mockEnsureInitialRevision.mockResolvedValue({
+      id: REV_ID,
+      test_id: 10,
+      version_number: 1,
+      status: "published",
+    });
+    mockGetTestRevisionById.mockResolvedValue(publishedRevision);
+
+    // If live DB fetchTestQuestions were called, it would hit mockClientQuery for FROM questions.
+    // Instead, snapshot save will be called with the revision's question!
+    let insertedAttemptPayload = null;
+    mockDbInsertOne.mockImplementation(async (_table, data) => {
+      insertedAttemptPayload = data;
+      return {
+        id: 555,
+        _id: 555,
+        startTime: data.startTime,
+        ...data,
+      };
+    });
+
+    const updatedPayloads = [];
+    mockDbUpdateById.mockImplementation(async (_table, _id, data) => {
+      updatedPayloads.push(data);
+      return { id: 555, ...data };
+    });
+
+    let snapshottedQuestions = null;
+    mockClientQuery.mockImplementation(async (sql, params) => {
+      if (sql.includes("FROM attempt_question_snapshots WHERE attempt_id")) {
+        return { rows: [] };
+      }
+      if (sql.includes("INSERT INTO attempt_question_snapshots")) {
+        snapshottedQuestions = JSON.parse(params[1]);
+        return { rows: [{ id: 555 }] };
+      }
+      return { rows: [] };
+    });
+
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      { params: { testId: "10" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.success).toBe(true);
+
+    // BE-07: relational test_revision_id AND metadata.testRevisionId stored at insert
+    expect(insertedAttemptPayload.testRevisionId).toBe(REV_ID);
+    expect(insertedAttemptPayload.test_revision_id).toBe(REV_ID);
+    expect(insertedAttemptPayload.duration).toBe(30);
+    expect(insertedAttemptPayload.metadata).toEqual({
+      testRevisionId: REV_ID,
+      testRevisionVersion: 1,
+    });
+
+    // BE-01: snapshotted questions came from v1 snapshot, NEVER from live draft DB query
+    const liveQuestionsQuery = mockClientQuery.mock.calls.find(([sql]) =>
+      sql.includes("FROM questions q"),
+    );
+    expect(liveQuestionsQuery).toBeUndefined();
+    expect(snapshottedQuestions).toHaveLength(1);
+    expect(snapshottedQuestions[0]).toMatchObject({
+      question_id: 701,
+      text: "Published v1 Question",
+      section: "Published Section A",
+      section_id: 501,
+    });
+
+    // BE-01: timing/sections/duration/questions in response match v1, not draft edits (duration=90, totalQuestions=99)
+    expect(body.data.duration).toBe(30);
+    expect(body.data.questions).toBe(1);
+    expect(body.data.testRevisionId).toBe(REV_ID);
+    expect(body.data.testRevisionVersion).toBe(1);
+    expect(body.data.timingPolicy.mode).toBe("sectional");
+    expect(body.data.timingPolicy.units).toHaveLength(1);
+    expect(body.data.timingPolicy.units[0].name).toBe("Published Section A");
+
+    // Sectional metadata seed MUST preserve testRevisionId and questionSnapshotCount
+    expect(updatedPayloads).toHaveLength(1);
+    expect(updatedPayloads[0].metadata).toMatchObject({
+      testRevisionId: REV_ID,
+      testRevisionVersion: 1,
+      questionSnapshotCount: 1,
+    });
+    expect(updatedPayloads[0].metadata.sectionStarts).toBeDefined();
+  });
+
+  it("BE-02: fails closed (rolls back, does not swallow) when revision pinning fails on a published test", async () => {
+    mockFindTest.mockResolvedValue({
+      id: 11,
+      _id: 11,
+      status: "published",
+      duration: 60,
+      isActive: true,
+    });
+    mockEnsureInitialRevision.mockRejectedValue(
+      new Error("revision store unavailable"),
+    );
+
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      { params: { testId: "11" } },
+    );
+
+    expect(statusCode).toBe(500);
+    expect(body.success).toBe(false);
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
+  });
+
+  it("BE-02: fails closed with 409 REVISION_UNAVAILABLE if published test returns no revision", async () => {
+    mockFindTest.mockResolvedValue({
+      id: 12,
+      _id: 12,
+      status: "published",
+      duration: 60,
+      isActive: true,
+    });
+    mockEnsureInitialRevision.mockResolvedValue(null);
+
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      { params: { testId: "12" } },
+    );
+
+    expect(statusCode).toBe(409);
+    expect(body.success).toBe(false);
+    expect(body.code).toBe("REVISION_UNAVAILABLE");
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenCalledWith("ROLLBACK");
+  });
+
+  it("BE-02 legacy compatibility: non-published legacy tests still start on live config when no revision exists", async () => {
+    mockFindTest.mockResolvedValue({
+      id: 13,
+      _id: 13,
+      status: null,
+      duration: 45,
+      totalQuestions: 0,
+      isActive: true,
+    });
+    mockEnsureInitialRevision.mockResolvedValue(null);
+    mockDbInsertOne.mockImplementation(async (_table, data) => ({
+      id: 600,
+      _id: 600,
+      startTime: data.startTime,
+      ...data,
+    }));
+
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      { params: { testId: "13" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.success).toBe(true);
+    expect(body.data.duration).toBe(45);
+    expect(body.data.testRevisionId).toBeNull();
+  });
+
+  it("BE-07: loads pinned revision via relational test_revision_id on deadlines even when metadata lacks testRevisionId", async () => {
+    mockFindTest.mockResolvedValue({
+      id: 14,
+      _id: 14,
+      status: "published",
+      duration: 90,
+      isActive: true,
+    });
+    mockFindAttemptByIdentifier.mockResolvedValue({
+      id: 777,
+      userId: 42,
+      testId: 14,
+      test_revision_id: REV_ID,
+      metadata: {},
+      startTime: new Date().toISOString(),
+    });
+    mockGetTestRevisionById.mockResolvedValue({
+      id: REV_ID,
+      version_number: 2,
+      snapshot: {
+        test: { duration: 40, timing_config: { mode: "overall" } },
+        sections: [],
+      },
+    });
+
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "GET",
+      "/:testId/attempts/:attemptId/deadlines",
+      { params: { testId: "14", attemptId: "777" } },
+    );
+
+    expect(statusCode).toBe(200);
+    expect(body.data.revisionId).toBe(REV_ID);
+    expect(body.data.revisionVersion).toBe(2);
+    expect(mockGetTestRevisionById).toHaveBeenCalledWith(
+      expect.anything(),
+      REV_ID,
+    );
+  });
+
+  it("BE-05 & BE-07: migration 182 DDL adds attempts.test_revision_id backfill/FK/index and enforces question option UUID uniqueness", () => {
+    const migrationPath = path.resolve(
+      __dirname,
+      "../infrastructure/database/migrations/182_attempt_test_revision_and_option_identity.sql",
+    );
+    const sql = fs.readFileSync(migrationPath, "utf8");
+
+    expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS test_revision_id uuid/i);
+    expect(sql).toMatch(/a\.metadata->>'testRevisionId'/);
+    expect(sql).toMatch(/attempts_test_revision_id_fkey/);
+    expect(sql).toMatch(/idx_attempts_test_revision_id/);
+    expect(sql).toMatch(/enforce_question_option_identity/);
+    expect(sql).toMatch(/must be unique per question/);
+    expect(sql).toMatch(/must be valid UUIDs/);
+  });
+});

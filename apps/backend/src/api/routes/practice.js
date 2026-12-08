@@ -53,6 +53,7 @@ import {
   registerPracticeCacheReset,
   invalidatePracticeCaches,
 } from "../../utils/cache.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 const practiceSubmissionLimiter = createRateLimiter("moderate");
@@ -156,7 +157,7 @@ async function resolvePracticeFilters({
       );
       if (sRes.rows.length) return sRes.rows[0].id;
     } catch (err) {
-      console.warn(
+      logger.warn(
         "[resolvePracticeFilters] Subject resolve failed:",
         err.message,
       );
@@ -178,7 +179,7 @@ async function resolvePracticeFilters({
       );
       if (cRes.rows.length) return cRes.rows[0].id;
     } catch (err) {
-      console.warn(
+      logger.warn(
         "[resolvePracticeFilters] Chapter resolve failed:",
         err.message,
       );
@@ -199,7 +200,7 @@ async function resolvePracticeFilters({
       );
       if (tRes.rows.length) return tRes.rows[0].id;
     } catch (err) {
-      console.warn(
+      logger.warn(
         "[resolvePracticeFilters] Topic resolve failed:",
         err.message,
       );
@@ -216,10 +217,7 @@ async function resolvePracticeFilters({
       );
       if (eRes.rows.length) return eRes.rows[0].id;
     } catch (err) {
-      console.warn(
-        "[resolvePracticeFilters] Exam resolve failed:",
-        err.message,
-      );
+      logger.warn("[resolvePracticeFilters] Exam resolve failed:", err.message);
     }
     return null;
   };
@@ -302,7 +300,7 @@ async function pickPracticeQuestionIds({
           idx++;
         }
       } catch (seedErr) {
-        console.warn("[Practice similar seed]", seedErr.message);
+        logger.warn("[Practice similar seed]", seedErr.message);
       }
     }
   }
@@ -408,7 +406,7 @@ async function pickPracticeQuestionIds({
       );
       weakTopicIds = weak.rows.map((r) => r.topic_id);
     } catch (weakErr) {
-      console.warn("[Practice weak_topic detection]", weakErr.message);
+      logger.warn("[Practice weak_topic detection]", weakErr.message);
     }
     if (weakTopicIds.length) {
       conditions.push(`q.topic_id = ANY($${idx}::int[])`);
@@ -840,7 +838,7 @@ router.get(
 
       res.json({ success: true, data: { subjects: tree } });
     } catch (err) {
-      console.error("GET /api/practice/tree error:", err);
+      logger.error("GET /api/practice/tree error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -953,7 +951,7 @@ router.get(
 
       res.json({ success: true, data: { subjects } });
     } catch (err) {
-      console.error("GET /api/practice/subjects error:", err);
+      logger.error("GET /api/practice/subjects error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -1258,7 +1256,7 @@ router.get("/chapters/:chapterId/topics", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("GET /api/practice/chapters/:chapterId/topics error:", err);
+    logger.error("GET /api/practice/chapters/:chapterId/topics error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -1323,7 +1321,7 @@ router.get("/topics/:topicId/stats", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("GET /api/practice/topics/:topicId/stats error:", err);
+    logger.error("GET /api/practice/topics/:topicId/stats error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -1390,7 +1388,7 @@ router.post("/sessions", protect, async (req, res) => {
     // Perf guard: large ORDER BY RANDOM() payloads are slow — log a hint
     // (userId + count only, no PII) so slow session creates are traceable.
     if (count > 50) {
-      console.warn(
+      logger.warn(
         `[practice] large session request: userId=${userId} count=${count}`,
       );
     }
@@ -1560,7 +1558,7 @@ router.post("/sessions", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("POST /api/practice/sessions error:", err);
+    logger.error("POST /api/practice/sessions error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -1604,7 +1602,7 @@ router.get(
 
       res.json({ success: true, data: session });
     } catch (err) {
-      console.error("GET /api/practice/sessions/active error:", err);
+      logger.error("GET /api/practice/sessions/active error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -1655,7 +1653,7 @@ async function attachSessionAnswers(session, ids, userId) {
     session.answers = answersList;
     session.answersMap = answersMap;
   } catch (err) {
-    console.warn("[practice] Failed to attach session answers:", err.message);
+    logger.warn("[practice] Failed to attach session answers:", err.message);
     session.answers = [];
     session.answersMap = {};
   }
@@ -1863,7 +1861,7 @@ router.post("/sessions/:id/complete", protect, async (req, res) => {
           subject: session.subjectId,
         });
       } catch (analyticsErr) {
-        console.warn(
+        logger.warn(
           "[Practice complete analytics] non-fatal:",
           analyticsErr.message,
         );
@@ -1877,7 +1875,7 @@ router.post("/sessions/:id/complete", protect, async (req, res) => {
       try {
         mastery = await computeTopicMastery(userId, session.topicId);
       } catch (masteryErr) {
-        console.warn(
+        logger.warn(
           "[Practice complete mastery] non-fatal:",
           masteryErr.message,
         );
@@ -1894,7 +1892,7 @@ router.post("/sessions/:id/complete", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("POST /api/practice/sessions/:id/complete error:", err);
+    logger.error("POST /api/practice/sessions/:id/complete error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -1963,7 +1961,7 @@ router.get("/sessions/:id/questions/:idx", protect, async (req, res) => {
         };
       }
     } catch (ansErr) {
-      console.warn(
+      logger.warn(
         "[practice] Failed to attach userAnswer to question:",
         ansErr.message,
       );
@@ -2175,7 +2173,7 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
             [userId, questionId],
           );
         } catch (err) {
-          console.warn("[Practice Mastery Update]", err.message);
+          logger.warn("[Practice Mastery Update]", err.message);
         }
       } else {
         // Wrong path: upsert wrong_questions + revision_queue
@@ -2223,7 +2221,7 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
             [userId, questionId],
           );
         } catch (bridgeErr) {
-          console.warn(
+          logger.warn(
             "[Practice Wrong-Path Bridge] non-fatal:",
             bridgeErr.message,
           );
@@ -2260,17 +2258,17 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
         engineJobs.push(
           nodeEngineService
             .recordAttempt(userId, topicId, isCorrect, timeSpent || 45)
-            .catch((e) => console.warn("[Practice NodeEngine]", e.message)),
+            .catch((e) => logger.warn("[Practice NodeEngine]", e.message)),
           adaptiveDifficultyService
             .updatePerformance(userId, topicId, isCorrect, timeSpent)
             .catch((e) =>
-              console.warn("[Practice AdaptiveDifficulty]", e.message),
+              logger.warn("[Practice AdaptiveDifficulty]", e.message),
             ),
         );
       }
       await Promise.all(engineJobs);
     } catch (engineErr) {
-      console.warn("[Practice Engine Bridge] non-fatal:", engineErr.message);
+      logger.warn("[Practice Engine Bridge] non-fatal:", engineErr.message);
     }
 
     res.json({
@@ -2284,7 +2282,7 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error(
+    logger.error(
       "POST /api/practice/sessions/:id/questions/:idx/check error:",
       err,
     );
@@ -2836,7 +2834,7 @@ router.get(
         },
       });
     } catch (err) {
-      console.error("GET /api/practice/dashboard error:", err);
+      logger.error("GET /api/practice/dashboard error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -2873,7 +2871,7 @@ router.post("/questions/:id/report", protect, async (req, res) => {
 
     res.json({ success: true, message: "Question reported successfully" });
   } catch (err) {
-    console.error("POST /questions/:id/report error:", err);
+    logger.error("POST /questions/:id/report error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -2955,7 +2953,7 @@ router.get("/reports/my", protect, async (req, res) => {
       limit,
     });
   } catch (err) {
-    console.error("GET /reports/my error:", err);
+    logger.error("GET /reports/my error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3017,7 +3015,7 @@ router.get("/reports/admin/all", ...practiceAdminGuard, async (req, res) => {
       limit,
     });
   } catch (err) {
-    console.error("GET /reports/admin/all error:", err);
+    logger.error("GET /reports/admin/all error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3064,7 +3062,7 @@ router.put(
 
       res.json({ success: true, data: dbHelpers.toCamel(result.rows[0]) });
     } catch (err) {
-      console.error("PUT /reports/admin/:id/status error:", err);
+      logger.error("PUT /reports/admin/:id/status error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -3123,7 +3121,7 @@ router.get("/bookmarks/admin/all", ...practiceAdminGuard, async (req, res) => {
       limit,
     });
   } catch (err) {
-    console.error("GET /bookmarks/admin/all error:", err);
+    logger.error("GET /bookmarks/admin/all error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3324,7 +3322,7 @@ router.get("/fundamentals/categories", protect, async (req, res) => {
 
     res.json({ success: true, data: categories });
   } catch (err) {
-    console.error("GET /fundamentals/categories error:", err);
+    logger.error("GET /fundamentals/categories error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3441,7 +3439,7 @@ router.get("/fundamentals/drill", protect, async (req, res) => {
 
     res.json({ success: true, data: { category, questions } });
   } catch (err) {
-    console.error("GET /fundamentals/drill error:", err);
+    logger.error("GET /fundamentals/drill error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3544,7 +3542,7 @@ router.post(
         );
         session = sessionResult.rows[0];
       } catch (sessionErr) {
-        console.warn(
+        logger.warn(
           "Failed to insert into fundamental_drill_sessions:",
           sessionErr?.message,
         );
@@ -3564,7 +3562,7 @@ router.post(
           : null,
       });
     } catch (err) {
-      console.error("POST /fundamentals/submit error:", err);
+      logger.error("POST /fundamentals/submit error:", err);
       res
         .status(500)
         .json({ success: false, error: sanitizeErrorMessage(err) });
@@ -3626,7 +3624,7 @@ router.get("/fundamentals/history", protect, async (req, res) => {
       count: data.length,
     });
   } catch (err) {
-    console.error("GET /fundamentals/history error:", err);
+    logger.error("GET /fundamentals/history error:", err);
     res.status(500).json({
       success: false,
       error: sanitizeErrorMessage(err),
@@ -3740,7 +3738,7 @@ router.get("/questions/:id/explanations", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("GET /questions/:id/explanations error:", err);
+    logger.error("GET /questions/:id/explanations error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3769,7 +3767,7 @@ router.get("/questions/:id/approaches", protect, async (req, res) => {
     const approaches = r.rows.map((row) => dbHelpers.toCamel(row));
     res.json({ success: true, data: approaches });
   } catch (err) {
-    console.error("GET /questions/:id/approaches error:", err);
+    logger.error("GET /questions/:id/approaches error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3816,7 +3814,7 @@ router.post("/questions/:id/approaches", protect, async (req, res) => {
 
     res.json({ success: true, data: dbHelpers.toCamel(r.rows[0]) });
   } catch (err) {
-    console.error("POST /questions/:id/approaches error:", err);
+    logger.error("POST /questions/:id/approaches error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3941,7 +3939,7 @@ router.get("/questions/:id/similar", protect, async (req, res) => {
       data: simR.rows.map(toSafeQuestion),
     });
   } catch (err) {
-    console.error("GET /questions/:id/similar error:", err);
+    logger.error("GET /questions/:id/similar error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -3975,7 +3973,7 @@ router.post("/vault/save", protect, async (req, res) => {
 
     res.json({ success: true, data: dbHelpers.toCamel(r.rows[0]) });
   } catch (err) {
-    console.error("POST /vault/save error:", err);
+    logger.error("POST /vault/save error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -4011,7 +4009,7 @@ router.get("/vault/items", protect, async (req, res) => {
       limit,
     });
   } catch (err) {
-    console.error("GET /vault/items error:", err);
+    logger.error("GET /vault/items error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -4196,7 +4194,7 @@ router.post("/ai/tutor", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("POST /ai/tutor error:", err);
+    logger.error("POST /ai/tutor error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
@@ -4243,7 +4241,7 @@ router.post("/adaptive-diagnostic", protect, async (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    console.error("POST /adaptive-diagnostic error:", err);
+    logger.error("POST /adaptive-diagnostic error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });

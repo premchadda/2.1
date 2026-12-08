@@ -24,6 +24,9 @@ let authUser = { id: 7, role: "user" };
 
 jest.unstable_mockModule("../modules/live/liveMock.service.js", () => ({
   default: liveService,
+  // liveMock.routes.js imports this named export; this suite does not
+  // exercise the leaderboard, so a pass-through stand-in is enough.
+  anonymizeLiveLeaderboardRows: jest.fn((rows) => rows),
 }));
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -43,6 +46,7 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
     next();
   },
   admin: (_req, _res, next) => next(),
+  optionalAuth: (_req, _res, next) => next(),
 }));
 jest.unstable_mockModule("../middleware/rateLimiterFactory.js", () => ({
   createRateLimiter: () => (_req, _res, next) => next(),

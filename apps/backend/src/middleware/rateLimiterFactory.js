@@ -1,6 +1,7 @@
 import rateLimit from "express-rate-limit";
 import { isUserAdminRequest } from "./auth.middleware.js";
 import { getClientIp } from "../shared/utils/clientIp.js";
+import logger from "../infrastructure/logger/logger.js";
 
 const RATE_LIMITS = Object.freeze({
   strict: { windowMs: 60 * 1000, max: 5, label: "strict" },
@@ -29,7 +30,7 @@ export const createRateLimiter = (tier = "generous") => {
       if (isUserAdminRequest(req)) return true;
       if (process.env.DISABLE_RATE_LIMITER === "true") {
         if (process.env.NODE_ENV === "production") {
-          console.warn(
+          logger.warn(
             "[rateLimiter] DISABLE_RATE_LIMITER=true ignored in production",
           );
           return false;

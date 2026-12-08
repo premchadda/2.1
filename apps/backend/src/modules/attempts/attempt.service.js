@@ -365,7 +365,7 @@ export const attemptService = {
           ],
         );
       } catch (resultsErr) {
-        console.warn(
+        logger.warn(
           "[attempt.service] Failed to persist to results table:",
           resultsErr.message,
         );

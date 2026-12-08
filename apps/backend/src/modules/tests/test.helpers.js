@@ -36,6 +36,7 @@ import {
   getSectionAllotments,
   resolveTimingPolicy,
 } from "../../shared/utils/timingPolicy.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 export {
   getQuestionCorrectOptionIds,
@@ -297,13 +298,96 @@ export const fetchQuestionsFromJsonFile = async (test) => {
   return questions;
 };
 
-// Unified question fetcher — picks DB or JSON based on test.content_source
-export const fetchTestQuestions = async (test, db) => {
-  const source = test.contentSource || test.content_source;
-  if (source === "json-file") {
-    return fetchQuestionsFromJsonFile(test);
+const camelizeSnapshotRow = (row) => {
+  if (!row || typeof row !== "object") return row;
+  const out = {};
+  for (const [key, value] of Object.entries(row)) {
+    out[key] = value;
+    const camelKey = key.replace(/(?!^)_([a-z])/g, (_, ch) => ch.toUpperCase());
+    out[camelKey] = value;
+    if (key === "id") out._id = value;
   }
-  return fetchQuestionsByTestId(getInternalId(test), db);
+  return out;
+};
+
+/**
+ * Reconstruct question rows directly from an immutable published test_revisions
+ * snapshot so draft edits to live questions, placements, or sections cannot leak.
+ */
+export const extractQuestionsFromRevisionSnapshot = (revision) => {
+  const snap =
+    revision?.snapshot && typeof revision.snapshot === "object"
+      ? revision.snapshot
+      : null;
+  if (!snap || !Array.isArray(snap.placements)) return [];
+
+  const sectionById = new Map(
+    (Array.isArray(snap.sections) ? snap.sections : [])
+      .filter((s) => s && s.id != null)
+      .map((s) => [String(s.id), s]),
+  );
+
+  return snap.placements.map((row) => {
+    const camel = camelizeSnapshotRow(row);
+    const qId = row.question_id ?? row.id ?? camel.id;
+    camel.id = qId;
+    camel._id = qId;
+    camel.questionId = qId;
+    camel.question_id = qId;
+
+    const sec =
+      row.section_id != null ? sectionById.get(String(row.section_id)) : null;
+    if (sec?.name || row.section_name) {
+      camel.section = sec?.name ?? row.section_name;
+    }
+    if (sec?.path || row.section_path) {
+      camel.sectionPath = sec?.path ?? row.section_path;
+      camel.section_path = camel.sectionPath;
+    }
+    if (sec?.component_level || row.section_level) {
+      camel.sectionLevel = sec?.component_level ?? row.section_level;
+      camel.section_level = camel.sectionLevel;
+    }
+    if (sec?.display_order != null || row.section_order != null) {
+      camel.sectionOrder = sec?.display_order ?? row.section_order;
+      camel.section_order = camel.sectionOrder;
+    }
+
+    if (row.passage_content) {
+      camel.passage = row.passage_content;
+      camel.passageTitle = row.passage_title ?? null;
+    }
+    if (row.passage_content_hi) {
+      camel.passageHi = row.passage_content_hi;
+      camel.passage_hi = row.passage_content_hi;
+    }
+    return camel;
+  });
+};
+
+// Unified question fetcher — uses pinned revision snapshot when available,
+// otherwise picks DB or JSON based on test.content_source
+export const fetchTestQuestions = async (test, db, options = {}) => {
+  const revision = options?.revision;
+  const snapshot =
+    revision?.snapshot && typeof revision.snapshot === "object"
+      ? revision.snapshot
+      : null;
+  const effectiveTest = snapshot?.test
+    ? { ...test, ...camelizeSnapshotRow(snapshot.test) }
+    : test;
+  const source = effectiveTest.contentSource || effectiveTest.content_source;
+  if (
+    snapshot &&
+    Array.isArray(snapshot.placements) &&
+    (source !== "json-file" || snapshot.placements.length > 0)
+  ) {
+    return extractQuestionsFromRevisionSnapshot(revision);
+  }
+  if (source === "json-file") {
+    return fetchQuestionsFromJsonFile(effectiveTest);
+  }
+  return fetchQuestionsByTestId(getInternalId(effectiveTest), db);
 };
 
 export const fetchAttemptSnapshotQuestions = async (
@@ -990,7 +1074,7 @@ export const publishEvent = async (eventName, payload) => {
   try {
     await emitDomainEvent(eventName, payload);
   } catch (error) {
-    console.error(
+    logger.error(
       `[EventBus] Failed to publish "${eventName}":`,
       error.message,
     );
@@ -1355,7 +1439,7 @@ export const fetchTestCommunityQuestionStats = async (testId) => {
     );
     return compiled;
   } catch (err) {
-    console.warn(
+    logger.warn(
       "[community-stats] Failed to fetch question community stats:",
       err.message,
     );

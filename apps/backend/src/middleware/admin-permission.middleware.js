@@ -5,6 +5,7 @@ import {
   resolveTrashTable,
   trashResourceForTable,
 } from "../shared/utils/trash-rbac.js";
+import logger from "../infrastructure/logger/logger.js";
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -190,7 +191,7 @@ export const loadAdminPermissions = async (req, res, next) => {
     });
     next();
   } catch (error) {
-    console.error(
+    logger.error(
       "[RBAC] Error loading permissions for user",
       req.user?.id,
       ":",
@@ -314,7 +315,7 @@ export const requireAdminPermission = (req, res, next) => {
     return next();
   }
 
-  console.error(
+  logger.error(
     "[RBAC] DENIED:",
     required,
     "- path:",

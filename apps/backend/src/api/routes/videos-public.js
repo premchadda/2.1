@@ -7,6 +7,7 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -42,7 +43,7 @@ router.get("/", optionalAuth, async (req, res) => {
     });
     res.json({ success: true, data: sanitized, count: sanitized.length });
   } catch (error) {
-    console.error("Get videos error:", error);
+    logger.error("Get videos error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -140,7 +141,7 @@ router.get("/:id", optionalAuth, async (req, res) => {
     };
     res.json({ success: true, data: normalized });
   } catch (error) {
-    console.error("Get video error:", error);
+    logger.error("Get video error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

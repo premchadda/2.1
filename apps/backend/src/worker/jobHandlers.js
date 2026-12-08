@@ -7,9 +7,10 @@ import {
   notificationService,
   recommendationService,
 } from "../services/core/index.js";
+import logger from "../infrastructure/logger/logger.js";
 
 const logJobStart = (queueName, job) => {
-  console.log(
+  logger.info(
     `[Worker][${queueName}] Processing job ${job.id} (${job.name}) with payload keys: ${Object.keys(job.data?.payload || {}).join(", ")}`,
   );
 };

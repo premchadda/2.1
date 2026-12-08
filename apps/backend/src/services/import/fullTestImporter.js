@@ -22,6 +22,7 @@ import {
   isSectionalTiming,
   normalizeTimingPolicy,
 } from "../../shared/utils/timingPolicy.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 /**
  * Stable option identities for an imported question. Valid identities
@@ -2000,7 +2001,7 @@ export async function importFullTest(input, config = {}) {
           } catch (_) {
             void _;
           }
-          console.warn(
+          logger.warn(
             `[FullTestImporter] Batch insertion failed for section "${section.name}", falling back to sequential insert:`,
             batchErr.message,
           );

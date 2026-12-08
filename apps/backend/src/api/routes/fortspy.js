@@ -301,7 +301,7 @@ router.post(
       const result = await fortskyService.generateKey();
       res.json({ success: true, data: result });
     } catch (error) {
-      console.error("FortSpy keygen error:", error);
+      logger.error("FortSpy keygen error:", error);
       res.status(500).json({
         success: false,
         message:
@@ -349,7 +349,7 @@ router.post(
 
       res.json({ success: true, data: result });
     } catch (error) {
-      console.error("FortSpy encrypt error:", error);
+      logger.error("FortSpy encrypt error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error) || "Failed to encrypt video",
@@ -390,7 +390,7 @@ router.post(
       res.setHeader("Content-Length", decryptedBuffer.length);
       res.send(decryptedBuffer);
     } catch (error) {
-      console.error("FortSpy decrypt error:", error);
+      logger.error("FortSpy decrypt error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error) || "Failed to decrypt video",
@@ -459,7 +459,7 @@ router.get(
       // undici fetch bodies are WHATWG streams (no .pipe) — bridge to Node.
       Readable.fromWeb(response.body).pipe(res);
     } catch (error) {
-      console.error("FortSpy stream error:", error);
+      logger.error("FortSpy stream error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error) || "Failed to stream video",
@@ -484,7 +484,7 @@ router.get(
       const info = await fortskyService.getVideoInfo(id);
       res.json({ success: true, data: info });
     } catch (error) {
-      console.error("FortSpy info error:", error);
+      logger.error("FortSpy info error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error) || "Failed to get video info",
@@ -567,7 +567,7 @@ router.post(
         },
       });
     } catch (error) {
-      console.error("FortSpy token generation error:", error);
+      logger.error("FortSpy token generation error:", error);
       res.status(500).json({
         success: false,
         message:

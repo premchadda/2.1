@@ -1,6 +1,7 @@
 import { getPublicSettings } from "../services/SettingsService.js";
 import jwt from "jsonwebtoken";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
+import logger from "../infrastructure/logger/logger.js";
 
 // Whitelisted paths that must ALWAYS be reachable during maintenance
 const WHITELIST_PATH_PATTERNS = [
@@ -103,7 +104,7 @@ export const maintenanceMiddleware = async (req, res, next) => {
       estimatedDowntime: maintenance.estimatedDowntime || "30 minutes",
     });
   } catch (settingsErr) {
-    console.error(
+    logger.error(
       "[Maintenance] settings lookup failed:",
       settingsErr?.message || settingsErr,
     );

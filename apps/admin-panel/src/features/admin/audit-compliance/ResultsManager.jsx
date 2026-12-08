@@ -779,14 +779,23 @@ export default function ResultsManager() {
                   className="px-3 py-2 bg-white dark:bg-gray-900 border rounded-lg text-sm"
                 >
                   <option value="all">All {label}s</option>
-                  {scopeOptions[key].map((item) => (
-                    <option
-                      key={item.id ?? item._id}
-                      value={item.id ?? item._id}
-                    >
-                      {item.name || item.title || item.label || item.year}
-                    </option>
-                  ))}
+                  {(scopeOptions[key] || []).map((item, index) => {
+                    // /admin/exams exposes the public slug as `id` and the
+                    // numeric DB id as `_id`; results filter on
+                    // tests.exam_id (INTEGER), so prefer the internal id.
+                    const optionId =
+                      key === "examId"
+                        ? (item._id ?? item.id)
+                        : (item.id ?? item._id);
+                    return (
+                      <option
+                        key={optionId ?? `${key}-${index}`}
+                        value={optionId ?? ""}
+                      >
+                        {item.name || item.title || item.label || item.year}
+                      </option>
+                    );
+                  })}
                 </select>
               ))}
 

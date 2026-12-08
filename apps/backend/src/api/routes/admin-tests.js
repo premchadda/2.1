@@ -1876,7 +1876,9 @@ router.post("/tests/:id/shuffle-preview", async (req, res) => {
   }
 });
 
-// POST /api/admin/tests/:id/duplicate - Duplicate test (deep copy: sections + questions + junction links)
+// POST /api/admin/tests/:id/duplicate - Duplicate test (copies the test row
+// and its sections, then re-links the SAME question bank rows via
+// test_questions with the duplicated section placement; never clones questions)
 router.post("/tests/:id/duplicate", async (req, res) => {
   try {
     const test = await Test.findByIdentifier(req.params.id);

@@ -41,13 +41,56 @@ export const getQuestionSourceIdentity = (question) => {
       ];
 };
 
+export const OPTION_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const LEGACY_SHA256_RE = /^[0-9a-f]{64}$/i;
+
+export const isUuidOptionId = (id) =>
+  typeof id === "string" && OPTION_UUID_RE.test(id);
+
+export const isLegacySha256OptionId = (id) =>
+  typeof id === "string" && LEGACY_SHA256_RE.test(id);
+
 const validIds = (ids, size) =>
   Array.isArray(ids) &&
   ids.length === size &&
   ids.every(
-    (id) => typeof id === "string" && id.length > 0 && id.length <= 128,
+    (id) =>
+      typeof id === "string" && id.trim().length > 0 && id.length <= 128,
   ) &&
   new Set(ids).size === ids.length;
+
+/**
+ * Validate option identities for new or edited questions: enforces per-question
+ * uniqueness and UUID format for newly created/edited options, while allowing
+ * unchanged legacy SHA-256 identities carried over from priorIds.
+ */
+export const validateOptionIdsForWrite = (
+  ids,
+  { priorIds = [], expectedLength } = {},
+) => {
+  if (!Array.isArray(ids)) {
+    return { valid: false, error: "Option IDs must be an array" };
+  }
+  if (expectedLength !== undefined && ids.length !== expectedLength) {
+    return {
+      valid: false,
+      error: "Option IDs count must match the saved options",
+    };
+  }
+  if (new Set(ids).size !== ids.length) {
+    return { valid: false, error: "Option IDs must be unique per question" };
+  }
+  for (const id of ids) {
+    if (isUuidOptionId(id)) continue;
+    if (isLegacySha256OptionId(id) && priorIds.includes(id)) continue;
+    return {
+      valid: false,
+      error: "New or edited option IDs must be valid UUIDs",
+    };
+  }
+  return { valid: true };
+};
 
 export const getStoredQuestionOptionIds = (question) => {
   const source = question.sourceConfig ?? question.source_config;
@@ -134,18 +177,36 @@ export const reconcileQuestionAnswerIds = (next, submittedIds) => {
   return { ids: submittedIds };
 };
 
+const nextUniqueUuid = (used) => {
+  let candidate = randomUUID();
+  while (used.has(candidate)) {
+    candidate = randomUUID();
+  }
+  used.add(candidate);
+  return candidate;
+};
+
 export function reconcileQuestionOptionIds(previous, next, submittedIds) {
   const before = getDisplayedOptions(previous);
   const after = getDisplayedOptions(next);
   const priorIds = getQuestionOptionIds(previous);
 
   if (submittedIds !== undefined) {
-    const reused = Array.isArray(submittedIds)
-      ? submittedIds.filter((id) => id !== null)
-      : [];
     if (
       !Array.isArray(submittedIds) ||
       submittedIds.length !== after.length ||
+      submittedIds.some(
+        (id) =>
+          id !== null && (typeof id !== "string" || id.trim().length === 0),
+      )
+    ) {
+      return {
+        error:
+          "Option IDs must match the saved options or be null for new options",
+      };
+    }
+    const reused = submittedIds.filter((id) => id !== null);
+    if (
       reused.some((id) => !priorIds.includes(id)) ||
       new Set(reused).size !== reused.length
     ) {
@@ -154,7 +215,12 @@ export function reconcileQuestionOptionIds(previous, next, submittedIds) {
           "Option IDs must match the saved options or be null for new options",
       };
     }
-    return { ids: submittedIds.map((id) => id ?? randomUUID()) };
+    const used = new Set(reused);
+    const ids = submittedIds.map((id) => id ?? nextUniqueUuid(used));
+    if (new Set(ids).size !== ids.length) {
+      return { error: "Option IDs must be unique per question" };
+    }
+    return { ids };
   }
 
   const previousIndices = new Map();
@@ -176,5 +242,10 @@ export function reconcileQuestionOptionIds(previous, next, submittedIds) {
     const index = ids.indexOf(null);
     if (!matched.has(index)) ids[index] = priorIds[index];
   }
-  return { ids: ids.map((id) => id ?? randomUUID()) };
+  const used = new Set(ids.filter((id) => id !== null));
+  const finalIds = ids.map((id) => id ?? nextUniqueUuid(used));
+  if (new Set(finalIds).size !== finalIds.length) {
+    return { error: "Option IDs must be unique per question" };
+  }
+  return { ids: finalIds };
 }

@@ -1,5 +1,6 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { idsMatch, safeNumber } from "./common.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const getCompletedAttempts = async (filter = {}) => {
   // Build a targeted WHERE clause with parameterized bindings (SQLi-safe via $ placeholders).
@@ -73,7 +74,7 @@ const getCompletedAttempts = async (filter = {}) => {
       createdAt: row.created_at,
     }));
   } catch (error) {
-    console.error("[getCompletedAttempts] Database error:", error.message);
+    logger.error("[getCompletedAttempts] Database error:", error.message);
     return [];
   }
 };
@@ -274,7 +275,7 @@ const withUserNames = async (leaderboard) => {
         userMap.set(String(user.id), user);
       });
     } catch (e) {
-      console.error(
+      logger.error(
         "[Leaderboard withUserNames] Error fetching users:",
         e.message,
       );
@@ -540,7 +541,7 @@ export const recalculateLeaderboards = async ({ testId = null } = {}) => {
       await rankPredictionService.batchUpdatePredictions(testId);
     }
   } catch (e) {
-    console.error("Rank prediction update error:", e.message);
+    logger.error("Rank prediction update error:", e.message);
   }
 
   return results;

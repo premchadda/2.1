@@ -163,7 +163,13 @@ try {
 } catch { /* keep */ }
 
 // ---- sanity guard: refuse obviously broken values ----
-for (const k of ['graph_nodes', 'backend_src_files', 'frontend_src_files', 'admin_src_files']) {
+// In CI (--check), graphify-out/ is gitignored and absent; only enforce
+// graph_nodes when graph artifacts are present or when writing updates.
+const hasGraphArtifacts = existsSync(GRAPH) || existsSync(REPORT);
+const requiredKeys = (!CHECK_ONLY || hasGraphArtifacts)
+  ? ['graph_nodes', 'backend_src_files', 'frontend_src_files', 'admin_src_files']
+  : ['backend_src_files', 'frontend_src_files', 'admin_src_files'];
+for (const k of requiredKeys) {
   const v = parseInt(facts[k] || '0', 10);
   if (!v || v < 20) {
     console.error(`[sync-repo-brain] sanity check failed for ${k}=${facts[k]} — aborting without write.`);
@@ -222,12 +228,16 @@ if (!changed) {
   process.exit(0);
 }
 if (CHECK_ONLY) {
-  const enforced = [...staleKeys].filter((k) => k !== 'head');
+  // Commit-derived pointers (`head`, `refreshed`, `title(refreshed)`) advance on
+  // every new commit/day (post-commit runs after commit creation), so keep them
+  // informational in --check while enforcing structural/count spans.
+  const informational = new Set(['head', 'refreshed', 'title(refreshed)']);
+  const enforced = [...staleKeys].filter((k) => !informational.has(k));
   if (!enforced.length) {
-    console.log(`[sync-repo-brain] up to date (${unchanged} spans verified across HTML & MD, ${seen.size} keys; head pointer is informational).`);
+    console.log(`[sync-repo-brain] up to date (${unchanged} spans verified across HTML & MD, ${seen.size} keys; commit metadata is informational).`);
     process.exit(0);
   }
-  console.log(`[sync-repo-brain] --check: ${changed} span(s) stale (${enforced.join(', ')}).`);
+  console.log(`[sync-repo-brain] --check: ${enforced.length} span(s) stale (${enforced.join(', ')}).`);
   process.exit(1);
 }
 console.log(`[sync-repo-brain] refreshed ${changed} value(s) across HTML & MD (${unchanged} already current): HEAD ${facts.head}, ${facts.graph_nodes} nodes / ${facts.graph_edges} edges / ${facts.graph_communities} communities, ${facts.migration_files} migrations.`);

@@ -10,6 +10,7 @@ import {
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 const adminActionLimiter = createRateLimiter("strict");
@@ -116,7 +117,7 @@ router.get("/", responseCache("admin-navigation", 60), async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get navigation error:", error.message);
+    logger.error("Get navigation error:", error.message);
     // Surface the error — do NOT masquerade as success with default config.
     res.status(500).json({
       success: false,
@@ -187,7 +188,7 @@ router.put("/", async (req, res) => {
     if (client) {
       await client.query("ROLLBACK");
     }
-    console.error("Update navigation error:", error);
+    logger.error("Update navigation error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to update navigation configuration",
@@ -608,7 +609,7 @@ router.post("/reset", adminActionLimiter, async (req, res) => {
     if (client) {
       await client.query("ROLLBACK");
     }
-    console.error("Reset navigation error:", error);
+    logger.error("Reset navigation error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to reset navigation configuration",
@@ -676,7 +677,7 @@ router.post("/", async (req, res) => {
         error: "Navigation item with this ID already exists",
       });
     }
-    console.error("Create navigation item error:", error);
+    logger.error("Create navigation item error:", error);
     res
       .status(500)
       .json({ success: false, error: "Failed to create navigation item" });
@@ -704,7 +705,7 @@ router.delete("/:id", async (req, res) => {
       message: "Navigation item deleted successfully",
     });
   } catch (error) {
-    console.error("Delete navigation item error:", error);
+    logger.error("Delete navigation item error:", error);
     res
       .status(500)
       .json({ success: false, error: "Failed to delete navigation item" });
@@ -779,7 +780,7 @@ async function updateNavigationItem(req, res) {
       message: "Navigation item updated successfully",
     });
   } catch (error) {
-    console.error("Update navigation item error:", error);
+    logger.error("Update navigation item error:", error);
     res.status(500).json({
       success: false,
       error: "Failed to update navigation item",

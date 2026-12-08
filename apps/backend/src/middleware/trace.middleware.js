@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import logBuffer from "../infrastructure/logger/logBuffer.js";
+import { redactUrlForLogging } from "../shared/utils/urlRedaction.js";
 
 const ID_MAX_LENGTH = 64;
 
@@ -25,8 +26,11 @@ export const traceMiddleware = (req, res, next) => {
   // Capture HTTP completion in logBuffer (exclude log stream to prevent self-loop)
   res.on("finish", () => {
     try {
-      const url = req.originalUrl || req.url;
-      if (url.includes("/api/admin/logs/stream")) return;
+      const rawUrl = req.originalUrl || req.url || "";
+      if (rawUrl.includes("/api/admin/logs/stream")) return;
+      // Issue #83: never persist a bare verification/reset token (path or
+      // query) in the admin-visible log buffer.
+      const url = redactUrlForLogging(rawUrl);
 
       const duration = Date.now() - req.startTime;
       const status = res.statusCode;

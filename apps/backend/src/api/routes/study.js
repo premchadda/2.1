@@ -1465,7 +1465,7 @@ router.get(
         data: result,
       });
     } catch (error) {
-      console.error("Error fetching hierarchical videos:", error);
+      logger.error("Error fetching hierarchical videos:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),

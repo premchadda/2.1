@@ -6,6 +6,7 @@
  * - Streaming support
  * - Configurable via environment variables
  */
+import logger from "../../infrastructure/logger/logger.js";
 
 const AI_CONFIG = {
   baseUrl: process.env.AI_BASE_URL || "https://openrouter.ai/api/v1",
@@ -174,7 +175,7 @@ async function callAIWithFallback(messages, options = {}) {
     // No fallback credentials → the "fallback" would be a guaranteed
     // `Bearer undefined` failure. Fail fast with both statuses preserved.
     if (!FALLBACK_CONFIG.apiKey) {
-      console.warn(
+      logger.warn(
         "Primary AI provider failed, no fallback key configured:",
         primaryError.message,
       );
@@ -209,7 +210,7 @@ async function callAIWithFallback(messages, options = {}) {
       if (guardErr?.primaryError) throw guardErr;
       // fall through to fallback attempt when the guard itself errors
     }
-    console.warn(
+    logger.warn(
       "Primary AI provider failed, trying fallback:",
       primaryError.message,
     );

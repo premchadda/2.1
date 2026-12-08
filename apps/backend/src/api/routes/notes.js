@@ -14,6 +14,7 @@ import rateLimit from "express-rate-limit";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { protect } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -94,7 +95,7 @@ router.get("/", async (req, res) => {
       count: result.rows.length,
     });
   } catch (error) {
-    console.error("GET /api/notes error:", error);
+    logger.error("GET /api/notes error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -171,7 +172,7 @@ router.post("/", async (req, res) => {
       message: "Note created successfully",
     });
   } catch (error) {
-    console.error("POST /api/notes error:", error);
+    logger.error("POST /api/notes error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -251,7 +252,7 @@ router.put("/:id", async (req, res) => {
       message: "Note updated successfully",
     });
   } catch (error) {
-    console.error("PUT /api/notes/:id error:", error);
+    logger.error("PUT /api/notes/:id error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -294,7 +295,7 @@ router.delete("/:id", async (req, res) => {
       message: "Note deleted successfully",
     });
   } catch (error) {
-    console.error("DELETE /api/notes/:id error:", error);
+    logger.error("DELETE /api/notes/:id error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

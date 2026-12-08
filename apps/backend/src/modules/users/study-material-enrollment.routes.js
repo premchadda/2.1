@@ -127,7 +127,7 @@ router.post(
         ),
       });
     } catch (error) {
-      console.error("[Enroll Study Material] Error:", error);
+      logger.error("[Enroll Study Material] Error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -209,7 +209,7 @@ router.delete(
           );
         }
       } catch (archiveError) {
-        console.error(
+        logger.error(
           "[Unenroll Study Material] Error archiving history:",
           archiveError,
         );
@@ -259,7 +259,7 @@ router.delete(
         ),
       });
     } catch (error) {
-      console.error("[Unenroll Study Material] Error:", error);
+      logger.error("[Unenroll Study Material] Error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),

@@ -124,9 +124,11 @@ router.post("/:id/start", protect, liveTestLimiter, async (req, res) => {
     );
     res.json({ success: true, data: result });
   } catch (error) {
-    res
-      .status(400)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(error?.statusCode || 400).json({
+      success: false,
+      ...(error?.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 
@@ -141,9 +143,11 @@ router.post("/:id/submit", protect, liveTestLimiter, async (req, res) => {
     );
     res.json({ success: true, data: result });
   } catch (error) {
-    res
-      .status(400)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(error?.statusCode || 400).json({
+      success: false,
+      ...(error?.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 
@@ -159,9 +163,11 @@ router.post("/:id/attempt", protect, async (req, res) => {
     );
     res.json({ success: true, data: result });
   } catch (error) {
-    res
-      .status(400)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(error?.statusCode || 400).json({
+      success: false,
+      ...(error?.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 
@@ -174,11 +180,16 @@ router.post("/:id/save-answer", protect, async (req, res) => {
       req.params.id,
       req.body,
     );
+    if (result && result.success === false) {
+      return res.status(result.statusCode || 409).json(result);
+    }
     res.json({ success: true, ...result });
   } catch (error) {
-    res
-      .status(400)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(error?.statusCode || 400).json({
+      success: false,
+      ...(error?.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 

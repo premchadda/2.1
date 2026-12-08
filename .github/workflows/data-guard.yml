@@ -5,6 +5,7 @@ on:
     branches: [master, main, develop]
   pull_request:
     branches: [master, main, develop]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -68,21 +69,21 @@ jobs:
           # as a duplicate. What must never happen is an *ambiguous* number:
           #   1. the same full prefix twice (e.g. two 141_… files), or
           #   2. a number used by more than one file with no suffix letter.
-          DUPES=$(ls | sed -n 's/^\([0-9]\+[a-z]\?\)_.*/\1/p' | sort | uniq -d)
+          DUPES=$(ls | sed -n 's/^\([0-9]\+[a-z]\?\)[_-].*/\1/p' | sort | uniq -d)
           if [ -n "$DUPES" ]; then
             echo "\u274c Duplicate numeric prefixes in migration filenames:"
             echo "$DUPES"
-            for P in $DUPES; do ls | grep -E "^${P}_" || true; done
+            for P in $DUPES; do ls | grep -E "^${P}[_-]" || true; done
             exit 1
           fi
 
-          AMBIGUOUS=$(for N in $(ls | sed -n 's/^\([0-9]\+\)[a-z]\?_.*/\1/p' | sort | uniq -d); do
-            if [ "$(ls | grep -cE "^${N}_" || true)" -gt 1 ]; then echo "$N"; fi
+          AMBIGUOUS=$(for N in $(ls | sed -n 's/^\([0-9]\+\)[a-z]\?[_-].*/\1/p' | sort | uniq -d); do
+            if [ "$(ls | grep -cE "^${N}[_-]" || true)" -gt 1 ]; then echo "$N"; fi
           done)
           if [ -n "$AMBIGUOUS" ]; then
             echo "\u274c Ambiguous migration numbering — these numbers are reused without a suffix letter:"
             echo "$AMBIGUOUS"
-            for N in $AMBIGUOUS; do ls | grep -E "^${N}_" || true; done
+            for N in $AMBIGUOUS; do ls | grep -E "^${N}[_-]" || true; done
             exit 1
           fi
           echo "\u2705 Migration prefixes are unique (suffixed splits allowed)."
@@ -105,8 +106,9 @@ jobs:
       - name: Fail if migration sequence has gaps
         run: |
           cd apps/backend/src/infrastructure/database/migrations
-          # Skip leading 000s (init scripts) when checking for gaps.
-          PREFIXES=$(ls | awk -F'_' '/^[0-9]/{print $1}' | sort -u)
+          # Skip leading 000s (init scripts) when checking for gaps; strip letter
+          # suffixes (000a, 056a) and match both `_` and `-` separators (020-029).
+          PREFIXES=$(ls | sed -n 's/^\([0-9]\+\)[a-z]\?[_-].*/\1/p' | sort -u)
           PREV=""
           for P in $PREFIXES; do
             if [ -z "$PREV" ]; then PREV=$P; continue; fi

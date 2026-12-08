@@ -5,6 +5,7 @@ import {
   Link,
   useLocation,
   useNavigate,
+  useParams,
 } from "react-router-dom";
 import { useEffect, lazy, Suspense } from "react";
 const AdminLayout = lazy(() => import("./shared/components/AdminLayout"));
@@ -61,6 +62,9 @@ const ExamCategoriesManager = lazy(
 );
 const ExamInfoManager = lazy(
   () => import("./features/admin/exams-categories/ExamInfoManager"),
+);
+const ExamSeasonsManager = lazy(
+  () => import("./features/admin/exams-categories/ExamSeasonsManager"),
 );
 const StagesManager = lazy(
   () => import("./features/admin/exams-categories/StagesManager"),
@@ -163,6 +167,27 @@ const TwoFactorManager = lazy(
 function PracticeRedirect() {
   const { search } = useLocation();
   return <Navigate to={`/admin/practice-questions${search || ""}`} replace />;
+}
+
+function StageDetailRedirect() {
+  const { stageId } = useParams();
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  if (stageId && !params.get("stageId")) {
+    params.set("stageId", stageId);
+  }
+  const query = params.toString();
+  return (
+    <Navigate
+      to={`/admin/stage-configuration${query ? `?${query}` : ""}`}
+      replace
+    />
+  );
+}
+
+function StageConfigRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={`/admin/stage-configuration${search || ""}`} replace />;
 }
 
 function App() {
@@ -268,11 +293,26 @@ function App() {
             <Route path="exam-categories" element={<ExamCategoriesManager />} />
             <Route path="exam-info" element={<ExamInfoManager />} />
             <Route path="exam-info/:examId" element={<ExamInfoManager />} />
+            <Route path="exam-seasons" element={<ExamSeasonsManager />} />
             <Route path="stages" element={<StagesManager />} />
+            <Route path="stages/:stageId" element={<StageDetailRedirect />} />
+            <Route
+              path="stages/:stageId/configuration"
+              element={<StageDetailRedirect />}
+            />
+            <Route
+              path="stages/:stageId/config"
+              element={<StageDetailRedirect />}
+            />
             <Route
               path="stage-configuration"
               element={<StageConfiguration />}
             />
+            <Route
+              path="stage-configuration/:stageId"
+              element={<StageConfiguration />}
+            />
+            <Route path="stage-config" element={<StageConfigRedirect />} />
 
             <Route path="users" element={<UsersPermissions />} />
             <Route path="sessions" element={<ActiveSessionsManager />} />

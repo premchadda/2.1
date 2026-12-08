@@ -9,6 +9,7 @@ import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
 import { findSeriesByIdentifier } from "../../modules/tests/test.helpers.js";
 import { getInternalId } from "../../shared/utils/identifier-utils.js";
 import { parseNumericId } from "../../shared/utils/db-utils.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -252,7 +253,7 @@ router.get("/", optionalAuth, async (req, res) => {
       source: "calculated",
     });
   } catch (error) {
-    console.error("Get leaderboards error:", error);
+    logger.error("Get leaderboards error:", error);
     return res
       .status(500)
       .json({ success: false, message: "Internal server error" });
@@ -330,7 +331,7 @@ router.get("/:id", optionalAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get leaderboard error:", error);
+    logger.error("Get leaderboard error:", error);
     return res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

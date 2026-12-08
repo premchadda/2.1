@@ -19,6 +19,10 @@ const SENSITIVE_PATTERNS = [
   /authorization["':\s=]+([^"'\s&,]+)/gi,
   /cookie["':\s=]+([^"'\s&,]+)/gi,
   /api[_-]?key["':\s=]+([^"'\s&,]+)/gi,
+  // JWT-shaped tokens anywhere in a string (e.g. a bare token in a URL path
+  // such as /api/auth/verify-email/<jwt>). Captured as one group so the
+  // generic key-prefix replacement below redacts the whole token.
+  /(eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})/g,
   // PII classes: phone numbers, emails, OTPs, national IDs — full redaction,
   // never partial (first/last chars of a phone/email still identify a person).
   /otp["':\s=]+([^"'\s&,]+)/gi,
@@ -35,9 +39,10 @@ function redactString(str) {
   let sanitized = str;
   for (const pattern of SENSITIVE_PATTERNS) {
     sanitized = sanitized.replace(pattern, (match, p1) => {
-      // Bare PII matches (email / 12-digit groups) carry no key prefix —
+      // Patterns without a capture group pass the match offset as p1; bare
+      // PII matches (email / 12-digit groups / JWTs) carry no key prefix, so
       // replace the whole match.
-      if (p1 === undefined) return "[REDACTED]";
+      if (typeof p1 !== "string") return "[REDACTED]";
       return match.replace(p1, "[REDACTED]");
     });
   }
@@ -222,6 +227,7 @@ class LogBufferEngine extends EventEmitter {
     if (this.isHooked) return;
     this.isHooked = true;
 
+    // keep: console capture shim - routing these through logger would recurse
     const origLog = console.log;
     const origInfo = console.info;
     const origWarn = console.warn;

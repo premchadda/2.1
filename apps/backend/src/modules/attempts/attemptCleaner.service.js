@@ -1,4 +1,5 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 /**
  * Stale-attempt sweep used by the background Attempt Cleaner.
@@ -56,7 +57,7 @@ export const sweepStaleAttempts = async ({
     const abandoned = result.rows?.length || 0;
 
     if (abandoned > 0) {
-      console.log(
+      logger.info(
         `🧹 [Attempt Cleaner] Auto-abandoned ${abandoned} inactive or orphaned test attempts:`,
         result.rows.map((row) => row.id),
       );

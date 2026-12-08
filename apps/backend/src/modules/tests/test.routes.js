@@ -74,6 +74,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -672,7 +673,7 @@ router.get("/:testId", optionalAuth, async (req, res) => {
           }
         }
       } catch (secErr) {
-        console.warn("Could not enrich sections:", secErr.message);
+        logger.warn("Could not enrich sections:", secErr.message);
       }
     }
 
@@ -858,9 +859,29 @@ router.get("/:testId/questions", protect, async (req, res) => {
     try {
       const frozen = attempt ? await fetchPinnedAttemptQuestions(attempt) : [];
       questionsPinned = areAttemptQuestionsPinned(frozen);
-      rawQuestions = frozen.length ? frozen : await fetchTestQuestions(test);
+      let pinnedRevision = null;
+      if (!frozen.length && attempt) {
+        const revisionId = getAttemptRevisionId(attempt);
+        if (revisionId) {
+          pinnedRevision = await getTestRevisionById(dbHelpers.pool, revisionId);
+          if (!pinnedRevision) {
+            return res.status(409).json({
+              success: false,
+              code: "REVISION_UNAVAILABLE",
+              message: "Pinned test revision is unavailable",
+            });
+          }
+        }
+      }
+      rawQuestions = frozen.length
+        ? frozen
+        : pinnedRevision
+          ? await fetchTestQuestions(test, dbHelpers.pool, {
+              revision: pinnedRevision,
+            })
+          : await fetchTestQuestions(test);
     } catch (qErr) {
-      console.error("Error fetching questions for test:", qErr.message);
+      logger.error("Error fetching questions for test:", qErr.message);
       return res.status(404).json({
         success: false,
         code: "QUESTIONS_UNAVAILABLE",
@@ -1122,6 +1143,9 @@ router.post("/:testId/start", protect, async (req, res) => {
       }
 
       wasResumed = Boolean(attempt);
+      const isPublishedTest =
+        String(test.status || "").toLowerCase() === "published";
+      let effectiveTest = test;
 
       if (!attempt) {
         // Check attempt limits for non-pro users (per-test count — scoped query;
@@ -1149,6 +1173,17 @@ router.post("/:testId/start", protect, async (req, res) => {
           });
         }
 
+        // BE-01 / BE-02: Resolve the active published revision BEFORE inserting
+        // the attempt or loading questions/timing/sections so draft edits
+        // cannot leak into the attempt, and published tests fail closed if
+        // pinning fails.
+        pinnedRevision = await resolveActiveRevisionForStart(
+          startClient,
+          test,
+          req.user.id,
+        );
+        effectiveTest = buildEffectiveTestFromRevision(test, pinnedRevision);
+
         // Calculate attempt number (1 for 1st attempt, 2 for 2nd attempt, etc.)
         const previousAttempts = allUserAttempts.filter(
           (a) =>
@@ -1157,6 +1192,12 @@ router.post("/:testId/start", protect, async (req, res) => {
         );
         const attemptNumber = previousAttempts.length + 1;
         const nowIso = new Date().toISOString();
+        const initialMeta = pinnedRevision
+          ? {
+              testRevisionId: pinnedRevision.id,
+              testRevisionVersion: pinnedRevision.version_number,
+            }
+          : {};
 
         // Savepoint so a 23505 race on insert can be rolled back without
         // aborting the whole transaction (plain ROLLBACK would end it).
@@ -1167,18 +1208,25 @@ router.post("/:testId/start", protect, async (req, res) => {
             {
               userId: req.user.id,
               testId: test._id || test.id,
-              seriesId: test.seriesId || test.series_id,
+              seriesId: effectiveTest.seriesId || effectiveTest.series_id,
               attemptNumber: attemptNumber,
               attempt_number: attemptNumber,
               status: "in_progress",
               startTime: nowIso,
-              duration: test.duration,
+              duration: effectiveTest.duration,
               answers: [],
               markedForReview: [],
               sectionTimers: {},
               currentSection: null,
               timeSpent: 0,
               isCompleted: false,
+              ...(pinnedRevision
+                ? {
+                    testRevisionId: pinnedRevision.id,
+                    test_revision_id: pinnedRevision.id,
+                    metadata: initialMeta,
+                  }
+                : {}),
               lastActivityAt: nowIso,
               last_activity_at: nowIso,
               lastHeartbeatAt: nowIso,
@@ -1223,6 +1271,10 @@ router.post("/:testId/start", protect, async (req, res) => {
             if (!attempt) {
               throw insertErr; // Shouldn't happen — re-throw if no existing attempt found
             }
+            startEventPayload = null;
+            wasResumed = true;
+            pinnedRevision = null;
+            effectiveTest = test;
           } else {
             throw insertErr;
           }
@@ -1231,9 +1283,14 @@ router.post("/:testId/start", protect, async (req, res) => {
 
       if (startEventPayload) {
         const attemptDbId = getInternalId(attempt);
+        const rawRevisionQuestions = pinnedRevision
+          ? await fetchTestQuestions(effectiveTest, startClient, {
+              revision: pinnedRevision,
+            })
+          : await fetchTestQuestions(effectiveTest, startClient);
         const questions = prepareAttemptQuestions(
-          await fetchTestQuestions(test, startClient),
-          test,
+          rawRevisionQuestions,
+          effectiveTest,
           attemptDbId,
         );
         await saveAttemptQuestionSnapshots(
@@ -1242,45 +1299,28 @@ router.post("/:testId/start", protect, async (req, res) => {
           questions,
           {
             jsonContent:
-              (test.contentSource ?? test.content_source) === "json-file",
+              (effectiveTest.contentSource ?? effectiveTest.content_source) ===
+              "json-file",
           },
         );
 
-        // Pin the published revision this attempt started from. Published
-        // tests without a revision yet get a safe baseline revision
-        // (source "backfill") inside the same transaction. Savepoint-guarded
-        // so a pinning failure cannot abort the attempt start.
-        try {
-          await startClient.query("SAVEPOINT revision_pin");
-          const revision = await ensureInitialRevision(
-            startClient,
-            getInternalId(test),
-            req.user.id,
-          );
-          pinnedRevision = revision;
-          if (revision) {
-            const currentMeta =
-              attempt.metadata && typeof attempt.metadata === "object"
-                ? attempt.metadata
-                : {};
-            await dbHelpers.updateById(
-              "attempts",
-              attemptDbId,
-              {
-                metadata: {
-                  ...currentMeta,
-                  testRevisionId: revision.id,
-                  testRevisionVersion: revision.version_number,
-                },
-              },
-              startClient,
-            );
-          }
-          await startClient.query("RELEASE SAVEPOINT revision_pin");
-        } catch {
-          await startClient
-            .query("ROLLBACK TO SAVEPOINT revision_pin")
-            .catch(() => {});
+        // Keep in-memory attempt metadata/revision aligned with the DB writes so
+        // timing initialization below never overwrites testRevisionId or questionSnapshotCount.
+        attempt.metadata = {
+          ...parseAttemptMeta(attempt),
+          ...(pinnedRevision
+            ? {
+                testRevisionId: pinnedRevision.id,
+                testRevisionVersion: pinnedRevision.version_number,
+              }
+            : {}),
+          ...(questions.length > 0
+            ? { questionSnapshotCount: questions.length }
+            : {}),
+        };
+        if (pinnedRevision) {
+          attempt.testRevisionId = pinnedRevision.id;
+          attempt.test_revision_id = pinnedRevision.id;
         }
         questionsPinned = questions.length > 0;
       } else {
@@ -1289,130 +1329,265 @@ router.post("/:testId/start", protect, async (req, res) => {
         );
       }
 
+      // Server timing snapshot for create/resume: deadlines + persisted section
+      // states + pinned revision identity. Computed inside the txn so any
+      // REVISION_UNAVAILABLE error or sectional metadata update is atomic.
+      let timingInfo = {};
+      let responseTest = effectiveTest;
+      try {
+        const ctx = await loadAttemptTimingContext(
+          effectiveTest,
+          attempt,
+          startClient,
+          pinnedRevision,
+        );
+        responseTest = buildEffectiveTestFromRevision(
+          effectiveTest,
+          ctx.revision,
+        );
+        let metaNow = parseAttemptMeta(attempt);
+        const startedAtNow = attemptStartedAtOf(attempt);
+        if (
+          startEventPayload &&
+          isSectionalTiming(ctx.policy) &&
+          Array.isArray(ctx.policy.units) &&
+          ctx.policy.units.length > 0 &&
+          Object.keys(metaNow.sectionStarts || {}).length === 0
+        ) {
+          const firstKey = getTimingUnitKey(ctx.policy.units[0]);
+          const seededMeta = applySectionStart(
+            { ...metaNow, attemptStartedAt: startedAtNow },
+            ctx.policy,
+            firstKey,
+            startedAtNow || new Date().toISOString(),
+          );
+          await dbHelpers.updateById(
+            "attempts",
+            getInternalId(attempt),
+            { metadata: seededMeta },
+            startClient,
+          );
+          metaNow = seededMeta;
+          attempt.metadata = seededMeta;
+        }
+        timingInfo = {
+          timingPolicy: {
+            mode: ctx.policy.mode,
+            navigationMode: ctx.policy.navigationMode,
+            units: ctx.policy.units,
+          },
+          deadlines: computeSectionDeadlines(
+            ctx.policy,
+            startedAtNow,
+            metaNow.sectionStarts || {},
+          ),
+          sectionStates: deriveSectionStates(
+            ctx.policy,
+            { ...metaNow, attemptStartedAt: startedAtNow },
+            new Date(),
+          ),
+          testRevisionId:
+            pinnedRevision?.id ??
+            ctx.revision?.id ??
+            getAttemptRevisionId(attempt) ??
+            null,
+          testRevisionVersion:
+            pinnedRevision?.version_number ??
+            ctx.revision?.version_number ??
+            metaNow.testRevisionVersion ??
+            null,
+        };
+      } catch (timingErr) {
+        if (timingErr?.code === "REVISION_UNAVAILABLE" || isPublishedTest) {
+          throw timingErr;
+        }
+        logger.warn(
+          "[tests.start] Timing context unavailable for legacy/unpublished test:",
+          timingErr?.message,
+        );
+        timingInfo = {};
+      }
+
       await finalizeStartTxn(true);
+      if (startEventPayload) {
+        await publishEvent("test_started", startEventPayload);
+      }
+
+      const currentAttemptNo =
+        attempt.attemptNumber || attempt.attempt_number || 1;
+      const effectiveDuration =
+        Number(responseTest.duration ?? test.duration) || 60;
+
+      res.json({
+        success: true,
+        action: wasResumed ? "resume" : "created",
+        isResumed: wasResumed,
+        data: {
+          attemptId: getPublicResponseId(
+            dbHelpers,
+            "attempts",
+            attempt,
+            attempt._id || attempt.id,
+          ),
+          testId: getPublicResponseId(
+            dbHelpers,
+            "tests",
+            test,
+            test._id || test.id,
+          ),
+          action: wasResumed ? "resume" : "created",
+          isResumed: wasResumed,
+          attemptNo: currentAttemptNo,
+          attemptNumber: currentAttemptNo,
+          startTime: attempt.startTime,
+          serverTime: new Date().toISOString(),
+          serverStartTime: attempt.startTime,
+          serverEndTime: new Date(
+            new Date(attempt.startTime).getTime() +
+              effectiveDuration * 60 * 1000,
+          ).toISOString(),
+          duration: responseTest.duration ?? test.duration,
+          timeSpent: attempt.timeSpent || 0,
+          answers: attempt.answers || [],
+          markedForReview: attempt.markedForReview || [],
+          sectionTimers: attempt.sectionTimers || {},
+          currentSection: attempt.currentSection || null,
+          questions: responseTest.totalQuestions ?? test.totalQuestions,
+          questionsPinned,
+          ...timingInfo,
+        },
+      });
     } catch (startTxnErr) {
       await finalizeStartTxn(false);
       throw startTxnErr;
     }
-    if (startEventPayload) {
-      await publishEvent("test_started", startEventPayload);
-    }
-
-    const currentAttemptNo =
-      attempt.attemptNumber || attempt.attempt_number || 1;
-
-    // Server timing snapshot for resume: deadlines + persisted section
-    // states + pinned revision identity (best-effort; live policy fallback).
-    let timingInfo = {};
-    try {
-      const ctx = await loadAttemptTimingContext(test, attempt);
-      let metaNow = parseAttemptMeta(attempt);
-      const startedAtNow = attemptStartedAtOf(attempt);
-      if (
-        startEventPayload &&
-        isSectionalTiming(ctx.policy) &&
-        Array.isArray(ctx.policy.units) &&
-        ctx.policy.units.length > 0 &&
-        Object.keys(metaNow.sectionStarts || {}).length === 0
-      ) {
-        const firstKey = getTimingUnitKey(ctx.policy.units[0]);
-        const seededMeta = applySectionStart(
-          { ...metaNow, attemptStartedAt: startedAtNow },
-          ctx.policy,
-          firstKey,
-          startedAtNow || new Date().toISOString(),
-        );
-        await dbHelpers.updateById("attempts", getInternalId(attempt), {
-          metadata: seededMeta,
-        });
-        metaNow = seededMeta;
-        attempt.metadata = seededMeta;
-      }
-      timingInfo = {
-        timingPolicy: {
-          mode: ctx.policy.mode,
-          navigationMode: ctx.policy.navigationMode,
-          units: ctx.policy.units,
-        },
-        deadlines: computeSectionDeadlines(
-          ctx.policy,
-          startedAtNow,
-          metaNow.sectionStarts || {},
-        ),
-        sectionStates: deriveSectionStates(
-          ctx.policy,
-          { ...metaNow, attemptStartedAt: startedAtNow },
-          new Date(),
-        ),
-        testRevisionId:
-          pinnedRevision?.id ??
-          ctx.revision?.id ??
-          metaNow.testRevisionId ??
-          null,
-        testRevisionVersion:
-          pinnedRevision?.version_number ??
-          ctx.revision?.version_number ??
-          metaNow.testRevisionVersion ??
-          null,
-      };
-    } catch {
-      timingInfo = {};
-    }
-
-    res.json({
-      success: true,
-      action: wasResumed ? "resume" : "created",
-      isResumed: wasResumed,
-      data: {
-        attemptId: getPublicResponseId(
-          dbHelpers,
-          "attempts",
-          attempt,
-          attempt._id || attempt.id,
-        ),
-        testId: getPublicResponseId(
-          dbHelpers,
-          "tests",
-          test,
-          test._id || test.id,
-        ),
-        action: wasResumed ? "resume" : "created",
-        isResumed: wasResumed,
-        attemptNo: currentAttemptNo,
-        attemptNumber: currentAttemptNo,
-        startTime: attempt.startTime,
-        serverTime: new Date().toISOString(),
-        serverStartTime: attempt.startTime,
-        serverEndTime: new Date(
-          new Date(attempt.startTime).getTime() +
-            (Number(test.duration) || 60) * 60 * 1000,
-        ).toISOString(),
-        duration: test.duration,
-        timeSpent: attempt.timeSpent || 0,
-        answers: attempt.answers || [],
-        markedForReview: attempt.markedForReview || [],
-        sectionTimers: attempt.sectionTimers || {},
-        currentSection: attempt.currentSection || null,
-        questions: test.totalQuestions,
-        questionsPinned,
-        ...timingInfo,
-      },
-    });
   } catch (error) {
-    res.status(500).json({
+    const status =
+      Number.isInteger(error?.status) &&
+      error.status >= 400 &&
+      error.status < 600
+        ? error.status
+        : 500;
+    res.status(status).json({
       success: false,
-      message: sanitizeErrorMessage(error),
+      ...(error?.code ? { code: error.code } : {}),
+      message:
+        status === 409 && error?.code === "REVISION_UNAVAILABLE"
+          ? error.message
+          : sanitizeErrorMessage(error),
     });
   }
 });
 
+const camelizeSnapshotRow = (row) => {
+  if (!row || typeof row !== "object") return row;
+  const out = {};
+  for (const [key, value] of Object.entries(row)) {
+    out[key] = value;
+    const camelKey = key.replace(/(?!^)_([a-z])/g, (_, ch) => ch.toUpperCase());
+    out[camelKey] = value;
+  }
+  return out;
+};
+
+const buildEffectiveTestFromRevision = (test, revision) => {
+  const snap =
+    revision?.snapshot && typeof revision.snapshot === "object"
+      ? revision.snapshot
+      : null;
+  if (!snap?.test) return test;
+  return {
+    ...test,
+    ...camelizeSnapshotRow(snap.test),
+    id: getInternalId(test) ?? snap.test.id,
+    _id: test._id ?? test.id ?? snap.test.id,
+    ...(Array.isArray(snap.sections) ? { sections: snap.sections } : {}),
+  };
+};
+
+const getAttemptRevisionId = (attempt) => {
+  const meta = parseAttemptMeta(attempt);
+  return (
+    attempt?.testRevisionId ??
+    attempt?.test_revision_id ??
+    meta.testRevisionId ??
+    null
+  );
+};
+
+const resolveActiveRevisionForStart = async (client, test, userId) => {
+  const testInternalId = getInternalId(test);
+  const isPublished =
+    String(test?.status || "").toLowerCase() === "published";
+  let revisionSummary = null;
+
+  if (isPublished) {
+    // BE-02: Never silently swallow revision-pinning failures on published tests.
+    revisionSummary = await ensureInitialRevision(
+      client,
+      testInternalId,
+      userId,
+    );
+    if (!revisionSummary?.id) {
+      const err = new Error("Published test revision could not be pinned");
+      err.code = "REVISION_UNAVAILABLE";
+      err.status = 409;
+      throw err;
+    }
+  } else {
+    // Legacy/unpublished compatibility: use an existing published revision if
+    // present; otherwise keep live config without failing if pinning throws.
+    try {
+      await client.query("SAVEPOINT revision_pin");
+      revisionSummary = await ensureInitialRevision(
+        client,
+        testInternalId,
+        userId,
+      );
+      await client.query("RELEASE SAVEPOINT revision_pin");
+    } catch (pinErr) {
+      await client
+        .query("ROLLBACK TO SAVEPOINT revision_pin")
+        .catch(() => {});
+      logger.warn(
+        `[tests.start] Non-published revision pinning skipped for test ${testInternalId}:`,
+        pinErr?.message,
+      );
+      revisionSummary = null;
+    }
+  }
+
+  if (!revisionSummary?.id) {
+    return null;
+  }
+
+  if (
+    revisionSummary.snapshot &&
+    typeof revisionSummary.snapshot === "object"
+  ) {
+    return revisionSummary;
+  }
+
+  const fullRevision = await getTestRevisionById(client, revisionSummary.id);
+  if (!fullRevision) {
+    if (isPublished) {
+      const err = new Error("Pinned test revision snapshot is unavailable");
+      err.code = "REVISION_UNAVAILABLE";
+      err.status = 409;
+      throw err;
+    }
+    return null;
+  }
+  return fullRevision;
+};
+
 // Server-authoritative timing: resolve the stored policy together with
 // the test's section rows so deadlines/allotments come from the server.
-const loadTestTimingPolicy = async (test) => {
+const loadTestTimingPolicy = async (test, client = dbHelpers.pool) => {
   const internalId = getInternalId(test);
   let sections = Array.isArray(test?.sections) ? test.sections : [];
   if (!sections.length && internalId) {
-    const { rows } = await dbHelpers.pool.query(
+    const { rows } = await client.query(
       `SELECT id, name, parent_id, component_level, duration, time_limit, display_order
        FROM test_sections WHERE test_id = $1
        ORDER BY display_order NULLS LAST, id`,
@@ -1431,11 +1606,18 @@ const loadAttemptTimingContext = async (
   test,
   attempt,
   client = dbHelpers.pool,
+  preloadedRevision = null,
 ) => {
   const meta = parseAttemptMeta(attempt);
-  const revisionId = meta.testRevisionId || null;
+  const revisionId = getAttemptRevisionId(attempt);
   if (revisionId) {
-    const revision = await getTestRevisionById(client, revisionId);
+    const revision =
+      preloadedRevision &&
+      String(preloadedRevision.id) === String(revisionId) &&
+      preloadedRevision.snapshot &&
+      typeof preloadedRevision.snapshot === "object"
+        ? preloadedRevision
+        : await getTestRevisionById(client, revisionId);
     if (!revision) {
       const err = new Error("Pinned test revision is unavailable");
       err.code = "REVISION_UNAVAILABLE";
@@ -1452,7 +1634,7 @@ const loadAttemptTimingContext = async (
     );
     return { policy, revision, meta, source: "revision" };
   }
-  const policy = await loadTestTimingPolicy(test);
+  const policy = await loadTestTimingPolicy(test, client);
   return { policy, revision: null, meta, source: "live" };
 };
 
@@ -1992,7 +2174,9 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       const pinnedQs = await fetchPinnedAttemptQuestions(attempt);
       const qList = pinnedQs.length
         ? pinnedQs
-        : await fetchTestQuestions(test, client);
+        : ctx.revision
+          ? await fetchTestQuestions(test, client, { revision: ctx.revision })
+          : await fetchTestQuestions(test, client);
       const sealedViolation = findSealedSectionMutation(
         policy,
         meta,
@@ -2259,7 +2443,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
           new Date(),
         );
         if (violation) {
-          console.warn(
+          logger.warn(
             `[test-submit] Server section time limit exceeded: testId=${req.params.testId} section=${violation.sectionId} elapsed=${violation.elapsed}s allowed=${violation.allowed}s`,
           );
           return res.status(400).json({
@@ -2271,7 +2455,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
         }
         timingSource = "server";
       } catch (timingValidationErr) {
-        console.warn(
+        logger.warn(
           "[test-submit] Section timing validation failed:",
           timingValidationErr?.message,
         );
@@ -2284,9 +2468,15 @@ router.put("/:testId/submit", protect, async (req, res) => {
     }
 
     const frozen = await fetchPinnedAttemptQuestions(resolved.attempt);
-    const questions = frozen.length ? frozen : await fetchTestQuestions(test);
+    const questions = frozen.length
+      ? frozen
+      : timingCtx.revision
+        ? await fetchTestQuestions(scoringTest, dbHelpers.pool, {
+            revision: timingCtx.revision,
+          })
+        : await fetchTestQuestions(test);
     const jsonContent =
-      (test.contentSource ?? test.content_source) === "json-file";
+      (scoringTest.contentSource ?? scoringTest.content_source) === "json-file";
     const submittedAnswers = jsonContent
       ? Array.isArray(answers)
         ? answers
@@ -2427,10 +2617,14 @@ router.put("/:testId/submit", protect, async (req, res) => {
     const accuracy =
       correct + wrong > 0 ? (correct / (correct + wrong)) * 100 : 0;
 
+    const resolvedRevisionId =
+      timingCtx.revision?.id ??
+      getAttemptRevisionId(attemptRow) ??
+      null;
     const attemptData = {
       userId: req.user.id,
       testId: test._id || test.id,
-      testTitle: test.title || null,
+      testTitle: scoringTest.title || test.title || null,
       seriesId: test.seriesId || test.series_id,
       totalQuestions,
       score: score, // Preserves negative scores (e.g. -3.0 when 6 questions attempted and all wrong)
@@ -2446,10 +2640,15 @@ router.put("/:testId/submit", protect, async (req, res) => {
         sectionTimers && typeof sectionTimers === "object" ? sectionTimers : {},
       currentSection:
         typeof currentSection === "string" ? currentSection : null,
+      ...(resolvedRevisionId
+        ? {
+            testRevisionId: resolvedRevisionId,
+            test_revision_id: resolvedRevisionId,
+          }
+        : {}),
       metadata: {
         ...attemptMeta,
-        testRevisionId:
-          timingCtx.revision?.id ?? attemptMeta.testRevisionId ?? null,
+        testRevisionId: resolvedRevisionId,
         testRevisionVersion:
           timingCtx.revision?.version_number ??
           attemptMeta.testRevisionVersion ??
@@ -2664,7 +2863,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
         } catch {
           // rollback best-effort; the warn below is what matters
         }
-        console.warn(
+        logger.warn(
           "[tests.submit] Failed to persist to results table:",
           resErr.message,
         );
@@ -2728,7 +2927,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
           }),
         ]);
       } catch (backgroundError) {
-        console.warn(
+        logger.warn(
           "[tests.submit] Background post-submit processing failed:",
           backgroundError.message,
         );
@@ -2772,7 +2971,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       };
     } catch (e) {
       // Anti-cheat check is non-critical, don't fail submission
-      console.error("Anti-cheat check error:", e.message);
+      logger.error("Anti-cheat check error:", e.message);
     }
 
     // Generate adaptive recommendations based on performance
@@ -2793,7 +2992,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       }
     } catch (e) {
       // Adaptive is non-critical
-      console.error("Adaptive recommendation error:", e.message);
+      logger.error("Adaptive recommendation error:", e.message);
     }
 
     res.json({
@@ -2812,7 +3011,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
     });
   } catch (error) {
     if (res.headersSent) {
-      console.error("[test-submit error after headers sent]:", error);
+      logger.error("[test-submit error after headers sent]:", error);
       return;
     }
     res.status(500).json({
@@ -2885,10 +3084,25 @@ router.get(
         testFromUrl || (await findTestByIdentifier(attempt.testId, dbHelpers));
 
       const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
+      let resultRevision = null;
+      if (!snapshotQuestions.length) {
+        const revisionId = getAttemptRevisionId(attempt);
+        if (revisionId) {
+          resultRevision = await getTestRevisionById(dbHelpers.pool, revisionId);
+        }
+      }
+      const effectiveResultTest = buildEffectiveTestFromRevision(
+        test,
+        resultRevision,
+      );
       const questions =
         snapshotQuestions.length > 0
           ? await refreshPinnedQuestionImages(snapshotQuestions)
-          : await fetchTestQuestions(test);
+          : resultRevision
+            ? await fetchTestQuestions(effectiveResultTest, dbHelpers.pool, {
+                revision: resultRevision,
+              })
+            : await fetchTestQuestions(test);
 
       const isLive = Boolean(
         test.isLive ||
@@ -3088,9 +3302,27 @@ router.get(
           ),
           findSeriesByIdentifier(test.seriesId || test.series_id),
         ]);
+      let latestResultRevision = null;
+      if (!snapshotQuestions.length) {
+        const revisionId = getAttemptRevisionId(attempt);
+        if (revisionId) {
+          latestResultRevision = await getTestRevisionById(
+            dbHelpers.pool,
+            revisionId,
+          );
+        }
+      }
+      const effectiveLatestTest = buildEffectiveTestFromRevision(
+        test,
+        latestResultRevision,
+      );
       const questions = snapshotQuestions.length
         ? await refreshPinnedQuestionImages(snapshotQuestions)
-        : await fetchTestQuestions(test);
+        : latestResultRevision
+          ? await fetchTestQuestions(effectiveLatestTest, dbHelpers.pool, {
+              revision: latestResultRevision,
+            })
+          : await fetchTestQuestions(test);
       const result = buildResultPayload(
         test,
         attempt,

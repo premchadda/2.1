@@ -182,7 +182,7 @@ const deleteOldProfileAsset = (oldPath, userId = null) => {
       fs.unlinkSync(avatarPath);
     }
   } catch (error) {
-    console.error(
+    logger.error(
       `❌ [assetDeleteError] Failed to delete ${fileName}:`,
       error.message,
     );
@@ -238,7 +238,7 @@ const saveProfileAsset = async (imageData, userId, prefix, oldPath = null) => {
       .webp({ quality: 80 })
       .toBuffer();
   } catch (error) {
-    console.error(
+    logger.error(
       `❌ [assetSaveError] Failed to compress and transcode ${fileName}:`,
       error.message,
     );
@@ -262,7 +262,7 @@ const saveProfileAsset = async (imageData, userId, prefix, oldPath = null) => {
       });
       return result.publicUrl;
     } catch (error) {
-      console.error(
+      logger.error(
         `❌ [assetSaveError] Remote storage failed for ${fileName}:`,
         error.message,
       );
@@ -708,12 +708,12 @@ router.post(
                 "[Enroll] Created enrollment record for exam",
               );
             } catch (err) {
-              console.error("[Enroll] Error creating exam enrollment:", err);
+              logger.error("[Enroll] Error creating exam enrollment:", err);
             }
           }
         }
       } catch (autoEnrollError) {
-        console.error(
+        logger.error(
           "[Enroll] Error during auto-enrollment:",
           autoEnrollError,
         );
@@ -749,7 +749,7 @@ router.post(
         ),
       });
     } catch (error) {
-      console.error("[Enroll] Error:", error);
+      logger.error("[Enroll] Error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -834,7 +834,7 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
         );
       }
     } catch (archiveError) {
-      console.error("[Unenroll] Error archiving history:", archiveError);
+      logger.error("[Unenroll] Error archiving history:", archiveError);
     }
 
     // 2. Delete test attempts, quiz attempts and study progress for this series & its tests
@@ -865,7 +865,7 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
         "[Unenroll] Deleted previous attempt history for series",
       );
     } catch (deleteError) {
-      console.error("[Unenroll] Error deleting attempts:", deleteError);
+      logger.error("[Unenroll] Error deleting attempts:", deleteError);
     }
 
     // 3. Use EnrollmentService to unenroll
@@ -903,7 +903,7 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
         invalidateResponseCache("series-list"),
       ]);
     } catch (cacheErr) {
-      console.error("[Unenroll] Error invalidating cache:", cacheErr);
+      logger.error("[Unenroll] Error invalidating cache:", cacheErr);
     }
 
     const enrolledSeriesIds = await EnrollmentService.getEnrolledSeriesIds(
@@ -929,7 +929,7 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
       unenrolledSeriesId: canonicalSeriesId,
     });
   } catch (error) {
-    console.error("[Unenroll] Error:", error);
+    logger.error("[Unenroll] Error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -1188,7 +1188,7 @@ router.get(
           icon: getSubjectIcon(s.name),
         }));
       } else {
-        console.warn(
+        logger.warn(
           "[Analytics] Subject stats extraction fallback:",
           subjectOutcome.reason?.message,
         );
@@ -1211,7 +1211,7 @@ router.get(
                 : "hard",
         }));
       } else {
-        console.warn(
+        logger.warn(
           "[Analytics] Topic stats extraction fallback:",
           topicOutcome.reason?.message,
         );
@@ -1359,7 +1359,7 @@ router.get(
         data: analytics,
       });
     } catch (error) {
-      console.error("Analytics error:", error);
+      logger.error("Analytics error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -1521,7 +1521,7 @@ router.get(
             questionCountMap[Number(r.test_id)] = Number(r.question_count);
           });
         } catch (countErr) {
-          console.warn(
+          logger.warn(
             "[incomplete-attempts] Failed to count test questions:",
             countErr.message,
           );
@@ -1654,7 +1654,7 @@ router.get(
 
       res.json({ success: true, data: formatted });
     } catch (error) {
-      console.error("Get incomplete attempts error:", error);
+      logger.error("Get incomplete attempts error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -2053,7 +2053,7 @@ router.get(
         },
       });
     } catch (error) {
-      console.error("Get attempts error:", error);
+      logger.error("Get attempts error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -2182,7 +2182,7 @@ router.get("/top-performers", async (req, res) => {
 
     res.json({ success: true, data: topPerformers });
   } catch (error) {
-    console.error("Top performers error:", error);
+    logger.error("Top performers error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

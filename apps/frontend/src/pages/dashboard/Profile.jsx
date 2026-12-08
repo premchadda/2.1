@@ -141,7 +141,7 @@ function Profile({ initialTab = "personal" }) {
     location: "",
     education: "",
     bio: "",
-    category: "UR",
+    category: "",
   });
 
   const {

@@ -16,6 +16,7 @@ import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -39,7 +40,7 @@ router.get("/plans", async (req, res) => {
 
     res.json({ plans: formattedPlans });
   } catch (error) {
-    console.error("Error fetching plans:", error);
+    logger.error("Error fetching plans:", error);
     res.status(500).json({ error: "Failed to fetch plans" });
   }
 });
@@ -74,7 +75,7 @@ router.get("/status", protect, async (req, res) => {
       proExpiry: subscription?.expiry_date || userResult.rows[0]?.pro_expiry,
     });
   } catch (error) {
-    console.error("Error fetching subscription status:", error);
+    logger.error("Error fetching subscription status:", error);
     res.status(500).json({ error: "Failed to fetch subscription status" });
   }
 });
@@ -88,7 +89,7 @@ router.get("/can-attempt/:testId", protect, async (req, res) => {
     const result = await subscriptionService.canAttemptTest(userId, testId);
     res.json(result);
   } catch (error) {
-    console.error("Error checking attempt permission:", error);
+    logger.error("Error checking attempt permission:", error);
     res.status(500).json({ error: "Failed to check permission" });
   }
 });
@@ -102,7 +103,7 @@ router.get("/has-feature/:feature", protect, async (req, res) => {
     const hasFeature = await subscriptionService.hasFeature(userId, feature);
     res.json({ hasFeature, feature });
   } catch (error) {
-    console.error("Error checking feature:", error);
+    logger.error("Error checking feature:", error);
     res.status(500).json({ error: "Failed to check feature" });
   }
 });
@@ -137,7 +138,7 @@ router.post(
 
       res.json({ success: true, subscription });
     } catch (error) {
-      console.error("Error creating subscription:", error);
+      logger.error("Error creating subscription:", error);
       res.status(500).json({ error: "Failed to create subscription" });
     }
   },
@@ -154,7 +155,7 @@ router.post("/cancel/:subscriptionId", protect, async (req, res) => {
 
     res.json({ success: true, message: "Subscription cancelled" });
   } catch (error) {
-    console.error("Error cancelling subscription:", error);
+    logger.error("Error cancelling subscription:", error);
     // MED cancel 404: service throws status 404 when rowCount===0.
     if (error?.status === 404 || error?.code === "SUBSCRIPTION_NOT_FOUND") {
       return res.status(404).json({ error: "Subscription not found" });
@@ -184,7 +185,7 @@ router.get("/attempt-history/:testId", protect, async (req, res) => {
       latestScore: scores[0] ?? 0,
     });
   } catch (error) {
-    console.error("Error fetching attempt history:", error);
+    logger.error("Error fetching attempt history:", error);
     res.status(500).json({ error: "Failed to fetch attempt history" });
   }
 });
@@ -245,7 +246,7 @@ router.post("/reattempt", protect, async (req, res) => {
       })),
     });
   } catch (error) {
-    console.error("Error creating reattempt:", error);
+    logger.error("Error creating reattempt:", error);
     const status = error?.status || (error?.code === "FORBIDDEN" ? 403 : 500);
     res.status(status).json({
       error: sanitizeErrorMessage(error) || "Failed to create reattempt",
@@ -266,7 +267,7 @@ router.get("/weak-topics/:testId?", protect, async (req, res) => {
 
     res.json({ weakTopics });
   } catch (error) {
-    console.error("Error fetching weak topics:", error);
+    logger.error("Error fetching weak topics:", error);
     res.status(500).json({ error: "Failed to fetch weak topics" });
   }
 });
@@ -327,7 +328,7 @@ router.get("/analytics/:testId?", protect, async (req, res) => {
       hasAdvancedAnalytics: hasAnalytics || isPro,
     });
   } catch (error) {
-    console.error("Error fetching analytics:", error);
+    logger.error("Error fetching analytics:", error);
     res.status(500).json({ error: "Failed to fetch analytics" });
   }
 });

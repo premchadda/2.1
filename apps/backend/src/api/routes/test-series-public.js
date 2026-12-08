@@ -3,6 +3,7 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -50,7 +51,7 @@ router.get(
         },
       });
     } catch (error) {
-      console.error("Get test series error:", error);
+      logger.error("Get test series error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });

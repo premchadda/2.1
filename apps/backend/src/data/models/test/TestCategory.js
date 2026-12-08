@@ -1,4 +1,5 @@
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
+import logger from "../../../infrastructure/logger/logger.js";
 
 const normalizeId = (id) => {
   if (id == null) return null;
@@ -91,7 +92,7 @@ class TestCategory {
       );
       return result.rows.map((row) => dbHelpers.toCamel(row));
     } catch (error) {
-      console.error("TestCategory.findByTestSeries error:", error.message);
+      logger.error("TestCategory.findByTestSeries error:", error.message);
       return [];
     }
   }
@@ -222,7 +223,7 @@ class TestCategory {
         [Number(parsedCatId), Number(parsedSeriesId)],
       );
     } catch (error) {
-      console.error("TestCategory.linkToTestSeries error:", error.message);
+      logger.error("TestCategory.linkToTestSeries error:", error.message);
     }
   }
 
@@ -239,7 +240,7 @@ class TestCategory {
         [Number(parsedCatId)],
       );
     } catch (error) {
-      console.error("TestCategory.unlinkFromTestSeries error:", error.message);
+      logger.error("TestCategory.unlinkFromTestSeries error:", error.message);
     }
   }
 

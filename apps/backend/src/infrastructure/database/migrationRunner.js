@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import logger from "../logger/logger.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,7 +61,7 @@ function sniffMigrationStatements(trimmedSql) {
 
 export async function runMigrations(pool, { afterMigrations } = {}) {
   const migrationsDir = path.join(__dirname, "migrations");
-  console.log(`[Migrations] Scanning migrations from: ${migrationsDir}`);
+  logger.info(`[Migrations] Scanning migrations from: ${migrationsDir}`);
 
   // H18 FIX: acquire a session-level advisory lock BEFORE doing any migration
   // work. Without it, two instances booting simultaneously (e.g. rolling deploy,
@@ -73,7 +74,7 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
   let acquired = false;
   try {
     lockClient = await pool.connect();
-    console.log("[Migrations] Acquiring advisory lock...");
+    logger.info("[Migrations] Acquiring advisory lock...");
     for (let attempt = 1; attempt <= 10; attempt++) {
       const res = await lockClient.query("SELECT pg_try_advisory_lock($1)", [
         MIGRATION_ADVISORY_LOCK_KEY,
@@ -82,18 +83,18 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
         acquired = true;
         break;
       }
-      console.log(
+      logger.info(
         `[Migrations] Another process holds migration lock. Waiting 1s (attempt ${attempt}/10)...`,
       );
       await new Promise((r) => setTimeout(r, 1000));
     }
 
     if (!acquired) {
-      console.warn(
+      logger.warn(
         "[Migrations] Could not acquire exclusive advisory lock after 10s. Checking migration status...",
       );
     } else {
-      console.log("[Migrations] Advisory lock acquired.");
+      logger.info("[Migrations] Advisory lock acquired.");
     }
 
     await runMigrationsLocked(pool, lockClient, migrationsDir, {
@@ -106,7 +107,7 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
           MIGRATION_ADVISORY_LOCK_KEY,
         ]);
       } catch (unlockError) {
-        console.error(
+        logger.error(
           "[Migrations] Failed to release advisory lock:",
           unlockError.message,
         );
@@ -133,7 +134,7 @@ async function runMigrationsLocked(
 
   // 2. Read migration files
   if (!fs.existsSync(migrationsDir)) {
-    console.warn(`[Migrations] Directory not found: ${migrationsDir}`);
+    logger.warn(`[Migrations] Directory not found: ${migrationsDir}`);
     return;
   }
 
@@ -189,7 +190,7 @@ async function runMigrationsLocked(
   // remain distinct.
   const applied = new Set(rows.map((r) => migrationIdentity(r.migration_name)));
 
-  console.log(
+  logger.info(
     `[Migrations] Found ${files.length} migration files. ${applied.size} already applied.`,
   );
 
@@ -199,7 +200,7 @@ async function runMigrationsLocked(
       continue;
     }
 
-    console.log(`[Migrations] Applying pending migration: ${file}...`);
+    logger.info(`[Migrations] Applying pending migration: ${file}...`);
     const filePath = path.join(migrationsDir, file);
     const sql = fs.readFileSync(filePath, "utf8");
 
@@ -220,7 +221,7 @@ async function runMigrationsLocked(
         );
       }
       if (cryptoKey.startsWith("dev-fallback")) {
-        console.warn(
+        logger.warn(
           "[Migrations] Using dev fallback pgcrypto key — set DB_ENCRYPTION_KEY for prod",
         );
       }
@@ -245,7 +246,7 @@ async function runMigrationsLocked(
         "INSERT INTO schema_migrations (migration_name) VALUES ($1);",
         [file],
       );
-      console.log(`[Migrations] Successfully applied: ${file}`);
+      logger.info(`[Migrations] Successfully applied: ${file}`);
     } catch (error) {
       const trimmedSql = sql.trim();
       const { hasTransaction, isConcurrent } =
@@ -254,18 +255,18 @@ async function runMigrationsLocked(
         try {
           await client.query("ROLLBACK");
         } catch (rollbackError) {
-          console.error("[Migrations] Rollback failed:", rollbackError.message);
+          logger.error("[Migrations] Rollback failed:", rollbackError.message);
         }
       }
-      console.error(`[Migrations] Failed to apply migration: ${file}`);
-      console.error(error);
+      logger.error(`[Migrations] Failed to apply migration: ${file}`);
+      logger.error(error);
       throw error; // halt backend startup on migration failure
     } finally {
       if (client) client.release();
     }
   }
 
-  console.log("[Migrations] All migrations verified up-to-date.");
+  logger.info("[Migrations] All migrations verified up-to-date.");
 
   if (typeof afterMigrations === "function") {
     afterMigrations();
@@ -305,7 +306,7 @@ export async function previewMigrations(pool) {
     );
   } catch (error) {
     // Never let a preview failure stop the server from booting.
-    console.warn(
+    logger.warn(
       `[Migrations] Preview could not read schema_migrations: ${error.message}`,
     );
     return { pending: files, applied: 0, total: files.length };

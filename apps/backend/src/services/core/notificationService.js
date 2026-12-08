@@ -1,6 +1,7 @@
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import emailService from "../EmailService.js";
 import { isNotificationEnabled, getFullSettings } from "../SettingsService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 export const createInAppNotification = async (
   userId,
@@ -178,7 +179,7 @@ export const dispatchNotification = async (
   const user = preloadedUser || (await dbHelpers.findById("users", userId));
   if (!user) return { success: false, reason: "user_not_found" };
   if (isUnavailableUser(user)) {
-    console.warn(
+    logger.warn(
       `[NotificationService] Skipped notification for unavailable (soft-deleted/inactive) user ${userId}`,
     );
     return { success: false, reason: "user_unavailable" };

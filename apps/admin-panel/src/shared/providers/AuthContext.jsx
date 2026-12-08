@@ -22,4 +22,5 @@ export {
   getInitialUser,
   saveUserCache,
 } from "./authSession";
+export { SESSION_CONFIG } from "./sessionConfig";
 export default AuthProvider;

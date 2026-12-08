@@ -213,7 +213,7 @@ export default defineConfig(({ mode }) => {
             proxy.on("proxyReqWs", () => {});
           },
         },
-        "/assets": {
+        "/assets/avatar": {
           target: backendUrl,
           changeOrigin: true,
           secure: false,

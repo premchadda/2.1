@@ -9,13 +9,321 @@
  * - Results publication
  */
 
+import { createHash } from "node:crypto";
 import {
+  getQuestionType,
   resolveQuestionMarks,
   scoreMcqAnswer,
 } from "../../shared/utils/scoreAttempt.js";
 import { idsMatch } from "../../services/core/common.js";
-import { sanitizeOptions } from "../tests/test.helpers.js";
+import {
+  getCorrectOption,
+  getQuestionText,
+  sanitizeOptions,
+  sanitizeQuestionForAttempt,
+} from "../tests/test.helpers.js";
+import {
+  getQuestionCorrectOptionIds,
+  getQuestionOptionIds,
+  getQuestionOptions,
+  getQuestionSourceIdentity,
+} from "../questions/questionOptionIdentity.js";
 import { isAttemptClosed } from "../attempts/attemptGuards.js";
+
+const CLOZE_BLANK_PATTERN = /\{\{blank:([0-9]+)\}\}/g;
+
+const parseJsonSafe = (value, fallback) => {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return value;
+};
+
+const extractBlankKeys = (...values) => {
+  const seen = new Set();
+  const keys = [];
+  const pushKey = (raw) => {
+    if (raw === undefined || raw === null) return;
+    const key = String(raw).trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+
+  for (const value of values) {
+    if (Array.isArray(value)) {
+      value.forEach(pushKey);
+      continue;
+    }
+    if (typeof value === "string" && value) {
+      for (const match of value.matchAll(CLOZE_BLANK_PATTERN)) {
+        pushKey(match[1]);
+      }
+    }
+  }
+
+  return keys.sort((a, b) => {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    return a.localeCompare(b);
+  });
+};
+
+const computeLiveQuestionRevisionId = (question) => {
+  const identity = getQuestionSourceIdentity(question);
+  const optionIds = getQuestionOptionIds(question);
+  const en = getQuestionOptions(question);
+  const hi = question.optionsHi ?? question.options_hi;
+  const options = optionIds.map((id, idx) => [id, en[idx], hi?.[idx] ?? null]);
+  options.sort(([left], [right]) => left.localeCompare(right));
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        identity,
+        getQuestionText(question),
+        question.questionTextHi ?? question.question_text_hi ?? null,
+        options,
+        getQuestionType(question),
+        question.questionFormat ?? question.question_format ?? null,
+        question.directions ?? null,
+        question.directionsHi ?? question.directions_hi ?? null,
+        question.passageId ?? question.passage_id ?? null,
+        question.imageAssetId ?? question.image_asset_id ?? null,
+        question.imageUrl ?? question.image_url ?? question.image ?? null,
+      ]),
+    )
+    .digest("hex");
+};
+
+const serializeLiveQuestion = (
+  row,
+  index,
+  { stripSolutions = true } = {},
+) => {
+  const rawOptions = parseJsonSafe(row.options, []);
+  const rawOptionsHi = parseJsonSafe(row.options_hi ?? row.optionsHi, null);
+  const rawOptionIds = parseJsonSafe(row.option_ids ?? row.optionIds, null);
+  const rawCorrectOptionIds = parseJsonSafe(
+    row.correct_option_ids ?? row.correctOptionIds,
+    null,
+  );
+  const sourceConfig = parseJsonSafe(
+    row.source_config ?? row.sourceConfig,
+    null,
+  );
+  const rowMetadata = parseJsonSafe(row.metadata, null);
+
+  const normalizedInput = {
+    ...row,
+    options: rawOptions,
+    optionsHi: rawOptionsHi,
+    options_hi: rawOptionsHi,
+    optionIds: rawOptionIds,
+    option_ids: rawOptionIds,
+    correctOptionIds: rawCorrectOptionIds,
+    correct_option_ids: rawCorrectOptionIds,
+    sourceConfig,
+    source_config: sourceConfig,
+  };
+
+  const questionText = getQuestionText(normalizedInput);
+  const questionTextHi =
+    row.question_text_hi ?? row.questionTextHi ?? null;
+  const optionIds = getQuestionOptionIds(normalizedInput);
+  const canonicalOptions = getQuestionOptions(normalizedInput);
+  const safeOptions = sanitizeOptions(canonicalOptions);
+  const safeOptionsHi = Array.isArray(rawOptionsHi)
+    ? sanitizeOptions(rawOptionsHi)
+    : null;
+  const questionType = getQuestionType(normalizedInput);
+  const questionFormat =
+    row.question_format ?? row.questionFormat ?? null;
+  const passageId = row.passage_id ?? row.passageId ?? null;
+  const passage = row.passage_content ?? row.passage ?? null;
+  const passageHi =
+    row.passage_content_hi ?? row.passageHi ?? row.passage_hi ?? null;
+  const passageTitle =
+    row.passage_title ?? row.passageTitle ?? null;
+  const directions = row.directions ?? null;
+  const directionsHi =
+    row.directions_hi ?? row.directionsHi ?? null;
+
+  const rawClozeMeta =
+    row.cloze_metadata ??
+    row.clozeMetadata ??
+    rowMetadata?.cloze ??
+    sourceConfig?.cloze ??
+    null;
+  const blankKeys = extractBlankKeys(
+    row.passage_blanks,
+    row.passageBlanks,
+    rawClozeMeta?.blankKeys,
+    rawClozeMeta?.blanks,
+    passage,
+    passageHi,
+    questionText,
+    questionTextHi,
+    directions,
+    directionsHi,
+  );
+  const isCloze =
+    questionFormat === "cloze" ||
+    blankKeys.length > 0 ||
+    Boolean(rawClozeMeta);
+  const clozeMetadata = isCloze
+    ? {
+        ...(typeof rawClozeMeta === "object" && rawClozeMeta !== null
+          ? rawClozeMeta
+          : {}),
+        format: questionFormat || "cloze",
+        blankKeys,
+        blanks: blankKeys,
+        blankCount: blankKeys.length,
+      }
+    : null;
+
+  const questionVersionId =
+    row.question_version_id ?? row.questionVersionId ?? null;
+  const questionVersionNumber =
+    row.question_version_number ??
+    row.questionVersionNumber ??
+    row.version ??
+    null;
+  const questionRevisionId =
+    row.question_revision_id ??
+    row.questionRevisionId ??
+    computeLiveQuestionRevisionId({
+      ...normalizedInput,
+      questionFormat,
+      directions,
+      directionsHi,
+      passageId,
+    });
+
+  const baseQuestion = {
+    id: row.id,
+    publicId: row.public_id ?? row.publicId ?? null,
+    public_id: row.public_id ?? row.publicId ?? null,
+    publicIdUuid: row.public_id_uuid ?? row.publicIdUuid ?? null,
+    public_id_uuid: row.public_id_uuid ?? row.publicIdUuid ?? null,
+    externalQuestionId:
+      row.external_question_id ?? row.externalQuestionId ?? null,
+    external_question_id:
+      row.external_question_id ?? row.externalQuestionId ?? null,
+    questionNumber:
+      row.question_number ?? row.questionNumber ?? index + 1,
+    question_number:
+      row.question_number ?? row.questionNumber ?? index + 1,
+    orderIndex: row.order_index ?? row.orderIndex ?? index,
+    order_index: row.order_index ?? row.orderIndex ?? index,
+    text: questionText,
+    questionText,
+    question_text: questionText,
+    questionTextHi,
+    question_text_hi: questionTextHi,
+    options: Array.isArray(safeOptions) ? safeOptions : [],
+    optionsHi: safeOptionsHi,
+    options_hi: safeOptionsHi,
+    optionIds,
+    option_ids: optionIds,
+    type: questionType,
+    questionType,
+    question_type: row.question_type ?? questionType,
+    questionFormat,
+    question_format: questionFormat,
+    isCloze,
+    clozeMetadata,
+    cloze_metadata: clozeMetadata,
+    passageBlanks: blankKeys,
+    passage_blanks: blankKeys,
+    directions,
+    directionsHi,
+    directions_hi: directionsHi,
+    passageId,
+    passage_id: passageId,
+    passage,
+    passageHi,
+    passage_hi: passageHi,
+    passageTitle,
+    passage_title: passageTitle,
+    questionVersionId,
+    question_version_id: questionVersionId,
+    questionVersionNumber,
+    question_version_number: questionVersionNumber,
+    version: questionVersionNumber,
+    questionRevisionId,
+    question_revision_id: questionRevisionId,
+    marks: Number(row.marks ?? 1),
+    negativeMarks: Number(row.negative_marks ?? row.negativeMarks ?? 0),
+    negative_marks: Number(row.negative_marks ?? row.negativeMarks ?? 0),
+    difficulty: row.difficulty ?? "medium",
+    section: row.section_name ?? row.section ?? null,
+    sectionId: row.section_id ?? row.sectionId ?? null,
+    section_id: row.section_id ?? row.sectionId ?? null,
+    sectionPath: row.section_path ?? row.sectionPath ?? null,
+    section_path: row.section_path ?? row.sectionPath ?? null,
+    sectionLevel: row.section_level ?? row.sectionLevel ?? null,
+    section_level: row.section_level ?? row.sectionLevel ?? null,
+    subjectId: row.subject_id ?? row.subjectId ?? null,
+    subject_id: row.subject_id ?? row.subjectId ?? null,
+    chapterId: row.chapter_id ?? row.chapterId ?? null,
+    chapter_id: row.chapter_id ?? row.chapterId ?? null,
+    topicId: row.topic_id ?? row.topicId ?? null,
+    topic_id: row.topic_id ?? row.topicId ?? null,
+    subtopicId: row.subtopic_id ?? row.subtopicId ?? null,
+    subtopic_id: row.subtopic_id ?? row.subtopicId ?? null,
+    imageAssetId: row.image_asset_id ?? row.imageAssetId ?? null,
+    image_asset_id: row.image_asset_id ?? row.imageAssetId ?? null,
+    imageUrl: row.image_url ?? row.imageUrl ?? row.image ?? null,
+    image_url: row.image_url ?? row.imageUrl ?? row.image ?? null,
+  };
+
+  if (stripSolutions) {
+    return sanitizeQuestionForAttempt(baseQuestion);
+  }
+
+  const resolvedCorrect = getCorrectOption(normalizedInput);
+  const correctOptionIds = getQuestionCorrectOptionIds(normalizedInput);
+  return {
+    ...baseQuestion,
+    options: Array.isArray(canonicalOptions) ? canonicalOptions : [],
+    optionsHi: Array.isArray(rawOptionsHi) ? rawOptionsHi : null,
+    options_hi: Array.isArray(rawOptionsHi) ? rawOptionsHi : null,
+    correctOption: resolvedCorrect,
+    correct_option: resolvedCorrect,
+    correctAnswer: resolvedCorrect,
+    correct_answer: resolvedCorrect,
+    correctOptionIds,
+    correct_option_ids: correctOptionIds,
+    explanation: row.explanation ?? null,
+    explanationHi: row.explanation_hi ?? row.explanationHi ?? null,
+    explanation_hi: row.explanation_hi ?? row.explanationHi ?? null,
+    solutionImageUrl:
+      row.solution_image_url ?? row.solutionImageUrl ?? null,
+    solution_image_url:
+      row.solution_image_url ?? row.solutionImageUrl ?? null,
+  };
+};
+
+const computeAttemptDeadline = (session, attemptStartedAt) => {
+  const contestEnd = session?.end_time ? new Date(session.end_time) : null;
+  const durationMs = Number(session?.duration || 0) * 60 * 1000;
+  const attemptDeadline =
+    durationMs > 0 && attemptStartedAt instanceof Date && !Number.isNaN(attemptStartedAt.getTime())
+      ? new Date(attemptStartedAt.getTime() + durationMs)
+      : null;
+  const candidates = [contestEnd, attemptDeadline].filter(
+    (value) => value instanceof Date && !Number.isNaN(value.getTime()),
+  );
+  if (candidates.length === 0) return null;
+  return new Date(Math.min(...candidates.map((value) => value.getTime())));
+};
 
 const liveMockService = {
   /**
@@ -235,7 +543,12 @@ const liveMockService = {
     try {
       client = await pool.connect();
       const session = await this.getById(liveTestId);
-      if (!session) throw new Error("Live test not found");
+      if (!session) {
+        throw Object.assign(new Error("Live test not found"), {
+          statusCode: 404,
+          code: "LIVE_TEST_NOT_FOUND",
+        });
+      }
 
       // Check if test has started
       const now = new Date();
@@ -243,111 +556,239 @@ const liveMockService = {
         ? new Date(session.start_time)
         : null;
       const contestEnd = session.end_time ? new Date(session.end_time) : null;
-      if (contestStart && contestStart > now) {
-        throw new Error("Live test has not started yet");
-      }
-      if (contestEnd && contestEnd <= now) {
-        throw new Error("Live test has ended");
+      if (
+        contestStart &&
+        !Number.isNaN(contestStart.getTime()) &&
+        contestStart > now
+      ) {
+        throw Object.assign(new Error("Live test has not started yet"), {
+          statusCode: 400,
+          code: "LIVE_TEST_NOT_STARTED",
+        });
       }
 
-      // Get or create attempt
+      const attemptSelectSql = `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, answers, created_at, updated_at FROM attempts`;
+
+      // Get existing active attempt (most recent if multiple exist)
       let attempt = await client.query(
-        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true`,
+        `${attemptSelectSql} WHERE user_id = $1 AND test_id = $2 AND is_active = true ORDER BY id DESC LIMIT 1`,
         [userId, session.test_id],
       );
 
-      if (attempt.rows.length === 0) {
-        // Auto-register and start
-        const regResult = await this.register(userId, liveTestId);
-        attempt = await client.query(
-          `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE id = $1`,
-          [regResult.attemptId],
+      let attemptRow = attempt.rows[0] || null;
+      // A terminal attempt must never be reopened by a refresh/start retry.
+      if (attemptRow && isAttemptClosed(attemptRow)) {
+        throw Object.assign(
+          new Error("Live test attempt is already completed"),
+          {
+            statusCode: 409,
+            code: "ATTEMPT_ALREADY_COMPLETED",
+          },
         );
       }
 
-      // Preserve the original start time across refreshes and repeated starts.
-      // Only a not_started attempt receives a new start timestamp.
-      const attemptRow = attempt.rows[0];
-      // A terminal attempt must never be reopened by a refresh/start retry.
-      if (isAttemptClosed(attemptRow)) {
-        throw new Error("Live test attempt is already completed");
-      }
-      await client.query(
-        `UPDATE attempts
-         SET status = CASE WHEN status = 'completed' THEN status ELSE 'in_progress' END,
-             started_at = CASE
-               WHEN started_at IS NULL OR status = 'not_started' THEN NOW()
-               ELSE started_at
-             END,
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING started_at`,
-        [attemptRow.id],
-      );
-
-      const refreshedAttempt = await client.query(
-        `SELECT id, started_at, status FROM attempts WHERE id = $1`,
-        [attemptRow.id],
-      );
-      const activeAttempt = refreshedAttempt.rows[0];
-      if (activeAttempt.status === "completed") {
-        throw new Error("Live test attempt is already completed");
+      if (
+        contestEnd &&
+        !Number.isNaN(contestEnd.getTime()) &&
+        contestEnd <= now
+      ) {
+        throw Object.assign(new Error("Live test has ended"), {
+          statusCode: 409,
+          code: "LIVE_TEST_EXPIRED",
+        });
       }
 
-      const durationMs = Number(session.duration || 0) * 60 * 1000;
-      const attemptStartedAt = activeAttempt.started_at
-        ? new Date(activeAttempt.started_at)
+      if (!attemptRow) {
+        // Auto-register directly on the same client connection (avoids a second pool.connect)
+        const participantCount = await client.query(
+          `SELECT COUNT(*) as count FROM attempts WHERE test_id = $1 AND is_active = true`,
+          [session.test_id],
+        );
+        if (
+          Number(participantCount.rows[0]?.count || 0) >=
+          Number(session.max_participants || 50000)
+        ) {
+          throw Object.assign(new Error("Live test is full"), {
+            statusCode: 409,
+            code: "LIVE_TEST_FULL",
+          });
+        }
+        const inserted = await client.query(
+          `INSERT INTO attempts (
+            user_id, test_id, status, is_active, started_at, created_at, updated_at
+          ) VALUES (
+            $1, $2, 'in_progress', true, NOW(), NOW(), NOW()
+          ) RETURNING id`,
+          [userId, session.test_id],
+        );
+        attempt = await client.query(`${attemptSelectSql} WHERE id = $1`, [
+          inserted.rows[0].id,
+        ]);
+        attemptRow = attempt.rows[0];
+      } else {
+        const rawStatus = String(attemptRow.status || "")
+          .trim()
+          .toLowerCase();
+        const needsStart = rawStatus === "not_started" || !attemptRow.started_at;
+
+        if (!needsStart) {
+          // Existing active attempt on refresh/reconnect: preserve started_at
+          // and reject before mutating if its deadline already elapsed.
+          const existingStartedAt = new Date(attemptRow.started_at);
+          const existingDeadline = computeAttemptDeadline(
+            session,
+            existingStartedAt,
+          );
+          if (existingDeadline && existingDeadline <= now) {
+            throw Object.assign(
+              new Error("Live test attempt deadline has passed"),
+              {
+                statusCode: 409,
+                code: "ATTEMPT_DEADLINE_PASSED",
+              },
+            );
+          }
+          if (rawStatus !== "in_progress") {
+            await client.query(
+              `UPDATE attempts
+               SET status = CASE
+                     WHEN is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'revoked', 'expired', 'abandoned') THEN status
+                     ELSE 'in_progress'
+                   END,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [attemptRow.id],
+            );
+          }
+        } else {
+          // Transition not_started (or missing started_at) to in_progress and anchor started_at
+          await client.query(
+            `UPDATE attempts
+             SET status = CASE
+                   WHEN is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'revoked', 'expired', 'abandoned') THEN status
+                   ELSE 'in_progress'
+                 END,
+                 started_at = CASE
+                   WHEN started_at IS NULL OR LOWER(COALESCE(status, '')) = 'not_started' THEN NOW()
+                   ELSE started_at
+                 END,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING started_at`,
+            [attemptRow.id],
+          );
+        }
+
+        const refreshedAttempt = await client.query(
+          `SELECT id, started_at, status, is_completed FROM attempts WHERE id = $1`,
+          [attemptRow.id],
+        );
+        const activeAttempt = refreshedAttempt.rows[0] || attemptRow;
+        if (isAttemptClosed(activeAttempt)) {
+          throw Object.assign(
+            new Error("Live test attempt is already completed"),
+            {
+              statusCode: 409,
+              code: "ATTEMPT_ALREADY_COMPLETED",
+            },
+          );
+        }
+        attemptRow = {
+          ...attemptRow,
+          started_at: activeAttempt.started_at ?? attemptRow.started_at,
+          status: activeAttempt.status ?? attemptRow.status,
+          is_completed: activeAttempt.is_completed ?? attemptRow.is_completed,
+        };
+      }
+
+      const attemptStartedAt = attemptRow.started_at
+        ? new Date(attemptRow.started_at)
         : now;
-      const attemptDeadline =
-        durationMs > 0
-          ? new Date(attemptStartedAt.getTime() + durationMs)
-          : null;
-      const deadlineCandidates = [contestEnd, attemptDeadline].filter(
-        (value) => value instanceof Date && !Number.isNaN(value.getTime()),
-      );
-      const deadlineAt =
-        deadlineCandidates.length > 0
-          ? new Date(
-              Math.min(...deadlineCandidates.map((value) => value.getTime())),
-            )
-          : null;
+      const deadlineAt = computeAttemptDeadline(session, attemptStartedAt);
 
       if (deadlineAt && deadlineAt <= now) {
-        throw new Error("Live test attempt deadline has passed");
+        throw Object.assign(
+          new Error("Live test attempt deadline has passed"),
+          {
+            statusCode: 409,
+            code: "ATTEMPT_DEADLINE_PASSED",
+          },
+        );
       }
 
-      // Get questions
+      // Retrieve full canonical question fields matching the standard test engine
       const questions = await client.query(
         `
-        SELECT q.id, q.question_text, q.options, q.marks, q.negative_marks,
-               q.difficulty, q.question_type,
-               q.passage_id AS "passageId",
-               p.content AS passage,
-               p.title AS "passageTitle"
+        SELECT q.*,
+               COALESCE(NULLIF(tq.question_number, 0), q.question_number) AS question_number,
+               COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) AS order_index,
+               tq.section_id AS section_id,
+               COALESCE(tq.marks, q.marks) AS marks,
+               COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+               ts.name AS section_name,
+               ts.path AS section_path,
+               ts.component_level AS section_level,
+               version.id AS question_version_id,
+               version.version_number AS question_version_number,
+               p.content AS passage_content,
+               p.content_hi AS passage_content_hi,
+               p.title AS passage_title,
+               pb.blank_keys AS passage_blanks
         FROM test_questions tq
         JOIN questions q ON q.id = tq.question_id
         LEFT JOIN passages p
           ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+        LEFT JOIN test_sections ts
+          ON ts.id = tq.section_id AND (ts.test_id IS NULL OR ts.test_id = $1)
+        LEFT JOIN LATERAL (
+          SELECT id, version_number
+          FROM question_versions
+          WHERE question_id = q.id AND is_current = true
+          ORDER BY version_number DESC
+          LIMIT 1
+        ) version ON true
+        LEFT JOIN LATERAL (
+          SELECT ARRAY_AGG(
+            blank_key
+            ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
+          ) AS blank_keys
+          FROM passage_blanks
+          WHERE passage_id = q.passage_id
+        ) pb ON q.passage_id IS NOT NULL
         WHERE tq.test_id = $1
-        ORDER BY tq.question_number
+          AND COALESCE(tq.is_active, true)
+          AND COALESCE(tq.is_deleted, false) = false
+          AND COALESCE(q.is_active, true)
+          AND COALESCE(q.is_deleted, false) = false
+        ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
+                 tq.question_number NULLS LAST,
+                 q.id
       `,
         [session.test_id],
       );
 
-      // VULN-CLIENT-02: Sanitize option rows to prevent isCorrect flag leakage during live contest
-      const safeQuestions = (questions.rows || []).map((q) => ({
-        ...q,
-        options: sanitizeOptions(q.options),
-      }));
+      // Strip all answer/solution keys and option correctness flags during active attempts
+      const safeQuestions = (questions.rows || []).map((q, index) =>
+        serializeLiveQuestion(q, index, { stripSolutions: true }),
+      );
+
+      const savedAnswers = parseJsonSafe(attemptRow.answers, {});
+      const remainingSeconds = deadlineAt
+        ? Math.max(0, Math.ceil((deadlineAt.getTime() - now.getTime()) / 1000))
+        : null;
 
       return {
         attemptId: attemptRow.id,
         questions: safeQuestions,
+        answers:
+          savedAnswers && typeof savedAnswers === "object" ? savedAnswers : {},
         duration: session.duration,
         startTime: session.start_time,
         endTime: session.end_time,
         startedAt: attemptStartedAt.toISOString(),
         deadlineAt: deadlineAt ? deadlineAt.toISOString() : null,
+        serverTime: now.toISOString(),
+        remainingSeconds,
       };
     } finally {
       if (client) client.release();
@@ -372,46 +813,56 @@ const liveMockService = {
 
       // Find in-progress attempt
       const attempt = await client.query(
-        `SELECT id, answers, started_at, status FROM attempts 
+        `SELECT id, answers, started_at, status, is_completed FROM attempts 
          WHERE user_id = $1 AND test_id = $2 AND is_active = true 
          ORDER BY id DESC LIMIT 1`,
         [userId, targetTestId],
       );
 
       if (attempt.rows.length === 0) {
-        return { success: false, message: "No active attempt found" };
+        return {
+          success: false,
+          statusCode: 404,
+          code: "NO_ACTIVE_ATTEMPT",
+          message: "No active attempt found",
+        };
       }
       // An attempt that was only registered (never started) must not accept
       // answers: otherwise a client could skip /start's entitlement and
       // schedule checks and write answers straight into a registered attempt.
-      if (attempt.rows[0].status === "not_started") {
-        return { success: false, message: "Live test has not been started" };
-      }
-      if (attempt.rows[0].status === "completed") {
+      if (
+        String(attempt.rows[0].status || "")
+          .trim()
+          .toLowerCase() === "not_started"
+      ) {
         return {
           success: false,
+          statusCode: 409,
+          code: "ATTEMPT_NOT_STARTED",
+          message: "Live test has not been started",
+        };
+      }
+      if (isAttemptClosed(attempt.rows[0])) {
+        return {
+          success: false,
+          statusCode: 409,
+          code: "ATTEMPT_ALREADY_COMPLETED",
           message: "Live test attempt is already completed",
         };
       }
 
       const now = new Date();
-      const contestEnd = session?.end_time ? new Date(session.end_time) : null;
-      const durationMs = Number(session?.duration || 0) * 60 * 1000;
       const attemptStart = attempt.rows[0].started_at
         ? new Date(attempt.rows[0].started_at)
         : null;
-      const attemptDeadline =
-        durationMs > 0 && attemptStart
-          ? new Date(attemptStart.getTime() + durationMs)
-          : null;
-      const deadlines = [contestEnd, attemptDeadline].filter(
-        (value) => value instanceof Date && !Number.isNaN(value.getTime()),
-      );
-      if (
-        deadlines.length > 0 &&
-        now >= new Date(Math.min(...deadlines.map((value) => value.getTime())))
-      ) {
-        return { success: false, message: "Live test deadline has passed" };
+      const deadlineAt = computeAttemptDeadline(session, attemptStart);
+      if (deadlineAt && now >= deadlineAt) {
+        return {
+          success: false,
+          statusCode: 409,
+          code: "DEADLINE_PASSED",
+          message: "Live test deadline has passed",
+        };
       }
 
       let currentAnswers = {};
@@ -575,13 +1026,21 @@ const liveMockService = {
         }
       }
 
-      // Get correct answers
+      // Get correct answers (order aligned with startAttempt so questionIndex answers match)
       const questions = await client.query(
-        `SELECT q.id, q.options, q.correct_option, q.marks, q.negative_marks
+        `SELECT q.id, q.options, q.options_hi, q.option_ids, q.correct_option,
+                q.correct_answer, q.correct_option_ids, q.source_config,
+                q.question_type, q.type,
+                COALESCE(tq.marks, q.marks) AS marks,
+                COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks
          FROM test_questions tq
          JOIN questions q ON q.id = tq.question_id
          WHERE tq.test_id = $1
-         ORDER BY tq.order_index, q.id`,
+           AND COALESCE(tq.is_active, true)
+           AND COALESCE(tq.is_deleted, false) = false
+         ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
+                  tq.question_number NULLS LAST,
+                  q.id`,
         [session.test_id],
       );
 
@@ -627,17 +1086,16 @@ const liveMockService = {
             effectiveAnswers[String(i)];
         }
 
-        // If rawAnswer is a string matching one of the options text, map to index
+        // If rawAnswer is an optionId or matches option text, map to index
         let resolvedSelected = rawAnswer;
-        let parsedOptions = question.options;
-        if (typeof parsedOptions === "string") {
-          try {
-            parsedOptions = JSON.parse(parsedOptions);
-          } catch {
-            parsedOptions = [];
-          }
-        }
-        if (
+        const parsedOptions = parseJsonSafe(question.options, []);
+        const optionIds = getQuestionOptionIds({
+          ...question,
+          options: parsedOptions,
+        });
+        if (typeof rawAnswer === "string" && optionIds.includes(rawAnswer)) {
+          resolvedSelected = optionIds.indexOf(rawAnswer);
+        } else if (
           typeof rawAnswer === "string" &&
           Array.isArray(parsedOptions) &&
           parsedOptions.length > 0
@@ -662,9 +1120,13 @@ const liveMockService = {
         );
         calculatedTotalMarks += qMarks;
 
+        const canonicalCorrect = getCorrectOption({
+          ...question,
+          options: parsedOptions,
+        });
         const scored = scoreMcqAnswer({
           selectedOption: resolvedSelected,
-          correctOption: question.correct_option,
+          correctOption: canonicalCorrect ?? question.correct_option,
           positive: qMarks,
           negative: qNegMarks,
         });
@@ -836,38 +1298,72 @@ const liveMockService = {
       let questions = [];
       if (resultReleased) {
         const questionRows = await client.query(
-          `SELECT q.id, q.question_text, q.options, q.correct_option,
-                  q.question_type, q.marks, q.negative_marks
+          `SELECT q.*,
+                  COALESCE(NULLIF(tq.question_number, 0), q.question_number) AS question_number,
+                  COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) AS order_index,
+                  tq.section_id AS section_id,
+                  COALESCE(tq.marks, q.marks) AS marks,
+                  COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+                  ts.name AS section_name,
+                  ts.path AS section_path,
+                  ts.component_level AS section_level,
+                  version.id AS question_version_id,
+                  version.version_number AS question_version_number,
+                  p.content AS passage_content,
+                  p.content_hi AS passage_content_hi,
+                  p.title AS passage_title,
+                  pb.blank_keys AS passage_blanks
            FROM test_questions tq
            JOIN questions q ON q.id = tq.question_id
+           LEFT JOIN passages p
+             ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+           LEFT JOIN test_sections ts
+             ON ts.id = tq.section_id AND (ts.test_id IS NULL OR ts.test_id = $1)
+           LEFT JOIN LATERAL (
+             SELECT id, version_number
+             FROM question_versions
+             WHERE question_id = q.id AND is_current = true
+             ORDER BY version_number DESC
+             LIMIT 1
+           ) version ON true
+           LEFT JOIN LATERAL (
+             SELECT ARRAY_AGG(
+               blank_key
+               ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
+             ) AS blank_keys
+             FROM passage_blanks
+             WHERE passage_id = q.passage_id
+           ) pb ON q.passage_id IS NOT NULL
            WHERE tq.test_id = $1
-           ORDER BY tq.question_number, q.id`,
+             AND COALESCE(tq.is_active, true)
+             AND COALESCE(tq.is_deleted, false) = false
+           ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
+                    tq.question_number NULLS LAST,
+                    q.id`,
           [targetTestId],
         );
-        questions = questionRows.rows.map((q) => {
-          const userAnswer = answers[q.id] ?? answers[String(q.id)];
+        questions = questionRows.rows.map((q, index) => {
+          const userAnswer =
+            answers[q.id] ??
+            answers[String(q.id)] ??
+            answers[index] ??
+            answers[String(index)];
+          const serialized = serializeLiveQuestion(q, index, {
+            stripSolutions: false,
+          });
+          const optionIds = serialized.optionIds || [];
+          const resolvedAnswer =
+            typeof userAnswer === "string" && optionIds.includes(userAnswer)
+              ? optionIds.indexOf(userAnswer)
+              : userAnswer;
           const scored = scoreMcqAnswer({
-            selectedOption: userAnswer,
-            correctOption: q.correct_option,
+            selectedOption: resolvedAnswer,
+            correctOption: serialized.correctOption,
             positive: 1,
             negative: 0,
           });
-          let options = q.options;
-          if (typeof options === "string") {
-            try {
-              options = JSON.parse(options);
-            } catch {
-              options = [];
-            }
-          }
           return {
-            id: q.id,
-            questionText: q.question_text,
-            options: Array.isArray(options) ? options : [],
-            correctOption: q.correct_option,
-            questionType: q.question_type,
-            marks: Number(q.marks || 0),
-            negativeMarks: Number(q.negative_marks || 0),
+            ...serialized,
             userAnswer: userAnswer ?? null,
             answered: userAnswer !== undefined && userAnswer !== null,
             isCorrect: scored.isCorrect,

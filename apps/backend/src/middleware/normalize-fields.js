@@ -14,6 +14,7 @@
  */
 
 import { camelToSnake, snakeToCamel } from "../utils/naming-conventions.js";
+import logger from "../infrastructure/logger/logger.js";
 
 /**
  * Known legacy field name aliases that the frontend may send.
@@ -188,7 +189,7 @@ export function normalizeRequestBody(body) {
         }
       }
       if (typeof console !== "undefined" && process.env.NODE_ENV !== "test") {
-        console.warn(
+        logger.warn(
           `[normalizeFields] colliding keys "${prevKey}" and "${key}" both map to "${canonicalKey}" — kept "${winners[canonicalKey]}"`,
         );
       }

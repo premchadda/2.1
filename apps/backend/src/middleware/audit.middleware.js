@@ -1,5 +1,6 @@
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import { getClientIp } from "../shared/utils/clientIp.js";
+import logger from "../infrastructure/logger/logger.js";
 
 export const AUDIT_ACTIONS = {
   CREATE: "create",
@@ -166,7 +167,7 @@ export const logAuditEvent = async ({
     );
   } catch (error) {
     // Silent failure — audit logging must never disrupt request flow
-    console.error("[AUDIT] Failed to write audit log:", error.message);
+    logger.error("[AUDIT] Failed to write audit log:", error.message);
   }
 };
 
@@ -265,7 +266,7 @@ export const auditMiddleware = (options = {}) => {
           responseStatusCode: res.statusCode,
         });
       } catch (error) {
-        console.error("[AUDIT] Middleware error:", error.message);
+        logger.error("[AUDIT] Middleware error:", error.message);
       }
     });
 

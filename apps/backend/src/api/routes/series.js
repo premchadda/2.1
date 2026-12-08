@@ -11,6 +11,7 @@ import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -137,7 +138,7 @@ async function getStaticSeriesMetadata() {
     staticMetadataExpiry = now + STATIC_METADATA_TTL_MS;
     return meta;
   } catch (err) {
-    console.error("Error fetching static series metadata", err);
+    logger.error("Error fetching static series metadata", err);
     return (
       cachedStaticMetadata || {
         stagesMap: new Map(),
@@ -184,7 +185,7 @@ async function enrichSeriesWithTestCounts(seriesList) {
             [numericSeriesIds],
           ),
         ]).catch((e) => {
-          console.error("Error fetching series counts", e);
+          logger.error("Error fetching series counts", e);
           return [{ rows: [] }, { rows: [] }];
         })
       : Promise.resolve([{ rows: [] }, { rows: [] }]),
@@ -401,7 +402,7 @@ router.get(
                   [numericSeriesId],
                 )
                 .catch((e) => {
-                  console.error(e);
+                  logger.error(e);
                   return { rows: [] };
                 })
             : Promise.resolve({ rows: [] }),
@@ -585,7 +586,7 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
           dbHelpers.toCamel(row),
         );
       } catch (e) {
-        console.error(e);
+        logger.error(e);
       }
     }
 

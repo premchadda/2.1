@@ -4,6 +4,7 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { findEntityByIdentifier } from "../../shared/utils/identifier-utils.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -80,7 +81,7 @@ router.get(
         data: categoriesWithExams,
       });
     } catch (error) {
-      console.error("Error fetching exam categories:", error);
+      logger.error("Error fetching exam categories:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -110,7 +111,7 @@ router.get("/exams/all", async (req, res) => {
       data: sortedExams,
     });
   } catch (error) {
-    console.error("Error fetching exams:", error);
+    logger.error("Error fetching exams:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

@@ -7,6 +7,7 @@ import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 const publicSearchCache = responseCache("public-search-v2", 30);
@@ -69,7 +70,7 @@ router.get(
             toPublicTestDTO(dbHelpers.toCamel(row)),
           );
         } catch (err) {
-          console.warn("[Search] Tests search error:", err.message);
+          logger.warn("[Search] Tests search error:", err.message);
         }
       }
 
@@ -89,7 +90,7 @@ router.get(
           );
           results.series = seriesRes.rows.map((row) => dbHelpers.toCamel(row));
         } catch (err) {
-          console.warn("[Search] Series search error:", err.message);
+          logger.warn("[Search] Series search error:", err.message);
         }
       }
 
@@ -156,7 +157,7 @@ router.get(
         total: results.total,
       });
     } catch (error) {
-      console.error("Search error:", error);
+      logger.error("Search error:", error);
       res.status(500).json({
         success: false,
         message: "Search failed",

@@ -19,6 +19,7 @@ import {
   parseStageIdArray,
   syncExamsStageIds,
 } from "./admin-stages.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const adminMutation = [
   restrictAdminOrigin,
@@ -404,7 +405,7 @@ router.post("/initialize", ...adminMutation, async (req, res) => {
       data: createdStages,
     });
   } catch (error) {
-    console.error("Failed to initialize stages:", error);
+    logger.error("Failed to initialize stages:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -553,7 +554,7 @@ router.put("/:id", ...adminMutation, async (req, res) => {
       try {
         await syncExamsStageIds(stage.id || stage._id, updateData.examIds);
       } catch (syncError) {
-        console.error("Auto sync failed:", syncError);
+        logger.error("Auto sync failed:", syncError);
       }
     }
 
@@ -687,7 +688,7 @@ router.post("/sync-exam-ids", ...adminMutation, async (req, res) => {
       updatedCount,
     });
   } catch (error) {
-    console.error("Failed to sync exam stage_ids:", error);
+    logger.error("Failed to sync exam stage_ids:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -800,7 +801,7 @@ router.post("/update-exam-ids", ...adminMutation, async (req, res) => {
       note: examsUpdateNote,
     });
   } catch (error) {
-    console.error("Failed to update exam IDs:", error);
+    logger.error("Failed to update exam IDs:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -929,7 +930,7 @@ router.post("/sync-all", ...adminMutation, async (req, res) => {
       note: examsUpdateNote,
     });
   } catch (error) {
-    console.error("Failed to sync all:", error);
+    logger.error("Failed to sync all:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

@@ -1,5 +1,6 @@
 import { URL } from "url";
 import crypto from "node:crypto";
+import logger from "../infrastructure/logger/logger.js";
 
 /**
  * Constant-time secret comparison. `Buffer.isBuffer`-style guards first so a
@@ -265,7 +266,7 @@ export const validateOrigin = (req, res, next) => {
   )
     return next();
 
-  console.warn(
+  logger.warn(
     `[CSRF] Blocked cross-origin state-changing request from ${origin} to ${requestHost || path}`,
   );
   return res.status(403).json({
@@ -374,7 +375,7 @@ export const restrictAdminOrigin = (req, res, next) => {
   )
     return next();
 
-  console.warn(
+  logger.warn(
     `[ADMIN] Blocked non-admin-origin state-changing request from ${origin}`,
   );
   return res.status(403).json({
@@ -393,7 +394,7 @@ export const validateAdminApiKey = (req, res, next) => {
     // Fail loudly in production instead of silently disabling this layer; in
     // non-production the origin checks in validateOrigin still apply below.
     if (process.env.NODE_ENV === "production") {
-      console.error(
+      logger.error(
         "[ADMIN] FATAL: ADMIN_API_KEY is not set — refusing to serve admin API traffic",
       );
       return res.status(500).json({
@@ -458,7 +459,7 @@ export const validateAdminApiKey = (req, res, next) => {
     }
   }
 
-  console.warn(
+  logger.warn(
     `[ADMIN] Rejected state-changing request with invalid/missing admin API key from ${origin || "unknown origin"}`,
   );
   return res.status(403).json({

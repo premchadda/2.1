@@ -1,4 +1,5 @@
 import { dbHelpers, pool } from "../database/postgres-helpers.js";
+import logger from "../logger/logger.js";
 
 // Table name allowlist — only tables that exist in the schema can be queried.
 // Prevents SQL injection via dynamic table names in count(), queryRaw(), etc.
@@ -181,7 +182,7 @@ export class BaseRepository {
       const result = await this.pool.query(sql, values);
       return result.rows[0]?.count || 0;
     } catch (error) {
-      console.error(`DB Count Error (${table}):`, error.message);
+      logger.error(`DB Count Error (${table}):`, error.message);
       throw error;
     }
   }

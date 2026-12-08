@@ -23,6 +23,7 @@ import {
   recalculateDailyLeaderboard,
   recalculateWeeklyLeaderboard,
 } from "../../services/core/leaderboardService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 const leaderboardResetLimiter = createRateLimiter("strict");
@@ -100,7 +101,7 @@ router.get(["/admin/attempts", "/attempts"], async (req, res) => {
           userMap[u.id] = u;
         });
       } catch (e) {
-        console.warn(
+        logger.warn(
           "Failed to fetch user profiles for leaderboard rankings:",
           e?.message,
         );

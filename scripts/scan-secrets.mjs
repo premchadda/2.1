@@ -59,7 +59,11 @@ export function scanRepository({
     if (!match || match[3] !== "0") throw new Error("Unmerged or invalid index entry");
     const [, mode, oid, , name] = match;
     if (selected && !selected.has(name)) continue;
-    if (/^Dev Files\//i.test(name) || (/(?:^|\/)(?:\.env(?:\.[^.]+)?|\.envrc|M3 Key\.txt)$/.test(name) && !/\.env\.example(?:\.|$)/.test(name))) {
+    if (
+      /^Dev Files\//i.test(name) ||
+      (/(?:^|\/)(?:\.env(?:\.[^/]+)?|\.envrc(?:\.[^/]+)?|M3 Key\.txt)$/.test(name) &&
+        !/(?:^|\/)\.env(?:rc)?(?:\.[^/]+)?\.example$/.test(name))
+    ) {
       findings.push(name);
       continue;
     }

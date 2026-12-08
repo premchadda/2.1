@@ -7,6 +7,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import logger from "../logger/logger.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..", "..", "..");
 
@@ -28,7 +29,7 @@ const logMemoryFallbackWarningIfNeeded = () => {
     process.env.NODE_ENV === "production"
   ) {
     hasLoggedMemoryFallbackWarning = true;
-    console.warn(
+    logger.warn(
       "[Cache] WARNING: Redis is unavailable. Falling back to local in-memory cache. This will cause cache incoherence in multi-instance deployments.",
     );
   }
@@ -77,14 +78,14 @@ const loadFileCache = () => {
         }
       }
       if (restored > 0) {
-        console.log(
+        logger.info(
           `[Cache] Restored ${restored} cached entries from ${FILE_CACHE_PATH}`,
         );
       }
     }
   } catch (err) {
     // Corrupt/unreadable cache file — start fresh, never fatal.
-    console.warn(
+    logger.warn(
       "[Cache] Could not load file cache, starting empty:",
       err.message,
     );
@@ -103,7 +104,7 @@ const flushFileCache = () => {
     }
     fs.writeFileSync(FILE_CACHE_PATH, JSON.stringify(obj));
   } catch (err) {
-    console.warn("[Cache] Failed to flush file cache:", err.message);
+    logger.warn("[Cache] Failed to flush file cache:", err.message);
   }
 };
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { authAPI, userAPI } from "../lib/dataService.js";
 import { logger } from "@trstprep/shared-config";
 import { mapUserToFrontend } from "../types";
@@ -8,7 +9,9 @@ import { getQueryClient } from "../lib/queryClientRegistry.js";
 import { getCsrfToken } from "@trstprep/shared-config";
 import { setLastRefreshTimestamp } from "../lib/apiClient.js";
 import { withRefreshLock } from "../lib/refreshLock.js";
+import { useInactivityTimeout } from "../hooks/useInactivityTimeout.js";
 import { AuthContext } from "./AuthContextCore.js";
+import { SESSION_CONFIG } from "./sessionConfig.js";
 import {
   ADMIN_USER_CACHE_KEY,
   applyAuthSession,
@@ -29,6 +32,7 @@ export function AuthProvider({ children }) {
   const [authResolved, setAuthResolved] = useState(false);
   const authSequenceRef = useRef(0);
   const currentSessionIdRef = useRef(null);
+  const navigate = useNavigate();
   // Fail-closed counter for repeated non-401 /me failures (network/5xx):
   // after 2 consecutive failures without a successful validation, drop the
   // cached identity instead of trusting it indefinitely.
@@ -394,6 +398,49 @@ export function AuthProvider({ children }) {
       }
     }
   };
+
+  // CRIT-04: enforce the documented inactivity window. The hook watches real
+  // DOM input only (background polling/WebSocket traffic never resets it) and
+  // expiry runs through the centralized logout teardown before redirecting.
+  // Plain function on purpose: useInactivityTimeout keeps the latest callback
+  // in a ref, so memoizing it would only add a stale-closure risk. logout()
+  // performs the centralized teardown (tokens, cache, websocket, cross-tab).
+  const handleInactivityTimeout = async () => {
+    try {
+      await logout();
+    } finally {
+      toast.dismiss("admin-inactivity-warning");
+      toast.error("Signed out due to inactivity.", {
+        id: "admin-inactivity-toast",
+        duration: 6000,
+      });
+      navigate("/login", {
+        replace: true,
+        state: { reason: "inactivity" },
+      });
+    }
+  };
+
+  const handleInactivityWarning = useCallback(() => {
+    toast("You will be signed out in 1 minute due to inactivity.", {
+      id: "admin-inactivity-warning",
+      icon: "⏳",
+      duration: SESSION_CONFIG.inactivityWarning,
+    });
+  }, []);
+
+  const handleInactivityWarningDismiss = useCallback(() => {
+    toast.dismiss("admin-inactivity-warning");
+  }, []);
+
+  useInactivityTimeout({
+    enabled: Boolean(user) && authResolved,
+    timeoutMs: SESSION_CONFIG.inactivityTimeout,
+    warningMs: SESSION_CONFIG.inactivityWarning,
+    onTimeout: handleInactivityTimeout,
+    onWarning: handleInactivityWarning,
+    onWarningDismiss: handleInactivityWarningDismiss,
+  });
 
   const updateProfile = async (updates) => {
     if (!user) return { success: false, error: "Not authenticated" };

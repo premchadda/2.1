@@ -6,6 +6,7 @@ import {
   getRedisClient,
   isRedisReady,
 } from "../infrastructure/cache/redisClient.js";
+import logger from "../infrastructure/logger/logger.js";
 
 // ============================================================
 // FIX 2.8: CSRF Token Store — Redis Primary, No Silent Fallback
@@ -130,13 +131,13 @@ export const storeCsrfToken = async (authToken, csrfToken) => {
         });
         return true;
       } catch (fallbackErr) {
-        console.warn(
+        logger.warn(
           "CSRF database fallback store failed:",
           fallbackErr.message,
         );
       }
     } else {
-      console.warn("CSRF database storage failed:", dbError.message);
+      logger.warn("CSRF database storage failed:", dbError.message);
     }
   }
 
@@ -155,20 +156,20 @@ export const storeCsrfToken = async (authToken, csrfToken) => {
       });
       return true;
     } catch (redisError) {
-      console.warn("CSRF Redis storage failed:", redisError.message);
+      logger.warn("CSRF Redis storage failed:", redisError.message);
     }
   }
 
   // 3. Production: reject (no silent memory fallback)
   if (process.env.NODE_ENV === "production") {
-    console.error(
+    logger.error(
       "CSRF: Both DB and Redis unavailable in production. Token NOT stored.",
     );
     return false;
   }
 
   // 4. Development only: memory fallback with size enforcement
-  console.warn("CSRF: Using in-memory fallback (development only).");
+  logger.warn("CSRF: Using in-memory fallback (development only).");
   if (csrfTokensMemory.size >= CSRF_MAX_MEMORY_TOKENS) {
     const firstKey = csrfTokensMemory.keys().next().value;
     csrfTokensMemory.delete(firstKey);
@@ -261,7 +262,7 @@ export const getCsrfToken = async (authToken) => {
         return cached;
       }
     } catch (redisError) {
-      console.warn("CSRF Redis lookup failed:", redisError.message);
+      logger.warn("CSRF Redis lookup failed:", redisError.message);
     }
   }
 
@@ -286,7 +287,7 @@ export const getCsrfToken = async (authToken) => {
       return token;
     }
   } catch (dbError) {
-    console.warn("CSRF database lookup failed:", dbError.message);
+    logger.warn("CSRF database lookup failed:", dbError.message);
   }
 
   return null;
@@ -301,7 +302,7 @@ export const deleteCsrfToken = async (authToken) => {
       "DELETE FROM csrf_tokens WHERE auth_token_hash = $1",
     );
   } catch (error) {
-    console.warn("CSRF token deletion failed:", error.message);
+    logger.warn("CSRF token deletion failed:", error.message);
   }
   csrfTokensMemory.delete(authTokenHash);
 };
@@ -321,7 +322,7 @@ export const cleanupExpiredCsrfTokens = async () => {
       }
     }
   } catch (error) {
-    console.error("CSRF token cleanup failed:", error.message);
+    logger.error("CSRF token cleanup failed:", error.message);
   }
 };
 
@@ -371,7 +372,7 @@ async function isRecentCsrfToken(authTokenHash, csrfToken) {
         );
         if (Number(isMember) === 1) return true;
       } catch (err) {
-        console.debug("[csrf] best-effort redis check failed", err?.message);
+        logger.debug("[csrf] best-effort redis check failed", err?.message);
       }
     }
   }
@@ -387,7 +388,7 @@ async function isRecentCsrfToken(authTokenHash, csrfToken) {
     );
     if (record && csrfTokensEqual(record.csrf_token, csrfToken)) return true;
   } catch (err) {
-    console.debug("[csrf] best-effort token check failed", err?.message);
+    logger.debug("[csrf] best-effort token check failed", err?.message);
   }
 
   return false;

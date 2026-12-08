@@ -22,6 +22,7 @@
  */
 
 import { pool as defaultPool } from "./postgres-helpers.js";
+import logger from "../logger/logger.js";
 
 const quoteId = (id) => `"${String(id).replace(/"/g, '""')}"`;
 
@@ -235,7 +236,7 @@ export function qb(table, client = null) {
         // If table has safe columns and col is in its safe list, allow it anyway
         const safeForTable = SAFE_TABLE_COLUMNS[table];
         if (!safeForTable || !safeForTable.includes(colStr)) {
-          console.warn(
+          logger.warn(
             `[qb] Blocked ORDER BY column "${colStr}" not in allowlist — defaulting to "id"`,
           );
           _orderBy = `${quoteId("id")} ${safeDir}`;
@@ -267,7 +268,7 @@ export function qb(table, client = null) {
           selectClause = SAFE_USER_COLUMNS.map((c) => quoteId(c)).join(", ");
         } else {
           // For unknown tables, require explicit .select([...]); fallback to * with warning to avoid breakage
-          console.warn(
+          logger.warn(
             `[qb] SELECT without explicit columns for table "${table}" — use .select([...]) to avoid SELECT *`,
           );
           selectClause = "*";

@@ -7,6 +7,7 @@ import {
   getStreakFreezeStatus,
   applyStreakFreeze,
 } from "../../services/core/gamificationService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -198,7 +199,7 @@ router.get("/", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get achievements error:", error);
+    logger.error("Get achievements error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -219,7 +220,7 @@ router.get("/check", async (req, res) => {
       count: newAchievements.length,
     });
   } catch (error) {
-    console.error("Check achievements error:", error);
+    logger.error("Check achievements error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -275,7 +276,7 @@ router.get("/leaderboard", async (req, res) => {
       data: topUsers,
     });
   } catch (error) {
-    console.error("Get achievement leaderboard error:", error);
+    logger.error("Get achievement leaderboard error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -353,7 +354,7 @@ async function calculateUserStats(userId) {
     });
     stats.bookmarks = bookmarks.length;
   } catch (error) {
-    console.error("Error calculating user stats:", error);
+    logger.error("Error calculating user stats:", error);
   }
 
   return stats;
@@ -466,7 +467,7 @@ async function checkAndAwardAchievements(userId) {
       }
     }
   } catch (error) {
-    console.error("Error checking achievements:", error);
+    logger.error("Error checking achievements:", error);
   }
 
   return newAchievements;
@@ -507,7 +508,7 @@ router.get("/xp-summary", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Error fetching XP summary:", error);
+    logger.error("Error fetching XP summary:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -540,7 +541,7 @@ router.post("/streak-freeze", async (req, res) => {
       data: result,
     });
   } catch (error) {
-    console.error("Error applying streak freeze:", error);
+    logger.error("Error applying streak freeze:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

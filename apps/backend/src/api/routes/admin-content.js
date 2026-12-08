@@ -491,31 +491,25 @@ router.put(
         const allMaterials = await dbHelpers.find("studyMaterials", {
           isActive: true,
         });
-        if (newOrder > oldOrder) {
-          for (const m of allMaterials) {
-            if (
-              m.id !== material.id &&
-              (m.order ?? 0) > oldOrder &&
-              (m.order ?? 0) <= newOrder
-            ) {
-              await dbHelpers.updateById("studyMaterials", m.id, {
-                order: (m.order ?? 0) - 1,
-              });
-            }
-          }
-        } else if (newOrder < oldOrder) {
-          for (const m of allMaterials) {
-            if (
-              m.id !== material.id &&
-              (m.order ?? 0) >= newOrder &&
-              (m.order ?? 0) < oldOrder
-            ) {
-              await dbHelpers.updateById("studyMaterials", m.id, {
-                order: (m.order ?? 0) + 1,
-              });
-            }
-          }
-        }
+        // Moving up shifts the rows in (oldOrder, newOrder] down by one;
+        // moving down shifts the rows in [newOrder, oldOrder) up by one.
+        const direction = newOrder > oldOrder ? -1 : 1;
+        const shifts = allMaterials
+          .filter((m) => {
+            if (m.id === material.id) return false;
+            const currentOrder = m.order ?? 0;
+            return newOrder > oldOrder
+              ? currentOrder > oldOrder && currentOrder <= newOrder
+              : currentOrder >= newOrder && currentOrder < oldOrder;
+          })
+          .map((m) => ({ id: m.id, order: (m.order ?? 0) + direction }));
+        // Rows are independent: issue the shifts together instead of awaiting
+        // them one at a time. The pg pool bounds actual concurrency.
+        await Promise.all(
+          shifts.map(({ id, order }) =>
+            dbHelpers.updateById("studyMaterials", id, { order }),
+          ),
+        );
         updated = await dbHelpers.updateById(
           "studyMaterials",
           material.id,

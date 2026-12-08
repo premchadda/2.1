@@ -7,6 +7,7 @@ import { findEntityByIdentifier } from "../../shared/utils/identifier-utils.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -77,7 +78,7 @@ router.get("/", responseCache("exam-info", 120), async (req, res) => {
       data: examsWithAliases,
     });
   } catch (error) {
-    console.error("Error fetching exam info:", error);
+    logger.error("Error fetching exam info:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -132,7 +133,7 @@ router.post("/report-error", createRateLimiter("strict"), async (req, res) => {
     }
     res.status(201).json({ success: true, message: "Report submitted" });
   } catch (error) {
-    console.error("POST /report-error error:", error.message);
+    logger.error("POST /report-error error:", error.message);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

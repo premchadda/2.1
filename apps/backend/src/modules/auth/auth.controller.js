@@ -11,6 +11,7 @@ import {
   validatePasswordStrength,
   setAuthCookies,
 } from "./auth.service.js";
+import { getRefreshSecret } from "./refreshSecret.js";
 import {
   ROLES,
   SESSION_IDLE_TIMEOUT_MS,
@@ -62,15 +63,11 @@ import {
   getFullSettings,
   getRuntimeSecuritySettings,
 } from "../../services/SettingsService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const BCRYPT_SALT_ROUNDS = 12;
 
-const getRefreshSecret = () => {
-  if (process.env.JWT_REFRESH_SECRET) return process.env.JWT_REFRESH_SECRET;
-  throw new Error(
-    'JWT_REFRESH_SECRET must be set. Predictable fallback (JWT_SECRET + "-refresh") removed for security.',
-  );
-};
+
 
 const getGoogleClientId = () => {
   return process.env.GOOGLE_CLIENT_ID || null;
@@ -80,7 +77,7 @@ const googleClientId = getGoogleClientId();
 const googleClient = googleClientId ? new OAuth2Client(googleClientId) : null;
 
 if (!googleClientId) {
-  console.warn("Google OAuth disabled: GOOGLE_CLIENT_ID not set");
+  logger.warn("Google OAuth disabled: GOOGLE_CLIENT_ID not set");
 }
 
 // getClientIp is imported from ../../shared/utils/clientIp.js
@@ -237,7 +234,7 @@ export const authController = {
             // Fail-closed: if we cannot verify whether 2FA is enabled for this user,
             // we must NOT issue session tokens. An attacker who can cause a DB error
             // on this specific query could otherwise bypass 2FA entirely.
-            console.error(
+            logger.error(
               "[Auth] 2FA check failed (fail-closed):",
               twoFaErr.message,
             );
@@ -339,7 +336,7 @@ export const authController = {
                       "system:limit-enforcement",
                     );
                   }
-                  console.log(
+                  logger.info(
                     `[Auth] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
                   );
                 } else {
@@ -374,7 +371,7 @@ export const authController = {
               client?.release();
             }
           } catch (limitErr) {
-            console.error(
+            logger.error(
               "[Auth] Session limit enforcement failed (fail-closed):",
               limitErr.message,
             );
@@ -494,7 +491,7 @@ export const authController = {
           });
         }
       } catch (disposableCheckErr) {
-        console.warn(
+        logger.warn(
           "[Auth] Disposable email check failed (non-fatal):",
           disposableCheckErr.message,
         );
@@ -520,7 +517,7 @@ export const authController = {
           }
         }
       } catch (allowlistErr) {
-        console.warn(
+        logger.warn(
           "[Auth] Domain allowlist check failed (non-fatal):",
           allowlistErr.message,
         );
@@ -542,7 +539,7 @@ export const authController = {
           }
         }
       } catch (mxErr) {
-        console.warn("[Auth] DNS MX check failed (non-fatal):", mxErr.message);
+        logger.warn("[Auth] DNS MX check failed (non-fatal):", mxErr.message);
       }
 
       if (mobile) {
@@ -599,7 +596,7 @@ export const authController = {
       try {
         emailVerificationEnabled = await isFeatureEnabled("emailVerification");
       } catch (settingsErr) {
-        console.warn(
+        logger.warn(
           "[Auth] Email verification setting unavailable; keeping verification enabled:",
           settingsErr.message,
         );
@@ -650,7 +647,7 @@ export const authController = {
             verificationToken,
           );
         } catch {
-          console.warn("[Auth] Registration verification delivery failed");
+          logger.warn("[Auth] Registration verification delivery failed");
         }
       }
 
@@ -668,7 +665,7 @@ export const authController = {
         }
       } catch (wsErr) {
         // WebSocket emit failure should not break registration
-        console.warn("Failed to emit user:registered event:", wsErr.message);
+        logger.warn("Failed to emit user:registered event:", wsErr.message);
       }
 
       // Publish user registration event asynchronously to decouple welcoming notifications
@@ -678,7 +675,7 @@ export const authController = {
           name: newUser.name,
         });
       } catch (evtErr) {
-        console.warn(
+        logger.warn(
           "Failed to publish user.registered event:",
           evtErr.message,
         );
@@ -763,7 +760,7 @@ export const authController = {
             name: user.name,
           });
         } catch (evtErr) {
-          console.warn(
+          logger.warn(
             "Failed to publish user.registered event for Google user:",
             evtErr.message,
           );
@@ -809,7 +806,7 @@ export const authController = {
           });
         }
       } catch (twoFaErr) {
-        console.error(
+        logger.error(
           "[Auth Google] 2FA check failed (fail-closed):",
           twoFaErr.message,
         );
@@ -884,7 +881,7 @@ export const authController = {
                     "system:limit-enforcement",
                   );
                 }
-                console.log(
+                logger.info(
                   `[Auth Google] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${googleSessionLimit})`,
                 );
               } else {
@@ -900,7 +897,7 @@ export const authController = {
             client?.release();
           }
         } catch (limitErr) {
-          console.error(
+          logger.error(
             "[Auth Google] Session limit enforcement failed (fail-closed):",
             limitErr.message,
           );
@@ -963,7 +960,7 @@ export const authController = {
         },
       });
     } catch (error) {
-      console.error("Google Auth Error:", error);
+      logger.error("Google Auth Error:", error);
       return res
         .status(401)
         .json({ success: false, message: "Invalid Google credential" });
@@ -983,7 +980,7 @@ export const authController = {
           await invalidateSession(sessionId, sessionId);
         } catch (sessionErr) {
           // Non-fatal — still complete the logout
-          console.warn(
+          logger.warn(
             "[Auth] Failed to invalidate session on logout (non-fatal):",
             sessionErr.message,
           );
@@ -995,7 +992,7 @@ export const authController = {
           await invalidateSessionCache(sessionId);
         } catch (cacheErr) {
           // Best-effort: revoked session may briefly re-auth until TTL if this fails.
-          console.warn(
+          logger.warn(
             "[Auth] invalidateSessionCache failed:",
             cacheErr?.message,
           );
@@ -1020,7 +1017,7 @@ export const authController = {
           await invalidateUserCache(req.user.id);
         } catch (cacheErr) {
           // Best-effort: stale user row keeps validating a revoked refresh token.
-          console.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
+          logger.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
         }
       }
       // Evict the SWR-cached /me body for this user so a logged-out browser
@@ -1041,7 +1038,7 @@ export const authController = {
           await deleteCsrfToken(req.authToken);
         } catch (csrfErr) {
           // Best-effort: a logged-out token's CSRF cannot be replayed only if this succeeds.
-          console.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
+          logger.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
         }
       }
       clearAuthCookies(res);
@@ -1068,7 +1065,7 @@ export const authController = {
 
       // Verify refresh token
       if (!process.env.JWT_REFRESH_SECRET) {
-        console.error("CRITICAL: JWT_REFRESH_SECRET not set");
+        logger.error("CRITICAL: JWT_REFRESH_SECRET not set");
       }
       // Refresh token: HS256 is the only algorithm any signer uses.
       const decoded = jwt.verify(refreshToken, getRefreshSecret(), {
@@ -1096,7 +1093,7 @@ export const authController = {
           user = await dbHelpers.findById("users", decoded.id);
         } catch (dbErr) {
           if (isTransientDbError(dbErr)) {
-            console.warn(
+            logger.warn(
               "[Auth] Refresh temporarily unavailable:",
               dbErr.message,
             );
@@ -1138,7 +1135,7 @@ export const authController = {
           const check = verifyRefreshTokenForSession(session, refreshToken);
           if (!check.ok) {
             clearAuthCookies(res);
-            console.warn(
+            logger.warn(
               `[Auth] Refresh rejected for session ${decoded.sessionId}: ${check.reason}`,
             );
             if (check.reason === "replay-detected") {
@@ -1173,13 +1170,13 @@ export const authController = {
                     at: new Date().toISOString(),
                   });
                 } catch (wsErr) {
-                  console.warn(
+                  logger.warn(
                     "[Auth] Replay security-alert emit failed:",
                     wsErr.message,
                   );
                 }
               } catch (revokeErr) {
-                console.warn(
+                logger.warn(
                   "[Auth] Replay session revoke failed:",
                   revokeErr.message,
                 );
@@ -1242,7 +1239,7 @@ export const authController = {
                 sessionId: decoded.sessionId,
               });
             } catch (expErr) {
-              console.warn(
+              logger.warn(
                 "[Auth] Expired session revoke failed:",
                 expErr.message,
               );
@@ -1331,7 +1328,7 @@ export const authController = {
       }
       // Transient infra failure — preserve cookies, let the client retry.
       if (isTransientDbError(error)) {
-        console.warn("[Auth] Refresh temporarily unavailable:", error.message);
+        logger.warn("[Auth] Refresh temporarily unavailable:", error.message);
         return res.status(503).json({
           success: false,
           code: "SERVICE_UNAVAILABLE",
@@ -1388,7 +1385,7 @@ export const authController = {
           resetLink,
         });
       } catch (evtErr) {
-        console.warn(
+        logger.warn(
           "Failed to publish user.password_reset_requested event:",
           evtErr.message,
         );
@@ -1576,7 +1573,7 @@ export const authController = {
           [String(user._id || user.id)],
         );
       } catch (revokeErr) {
-        console.warn(
+        logger.warn(
           "[Auth] Password-reset version bump failed:",
           revokeErr.message,
         );
@@ -1587,7 +1584,7 @@ export const authController = {
           [String(user._id || user.id)],
         );
       } catch (revokeErr) {
-        console.warn(
+        logger.warn(
           "[Auth] Password-reset session revocation failed:",
           revokeErr.message,
         );
@@ -1606,7 +1603,7 @@ export const authController = {
             try {
               await invalidateSessionCache(r.session_id);
             } catch (cacheErr) {
-              console.warn(
+              logger.warn(
                 "[Auth] invalidateSessionCache failed:",
                 cacheErr?.message,
               );
@@ -1615,7 +1612,7 @@ export const authController = {
         }
       } catch (sessErr) {
         // Best-effort: session rows are dead in the DB; only cached copies linger.
-        console.warn(
+        logger.warn(
           "[Auth] password-reset session cache sweep failed:",
           sessErr?.message,
         );
@@ -1623,7 +1620,7 @@ export const authController = {
       try {
         await invalidateUserCache(user._id || user.id);
       } catch (cacheErr) {
-        console.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
+        logger.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
       }
 
       try {
@@ -1631,7 +1628,7 @@ export const authController = {
           email: user.email,
         });
       } catch (evtErr) {
-        console.warn(
+        logger.warn(
           "Failed to publish user.password_changed event:",
           evtErr.message,
         );
@@ -1649,7 +1646,7 @@ export const authController = {
           try {
             await deleteCsrfToken(maybeToken);
           } catch (csrfErr) {
-            console.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
+            logger.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
           }
         }
       }
@@ -1763,7 +1760,7 @@ export const authController = {
               .filter(Boolean);
           } catch (listErr) {
             // Non-fatal: the UPDATE below still revokes; only cache eviction is skipped.
-            console.warn(
+            logger.warn(
               "[Auth] listing sessions for eviction failed:",
               listErr?.message,
             );
@@ -1792,7 +1789,7 @@ export const authController = {
         }
       } catch (revokeErr) {
         // Non-fatal: password is already changed; refresh tokens may linger until expiry.
-        console.warn(
+        logger.warn(
           "[Auth] password-change token revocation failed:",
           revokeErr?.message,
         );
@@ -1803,7 +1800,7 @@ export const authController = {
         try {
           await invalidateSessionCache(sid);
         } catch (cacheErr) {
-          console.warn(
+          logger.warn(
             "[Auth] invalidateSessionCache failed:",
             cacheErr?.message,
           );
@@ -1812,7 +1809,7 @@ export const authController = {
       try {
         await invalidateUserCache(user._id || user.id);
       } catch (cacheErr) {
-        console.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
+        logger.warn("[Auth] invalidateUserCache failed:", cacheErr?.message);
       }
 
       try {
@@ -1820,7 +1817,7 @@ export const authController = {
           email: user.email,
         });
       } catch (evtErr) {
-        console.warn(
+        logger.warn(
           "Failed to publish user.password_changed event:",
           evtErr.message,
         );
@@ -1861,7 +1858,7 @@ export const authController = {
         try {
           await rotateSessionRefreshHash(changeSessionId, newRefreshToken);
         } catch (rotErr) {
-          console.warn(
+          logger.warn(
             "[Auth] Change-password refresh re-issue failed:",
             rotErr.message,
           );
@@ -1877,14 +1874,14 @@ export const authController = {
           try {
             await deleteCsrfToken(req.authToken);
           } catch (csrfErr) {
-            console.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
+            logger.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
           }
         }
         const newCsrfToken = generateCsrfToken();
         try {
           await storeCsrfToken(newAccessToken, newCsrfToken);
         } catch (csrfErr) {
-          console.warn("[Auth] storeCsrfToken failed:", csrfErr?.message);
+          logger.warn("[Auth] storeCsrfToken failed:", csrfErr?.message);
         }
         setCsrfCookie(res, newCsrfToken);
         return res.status(200).json({
@@ -1906,7 +1903,7 @@ export const authController = {
         try {
           await deleteCsrfToken(req.authToken);
         } catch (csrfErr) {
-          console.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
+          logger.warn("[Auth] deleteCsrfToken failed:", csrfErr?.message);
         }
       }
       clearAuthCookies(res);
@@ -2361,7 +2358,7 @@ export const authController = {
             confirmed = true;
         } catch (pwErr) {
           // Non-fatal: falls through to the TOTP check below.
-          console.warn(
+          logger.warn(
             "[Auth] backup-codes password confirmation failed:",
             pwErr?.message,
           );
@@ -2375,7 +2372,7 @@ export const authController = {
           );
         } catch (totpErr) {
           // Non-fatal: a malformed code simply stays unconfirmed.
-          console.warn(
+          logger.warn(
             "[Auth] backup-codes TOTP confirmation failed:",
             totpErr?.message,
           );
@@ -2432,7 +2429,7 @@ export const authController = {
               existingRow.secret,
             );
           } catch (totpErr) {
-            console.warn(
+            logger.warn(
               "[Auth] disable-2FA TOTP confirmation failed:",
               totpErr?.message,
             );
@@ -2589,7 +2586,7 @@ export const authController = {
             await recordLoginAttempt(failEmail, ipAddress, false, userAgent);
           } catch (lockErr) {
             // Non-fatal: the 401 below still denies; only lockout counting is skipped.
-            console.warn(
+            logger.warn(
               "[Auth] 2FA lockout attempt recording failed:",
               lockErr?.message,
             );
@@ -2697,7 +2694,7 @@ export const authController = {
                     "system:limit-enforcement",
                   );
                 }
-                console.log(
+                logger.info(
                   `[Auth 2FA] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
                 );
               } else {
@@ -2713,7 +2710,7 @@ export const authController = {
             client?.release();
           }
         } catch (limitErr) {
-          console.error(
+          logger.error(
             "[Auth] 2FA session limit enforcement failed (fail-closed):",
             limitErr.message,
           );
@@ -2770,7 +2767,7 @@ export const authController = {
           if (user?.email) await clearLoginAttempts(user.email);
         } catch (clearErr) {
           // Non-fatal: stale lockout expires on its own.
-          console.warn("[Auth] clearLoginAttempts failed:", clearErr?.message);
+          logger.warn("[Auth] clearLoginAttempts failed:", clearErr?.message);
         }
 
         res.status(200).json({

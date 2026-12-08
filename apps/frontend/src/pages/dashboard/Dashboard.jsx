@@ -985,18 +985,18 @@ function Dashboard() {
       </Helmet>
 
       {/* Animated Aurora & Constellation Hero Header */}
-      <header className="relative bg-gradient-to-br from-indigo-950 via-indigo-800 to-violet-900 bg-[length:220%_220%] animate-gradient-flow motion-reduce:animate-none border-b border-violet-800/40 overflow-hidden pt-6 pb-10 sm:pt-8 sm:pb-12">
-        <HeroBackdrop />
+      <header className="relative bg-gradient-to-br from-slate-950 via-sky-900 to-teal-700 bg-[length:240%_240%] animate-gradient-flow motion-reduce:animate-none border-b border-cyan-400/25 overflow-hidden pt-6 pb-10 sm:pt-8 sm:pb-12">
+        <HeroBackdrop variant="ocean" />
 
         <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 sm:gap-6">
             <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 animate-slide-in-right motion-reduce:animate-none">
               <Link
                 to="/profile"
-                className="relative group block shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
+                className="relative group block shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                 title="View Profile"
               >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-white/15 backdrop-blur-sm border-2 border-white/30 flex items-center justify-center text-white shadow-sm group-hover:scale-105 group-hover:border-white/60 transition-all duration-200">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-white/15 backdrop-blur-sm border-2 border-cyan-200/45 ring-4 ring-cyan-400/15 flex items-center justify-center text-white shadow-md shadow-cyan-950/30 group-hover:scale-105 group-hover:border-emerald-300/80 group-hover:ring-emerald-400/25 transition-all duration-200">
                   {user?.avatar || user?.avatarUrl || user?.photoURL ? (
                     <img
                       alt={userName || "Profile"}
@@ -1015,7 +1015,11 @@ function Dashboard() {
                 </div>
               </Link>
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-200/90 mb-0.5">
+                <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-200/95 mb-0.5">
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse motion-reduce:animate-none"
+                  />
                   Student Dashboard
                 </p>
                 <h1
@@ -1024,14 +1028,14 @@ function Dashboard() {
                 >
                   Welcome back, {userName.trim().split(/\s+/)[0] || "Student"}
                 </h1>
-                <p className="text-indigo-100/80 text-xs sm:text-sm mt-0.5 truncate">
+                <p className="text-cyan-100/85 text-xs sm:text-sm mt-0.5 truncate">
                   Continue your preparation journey
                 </p>
               </div>
             </div>
 
             {/* Soft Glass Progress Strip */}
-            <div className="bg-white/10 backdrop-blur-md rounded-2xl border border-white/15 p-3 sm:p-3.5 w-full md:w-auto md:min-w-[360px] max-w-full md:max-w-[390px] shrink-0 shadow-sm animate-slide-in-up motion-reduce:animate-none">
+            <div className="bg-slate-950/35 hover:bg-slate-950/40 backdrop-blur-md rounded-2xl border border-cyan-300/20 p-3 sm:p-3.5 w-full md:w-auto md:min-w-[360px] max-w-full md:max-w-[390px] shrink-0 shadow-lg shadow-cyan-950/30 transition-colors duration-300 animate-slide-in-up motion-reduce:animate-none">
               <div className="flex items-center justify-between gap-2 mb-2.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Flame className="w-4 h-4 text-amber-300 shrink-0 animate-pulse-subtle motion-reduce:animate-none" />
@@ -1039,40 +1043,40 @@ function Dashboard() {
                     Your Progress
                   </span>
                 </div>
-                <span className="px-2.5 py-0.5 bg-white/15 rounded-full text-[11px] text-white font-semibold tabular-nums shrink-0 border border-white/20">
+                <span className="px-2.5 py-0.5 bg-gradient-to-r from-amber-400/20 to-emerald-400/20 rounded-full text-[11px] text-amber-100 font-semibold tabular-nums shrink-0 border border-amber-300/35">
                   {userStats.streak} Day Streak
                 </span>
               </div>
               <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">
                   <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
                     {userStats.testsTaken}
                   </p>
-                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
                     Tests
                   </p>
                 </div>
-                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
-                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-cyan-200 leading-none truncate w-full">
                     {userStats.accuracy}%
                   </p>
-                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
                     Accuracy
                   </p>
                 </div>
-                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
-                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-teal-200 leading-none truncate w-full">
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-emerald-300/45 flex flex-col justify-center items-center transition-all duration-200">
+                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-300 leading-none truncate w-full">
                     {userStats.rank}
                   </p>
-                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
                     Rank
                   </p>
                 </div>
-                <div className="text-center px-1.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 hover:-translate-y-0.5 border border-white/10 flex flex-col justify-center items-center transition-all duration-200">
+                <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">
                   <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
                     {userStats.timeSpent}
                   </p>
-                  <p className="text-indigo-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
+                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
                     Time
                   </p>
                 </div>

@@ -13,6 +13,7 @@ import {
   isProUser as isProUserHelper,
 } from "../shared/utils/user-utils.js";
 import { clearAuthCookies } from "../modules/auth/auth.service.js";
+import logger from "../infrastructure/logger/logger.js";
 
 export const ROLES = {
   USER: "user",
@@ -51,7 +52,7 @@ async function getCachedSession(sessionId) {
         localSessionCache.delete(String(sessionId));
         return null;
       } catch (err) {
-        console.warn("[Auth] Redis getCachedSession error:", err.message);
+        logger.warn("[Auth] Redis getCachedSession error:", err.message);
       }
     }
   }
@@ -95,7 +96,7 @@ export async function setCachedSession(
           Math.max(60, Math.round(ttlMs / 1000)),
         )
         .catch((err) => {
-          console.warn("[Auth] Redis setCachedSession error:", err.message);
+          logger.warn("[Auth] Redis setCachedSession error:", err.message);
         });
     }
   }
@@ -108,20 +109,47 @@ export async function invalidateSessionCache(sessionId) {
     const redis = getRedisClient();
     if (redis) {
       await redis.del(`session:${sessionId}`).catch((err) => {
-        console.warn("[Auth] Redis invalidateSessionCache error:", err.message);
+        logger.warn("[Auth] Redis invalidateSessionCache error:", err.message);
       });
     }
   }
 }
 
+function getLocalSessionEntry(sessionId) {
+  if (!sessionId) return null;
+  const key = String(sessionId);
+  const entry = localSessionCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    localSessionCache.delete(key);
+    return null;
+  }
+  return entry.session;
+}
+
+function getLocalUserEntry(id) {
+  if (id === undefined || id === null) return null;
+  const strKey = String(id);
+  const numKey = typeof id === "string" && /^\d+$/.test(id) ? Number(id) : null;
+  const entry =
+    localUserCache.get(id) ??
+    localUserCache.get(strKey) ??
+    (numKey !== null ? localUserCache.get(numKey) : undefined);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    localUserCache.delete(id);
+    localUserCache.delete(strKey);
+    if (numKey !== null) localUserCache.delete(numKey);
+    return null;
+  }
+  return entry.user;
+}
+
 async function getCachedUser(id) {
   // 1. Check L1 in-memory cache first (0.001ms)
-  const entry = localUserCache.get(id);
-  if (entry) {
-    if (Date.now() <= entry.expiresAt) {
-      return entry.user;
-    }
-    localUserCache.delete(id);
+  const localUser = getLocalUserEntry(id);
+  if (localUser) {
+    return localUser;
   }
 
   // 2. Check L2 Redis only if L1 missed and Redis is ready
@@ -139,14 +167,14 @@ async function getCachedUser(id) {
           return user;
         }
       } catch (err) {
-        console.warn("[Auth] Redis getCachedUser error:", err.message);
+        logger.warn("[Auth] Redis getCachedUser error:", err.message);
       }
     }
   }
   return null;
 }
 
-async function setCachedUser(id, user) {
+export async function setCachedUser(id, user) {
   // 1. Immediately store in L1 in-memory cache
   if (localUserCache.size >= USER_CACHE_MAX) {
     const firstKey = localUserCache.keys().next().value;
@@ -161,7 +189,7 @@ async function setCachedUser(id, user) {
       redis
         .set(`user:cache:${id}`, JSON.stringify(user), "EX", 60)
         .catch((err) => {
-          console.warn("[Auth] Redis setCachedUser error:", err.message);
+          logger.warn("[Auth] Redis setCachedUser error:", err.message);
         });
     }
   }
@@ -169,11 +197,15 @@ async function setCachedUser(id, user) {
 
 export async function invalidateUserCache(id) {
   localUserCache.delete(id);
+  localUserCache.delete(String(id));
+  if (typeof id === "string" && /^\d+$/.test(id)) {
+    localUserCache.delete(Number(id));
+  }
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
       redis.del(`user:cache:${id}`).catch((err) => {
-        console.warn("[Auth] Redis invalidateUserCache error:", err.message);
+        logger.warn("[Auth] Redis invalidateUserCache error:", err.message);
       });
     }
   }
@@ -352,7 +384,7 @@ async function enforceSessionExpiry(decoded, user) {
         [key],
       )
       .catch((writeErr) => {
-        console.warn(
+        logger.warn(
           "[Auth] Session activity write failed (fail-open):",
           writeErr.message,
         );
@@ -371,11 +403,11 @@ async function enforceSessionExpiry(decoded, user) {
     // Fail-closed: any DB lookup error after idle cache miss must not silently
     // extend the session. Surface as 503 so protect() returns SERVICE_UNAVAILABLE.
     if (err && err.code === "42703") {
-      console.warn(
+      logger.warn(
         "[Auth] user_sessions activity columns missing — failing closed until migration runs",
       );
     } else {
-      console.warn(
+      logger.warn(
         "[Auth] Session expiry lookup failed (fail-closed):",
         err && err.message,
       );
@@ -401,21 +433,64 @@ const AUTH_RATE_LIMIT_MAX = parseInt(
   10,
 );
 
+const isActiveSessionValidSync = (sessionId, rememberMe = false) => {
+  if (!sessionId) return false;
+  const session = getLocalSessionEntry(sessionId);
+  if (!session || session.isActive !== true) return false;
+
+  const idleEntry = idleActivityCache.get(getIdleActivityKey(sessionId));
+  if (idleEntry) {
+    const idleThreshold = rememberMe
+      ? SESSION_IDLE_REMEMBER_ME_TIMEOUT_MS
+      : ADMIN_IDLE_TIMEOUT_MS;
+    const expired = isSessionExpired(
+      { created_at: idleEntry.createdAt, last_activity: idleEntry.activityTs },
+      idleThreshold,
+      SESSION_ABSOLUTE_TIMEOUT_MS,
+    );
+    if (expired.expired) return false;
+  }
+  return true;
+};
+
+const isActiveAdminUserRecord = (user) => {
+  if (!user || user.isActive === false) return false;
+  if (user.isAdmin !== true && user.role !== ROLES.ADMIN) return false;
+  const isVerified = user.isEmailVerified ?? user.emailVerified ?? false;
+  if (isVerified === false && process.env.NODE_ENV === "production") {
+    return false;
+  }
+  return true;
+};
+
 /**
- * Helper to check if a request comes from a verified admin.
- * ONLY inspects req.user set by protect() after JWT verification.
- * Origin / jwt.decode bypasses removed - unverified claims must not skip rate limits.
+ * Helper to check if a request comes from a verified, non-revoked admin.
+ * Inspects verified req.user when protect() has run, or verifies the JWT
+ * AND validates current session + admin user state from L1 auth caches
+ * (failing closed on missing sessionId, cache miss, revocation, or demotion).
  */
 export const isUserAdminRequest = (req) => {
   if (!req) return false;
   try {
     if (
       req.user &&
+      req.user.isActive !== false &&
       (req.user.isAdmin === true || req.user.role === ROLES.ADMIN)
     ) {
+      if (!req.authVerified) {
+        if (req.user.sessionId) {
+          const cachedSession = getLocalSessionEntry(req.user.sessionId);
+          if (cachedSession && cachedSession.isActive !== true) return false;
+        }
+        if (req.user.id !== undefined && req.user.id !== null) {
+          const cachedUser = getLocalUserEntry(req.user.id);
+          if (cachedUser && !isActiveAdminUserRecord(cachedUser)) return false;
+        }
+      }
       return true;
     }
-    // If protect() has not executed yet, cryptographically verify token
+    // If protect() has not executed yet, cryptographically verify token AND
+    // validate current session + admin status (fail-closed on stale/uncached JWT).
     const authHeader = req.headers?.authorization;
     const token =
       (authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null) ||
@@ -424,12 +499,32 @@ export const isUserAdminRequest = (req) => {
       const decoded = jwt.verify(token, process.env.JWT_SECRET, {
         algorithms: ["HS256"],
       });
+      const isValidTokenType =
+        !decoded?.type || ["session", "web", "phone"].includes(decoded.type);
+      const hasAdminClaim =
+        decoded?.isAdmin === true || decoded?.role === ROLES.ADMIN;
       if (
-        (decoded?.isAdmin === true || decoded?.role === ROLES.ADMIN) &&
-        (!decoded.type || ["session", "web", "phone"].includes(decoded.type))
+        !isValidTokenType ||
+        !hasAdminClaim ||
+        !decoded?.sessionId ||
+        decoded?.id === undefined ||
+        decoded?.id === null
       ) {
-        return true;
+        return false;
       }
+
+      const rememberMe =
+        decoded.rememberMe === true || decoded.remember_me === true;
+      if (!isActiveSessionValidSync(decoded.sessionId, rememberMe)) {
+        return false;
+      }
+
+      const cachedUser = getLocalUserEntry(decoded.id);
+      if (!isActiveAdminUserRecord(cachedUser)) {
+        return false;
+      }
+
+      return true;
     }
   } catch {
     // fail closed
@@ -519,12 +614,10 @@ export const protect = async (req, res, next) => {
     }
 
     if (!decoded.sessionId) {
-      return res
-        .status(401)
-        .json({
-          success: false,
-          message: "A valid device session is required",
-        });
+      return res.status(401).json({
+        success: false,
+        message: "A valid device session is required",
+      });
     }
 
     // PERF: kick off the user lookup immediately so it runs concurrently with
@@ -614,7 +707,7 @@ export const protect = async (req, res, next) => {
             // be verified. Fail closed in production instead of granting a
             // temporary authenticated pass.
             if (process.env.NODE_ENV === "production") {
-              console.error(
+              logger.error(
                 "[Auth] user_sessions table missing in production; denying request",
               );
               return res.status(503).json({
@@ -625,7 +718,7 @@ export const protect = async (req, res, next) => {
             }
             // Non-production only: local/test databases may predate the
             // user_sessions migration, so allow a short provisional pass.
-            console.warn(
+            logger.warn(
               "[Auth] user_sessions table missing, skipping session check (non-production only)",
             );
             await setCachedSession(
@@ -634,7 +727,7 @@ export const protect = async (req, res, next) => {
               60_000,
             );
           } else if (isTransientDbError(sessionErr)) {
-            console.warn(
+            logger.warn(
               "[Auth] Session validation temporarily unavailable:",
               sessionErr.message,
             );
@@ -644,7 +737,7 @@ export const protect = async (req, res, next) => {
               message: "Service temporarily unavailable. Please try again.",
             });
           } else {
-            console.error(
+            logger.error(
               "[Auth] Session validation query failed (fatal):",
               sessionErr.message,
             );
@@ -658,7 +751,7 @@ export const protect = async (req, res, next) => {
     if (userLookupError) {
       if (isTransientDbError(userLookupError)) {
         // Transient infra failure — keep the session alive, ask client to retry.
-        console.warn(
+        logger.warn(
           "[Auth] User lookup temporarily unavailable during protect check:",
           userLookupError.message,
         );
@@ -779,7 +872,7 @@ export const protect = async (req, res, next) => {
     // brief backend warmup would appear as a mass logout to all users whose
     // requests land in that window.
     if (isTransientDbError(error)) {
-      console.warn(
+      logger.warn(
         "[Auth] Protect check temporarily unavailable; returning 503:",
         error.message,
       );
@@ -850,12 +943,10 @@ export const requireImageAuth = async (req, res, next) => {
     }
 
     if (!decoded.sessionId) {
-      return res
-        .status(401)
-        .json({
-          success: false,
-          message: "A valid device session is required",
-        });
+      return res.status(401).json({
+        success: false,
+        message: "A valid device session is required",
+      });
     }
 
     // Validate the session is still active when one is attached to the token.
@@ -899,11 +990,11 @@ export const requireImageAuth = async (req, res, next) => {
           // imagery to a potentially revoked session. Transient infra blips
           // get 503 (retryable); definitive errors get 401.
           if (sessionErr.code === "42P01") {
-            console.warn(
+            logger.warn(
               "[ImageAuth] user_sessions table missing, skipping session check",
             );
           } else if (isTransientDbError(sessionErr)) {
-            console.warn(
+            logger.warn(
               "[ImageAuth] session check temporarily unavailable:",
               sessionErr.message,
             );
@@ -913,7 +1004,7 @@ export const requireImageAuth = async (req, res, next) => {
               message: "Service temporarily unavailable. Please try again.",
             });
           } else {
-            console.error(
+            logger.error(
               "[ImageAuth] session check failed (fail-closed):",
               sessionErr.message,
             );
@@ -1044,7 +1135,7 @@ export const optionalAuth = async (req, res, next) => {
             if (sessionErr.code === "42P01") {
               // skip session validation, treat as authenticated if JWT is valid
             } else {
-              console.error(
+              logger.error(
                 "[Auth] Session validation query failed (fatal):",
                 sessionErr.message,
               );

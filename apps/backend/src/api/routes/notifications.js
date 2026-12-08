@@ -10,6 +10,7 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { idsMatch } from "../../services/core/common.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -67,7 +68,7 @@ router.get("/", protect, async (req, res) => {
       notifications = rows.map(({ _total_count, ...row }) => row);
       unreadCount = isUnreadOnly ? total : unreadResult?.rows[0]?.count || 0;
     } catch (sqlError) {
-      console.warn(
+      logger.warn(
         "Notifications raw SQL failed, falling back to ORM:",
         sqlError.message,
       );
@@ -185,7 +186,7 @@ router.get("/", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get notifications error:", error);
+    logger.error("Get notifications error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -225,7 +226,7 @@ router.get("/unread-count", protect, async (req, res) => {
       count: notifications.length,
     });
   } catch (error) {
-    console.error("Get unread count error:", error);
+    logger.error("Get unread count error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -261,7 +262,7 @@ router.put("/:id/read", protect, async (req, res) => {
       message: "Notification marked as read",
     });
   } catch (error) {
-    console.error("Mark read error:", error);
+    logger.error("Mark read error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -287,7 +288,7 @@ router.put("/read-all", protect, async (req, res) => {
       count: result.rowCount || 0,
     });
   } catch (error) {
-    console.error("Mark all read error:", error);
+    logger.error("Mark all read error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -323,7 +324,7 @@ router.delete("/clear-all", protect, async (req, res) => {
       count: notifications.length,
     });
   } catch (error) {
-    console.error("Clear all notifications error:", error);
+    logger.error("Clear all notifications error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -358,7 +359,7 @@ router.delete("/:id", protect, async (req, res) => {
       message: "Notification deleted",
     });
   } catch (error) {
-    console.error("Delete notification error:", error);
+    logger.error("Delete notification error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -453,7 +454,7 @@ router.post("/push-token", protect, async (req, res) => {
       data: result.subscription || { registered: true },
     });
   } catch (error) {
-    console.error("Register push token error:", error);
+    logger.error("Register push token error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -496,7 +497,7 @@ router.post("/admin/send", protect, admin, async (req, res) => {
       message: "Notification sent successfully",
     });
   } catch (error) {
-    console.error("Send notification error:", error);
+    logger.error("Send notification error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -562,7 +563,7 @@ router.post("/admin/broadcast", protect, admin, async (req, res) => {
       }
     } catch (countErr) {
       // Fail-open to the row-length check below if the COUNT probe fails.
-      console.warn(
+      logger.warn(
         "Broadcast COUNT probe failed, falling back to row-length check:",
         countErr.message,
       );
@@ -604,7 +605,7 @@ router.post("/admin/broadcast", protect, admin, async (req, res) => {
         ]);
         createdCount = result.rowCount;
       } catch (err) {
-        console.error("Batch insert failed:", err);
+        logger.error("Batch insert failed:", err);
         throw err;
       }
     }
@@ -615,7 +616,7 @@ router.post("/admin/broadcast", protect, admin, async (req, res) => {
       message: `Notification sent to ${createdCount} users`,
     });
   } catch (error) {
-    console.error("Broadcast notification error:", error);
+    logger.error("Broadcast notification error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

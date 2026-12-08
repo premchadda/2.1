@@ -4,6 +4,7 @@ import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { isFeatureEnabled } from "../../services/SettingsService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -170,7 +171,7 @@ router.get(
         client?.release();
       }
     } catch (error) {
-      console.error("Funnel analytics error:", error);
+      logger.error("Funnel analytics error:", error);
       res.status(500).json({
         success: false,
         error: "Failed to fetch funnel analytics",
@@ -300,7 +301,7 @@ router.get(
         client?.release();
       }
     } catch (error) {
-      console.error("Cohort analytics error:", error);
+      logger.error("Cohort analytics error:", error);
       res.status(500).json({
         success: false,
         error: "Failed to fetch cohort analytics",
@@ -438,7 +439,7 @@ router.get(
         client?.release();
       }
     } catch (error) {
-      console.error("Engagement analytics error:", error);
+      logger.error("Engagement analytics error:", error);
       res.status(500).json({
         success: false,
         error: "Failed to fetch engagement analytics",

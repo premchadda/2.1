@@ -1,6 +1,7 @@
 import express from "express";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -19,7 +20,7 @@ router.get(["/admin/plans", "/plans"], async (req, res) => {
     );
     res.json({ plans: result.rows });
   } catch (error) {
-    console.error("Error fetching plans:", error);
+    logger.error("Error fetching plans:", error);
     res.status(500).json({ error: "Failed to fetch plans" });
   }
 });
@@ -77,7 +78,7 @@ router.post(["/admin/plans", "/plans"], async (req, res) => {
 
     res.json({ success: true, plan: result.rows[0] });
   } catch (error) {
-    console.error("Error creating plan:", error);
+    logger.error("Error creating plan:", error);
     res.status(500).json({ error: "Failed to create plan" });
   }
 });
@@ -94,7 +95,7 @@ router.delete(["/admin/plans/:planId", "/plans/:planId"], async (req, res) => {
 
     res.json({ success: true });
   } catch (error) {
-    console.error("Error deleting plan:", error);
+    logger.error("Error deleting plan:", error);
     res.status(500).json({ error: "Failed to delete plan" });
   }
 });
@@ -117,7 +118,7 @@ router.get(["/admin/features", "/features"], async (req, res) => {
 
     res.json({ features: result.rows, featuresByPlan });
   } catch (error) {
-    console.error("Error fetching features:", error);
+    logger.error("Error fetching features:", error);
     res.status(500).json({ error: "Failed to fetch features" });
   }
 });
@@ -136,7 +137,7 @@ router.put(["/admin/features/:id", "/features/:id"], async (req, res) => {
 
     res.json({ success: true });
   } catch (error) {
-    console.error("Error updating feature:", error);
+    logger.error("Error updating feature:", error);
     res.status(500).json({ error: "Failed to update feature" });
   }
 });
@@ -204,7 +205,7 @@ router.get(["/admin/analytics", "/analytics"], async (req, res) => {
       })),
     });
   } catch (error) {
-    console.error("Error fetching analytics:", error);
+    logger.error("Error fetching analytics:", error);
     res.status(500).json({ error: "Failed to fetch analytics" });
   }
 });
@@ -249,7 +250,7 @@ router.get(["/admin/subscriptions", "/", "/list"], async (req, res) => {
       totalPages: Math.ceil(countResult.rows[0].count / limit),
     });
   } catch (error) {
-    console.error("Error fetching subscriptions:", error);
+    logger.error("Error fetching subscriptions:", error);
     res.status(500).json({ error: "Failed to fetch subscriptions" });
   }
 });
@@ -286,7 +287,7 @@ router.post(["/admin/subscriptions", "/"], async (req, res) => {
 
     res.json({ success: true, subscription: result.rows[0] });
   } catch (error) {
-    console.error("Error creating subscription:", error);
+    logger.error("Error creating subscription:", error);
     res.status(500).json({ error: "Failed to create subscription" });
   }
 });
@@ -324,7 +325,7 @@ router.delete(
 
       res.json({ success: true });
     } catch (error) {
-      console.error("Error cancelling subscription:", error);
+      logger.error("Error cancelling subscription:", error);
       res.status(500).json({ error: "Failed to cancel subscription" });
     }
   },

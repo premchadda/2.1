@@ -3,6 +3,7 @@ import { validateDomainEvent as assertDomainEventContract } from "../events/even
 import { pool } from "../database/postgres-helpers.js";
 import { sweepStaleAttempts } from "../../modules/attempts/attemptCleaner.service.js";
 import * as dbReplicas from "../../../config/database-replicas.js";
+import logger from "../logger/logger.js";
 
 let pollerTimeout = null;
 let consecutiveFailures = 0;
@@ -17,7 +18,7 @@ export const startOutboxPoller = (intervalMs = 5000) => {
   if (pollerTimeout) return;
   stopped = false;
 
-  console.log(
+  logger.info(
     `\n📬 [Outbox Poller] Initializing Transactional Outbox Poller (base interval: ${intervalMs}ms)...`,
   );
 
@@ -63,7 +64,7 @@ export const startOutboxPoller = (intervalMs = 5000) => {
 
       for (const row of res.rows) {
         try {
-          console.log(
+          logger.info(
             `📬 [Outbox Poller] Dispatching event: ${row.event_type} (${row.id})`,
           );
 
@@ -109,11 +110,11 @@ export const startOutboxPoller = (intervalMs = 5000) => {
             [row.id],
           );
 
-          console.log(
+          logger.info(
             `📬 [Outbox Poller] Event ${row.id} marked as processed.`,
           );
         } catch (eventError) {
-          console.error(
+          logger.error(
             `❌ [Outbox Poller] Failed event processing for ${row.id}:`,
             eventError.message,
           );
@@ -145,7 +146,7 @@ export const startOutboxPoller = (intervalMs = 5000) => {
         intervalMs * Math.pow(2, consecutiveFailures - 1),
         MAX_BACKOFF_MS,
       );
-      console.error(
+      logger.error(
         `❌ [Outbox Poller] Error polling outbox table (failure #${consecutiveFailures}, retrying in ${backoff / 1000}s):`,
         err.message,
       );
@@ -174,7 +175,7 @@ export const stopOutboxPoller = () => {
     pollerTimeout = null;
     consecutiveFailures = 0;
     isPolling = false;
-    console.log("📬 [Outbox Poller] Outbox poller stopped.");
+    logger.info("📬 [Outbox Poller] Outbox poller stopped.");
   }
 };
 
@@ -184,7 +185,7 @@ let isCleaning = false;
 export const startAttemptCleaner = (intervalMs = 60000) => {
   if (cleanerInterval) return;
 
-  console.log(
+  logger.info(
     `🧹 [Attempt Cleaner] Initializing Auto-Recovery Attempt Session Cleaner (interval: ${intervalMs}ms)...`,
   );
 
@@ -203,7 +204,7 @@ export const startAttemptCleaner = (intervalMs = 60000) => {
       // leaderboards and performance analytics.
       await sweepStaleAttempts({ client });
     } catch (err) {
-      console.error(
+      logger.error(
         "❌ [Attempt Cleaner] Error auto-cleaning stale attempts:",
         err.message,
       );
@@ -220,6 +221,6 @@ export const stopAttemptCleaner = () => {
   if (cleanerInterval) {
     clearInterval(cleanerInterval);
     cleanerInterval = null;
-    console.log("🧹 [Attempt Cleaner] Stale attempt session cleaner stopped.");
+    logger.info("🧹 [Attempt Cleaner] Stale attempt session cleaner stopped.");
   }
 };

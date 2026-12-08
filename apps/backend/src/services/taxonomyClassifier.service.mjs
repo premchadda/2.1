@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import logger from '../infrastructure/logger/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -90,7 +91,7 @@ export async function classifyBatch({ labels, inputs, instructions = '', tier = 
       if (attempt === maxRetries) {
         throw err;
       }
-      console.warn(`[classifier.dev] Request error: ${err.message}. Retrying in ${delay}ms...`);
+      logger.warn(`[classifier.dev] Request error: ${err.message}. Retrying in ${delay}ms...`);
       await new Promise(r => setTimeout(r, delay));
       delay *= 2;
     }
@@ -196,7 +197,7 @@ export class TaxonomyClassifier {
     const questionTexts = questions.map(q => sanitizeQuestionText(q.question_text));
 
     // Step 1: Predict Chapters in a single batch
-    console.log(`[TaxonomyClassifier] Classifying chapters for ${questions.length} questions against ${chapterLabels.length} chapters...`);
+    logger.info(`[TaxonomyClassifier] Classifying chapters for ${questions.length} questions against ${chapterLabels.length} chapters...`);
     const chapterResults = await classifyBatch({
       labels: chapterLabels,
       inputs: questionTexts,
@@ -232,7 +233,7 @@ export class TaxonomyClassifier {
       questionsByChapter.get(chId).push({ index: i, item });
     }
 
-    console.log(`[TaxonomyClassifier] Classifying topics across ${questionsByChapter.size} unique predicted chapters...`);
+    logger.info(`[TaxonomyClassifier] Classifying topics across ${questionsByChapter.size} unique predicted chapters...`);
     for (const [chId, group] of questionsByChapter.entries()) {
       const topics = this.topicsByChapter.get(chId) || [];
       if (topics.length === 0) {
@@ -281,7 +282,7 @@ export class TaxonomyClassifier {
       questionsByTopic.get(tId).push({ index: i, item });
     }
 
-    console.log(`[TaxonomyClassifier] Classifying subtopics across ${questionsByTopic.size} unique predicted topics...`);
+    logger.info(`[TaxonomyClassifier] Classifying subtopics across ${questionsByTopic.size} unique predicted topics...`);
     for (const [tId, group] of questionsByTopic.entries()) {
       const subtopics = this.subtopicsByTopic.get(tId) || [];
       if (subtopics.length === 0) {

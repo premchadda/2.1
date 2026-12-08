@@ -5,6 +5,7 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -84,7 +85,7 @@ router.get("/", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get current affairs error:", error);
+    logger.error("Get current affairs error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

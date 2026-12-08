@@ -3,6 +3,7 @@ import {
   pool,
   withTransaction,
 } from "../infrastructure/database/postgres-helpers.js";
+import logger from "../infrastructure/logger/logger.js";
 
 /**
  * Certificate Generation Engine
@@ -160,7 +161,7 @@ class CertificateService {
         issuedAt: cert.issued_at,
       };
     } catch (err) {
-      console.error("[Certificate] Verification failed:", err.message);
+      logger.error("[Certificate] Verification failed:", err.message);
       return {
         isValid: false,
         message: "Certificate verification system unavailable",
@@ -180,7 +181,7 @@ class CertificateService {
       );
       return rows.length > 0;
     } catch (err) {
-      console.error("[Certificate] Revoke failed:", err.message);
+      logger.error("[Certificate] Revoke failed:", err.message);
       return false;
     }
   }

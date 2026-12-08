@@ -12,6 +12,7 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { deleteCacheByPrefix } from "../../infrastructure/cache/cacheService.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -182,7 +183,7 @@ const resolveBookmarkEntity = async (itemType, itemId) => {
         if (qRes.rows.length > 0)
           return stripAnswerKeys(dbHelpers.toCamel(qRes.rows[0]));
       } catch (e) {
-        console.warn("Direct question lookup failed:", e.message);
+        logger.warn("Direct question lookup failed:", e.message);
       }
       return null;
     }
@@ -346,7 +347,7 @@ const batchResolveBookmarkEntities = async (
           }
         }
       } catch (err) {
-        console.warn(
+        logger.warn(
           `[Bookmarks Batch Enrichment] failed for ${itemType}:`,
           err.message,
         );
@@ -375,7 +376,7 @@ export const getUnifiedBookmarkedQuestionIds = async (userId) => {
       if (Number.isInteger(n) && n > 0) ids.add(n);
     }
   } catch (e) {
-    console.warn(
+    logger.warn(
       "[Bookmarks bridge] question_bookmarks read failed:",
       e.message,
     );
@@ -392,7 +393,7 @@ export const getUnifiedBookmarkedQuestionIds = async (userId) => {
       if (Number.isInteger(n) && n > 0) ids.add(n);
     }
   } catch (e) {
-    console.warn("[Bookmarks bridge] bookmarks read failed:", e.message);
+    logger.warn("[Bookmarks bridge] bookmarks read failed:", e.message);
   }
   return [...ids];
 };
@@ -414,7 +415,7 @@ router.get("/count", bookmarkListLimiter, async (req, res) => {
       data: { count },
     });
   } catch (error) {
-    console.error("Get bookmarks count error:", error);
+    logger.error("Get bookmarks count error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -508,7 +509,7 @@ router.get(
         total,
       });
     } catch (error) {
-      console.error("Get bookmarks error:", error);
+      logger.error("Get bookmarks error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -624,7 +625,7 @@ router.post("/", bookmarkLimiter, async (req, res) => {
       message: "Bookmark created successfully",
     });
   } catch (error) {
-    console.error("Create bookmark error:", error);
+    logger.error("Create bookmark error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -684,7 +685,7 @@ router.put("/:id", bookmarkLimiter, async (req, res) => {
       message: "Bookmark updated successfully",
     });
   } catch (error) {
-    console.error("Update bookmark error:", error);
+    logger.error("Update bookmark error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -727,7 +728,7 @@ router.delete("/:id", bookmarkLimiter, async (req, res) => {
       message: "Bookmark removed successfully",
     });
   } catch (error) {
-    console.error("Delete bookmark error:", error);
+    logger.error("Delete bookmark error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -764,7 +765,7 @@ router.get(
         bookmarkId: bookmark?._id || null,
       });
     } catch (error) {
-      console.error("Check bookmark error:", error);
+      logger.error("Check bookmark error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -885,7 +886,7 @@ router.post("/toggle", bookmarkLimiter, async (req, res) => {
       });
     }
   } catch (error) {
-    console.error("Toggle bookmark error:", error);
+    logger.error("Toggle bookmark error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

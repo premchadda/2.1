@@ -18,6 +18,13 @@ import {
   execSavepoint,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { mapClassXToQuestion } from "./classxImporter.js";
+import {
+  assertImportTargetAllowed,
+  buildLintFailures,
+  loadExistingQuestionsForTests,
+  normalizeTargetTestId,
+} from "./importGuards.js";
+import { syncTestPlacementStats } from "../../modules/tests/questionPlacements.js";
 
 export const SOURCE_NAMES = {
   classx: "classx",
@@ -418,23 +425,48 @@ export async function batchImport(rows, config = {}, onProgress = null) {
   let client;
 
   try {
+    const targetTestId = normalizeTargetTestId(config.testId);
+    const effectiveConfig = { ...config, testId: targetTestId };
     client = await pool.connect();
     await client.query("BEGIN");
+    await assertImportTargetAllowed(client, targetTestId);
+
+    const mappedRows = rows.map((row, index) => ({
+      index,
+      mapped: mapClassXToQuestion(row, effectiveConfig),
+    }));
+    const lintFailures = buildLintFailures(
+      mappedRows,
+      await loadExistingQuestionsForTests(client, [targetTestId]),
+    );
 
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-      const batch = rows.slice(i, i + BATCH_SIZE);
+      const batchEnd = Math.min(i + BATCH_SIZE, rows.length);
 
-      for (let j = 0; j < batch.length; j++) {
-        const globalIndex = i + j;
+      for (let globalIndex = i; globalIndex < batchEnd; globalIndex++) {
         const spName = `sp_enh_${Number(globalIndex)}`;
         await execSavepoint(client, "SAVEPOINT", spName);
         try {
-          const row = batch[j];
-          const mapped = mapClassXToQuestion(row, config);
+          const mapped = mappedRows[globalIndex].mapped;
 
           if (!mapped) {
             await execSavepoint(client, "RELEASE SAVEPOINT", spName);
             results.skipped++;
+            results.errors.push({
+              index: globalIndex,
+              message: "Invalid or missing question text",
+            });
+            continue;
+          }
+
+          const lintErrors = lintFailures.get(globalIndex);
+          if (lintErrors) {
+            await execSavepoint(client, "RELEASE SAVEPOINT", spName);
+            results.skipped++;
+            results.errors.push({
+              index: globalIndex,
+              message: `Lint failed: ${lintErrors.join("; ")}`,
+            });
             continue;
           }
 
@@ -458,13 +490,13 @@ export async function batchImport(rows, config = {}, onProgress = null) {
               marks, negative_marks, difficulty, question_type, language,
               image_url, solution_image_url, source, imported_from,
               external_question_id, topic_id, section_id, test_id,
-              is_active, created_at, updated_at
+              is_active, status, created_at, updated_at
             ) VALUES (
               $1, $2, $3, $4,
               $5, $6, $7, $8, $9,
               $10, $11, $12, $13,
               $14, $15, $16, $17,
-              true, NOW(), NOW()
+              false, 'draft', NOW(), NOW()
             ) RETURNING id`,
             [
               mapped.questionText,
@@ -521,19 +553,14 @@ export async function batchImport(rows, config = {}, onProgress = null) {
 
       // Report progress
       if (onProgress) {
-        onProgress(Math.min(i + BATCH_SIZE, rows.length), rows.length);
+        onProgress(batchEnd, rows.length);
       }
     }
 
-    // Update test stats
-    if (config.testId && results.imported > 0) {
-      await client.query(
-        `UPDATE tests SET
-          total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-          updated_at = NOW()
-         WHERE id = $1`,
-        [config.testId],
-      );
+    // Update test stats from active placements only: imported questions are
+    // drafts, so a raw junction count would inflate a live test's totals.
+    if (targetTestId && results.imported > 0) {
+      await syncTestPlacementStats(client, targetTestId);
     }
 
     // Log import
@@ -550,7 +577,7 @@ export async function batchImport(rows, config = {}, onProgress = null) {
         JSON.stringify(results.errors.slice(0, 100)),
         config.userId || null,
         JSON.stringify({
-          testId: config.testId,
+          testId: targetTestId,
           format: config.format,
           batchSize: BATCH_SIZE,
         }),

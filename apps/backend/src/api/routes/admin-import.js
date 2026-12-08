@@ -165,7 +165,7 @@ router.post("/import/classx", handleImportUpload, async (req, res) => {
       },
     });
   } catch (error) {
-    sendError(res, error);
+    sendError(res, error, error.statusCode || 500);
   }
 });
 
@@ -213,7 +213,7 @@ router.post("/import/classx/preview", handleImportUpload, async (req, res) => {
       },
     });
   } catch (error) {
-    sendError(res, error);
+    sendError(res, error, error.statusCode || 500);
   }
 });
 
@@ -327,7 +327,7 @@ router.post("/import/classx/tests", handleImportUpload, async (req, res) => {
       },
     });
   } catch (error) {
-    sendError(res, error);
+    sendError(res, error, error.statusCode || 500);
   }
 });
 

@@ -4,6 +4,7 @@ import fs from 'fs'
 import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 import { dirname } from 'path'
+import logger from '../logger/logger.js';
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -107,7 +108,7 @@ const validateFileContent = (filePath, mimetype) => {
     }
     return true
   } catch (error) {
-    console.error('File content validation error:', error.message)
+    logger.error('File content validation error:', error.message)
     return false
   }
 }

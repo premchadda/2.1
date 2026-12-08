@@ -6,6 +6,7 @@ import {
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { validateStats } from "../../shared/utils/stats-validation.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -85,7 +86,7 @@ router.get("/", responseCache("public-stats", 600), async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get public stats error:", error);
+    logger.error("Get public stats error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

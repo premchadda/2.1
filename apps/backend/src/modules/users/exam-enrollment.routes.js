@@ -96,7 +96,7 @@ router.post(
         ),
       });
     } catch (error) {
-      console.error("[Enroll Exam] Error:", error);
+      logger.error("[Enroll Exam] Error:", error);
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -168,7 +168,7 @@ router.delete("/unenroll-exam/:examId", protect, async (req, res) => {
       ),
     });
   } catch (error) {
-    console.error("[Unenroll Exam] Error:", error);
+    logger.error("[Unenroll Exam] Error:", error);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

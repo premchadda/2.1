@@ -1,4 +1,5 @@
 import { isAdminEndpoint } from "./origin.middleware.js";
+import logger from "../infrastructure/logger/logger.js";
 
 /**
  * Admin IP allowlist middleware for /api/admin endpoints (new control #13).
@@ -82,7 +83,7 @@ export const adminIpAllowlist = (req, res, next) => {
     // No allowlist configured → passthrough (no-op).
     if (!warnedUnset && process.env.NODE_ENV === "production") {
       warnedUnset = true;
-      console.warn(
+      logger.warn(
         "[Admin IP Allowlist] WARN: ALLOWED_ADMIN_IPS is unset in production (SEC-02). Network-layer IP restriction is inactive; admin routes rely on JWT/API key/CORS.",
       );
     }
@@ -94,7 +95,7 @@ export const adminIpAllowlist = (req, res, next) => {
     // Fail-closed: an allowlist was configured but zero entries parsed to a
     // valid IP/CIDR (typo, bad format). Passing through would silently disable
     // the control, so refuse admin traffic loudly instead.
-    console.error(
+    logger.error(
       "[Admin IP Allowlist] FATAL: allowlist configured but no valid entries parsed — denying admin traffic",
     );
     return res.status(500).json({
@@ -118,7 +119,7 @@ export const adminIpAllowlist = (req, res, next) => {
   const allowed = rules.some(({ base, mask }) => (clientLong & mask) === base);
 
   if (!allowed) {
-    console.warn(
+    logger.warn(
       `[Admin IP Allowlist] BLOCKED: ${clientIp} not in ALLOWED_ADMIN_IPS`,
     );
     return res.status(403).json({

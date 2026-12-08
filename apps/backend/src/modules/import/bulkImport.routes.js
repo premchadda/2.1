@@ -21,6 +21,7 @@ import {
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { invalidatePracticeCaches } from "../../utils/cache.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const invalidateBulkImportCaches = async () => {
   await Promise.allSettled([
@@ -646,7 +647,7 @@ router.get(
  * @desc    Imports only the selected tests from the cached temp file in sequence.
  */
 router.post("/full-test/import-selected", protect, admin, async (req, res) => {
-  console.log(
+  logger.info(
     "[Bulk Import] Received import-selected request. Selected count:",
     req.body?.indices?.length,
     "StorageMode:",
@@ -657,7 +658,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
   try {
     const { indices, strict } = req.body;
     if (!Array.isArray(indices) || indices.length === 0) {
-      console.warn("[Bulk Import] No indices provided in request body");
+      logger.warn("[Bulk Import] No indices provided in request body");
       return res
         .status(400)
         .json({ success: false, message: "No tests selected for import." });
@@ -704,7 +705,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
         await fs.access(legacyPath);
         tempPath = legacyPath;
       } catch {
-        console.error(
+        logger.error(
           "[Bulk Import] Temp file not found at session/legacy paths",
         );
         return res.status(404).json({
@@ -723,7 +724,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
       : Array.isArray(json?.tests)
         ? json.tests
         : [json];
-    console.log(
+    logger.info(
       `[Bulk Import] Loaded ${tests.length} tests from temp JSON file.`,
     );
 
@@ -737,7 +738,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     for (const index of indices) {
       const idx = parseInt(index, 10);
       if (idx < 0 || idx >= tests.length) {
-        console.warn(
+        logger.warn(
           `[Bulk Import] Index ${idx} is out of bounds (total tests: ${tests.length})`,
         );
         results.failed.push({ index: idx, error: "Index out of bounds" });
@@ -745,7 +746,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
       }
 
       const test = tests[idx];
-      console.log(
+      logger.info(
         `[Bulk Import] Starting import for test index ${idx}: "${test.title}"`,
       );
       try {
@@ -759,7 +760,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
         };
 
         const importRes = await importFullTest(test, config);
-        console.log(
+        logger.info(
           `[Bulk Import] Successfully imported test index ${idx}. Test ID in DB: ${importRes.testId}`,
         );
         results.imported.push({
@@ -772,7 +773,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
           errors: importRes.errors,
         });
       } catch (err) {
-        console.error(
+        logger.error(
           `[Bulk Import] Error importing test index ${idx} ("${test.title}"):`,
           err,
         );
@@ -784,7 +785,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
       }
     }
 
-    console.log("[Bulk Import] Import process completed. Summary:", {
+    logger.info("[Bulk Import] Import process completed. Summary:", {
       succeeded: results.imported.length,
       failed: results.failed.length,
     });
@@ -796,7 +797,7 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
       data: results,
     });
   } catch (error) {
-    console.error(
+    logger.error(
       "[Bulk Import] Critical error in import-selected handler:",
       error,
     );

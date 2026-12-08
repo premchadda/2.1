@@ -4,6 +4,7 @@ import {
   dbHelpers,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -106,7 +107,7 @@ const getPypCategoriesHandler = async (req, res) => {
       totalAttemptsFormatted: formatAttemptCount(totalAttempts),
     });
   } catch (error) {
-    console.error("PYP categories error:", error);
+    logger.error("PYP categories error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -205,7 +206,7 @@ router.get("/categories/:catSlug/exams", async (req, res) => {
       count: exams.length,
     });
   } catch (error) {
-    console.error("PYP category exams error:", error);
+    logger.error("PYP category exams error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -509,7 +510,7 @@ router.get("/exams/:examSlug", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("PYP exam papers error:", error);
+    logger.error("PYP exam papers error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -573,7 +574,7 @@ router.get("/exams/:examSlug/insights", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("PYP insights error:", error);
+    logger.error("PYP insights error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

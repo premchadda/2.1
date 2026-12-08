@@ -6,6 +6,7 @@ import {
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -189,7 +190,7 @@ router.get("/", optionalAuth, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get practice questions error:", error);
+    logger.error("Get practice questions error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

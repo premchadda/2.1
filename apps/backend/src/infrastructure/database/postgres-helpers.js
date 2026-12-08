@@ -17,6 +17,7 @@ import {
 import { ValidationError } from "../../middleware/error.middleware.js";
 import { getRedisClient, isRedisReady } from "../cache/redisClient.js";
 import { encryptPii, decryptPii } from "../../shared/utils/piiCrypto.js";
+import logger from "../logger/logger.js";
 
 // Configurable default row limit for query helpers. Override via the
 // DEFAULT_QUERY_LIMIT env var (falls back to 1000 to avoid loading whole
@@ -96,11 +97,11 @@ const prepareDbValues = (table, dbData) => {
 // Only skip validation in development environments
 if (process.env.PG_SSL_REJECT_UNAUTHORIZED === "false") {
   if (process.env.NODE_ENV === "production") {
-    console.error(
+    logger.error(
       "WARNING: SSL certificate validation disabled in production — this is a security risk",
     );
   } else {
-    console.warn("SSL certificate validation disabled (development only)");
+    logger.warn("SSL certificate validation disabled (development only)");
   }
 }
 
@@ -273,9 +274,9 @@ class PostgresHelpers {
       // M3: never log bound parameters — they can contain PII (emails, phones,
       // tokens). Log only the error and a parameter COUNT so operators can still
       // diagnose without leaking user data.
-      console.error("DB Query Error:", error.message);
-      console.error("SQL:", sql);
-      console.error("Param count:", Array.isArray(params) ? params.length : 0);
+      logger.error("DB Query Error:", error.message);
+      logger.error("SQL:", sql);
+      logger.error("Param count:", Array.isArray(params) ? params.length : 0);
       throw error;
     }
   }
@@ -359,7 +360,7 @@ class PostgresHelpers {
 
       this.metadataPrefetched = true;
     } catch (error) {
-      console.error("[DB] Prefetch Metadata Error:", error.message);
+      logger.error("[DB] Prefetch Metadata Error:", error.message);
     }
   }
 
@@ -403,7 +404,7 @@ class PostgresHelpers {
           new Set(colResult.rows.map((r) => r.column_name)),
         );
       } catch (error) {
-        console.error(
+        logger.error(
           `[DB] filterToExistingColumns fallback for "${table}":`,
           error.message,
         );
@@ -549,7 +550,7 @@ class PostgresHelpers {
       }
 
       if (!dropIfMismatch) {
-        console.warn(
+        logger.warn(
           `[DB] Skipping FK ${table}.${column}; existing constraint points to ${existingForeignKey.foreign_table_name}.${existingForeignKey.foreign_column_name}.`,
         );
         return false;
@@ -567,7 +568,7 @@ class PostgresHelpers {
       foreignColumn,
     );
     if (orphanCount > 0) {
-      console.warn(
+      logger.warn(
         `[DB] Skipping FK ${table}.${column} -> ${foreignTable}.${foreignColumn}; found ${orphanCount} orphaned row(s).`,
       );
       return false;
@@ -585,7 +586,7 @@ class PostgresHelpers {
     );
 
     await this.ensureIndex(table, column, indexName);
-    console.log(
+    logger.info(
       `[DB] Added FK ${table}.${column} -> ${foreignTable}.${foreignColumn}`,
     );
     return true;
@@ -602,7 +603,7 @@ class PostgresHelpers {
 
     const changes = results.filter((applied) => applied).length;
     if (changes > 0)
-      console.log(
+      logger.info(
         `[DB] Finished relations reconciliation. Applied ${changes} changes.`,
       );
     return changes;
@@ -613,7 +614,7 @@ class PostgresHelpers {
   // no-op kept for backward-compat only. Calling it does NOT create any tables. Any new
   // DDL MUST go through a migration file, never here. See migrations/048 + README.md.
   async initTables() {
-    console.log(
+    logger.info(
       "[DB] Skip runtime table creation (DDL): Database schema is managed via SQL migrations.",
     );
     return true;
@@ -769,7 +770,7 @@ class PostgresHelpers {
       }
     } catch (error) {
       // Never throw from getSelectColumns — degrade safely to SELECT *.
-      console.error(
+      logger.error(
         `[DB] getSelectColumns fallback to * for "${table}":`,
         error.message,
       );
@@ -910,7 +911,7 @@ class PostgresHelpers {
     } catch (error) {
       // Log full error (not just message) so DB bugs are visible in logs.
       // Callers receive [] to avoid crashing, but the error is not silent.
-      console.error(`DB Find Error (${collection}):`, error);
+      logger.error(`DB Find Error (${collection}):`, error);
       return [];
     }
   }
@@ -1014,7 +1015,7 @@ class PostgresHelpers {
       const result = await readPool.query(sql, values);
       return result.rows.map((row) => this.toCamel(row));
     } catch (error) {
-      console.error(`DB FindReadOnly Error (${collection}):`, error.message);
+      logger.error(`DB FindReadOnly Error (${collection}):`, error.message);
       return [];
     }
   }
@@ -1051,7 +1052,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
-      console.error(`DB FindById Error (${collection}):`, error.message);
+      logger.error(`DB FindById Error (${collection}):`, error.message);
       return null;
     }
   }
@@ -1087,10 +1088,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
-      console.error(
-        `DB FindByIdReadOnly Error (${collection}):`,
-        error.message,
-      );
+      logger.error(`DB FindByIdReadOnly Error (${collection}):`, error.message);
       return null;
     }
   }
@@ -1175,7 +1173,7 @@ class PostgresHelpers {
       const result = await this.pool.query(sql, values);
       return this.toCamel(result.rows[0]) || null;
     } catch (error) {
-      console.error(`DB FindOne Error (${collection}):`, error.message);
+      logger.error(`DB FindOne Error (${collection}):`, error.message);
       return null;
     }
   }
@@ -1303,7 +1301,7 @@ class PostgresHelpers {
 
     // Validate format before querying (fail fast)
     if (!this.isValidPublicId(publicId)) {
-      console.warn(`Invalid public_id format: ${publicId}`);
+      logger.warn(`Invalid public_id format: ${publicId}`);
       return null;
     }
 
@@ -1317,7 +1315,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
-      console.error(`DB findByPublicId Error (${collection}):`, error.message);
+      logger.error(`DB findByPublicId Error (${collection}):`, error.message);
       return null;
     }
   }
@@ -1333,7 +1331,7 @@ class PostgresHelpers {
 
     // Validate format before querying (fail fast)
     if (!this.isValidPublicId(publicId)) {
-      console.warn(`Invalid public_id format: ${publicId}`);
+      logger.warn(`Invalid public_id format: ${publicId}`);
       return null;
     }
 
@@ -1345,7 +1343,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
-      console.error(
+      logger.error(
         `DB findByPublicIdReadOnly Error (${collection}):`,
         error.message,
       );
@@ -1377,7 +1375,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
-      console.error(
+      logger.error(
         `DB findByPublicIdUuid Error (${collection}):`,
         error.message,
       );
@@ -1494,12 +1492,12 @@ class PostgresHelpers {
           client
             .incr(`metrics:${metricName}`)
             .catch((err) =>
-              console.error(`[metrics] incr failed: ${err?.message || err}`),
+              logger.error(`[metrics] incr failed: ${err?.message || err}`),
             );
         }
       }
     } catch (err) {
-      console.error(`[metrics] check failed: ${err?.message || err}`);
+      logger.error(`[metrics] check failed: ${err?.message || err}`);
     }
   }
 
@@ -1638,15 +1636,15 @@ class PostgresHelpers {
         )
           .then((subjectId) => {
             if (subjectId)
-              this.resequenceAndPrefixCurriculum(subjectId).catch(
-                console.error,
+              this.resequenceAndPrefixCurriculum(subjectId).catch((err) =>
+                logger.error(err),
               );
           })
-          .catch(console.error);
+          .catch((err) => logger.error(err));
       }
       return inserted;
     } catch (error) {
-      console.error(`DB Insert Error (${collection}):`, error.message);
+      logger.error(`DB Insert Error (${collection}):`, error.message);
       throw error;
     }
   }
@@ -1699,7 +1697,7 @@ class PostgresHelpers {
       const result = await db.query(sql, allValues);
       return result.rows.map((row) => this.toCamel(row));
     } catch (error) {
-      console.error(`DB InsertMany Error (${collection}):`, error.message);
+      logger.error(`DB InsertMany Error (${collection}):`, error.message);
       throw error;
     }
   }
@@ -1750,13 +1748,13 @@ class PostgresHelpers {
       const camelKeys = keys.map((key) =>
         key.replace(/_([a-z])/g, (_, c) => c.toUpperCase()),
       );
-      console.log(
+      logger.info(
         `\n🗄️  [DB Update] collection: ${collection} | table: ${table}`,
       );
-      console.log(`   📝 fields: ${camelKeys.join(", ")}`);
-      console.log(`   🔑 id: ${id} (numericId: ${numericId})`);
-      console.log(`   📊 sql: ${sql.substring(0, 150)}...`);
-      console.log(`   ──`.repeat(25));
+      logger.info(`   📝 fields: ${camelKeys.join(", ")}`);
+      logger.info(`   🔑 id: ${id} (numericId: ${numericId})`);
+      logger.info(`   📊 sql: ${sql.substring(0, 150)}...`);
+      logger.info(`   ──`.repeat(25));
     }
 
     try {
@@ -1764,7 +1762,7 @@ class PostgresHelpers {
       const result = await db.query(sql, values);
       if (result.rows.length === 0) return null;
       if (process.env.DB_LOG_QUERIES === "true") {
-        console.log(`   ✅ Updated 1 row in ${table}`);
+        logger.info(`   ✅ Updated 1 row in ${table}`);
       }
       const updated = this.toCamel(result.rows[0]);
       if (["units", "chapters", "topics", "subtopics"].includes(collection)) {
@@ -1775,15 +1773,15 @@ class PostgresHelpers {
         )
           .then((subjectId) => {
             if (subjectId)
-              this.resequenceAndPrefixCurriculum(subjectId).catch(
-                console.error,
+              this.resequenceAndPrefixCurriculum(subjectId).catch((err) =>
+                logger.error(err),
               );
           })
-          .catch(console.error);
+          .catch((err) => logger.error(err));
       }
       return updated;
     } catch (error) {
-      console.error(`   ❌ DB Update Error (${collection}):`, error.message);
+      logger.error(`   ❌ DB Update Error (${collection}):`, error.message);
       throw error;
     }
   }
@@ -1808,11 +1806,13 @@ class PostgresHelpers {
       const deleteSql = `DELETE FROM ${quoteIdentifier(table)} WHERE id = $1`;
       await this.pool.query(deleteSql, [numericId]);
       if (subjectId) {
-        this.resequenceAndPrefixCurriculum(subjectId).catch(console.error);
+        this.resequenceAndPrefixCurriculum(subjectId).catch((err) =>
+          logger.error(err),
+        );
       }
       return true;
     } catch (error) {
-      console.error(`DB Delete Error (${collection}):`, error.message);
+      logger.error(`DB Delete Error (${collection}):`, error.message);
       return false;
     }
   }
@@ -1871,7 +1871,7 @@ class PostgresHelpers {
       const result = await this.pool.query(sql, values);
       return result.rowCount;
     } catch (error) {
-      console.error(`DB DeleteMany Error (${collection}):`, error.message);
+      logger.error(`DB DeleteMany Error (${collection}):`, error.message);
       return 0;
     }
   }
@@ -2282,7 +2282,7 @@ class PostgresHelpers {
         }
       });
     } catch (err) {
-      console.error(
+      logger.error(
         "Error auto-prefixing/resequencing curriculum (transaction rolled back):",
         err.message,
       );
@@ -2317,7 +2317,7 @@ class PostgresHelpers {
       }
     }
     if (errors.length > 0) {
-      console.error("[DB] Error while closing pools:", errors.join("; "));
+      logger.error("[DB] Error while closing pools:", errors.join("; "));
     }
   }
 }
@@ -2329,10 +2329,10 @@ export const testConnection = async (maxAttempts = 1, initialDelayMs = 0) => {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const res = await pool.query("SELECT NOW()");
-      console.log("PostgreSQL database connected (", res.rows[0].now, ")");
+      logger.info("PostgreSQL database connected (", res.rows[0].now, ")");
       return true;
     } catch (err) {
-      console.error(
+      logger.error(
         `PostgreSQL Connection Error (attempt ${attempt}/${attempts}):`,
         err.message,
       );

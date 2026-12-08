@@ -816,7 +816,7 @@ router.post("/roles/:id/assign", protect, admin, async (req, res) => {
         }
       } catch (grantErr) {
         // Non-fatal: default to the empty set so unauthorized grants stay denied.
-        console.warn(
+        logger.warn(
           "[Roles] Failed to load granter permissions (defaulting to none):",
           grantErr?.message,
         );

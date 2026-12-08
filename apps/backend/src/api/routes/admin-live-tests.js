@@ -12,6 +12,7 @@ import {
 import { protect, admin } from "../../middleware/auth.middleware.js";
 
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -343,7 +344,7 @@ router.post("/bulk", async (req, res) => {
         const session = await createOrUpdateLiveSession(item);
         created.push(mapLiveTestRow(session));
       } catch (err) {
-        console.warn("[AdminLiveTests] Bulk item error:", err.message);
+        logger.warn("[AdminLiveTests] Bulk item error:", err.message);
       }
     }
 

@@ -10,6 +10,7 @@ import {
   getRedisClient,
 } from "../infrastructure/cache/redisClient.js";
 import { SLOW_REQUEST_MS } from "../infrastructure/logger/requestLogFormat.js";
+import logger from "../infrastructure/logger/logger.js";
 
 // In-memory fallback metrics storage
 const memoryMetrics = {
@@ -184,7 +185,7 @@ export const monitoringMiddleware = (req, res, next) => {
       duration > SLOW_REQUEST_MS &&
       req.headers["x-request-id"] !== "warmup"
     ) {
-      console.warn(
+      logger.warn(
         `[SLOW REQUEST] ${method} ${requestPath} - ${duration}ms - ${status}`,
       );
     }
@@ -343,7 +344,7 @@ export const metricsHandler = async (req, res) => {
  */
 export const errorTrackingMiddleware = (err, req, res, next) => {
   // Log error
-  console.error("[ERROR]", {
+  logger.error("[ERROR]", {
     message: err.message,
     stack: process.env.NODE_ENV === "development" ? err.stack : undefined,
     path: req.path,

@@ -20,6 +20,7 @@ import {
 import { logAuditEvent } from "../../middleware/audit.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 // getClientIp is imported from ../../shared/utils/clientIp.js
 
@@ -53,7 +54,7 @@ const ensureUserSessionsTable = async () => {
       existing?.rows?.[0]?.table_exists &&
       existing?.rows?.[0]?.has_hash_col
     ) {
-      console.log("[Sessions] user_sessions table ready ✓");
+      logger.info("[Sessions] user_sessions table ready ✓");
       return;
     }
 
@@ -71,7 +72,7 @@ const ensureUserSessionsTable = async () => {
         (idColCheck.rows[0].data_type === "integer" ||
           idColCheck.rows[0].data_type === "bigint")
       ) {
-        console.log(
+        logger.info(
           "[Sessions] Migrating user_sessions.id from SERIAL to VARCHAR",
         );
         await pool.query(
@@ -121,7 +122,7 @@ const ensureUserSessionsTable = async () => {
     const cols = colCheck?.rows ? colCheck.rows.map((r) => r.column_name) : [];
 
     if (cols.includes("userId")) {
-      console.log(
+      logger.info(
         "[Sessions] Migrating user_sessions columns from camelCase → snake_case",
       );
       const renames = [
@@ -217,7 +218,7 @@ const ensureUserSessionsTable = async () => {
           WHERE is_active = true
       `);
     } catch (uxErr) {
-      console.warn(
+      logger.warn(
         "[Sessions] ux_user_sessions_active_fingerprint not created:",
         uxErr.message,
       );
@@ -237,9 +238,9 @@ const ensureUserSessionsTable = async () => {
     // Note: id column is VARCHAR (created by dbHelpers), not SERIAL.
     // captureSession generates explicit string ids like 'sess_<timestamp>_<random>'.
 
-    console.log("[Sessions] user_sessions table ready ✓");
+    logger.info("[Sessions] user_sessions table ready ✓");
   } catch (err) {
-    console.error("[Sessions] ensureUserSessionsTable failed:", err.message);
+    logger.error("[Sessions] ensureUserSessionsTable failed:", err.message);
   }
 };
 
@@ -466,7 +467,7 @@ const sessionController = {
         },
       });
     } catch (error) {
-      console.error("[Sessions] getAllSessions error:", error);
+      logger.error("[Sessions] getAllSessions error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -489,7 +490,7 @@ const sessionController = {
       `);
       res.json({ success: true, data: result.rows[0] });
     } catch (error) {
-      console.error("[Sessions] getSessionStats error:", error);
+      logger.error("[Sessions] getSessionStats error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -504,7 +505,7 @@ const sessionController = {
       await invalidateSession(sessionId, String(req.user.id));
       res.json({ success: true, message: "Session revoked" });
     } catch (error) {
-      console.error("[Sessions] revokeAnySession error:", error);
+      logger.error("[Sessions] revokeAnySession error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -539,7 +540,7 @@ const sessionController = {
       }
       res.json({ success: true, message: `Revoked ${revoked} session(s)` });
     } catch (error) {
-      console.error("[Sessions] revokeUserSessions error:", error);
+      logger.error("[Sessions] revokeUserSessions error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -577,7 +578,7 @@ const sessionController = {
       }));
       res.json({ success: true, data: mapped });
     } catch (error) {
-      console.error("[Sessions] getUserSessionsById error:", error);
+      logger.error("[Sessions] getUserSessionsById error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -617,7 +618,7 @@ const sessionController = {
         data: { sessionLimit: limit },
       });
     } catch (error) {
-      console.error("[Sessions] updateSessionLimit error:", error);
+      logger.error("[Sessions] updateSessionLimit error:", error);
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -656,7 +657,7 @@ export const createSession = async (
         for (const row of sessionsToRevoke) {
           await invalidateSession(row.session_id, "system:limit-enforcement");
         }
-        console.log(
+        logger.info(
           `[Sessions] Revoked ${sessionsToRevoke.length} old session(s) for user ${userId} to enforce limit of ${limit}`,
         );
       }
@@ -670,11 +671,11 @@ export const createSession = async (
     };
     const sessionId = await captureSession(fakeReq, parseInt(userId), "web");
 
-    console.log(`[Sessions] Created session ${sessionId} for user ${userId}`);
+    logger.info(`[Sessions] Created session ${sessionId} for user ${userId}`);
     return sessionId;
   } catch (err) {
     // Don't break login if session creation fails — log and continue
-    console.error("[Sessions] createSession failed (non-fatal):", err.message);
+    logger.error("[Sessions] createSession failed (non-fatal):", err.message);
     return null;
   }
 };

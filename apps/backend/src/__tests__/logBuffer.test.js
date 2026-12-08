@@ -44,6 +44,40 @@ describe("LogBuffer Engine", () => {
     expect(entry.details.safeField).toBe("visible-data");
   });
 
+  test("redacts a bare JWT in a URL path but keeps the useful path", () => {
+    // Issue #83: GET /api/auth/verify-email/<JWT> must never reach the buffer
+    // in cleartext, even though the token is a bare path segment.
+    const jwt = [
+      Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
+        "base64url",
+      ),
+      Buffer.from(JSON.stringify({ id: 1, refreshTokenVersion: 0 })).toString(
+        "base64url",
+      ),
+      "c2lnbmF0dXJlLXZhbHVl",
+    ].join(".");
+    const entry = logBuffer.push({
+      level: "info",
+      source: "http",
+      message: `GET /api/auth/verify-email/${jwt} 200 - 5ms`,
+    });
+
+    expect(entry.message).not.toContain(jwt);
+    expect(entry.message).toContain("/api/auth/verify-email/");
+    expect(entry.message).toContain("[REDACTED]");
+    expect(entry.message).toContain("200 - 5ms");
+  });
+
+  test("fully redacts bare PII matches (email) with no partial leak", () => {
+    const entry = logBuffer.push({
+      level: "info",
+      message: "contact john.doe@example.com for details",
+    });
+    expect(entry.message).not.toContain("john.doe@example.com");
+    expect(entry.message).toContain("[REDACTED]");
+    expect(entry.message).toContain("for details");
+  });
+
   test("should filter logs by level and search term", () => {
     logBuffer.push({ level: "info", message: "User profile accessed" });
     logBuffer.push({

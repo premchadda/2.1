@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Helmet } from "react-helmet-async";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { api } from "../../shared/lib/dataService";
@@ -15,7 +15,7 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 import { formatTime } from "../../shared/lib/format.js";
-import { getErrorStatus } from "../../shared/lib/apiClient.js";
+import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
 import {
   getEstimatedReadingSeconds,
   formatReadingTime,
@@ -25,6 +25,32 @@ import "./TestInterface.css";
 
 const DEFAULT_MARKS_PER_QUESTION = 2;
 const DEFAULT_NEGATIVE_MARKS = 0.5;
+
+const getOptionLabel = (option) => {
+  if (option === null || option === undefined) return "";
+  if (typeof option === "string" || typeof option === "number") {
+    return String(option);
+  }
+  if (typeof option === "object") {
+    return String(option.text ?? option.en ?? option.label ?? option.value ?? "");
+  }
+  return String(option);
+};
+
+const normalizeLiveQuestionType = (question) => {
+  const raw = String(
+    question?.type ?? question?.questionType ?? question?.question_type ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  if (["msq", "multi_correct", "multiple_correct"].includes(raw)) return "msq";
+  if (["numeric", "numerical", "integer"].includes(raw)) return "numeric";
+  if (["true_false", "true-false", "boolean"].includes(raw)) {
+    return "true-false";
+  }
+  if (["descriptive", "subjective"].includes(raw)) return "descriptive";
+  return "mcq";
+};
 
 const LiveTestInterface = () => {
   const { liveTestId } = useParams();
@@ -38,6 +64,7 @@ const LiveTestInterface = () => {
   const endTimeRef = useRef(0);
 
   const [test, setTest] = useState(null);
+  const [loadError, setLoadError] = useState(null);
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [answers, setAnswers] = useState({});
   const [timeLeft, setTimeLeft] = useState(0);
@@ -47,6 +74,7 @@ const LiveTestInterface = () => {
   const [markedForReview, setMarkedForReview] = useState(new Set());
   const [visitedQuestions, setVisitedQuestions] = useState(new Set());
   const [attemptId, setAttemptId] = useState(null);
+  const submittingRef = useRef(false);
   const { confirm, ConfirmDialog } = useConfirm();
 
   const fetchLiveRank = useCallback(async () => {
@@ -69,7 +97,8 @@ const LiveTestInterface = () => {
     if (!test || isSubmitted) return;
 
     // Prevent double-submit
-    if (window._liveTestSubmitting) return;
+    if (submittingRef.current || window._liveTestSubmitting) return;
+    submittingRef.current = true;
     window._liveTestSubmitting = true;
 
     try {
@@ -79,6 +108,7 @@ const LiveTestInterface = () => {
       });
 
       setIsSubmitted(true);
+      submittingRef.current = false;
       window._liveTestSubmitting = false;
 
       // Clear client-side dashboard cache & invalidate queries so dashboard and tests refresh immediately
@@ -100,12 +130,21 @@ const LiveTestInterface = () => {
     } catch (error) {
       logger.error("Error submitting test:", error?.message ?? error);
       toast.error("Error submitting test");
+      submittingRef.current = false;
       window._liveTestSubmitting = false;
     }
-  }, [test, isSubmitted, answers, liveTestId, navigate, timeLeft]);
+  }, [test, isSubmitted, answers, liveTestId, navigate, queryClient, timeLeft]);
+
+  useEffect(() => {
+    return () => {
+      submittingRef.current = false;
+      window._liveTestSubmitting = false;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
+    setLoadError(null);
     const fetchTest = async () => {
       try {
         const [testResponse, startResponse] = await Promise.all([
@@ -122,22 +161,89 @@ const LiveTestInterface = () => {
         const liveTest = testResponse.data?.data;
         const startData = startResponse.data?.data;
         if (liveTest && startData) {
-          setTest(liveTest);
+          const resolvedQuestions =
+            Array.isArray(startData.questions) && startData.questions.length > 0
+              ? startData.questions
+              : Array.isArray(liveTest.questions)
+                ? liveTest.questions
+                : [];
+          setTest({
+            ...liveTest,
+            questions: resolvedQuestions,
+          });
+
+          if (startData.answers && typeof startData.answers === "object") {
+            const restoredAnswers = {};
+            const restoredVisited = new Set([0]);
+            if (Array.isArray(startData.answers)) {
+              startData.answers.forEach((entry) => {
+                const idx =
+                  entry?.questionIndex !== undefined
+                    ? Number(entry.questionIndex)
+                    : resolvedQuestions.findIndex(
+                        (q) => String(q.id) === String(entry?.questionId),
+                      );
+                if (
+                  Number.isInteger(idx) &&
+                  idx >= 0 &&
+                  idx < resolvedQuestions.length
+                ) {
+                  const val = entry.selectedOption ?? entry.answer;
+                  if (val !== undefined && val !== null) {
+                    restoredAnswers[idx] = val;
+                    restoredVisited.add(idx);
+                  }
+                }
+              });
+            } else {
+              Object.entries(startData.answers).forEach(([key, val]) => {
+                if (val === undefined || val === null) return;
+                const idxById = resolvedQuestions.findIndex(
+                  (q) => String(q.id) === String(key),
+                );
+                const numericKey = /^\d+$/.test(key) ? Number(key) : -1;
+                const targetIdx =
+                  idxById >= 0
+                    ? idxById
+                    : numericKey >= 0 && numericKey < resolvedQuestions.length
+                      ? numericKey
+                      : -1;
+                if (targetIdx >= 0) {
+                  restoredAnswers[targetIdx] = val;
+                  restoredVisited.add(targetIdx);
+                }
+              });
+            }
+            if (Object.keys(restoredAnswers).length > 0) {
+              setAnswers(restoredAnswers);
+              setVisitedQuestions(restoredVisited);
+            }
+          }
+
           const durationSeconds =
             (startData.duration ?? liveTest.duration ?? 0) * 60;
+          const serverNowMs = startData.serverTime
+            ? new Date(startData.serverTime).getTime()
+            : Date.now();
+          const clockOffsetMs = Number.isFinite(serverNowMs)
+            ? serverNowMs - Date.now()
+            : 0;
           const authoritativeDeadline =
             startData.deadlineAt ||
             startData.endTime ||
             liveTest.endTime ||
             liveTest.end_time ||
             null;
-          const deadlineMs = authoritativeDeadline
+          const parsedDeadlineMs = authoritativeDeadline
             ? new Date(authoritativeDeadline).getTime()
-            : Date.now() + durationSeconds * 1000;
-          // Anchor the deadline once; the countdown effect derives timeLeft from
-          // this instead of decrementing, so tab throttling cannot slow it.
-          endTimeRef.current = Number.isFinite(deadlineMs)
-            ? deadlineMs
+            : Number.isFinite(startData.remainingSeconds)
+              ? serverNowMs + Math.max(0, startData.remainingSeconds) * 1000
+              : serverNowMs + durationSeconds * 1000;
+          // Anchor the deadline once (compensated for server clock skew);
+          // the countdown effect derives timeLeft from this instead of
+          // decrementing, so tab throttling cannot slow it.
+          endTimeRef.current = Number.isFinite(parsedDeadlineMs)
+            ? parsedDeadlineMs - clockOffsetMs
             : Date.now() + durationSeconds * 1000;
           setTimeLeft(
             Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
@@ -148,7 +254,38 @@ const LiveTestInterface = () => {
         }
       } catch (error) {
         if (api.isCancel(error)) return;
-        logger.error("Error fetching test:", error?.message ?? error);
+        const status = getErrorStatus(error);
+        const details = getErrorDetails(error);
+        const msg =
+          details?.message || error?.message || "Failed to load live test";
+        const code = details?.code || null;
+
+        if (status === 401) {
+          navigate("/login", {
+            state: { from: `/live-tests/${liveTestId}`, message: msg },
+          });
+          return;
+        }
+        if (status === 403 && details?.requiresPro) {
+          toast.error("Pro Pass required for this test. Upgrade to continue.", {
+            icon: "👑",
+          });
+          navigate("/pass");
+          return;
+        }
+        if (
+          code === "ATTEMPT_ALREADY_COMPLETED" ||
+          /already completed/i.test(msg)
+        ) {
+          setIsSubmitted(true);
+          setLoadError({
+            code: code || "ATTEMPT_ALREADY_COMPLETED",
+            message: msg,
+          });
+          return;
+        }
+        setLoadError({ code, message: msg });
+        logger.error("Error fetching test:", msg);
       } finally {
         setLoading(false);
       }
@@ -156,7 +293,7 @@ const LiveTestInterface = () => {
 
     fetchTest();
     return () => controller.abort();
-  }, [liveTestId]);
+  }, [liveTestId, navigate]);
 
   useEffect(() => {
     if (!test || isSubmitted) return;
@@ -165,23 +302,41 @@ const LiveTestInterface = () => {
     // (often to once per minute), so decrementing a counter made the clock run
     // ~60x slow and auto-submit never fired at the real deadline. Deriving
     // timeLeft from a fixed deadline keeps it accurate regardless of throttling.
-    const timer = setInterval(() => {
+    const syncRemaining = () => {
+      if (!endTimeRef.current) return;
       const remaining = Math.max(
         0,
         Math.ceil((endTimeRef.current - Date.now()) / 1000),
       );
       setTimeLeft(remaining);
-      if (remaining <= 0) clearInterval(timer);
-    }, 1000);
+    };
 
-    return () => clearInterval(timer);
+    syncRemaining();
+    const timer = setInterval(syncRemaining, 1000);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        syncRemaining();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [test, isSubmitted]);
 
   useEffect(() => {
-    if (timeLeft <= 0 && timeLeft !== null && test && !isSubmitted) {
+    if (
+      timeLeft <= 0 &&
+      endTimeRef.current > 0 &&
+      test &&
+      !isSubmitted &&
+      !loadError
+    ) {
       handleSubmit();
     }
-  }, [timeLeft, test, isSubmitted, handleSubmit]);
+  }, [timeLeft, test, isSubmitted, loadError, handleSubmit]);
 
   useEffect(() => {
     if (!test || isSubmitted) return;
@@ -360,7 +515,7 @@ const LiveTestInterface = () => {
       } else if (["1", "2", "3", "4"].includes(key)) {
         const question = test?.questions?.[currentQuestion];
         if (!question) return;
-        if (question.type === "mcq") {
+        if (normalizeLiveQuestionType(question) === "mcq") {
           const optionIndex = parseInt(key, 10) - 1;
           // Options are either a plain array or a localized
           // `{ en: [...], hi: [...] }` object. `.length` is undefined on the
@@ -371,7 +526,7 @@ const LiveTestInterface = () => {
             : (question.options?.en ?? []);
           if (opts.length && optionIndex < opts.length) {
             e.preventDefault();
-            handleAnswerChange(opts[optionIndex]);
+            handleAnswerChange(getOptionLabel(opts[optionIndex]));
           }
         }
       }
@@ -388,6 +543,15 @@ const LiveTestInterface = () => {
         answer: value,
       });
     } catch (error) {
+      const code = getErrorDetails(error)?.code;
+      if (code === "DEADLINE_PASSED") {
+        handleSubmit();
+        return;
+      }
+      if (code === "ATTEMPT_ALREADY_COMPLETED") {
+        setIsSubmitted(true);
+        return;
+      }
       logger.error("Error saving answer:", error?.message ?? error);
     }
   };
@@ -568,11 +732,41 @@ const LiveTestInterface = () => {
     );
   }
 
+  if (loadError) {
+    const canViewResults = [
+      "ATTEMPT_ALREADY_COMPLETED",
+      "ATTEMPT_DEADLINE_PASSED",
+      "LIVE_TEST_EXPIRED",
+    ].includes(loadError.code);
+    return (
+      <div className="test-error flex flex-col items-center justify-center gap-4 p-8 text-center">
+        <p className="text-lg font-semibold">{loadError.message}</p>
+        <div className="flex items-center gap-3">
+          {canViewResults && (
+            <Link
+              to={`/live-test-results/${liveTestId}`}
+              className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700"
+            >
+              View Results
+            </Link>
+          )}
+          <Link
+            to="/live-tests"
+            className="px-4 py-2 rounded-lg border border-slate-600 text-slate-200 font-medium hover:bg-slate-800"
+          >
+            Back to Live Tests
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!test || !test.questions || test.questions.length === 0) {
     return <div className="test-error">Test not found</div>;
   }
 
   const question = test.questions[currentQuestion];
+  const questionKind = normalizeLiveQuestionType(question);
   const progress = ((currentQuestion + 1) / test.questions.length) * 100;
 
   return (
@@ -756,19 +950,20 @@ const LiveTestInterface = () => {
               />
             </h2>
 
-            {question.type === "mcq" && (
+            {questionKind === "mcq" && (
               <div className="test-options">
                 {question.options.map((option, index) => {
-                  const isSelected = answers[currentQuestion] === option;
+                  const optionText = getOptionLabel(option);
+                  const isSelected = answers[currentQuestion] === optionText;
                   return (
                     <label
-                      key={index}
+                      key={option?.id ?? index}
                       className={`test-option ${isSelected ? "border-indigo-500 bg-indigo-950/30 ring-1 ring-indigo-500" : ""}`}
                     >
                       <input
                         type="radio"
                         name="answer"
-                        value={option}
+                        value={optionText}
                         checked={isSelected}
                         onChange={(event) =>
                           handleAnswerChange(event.target.value)
@@ -785,7 +980,7 @@ const LiveTestInterface = () => {
                         {String.fromCharCode(65 + index)}
                       </span>
                       <span className="test-option-label">
-                        <MathRenderer text={sanitizeHtml(option)} />
+                        <MathRenderer text={sanitizeHtml(optionText)} />
                       </span>
                     </label>
                   );
@@ -793,7 +988,7 @@ const LiveTestInterface = () => {
               </div>
             )}
 
-            {question.type === "msq" && (
+            {questionKind === "msq" && (
               <div className="test-options">
                 {question.options.map((option, index) => {
                   const currentSelections = Array.isArray(
@@ -828,7 +1023,7 @@ const LiveTestInterface = () => {
                         {String.fromCharCode(65 + index)}
                       </span>
                       <span className="test-option-label">
-                        <MathRenderer text={sanitizeHtml(option)} />
+                        <MathRenderer text={sanitizeHtml(getOptionLabel(option))} />
                       </span>
                     </label>
                   );
@@ -836,7 +1031,7 @@ const LiveTestInterface = () => {
               </div>
             )}
 
-            {question.type === "numeric" && (
+            {questionKind === "numeric" && (
               <input
                 aria-label="Numeric answer input"
                 type="number"
@@ -849,7 +1044,7 @@ const LiveTestInterface = () => {
               />
             )}
 
-            {question.type === "true-false" && (
+            {questionKind === "true-false" && (
               <div
                 className="test-options"
                 style={{ display: "flex", gap: "1rem" }}

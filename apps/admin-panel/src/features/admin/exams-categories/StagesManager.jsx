@@ -1,7 +1,8 @@
-import { useMemo, useState, useEffect, useCallback, useRef } from "react";
+import { useMemo, useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
+  Navigate,
   useSearchParams,
   useNavigate,
   Link as RouterLink,
@@ -19,50 +20,63 @@ import {
   Unlink,
   AlertTriangle,
   Zap,
-  ListTree,
+  Settings,
   CheckSquare,
   Square,
   RefreshCw,
 } from "lucide-react";
 import { adminAPI } from "../../../shared/lib/dataService.js";
-import { coerceArray } from "../../../shared/utils/questionHelpers.js";
-import { getCategoryPathLabel } from "../../../shared/utils/categoryHelpers.js";
+import {
+  coerceArray,
+  getEntityId,
+  idsEqual,
+} from "../../../shared/utils/questionHelpers.js";
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import { toast } from "react-hot-toast";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 
-// Normalize IDs for comparison (handles integers, strings, and mixed types)
-const normalizeId = (id) => {
-  if (id === null || id === undefined || id === "") return null;
-  const str = String(id).trim();
-  const num = Number(str);
-  return { str, num: Number.isNaN(num) ? null : num };
-};
+const DELEGATED_CONFIG_TABS = new Map([
+  ["series", "series"],
+  ["sections", "sections"],
+  ["syllabus", "syllabus"],
+  ["versions", "versions"],
+  ["overview", "overview"],
+  ["config", "overview"],
+  ["configuration", "overview"],
+]);
 
-const parseIdsArray = coerceArray;
+const STAGE_ICONS = [
+  "",
+  "📋",
+  "📝",
+  "💻",
+  "⚡",
+  "🖥️",
+  "📄",
+  "⭐",
+  "🎯",
+  "📑",
+  "🏅",
+  "📚",
+];
+
+const getStageExamIds = (stage) =>
+  coerceArray(
+    stage?.examIds ??
+      stage?.exam_ids ??
+      (stage?.exam_id != null ? [stage.exam_id] : []),
+  );
 
 const idsMatch = (stageExamIds, targetExamId) => {
   if (
     targetExamId === null ||
     targetExamId === undefined ||
     targetExamId === ""
-  )
+  ) {
     return false;
-  const arr = parseIdsArray(stageExamIds);
-  if (!arr || arr.length === 0) return false;
-
-  const target = normalizeId(targetExamId);
-  if (!target) return false;
-  return arr.some((stageId) => {
-    const normalized = normalizeId(stageId);
-    if (!normalized) return false;
-    return (
-      normalized.str === target.str ||
-      (normalized.num !== null &&
-        target.num !== null &&
-        normalized.num === target.num)
-    );
-  });
+  }
+  const arr = coerceArray(stageExamIds);
+  return arr.some((id) => idsEqual(id, targetExamId));
 };
 
 const examMatchesStage = (stageExamIds, exam) => {
@@ -72,34 +86,42 @@ const examMatchesStage = (stageExamIds, exam) => {
     .some((candidate) => idsMatch(stageExamIds, candidate));
 };
 
+const buildStageConfigUrl = (stageId, tab) => {
+  const params = new URLSearchParams();
+  if (stageId != null && stageId !== "") {
+    params.set("stageId", String(stageId));
+  }
+  if (tab && tab !== "overview") {
+    params.set("tab", tab);
+  }
+  const query = params.toString();
+  return `/admin/stage-configuration${query ? `?${query}` : ""}`;
+};
+
+const toExamRef = (examId) => {
+  const numVal = Number(examId);
+  return !Number.isNaN(numVal) && String(examId).trim() !== ""
+    ? numVal
+    : examId;
+};
+
 export default function StagesManager() {
   const navigate = useNavigate();
   const {
     categories,
     examInfo,
-    exams: _hookExams,
     loading: categoriesLoading,
   } = useExamCategories();
   const [stages, setStages] = useState([]);
-  const [allStages, setAllStages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formStep, setFormStep] = useState(1);
-  const [_hoveredStage, setHoveredStage] = useState(null);
-  const [detailStageId, setDetailStageId] = useState(null);
-  const [stageDetails, setStageDetails] = useState(null);
-  const [detailsLoading, setDetailsLoading] = useState(false);
 
-  // URL query sync with 'stages' (All Stages) as default tab
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
-  const viewMode =
-    tabParam === "series"
-      ? "series"
-      : tabParam === "relations"
-        ? "relations"
-        : "stages";
+  const delegatedConfigTab = DELEGATED_CONFIG_TABS.get(tabParam);
+  const viewMode = tabParam === "relations" ? "relations" : "stages";
 
   const handleTabChange = useCallback(
     (newTab) => {
@@ -113,45 +135,15 @@ export default function StagesManager() {
     [setSearchParams],
   );
 
-  // Tab state
   const [activeCategoryId, setActiveCategoryId] = useState(null);
   const [activeExamId, setActiveExamId] = useState(null);
-  // Form-specific category filter & right-panel tab
   const [formActiveCategoryId, setFormActiveCategoryId] = useState(null);
-  const [formRightTab, setFormRightTab] = useState("exams");
-  const [categorySearchQuery, setCategorySearchQuery] = useState("");
 
-  // Bulk selection state (S-04, S5 fix)
   const [selectedStages, setSelectedStages] = useState(new Set());
   const [bulkLinking, setBulkLinking] = useState(false);
-  // FIX BUG [S-LOW]: Track bulk operation type for better loading feedback
   const [bulkOperationType, setBulkOperationType] = useState("");
-
-  // Test series & test categories data
-  const [testSeries, setTestSeries] = useState([]);
-  const [testCategories, setTestCategories] = useState([]);
-  const [seriesLoading, setSeriesLoading] = useState(false);
   const [nameError, setNameError] = useState("");
-
-  const closeStageForm = () => {
-    setShowForm(false);
-    setEditingId(null);
-    setFormData({
-      name: "",
-      slug: "",
-      description: "",
-      icon: "",
-      order: 0,
-      examIds: [],
-      categoryIds: [],
-      isActive: true,
-    });
-    setNameError("");
-  };
-
-  const fetchAllStages = async () => {
-    await fetchStages();
-  };
+  const [newlyCreatedStageId, setNewlyCreatedStageId] = useState(null);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -160,7 +152,6 @@ export default function StagesManager() {
     icon: "",
     order: 0,
     examIds: [],
-    categoryIds: [], // S-02: Direct category linking
     isActive: true,
   });
 
@@ -171,7 +162,6 @@ export default function StagesManager() {
     return next;
   }, [formData]);
 
-  // Derived: exams for the active category
   const examsInCategory = useMemo(() => {
     if (!activeCategoryId) return [];
     return (examInfo || [])
@@ -183,17 +173,7 @@ export default function StagesManager() {
       );
   }, [activeCategoryId, examInfo]);
 
-  // Precomputed stage map to eliminate O(series * stages) find scans during render
-  const stageMap = useMemo(() => {
-    const map = new Map();
-    for (const s of allStages) {
-      const id = String(s._id || s.id || "");
-      if (id) map.set(id, s);
-    }
-    return map;
-  }, [allStages]);
-
-  const activeExamObjInMemo = useMemo(
+  const activeExamObj = useMemo(
     () =>
       examsInCategory.find(
         (e) =>
@@ -203,39 +183,35 @@ export default function StagesManager() {
     [examsInCategory, activeExamId],
   );
 
-  // Derived: stages linked to the active exam
   const stagesForExam = useMemo(() => {
     if (!activeExamId) return [];
-    return allStages.filter((s) =>
-      activeExamObjInMemo
-        ? examMatchesStage(s.examIds, activeExamObjInMemo)
-        : idsMatch(s.examIds, activeExamId),
+    return stages.filter((s) =>
+      activeExamObj
+        ? examMatchesStage(getStageExamIds(s), activeExamObj)
+        : idsMatch(getStageExamIds(s), activeExamId),
     );
-  }, [activeExamId, activeExamObjInMemo, allStages]);
+  }, [activeExamId, activeExamObj, stages]);
 
-  // Derived: all stages NOT linked to the active exam (available to link)
   const unlinkedStages = useMemo(() => {
     if (!activeExamId) return [];
-    return allStages.filter((s) =>
-      activeExamObjInMemo
-        ? !examMatchesStage(s.examIds, activeExamObjInMemo)
-        : !idsMatch(s.examIds, activeExamId),
+    return stages.filter((s) =>
+      activeExamObj
+        ? !examMatchesStage(getStageExamIds(s), activeExamObj)
+        : !idsMatch(getStageExamIds(s), activeExamId),
     );
-  }, [activeExamId, activeExamObjInMemo, allStages]);
+  }, [activeExamId, activeExamObj, stages]);
 
-  // Stages with no linked exams at all (orphaned)
-  const orphanedStages = useMemo(() => {
-    return allStages.filter((s) => parseIdsArray(s.examIds).length === 0);
-  }, [allStages]);
+  const orphanedStages = useMemo(
+    () => stages.filter((s) => getStageExamIds(s).length === 0),
+    [stages],
+  );
 
   const fetchStages = useCallback(async () => {
     try {
       setLoading(true);
-      // FIX B2: Use adminAPI instead of direct fetch to ensure proper auth middleware
       const response = await adminAPI.getStages();
-      if (response.data.success) {
-        setStages(response.data.data);
-        setAllStages(response.data.data);
+      if (response.data?.success) {
+        setStages(response.data.data || []);
       }
     } catch (error) {
       logger.error("Failed to fetch stages:", error);
@@ -246,10 +222,10 @@ export default function StagesManager() {
   }, []);
 
   useEffect(() => {
+    if (delegatedConfigTab) return;
     fetchStages();
-  }, [fetchStages]);
+  }, [delegatedConfigTab, fetchStages]);
 
-  // Auto-select first category and first exam when data loads
   useEffect(() => {
     if (categories.length > 0 && !activeCategoryId) {
       const firstCatId = categories[0].categoryId || categories[0].id;
@@ -261,7 +237,6 @@ export default function StagesManager() {
     if (examsInCategory.length > 0 && !activeExamId) {
       setActiveExamId(examsInCategory[0].id || examsInCategory[0].examId);
     } else if (examsInCategory.length > 0 && activeExamId) {
-      // Check if current active exam is still in the category
       const stillValid = examsInCategory.some(
         (e) => String(e.id || e.examId) === String(activeExamId),
       );
@@ -273,64 +248,36 @@ export default function StagesManager() {
     }
   }, [activeCategoryId, examsInCategory, activeExamId]);
 
-  const fetchStageDetails = async (stageId, e) => {
-    if (e) e.stopPropagation();
-    setDetailStageId(stageId);
-    setDetailsLoading(true);
-    try {
-      // FIX B3: Use adminAPI instead of direct fetch to ensure proper auth middleware
-      const response = await adminAPI.apiClient.get(
-        `/admin/stages/${stageId}/details`,
-      );
-      if (response.data.success) {
-        setStageDetails(response.data.data);
-      }
-    } catch (error) {
-      logger.error("Failed to fetch stage details:", error);
-    } finally {
-      setDetailsLoading(false);
-    }
+  useEffect(() => {
+    if (!newlyCreatedStageId) return;
+    const timer = setTimeout(() => setNewlyCreatedStageId(null), 30000);
+    return () => clearTimeout(timer);
+  }, [newlyCreatedStageId]);
+
+  const resetForm = () => {
+    setFormData({
+      name: "",
+      slug: "",
+      description: "",
+      icon: "",
+      order: 0,
+      examIds: [],
+      isActive: true,
+    });
+    setEditingId(null);
+    setShowForm(false);
+    setFormStep(1);
+    setFormActiveCategoryId(null);
+    setNameError("");
   };
 
-  const closeDetailPopup = () => {
-    setDetailStageId(null);
-    setStageDetails(null);
-  };
-
-  // FIX ISSUE S-01: Link/unlink test series to stages in Test Series Relations tab
-  const _saveStage = async () => {
-    try {
-      const exists = stages.some(
-        (s) =>
-          s._id !== editingId &&
-          s.name?.toLowerCase() === formData.name?.toLowerCase(),
-      );
-      if (exists) {
-        setNameError("A stage with this name already exists");
-        return;
-      }
-
-      let response;
-      if (editingId) {
-        response = await adminAPI.updateStage(editingId, formData);
-      } else {
-        response = await adminAPI.createStage(formData);
-      }
-
-      if (response.data?.success) {
-        toast.success(editingId ? "Updated!" : "Created!");
-        closeStageForm();
-        fetchStages();
-        fetchAllStages();
-      }
-    } catch (error) {
-      logger.error("Failed to save:", error);
-      toast.error("Failed to save");
-    }
+  const openCreateModal = () => {
+    resetForm();
+    setShowForm(true);
   };
 
   const getLinkedExamNames = (stage) => {
-    const arr = parseIdsArray(stage.examIds);
+    const arr = getStageExamIds(stage);
     if (arr.length === 0) return [];
     return (examInfo || [])
       .filter((exam) => examMatchesStage(arr, exam))
@@ -342,16 +289,14 @@ export default function StagesManager() {
       .map((exam) => exam.title || exam.name);
   };
 
-  const [newlyCreatedStageId, setNewlyCreatedStageId] = useState(null);
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (Object.keys(errors).length > 0) return;
 
     const exists = stages.some(
       (s) =>
-        String(s._id || s.id) !== String(editingId || "") &&
-        s.name?.toLowerCase() === formData.name?.toLowerCase(),
+        !idsEqual(getEntityId(s), editingId) &&
+        s.name?.toLowerCase() === formData.name?.trim().toLowerCase(),
     );
     if (exists) {
       setNameError("A stage with this name already exists");
@@ -363,19 +308,15 @@ export default function StagesManager() {
         await adminAPI.updateStage(editingId, formData);
       } else {
         const response = await adminAPI.createStage(formData);
-        // Store the newly created stage ID to offer "Assign Tests" shortcut (S4 fix)
-        // FIX ISSUE S-03: Handle various backend response structures for stage ID
-        if (response.data && response.data.data) {
-          const newData = response.data.data;
-          const newId =
-            newData._id ||
-            newData.id ||
-            newData.stageId ||
-            newData.stage_id ||
-            newData._id;
-          if (newId) {
-            setNewlyCreatedStageId(newId);
-          }
+        const newData = response.data?.data;
+        const newId =
+          newData?._id ??
+          newData?.id ??
+          newData?.stageId ??
+          newData?.stage_id ??
+          null;
+        if (newId != null) {
+          setNewlyCreatedStageId(newId);
         }
       }
       toast.success(editingId ? "Updated!" : "Created!");
@@ -392,14 +333,6 @@ export default function StagesManager() {
     );
   };
 
-  // Clear newly created stage after user sees the option
-  useEffect(() => {
-    if (newlyCreatedStageId) {
-      const timer = setTimeout(() => setNewlyCreatedStageId(null), 30000);
-      return () => clearTimeout(timer);
-    }
-  }, [newlyCreatedStageId]);
-
   const handleEdit = (stage) => {
     setFormData({
       name: stage.name || "",
@@ -407,14 +340,7 @@ export default function StagesManager() {
       description: stage.description || "",
       icon: stage.icon || "",
       order: stage.order ?? stage.order_index ?? stage.display_order ?? 0,
-      examIds: parseIdsArray(
-        stage.examIds ||
-          stage.exam_ids ||
-          (stage.exam_id != null ? [stage.exam_id] : []),
-      ).map(String),
-      categoryIds: parseIdsArray(
-        stage.categoryIds || stage.category_ids || [],
-      ).map(String),
+      examIds: getStageExamIds(stage).map(String),
       isActive:
         stage.isActive !== undefined
           ? stage.isActive
@@ -422,10 +348,9 @@ export default function StagesManager() {
             ? stage.is_active
             : true,
     });
-    setEditingId(stage._id || stage.id);
+    setEditingId(getEntityId(stage));
     setFormStep(1);
-    setFormRightTab("exams");
-    setCategorySearchQuery("");
+    setFormActiveCategoryId(null);
     setShowForm(true);
   };
 
@@ -447,40 +372,22 @@ export default function StagesManager() {
     }
   };
 
-  // Link a stage to the currently active exam
   const handleLinkStage = async (stageId) => {
     if (!activeExamId) return;
-    const stage = allStages.find(
-      (s) => String(s._id || s.id) === String(stageId),
-    );
+    const stage = stages.find((s) => idsEqual(getEntityId(s), stageId));
     if (!stage) return;
 
-    const currentExamIds = parseIdsArray(stage.examIds);
-
-    // Normalize activeExamId - convert to number if it's numeric, otherwise keep as string
-    let examIdToLink = activeExamId;
-    const numVal = Number(activeExamId);
-    if (!Number.isNaN(numVal)) {
-      examIdToLink = numVal;
-    }
-
-    // Check if already linked (avoid duplicates)
-    const alreadyLinked = currentExamIds.some((id) => {
-      if (typeof id === "number" && typeof examIdToLink === "number") {
-        return id === examIdToLink;
-      }
-      return String(id) === String(examIdToLink);
-    });
-
-    if (alreadyLinked) {
+    const currentExamIds = getStageExamIds(stage);
+    const examIdToLink = toExamRef(activeExamId);
+    if (currentExamIds.some((id) => idsEqual(id, examIdToLink))) {
       toast.error("This stage is already linked to the selected exam");
       return;
     }
 
-    const updatedExamIds = [...currentExamIds, examIdToLink];
-
     try {
-      await adminAPI.updateStage(stageId, { examIds: updatedExamIds });
+      await adminAPI.updateStage(stageId, {
+        examIds: [...currentExamIds, examIdToLink],
+      });
       toast.success("Stage linked to exam");
       fetchStages();
     } catch (error) {
@@ -489,29 +396,16 @@ export default function StagesManager() {
     }
   };
 
-  // Unlink a stage from the currently active exam
   const handleUnlinkStage = async (stageId) => {
     if (!activeExamId) return;
-    const stage = allStages.find(
-      (s) => String(s._id || s.id) === String(stageId),
-    );
+    const stage = stages.find((s) => idsEqual(getEntityId(s), stageId));
     if (!stage) return;
 
-    const currentExamIds = parseIdsArray(stage.examIds);
-
-    // Normalize activeExamId for comparison
-    let examIdToUnlink = activeExamId;
-    const numVal = Number(activeExamId);
-    if (!Number.isNaN(numVal)) {
-      examIdToUnlink = numVal;
-    }
-
-    const updatedExamIds = currentExamIds.filter((id) => {
-      if (typeof id === "number" && typeof examIdToUnlink === "number") {
-        return id !== examIdToUnlink;
-      }
-      return String(id) !== String(examIdToUnlink);
-    });
+    const currentExamIds = getStageExamIds(stage);
+    const examIdToUnlink = toExamRef(activeExamId);
+    const updatedExamIds = currentExamIds.filter(
+      (id) => !idsEqual(id, examIdToUnlink),
+    );
 
     try {
       await adminAPI.updateStage(stageId, { examIds: updatedExamIds });
@@ -523,114 +417,37 @@ export default function StagesManager() {
     }
   };
 
-  const resetForm = () => {
-    setFormData({
-      name: "",
-      slug: "",
-      description: "",
-      icon: "",
-      order: 0,
-      examIds: [],
-      categoryIds: [],
-      isActive: true,
-    });
-    setEditingId(null);
-    setShowForm(false);
-    setFormStep(1);
-    setFormActiveCategoryId(null);
-    setFormRightTab("exams");
-    setCategorySearchQuery("");
-    setNameError("");
-  };
-
-  const openCreateModal = () => {
-    resetForm();
-    setShowForm(true);
-  };
-
-  // Fetch test series & test categories for relations and stage category linking
-  const fetchTestSeries = useCallback(async () => {
-    try {
-      setSeriesLoading(true);
-      const response = await adminAPI.apiClient.get("/admin/test-series", {
-        params: { includeInactive: true },
-      });
-      if (response.data.success) {
-        setTestSeries(response.data.data || []);
-      }
-    } catch (error) {
-      logger.error("Failed to fetch test series:", error);
-      toast.error("Failed to fetch test series");
-      setTestSeries([]);
-    } finally {
-      setSeriesLoading(false);
-    }
-  }, []);
-
-  const fetchTestCategories = useCallback(async () => {
-    try {
-      const response = await adminAPI.getTestCategories({
-        includeInactive: true,
-        limit: 500,
-      });
-      if (response.data?.success) {
-        setTestCategories(response.data.data || []);
-      }
-    } catch (error) {
-      logger.error("Failed to fetch test categories for stages:", error);
-    }
-  }, []);
-
-  // Load test series & categories on initial mount so KPI, counts, and selectors are accurate
-  const seriesLoadedRef = useRef(false);
-  useEffect(() => {
-    if (!seriesLoadedRef.current) {
-      seriesLoadedRef.current = true;
-      fetchTestSeries();
-      fetchTestCategories();
-    }
-  }, [fetchTestSeries, fetchTestCategories]);
-
-  // Bulk operations (S-04 fix)
   const toggleStageSelection = useCallback((stageId) => {
     const key = String(stageId);
     setSelectedStages((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }, []);
 
   const selectAllStages = useCallback(() => {
     if (viewMode === "stages") {
-      if (selectedStages.size === allStages.length) {
+      if (selectedStages.size === stages.length) {
         setSelectedStages(new Set());
       } else {
-        setSelectedStages(new Set(allStages.map((s) => String(s._id || s.id))));
+        setSelectedStages(new Set(stages.map((s) => String(getEntityId(s)))));
       }
     } else if (viewMode === "relations") {
       if (selectedStages.size === stagesForExam.length) {
         setSelectedStages(new Set());
       } else {
         setSelectedStages(
-          new Set(stagesForExam.map((s) => String(s._id || s.id))),
+          new Set(stagesForExam.map((s) => String(getEntityId(s)))),
         );
       }
     }
-  }, [allStages, stagesForExam, selectedStages.size, viewMode]);
+  }, [stages, stagesForExam, selectedStages.size, viewMode]);
 
   const handleBulkLinkStages = useCallback(async () => {
     if (!activeExamId || selectedStages.size === 0) return;
-
-    let examIdToLink = activeExamId;
-    const numVal = Number(activeExamId);
-    if (!Number.isNaN(numVal)) {
-      examIdToLink = numVal;
-    }
+    const examIdToLink = toExamRef(activeExamId);
 
     try {
       setBulkLinking(true);
@@ -638,19 +455,15 @@ export default function StagesManager() {
       const stageIds = [...selectedStages];
       const results = await Promise.allSettled(
         stageIds.map(async (stageId) => {
-          const stage = allStages.find(
-            (s) => String(s._id || s.id) === String(stageId),
-          );
+          const stage = stages.find((s) => idsEqual(getEntityId(s), stageId));
           if (!stage) throw new Error("Stage not found");
-          const currentExamIds = parseIdsArray(stage.examIds);
-          const alreadyLinked = currentExamIds.some((id) => {
-            if (typeof id === "number" && typeof examIdToLink === "number")
-              return id === examIdToLink;
-            return String(id) === String(examIdToLink);
+          const currentExamIds = getStageExamIds(stage);
+          if (currentExamIds.some((id) => idsEqual(id, examIdToLink))) {
+            return "already";
+          }
+          await adminAPI.updateStage(stageId, {
+            examIds: [...currentExamIds, examIdToLink],
           });
-          if (alreadyLinked) return "already";
-          const updatedExamIds = [...currentExamIds, examIdToLink];
-          await adminAPI.updateStage(stageId, { examIds: updatedExamIds });
           return "linked";
         }),
       );
@@ -674,16 +487,11 @@ export default function StagesManager() {
       setBulkLinking(false);
       setBulkOperationType("");
     }
-  }, [activeExamId, selectedStages, allStages, fetchStages]);
+  }, [activeExamId, selectedStages, stages, fetchStages]);
 
   const handleBulkUnlinkStages = useCallback(async () => {
     if (!activeExamId || selectedStages.size === 0) return;
-
-    let examIdToUnlink = activeExamId;
-    const numVal = Number(activeExamId);
-    if (!Number.isNaN(numVal)) {
-      examIdToUnlink = numVal;
-    }
+    const examIdToUnlink = toExamRef(activeExamId);
 
     try {
       setBulkLinking(true);
@@ -691,16 +499,11 @@ export default function StagesManager() {
       const stageIds = [...selectedStages];
       const results = await Promise.allSettled(
         stageIds.map(async (stageId) => {
-          const stage = allStages.find(
-            (s) => String(s._id || s.id) === String(stageId),
-          );
+          const stage = stages.find((s) => idsEqual(getEntityId(s), stageId));
           if (!stage) throw new Error("Stage not found");
-          const currentExamIds = parseIdsArray(stage.examIds);
-          const updatedExamIds = currentExamIds.filter((id) => {
-            if (typeof id === "number" && typeof examIdToUnlink === "number")
-              return id !== examIdToUnlink;
-            return String(id) !== String(examIdToUnlink);
-          });
+          const updatedExamIds = getStageExamIds(stage).filter(
+            (id) => !idsEqual(id, examIdToUnlink),
+          );
           await adminAPI.updateStage(stageId, { examIds: updatedExamIds });
           return "unlinked";
         }),
@@ -725,39 +528,26 @@ export default function StagesManager() {
       setBulkLinking(false);
       setBulkOperationType("");
     }
-  }, [activeExamId, selectedStages, allStages, fetchStages]);
+  }, [activeExamId, selectedStages, stages, fetchStages]);
 
-  // Quick link for orphaned stages (S-05 fix)
   const handleQuickLinkOrphan = useCallback(
     async (stageId, targetExamId) => {
       try {
-        let examIdToLink;
-        const numVal = Number(targetExamId);
-        if (!Number.isNaN(numVal)) {
-          examIdToLink = numVal;
-        } else {
-          examIdToLink = targetExamId || activeExamId;
-        }
+        const examIdToLink = toExamRef(targetExamId || activeExamId);
         if (!examIdToLink) return;
 
-        const stage = allStages.find(
-          (s) => String(s._id || s.id) === String(stageId),
-        );
+        const stage = stages.find((s) => idsEqual(getEntityId(s), stageId));
         if (!stage) return;
 
-        const currentExamIds = parseIdsArray(stage.examIds);
-        const alreadyLinked = currentExamIds.some((id) => {
-          if (typeof id === "number" && typeof examIdToLink === "number")
-            return id === examIdToLink;
-          return String(id) === String(examIdToLink);
-        });
-        if (alreadyLinked) {
+        const currentExamIds = getStageExamIds(stage);
+        if (currentExamIds.some((id) => idsEqual(id, examIdToLink))) {
           await fetchStages();
           return;
         }
 
-        const updatedExamIds = [...currentExamIds, examIdToLink];
-        await adminAPI.updateStage(stageId, { examIds: updatedExamIds });
+        await adminAPI.updateStage(stageId, {
+          examIds: [...currentExamIds, examIdToLink],
+        });
         toast.success("Stage linked to exam");
         await fetchStages();
       } catch (error) {
@@ -765,7 +555,7 @@ export default function StagesManager() {
         toast.error("Quick link failed.");
       }
     },
-    [allStages, activeExamId, fetchStages],
+    [stages, activeExamId, fetchStages],
   );
 
   const handleBulkToggleActive = useCallback(
@@ -875,76 +665,23 @@ export default function StagesManager() {
     }
   }, [fetchStages]);
 
-  const isCategorySelected = (categoryId) =>
-    idsMatch(formData.categoryIds, categoryId);
-
-  const toggleCategory = (categoryId) => {
-    const target = normalizeId(categoryId);
-    if (!target || !target.str) return;
-    if (isCategorySelected(categoryId)) {
-      setFormData({
-        ...formData,
-        categoryIds: formData.categoryIds.filter((id) => {
-          const normalized = normalizeId(id);
-          if (!normalized) return true;
-          return !(
-            normalized.str === target.str ||
-            (normalized.num !== null &&
-              target.num !== null &&
-              normalized.num === target.num)
-          );
-        }),
-      });
-    } else {
-      setFormData({
-        ...formData,
-        categoryIds: [...formData.categoryIds, target.str],
-      });
-    }
-  };
-
-  const isExamSelected = (examId) => {
-    return idsMatch(formData.examIds, examId);
-  };
+  const isExamSelected = (examId) => idsMatch(formData.examIds, examId);
 
   const toggleExam = (examId) => {
-    const target = normalizeId(examId);
-    if (!target || !target.str) return;
+    if (examId === null || examId === undefined || examId === "") return;
+    const str = String(examId).trim();
+    if (!str) return;
 
     if (isExamSelected(examId)) {
       setFormData({
         ...formData,
-        examIds: formData.examIds.filter((id) => {
-          const normalized = normalizeId(id);
-          if (!normalized) return true;
-          const isMatch =
-            normalized.str === target.str ||
-            (normalized.num !== null &&
-              target.num !== null &&
-              normalized.num === target.num);
-          return !isMatch;
-        }),
+        examIds: formData.examIds.filter((id) => !idsEqual(id, str)),
       });
     } else {
-      setFormData({ ...formData, examIds: [...formData.examIds, target.str] });
+      setFormData({ ...formData, examIds: [...formData.examIds, str] });
     }
   };
 
-  const _getFilteredExams = () => {
-    let exams = examInfo || [];
-    if (activeCategoryId) {
-      exams = exams.filter(
-        (e) => String(e.categoryId) === String(activeCategoryId),
-      );
-    }
-    return exams.sort(
-      (a, b) =>
-        (a.display_order ?? a.displayOrder ?? 0) -
-        (b.display_order ?? b.displayOrder ?? 0),
-    );
-  };
-
-  // Form-specific exam filter using separate formActiveCategoryId state
   const getFormFilteredExams = () => {
     let exams = examInfo || [];
     if (formActiveCategoryId) {
@@ -959,50 +696,18 @@ export default function StagesManager() {
     );
   };
 
-  const stageIcons = [
-    "",
-    "📋",
-    "📝",
-    "💻",
-    "⚡",
-    "🖥️",
-    "📄",
-    "⭐",
-    "🎯",
-    "📑",
-    "🏅",
-    "📚",
-  ];
-
-  const linkedSeriesCount = useMemo(
-    () =>
-      testSeries.filter(
-        (s) => parseIdsArray(s.stages || s.stageIds || []).length > 0,
-      ).length,
-    [testSeries],
-  );
-
-  const sortedTestCategories = useMemo(() => {
-    const q = categorySearchQuery.trim().toLowerCase();
-    return [...testCategories]
-      .filter((cat) => {
-        if (!q) return true;
-        const catId = cat._id || cat.id;
-        const pathLabel = getCategoryPathLabel(
-          catId,
-          testCategories,
-        ).toLowerCase();
-        return (
-          pathLabel.includes(q) ||
-          (cat.name || "").toLowerCase().includes(q) ||
-          (cat.slug || "").toLowerCase().includes(q)
-        );
-      })
-      .sort(
-        (a, b) =>
-          (a.displayOrder ?? a.order ?? 0) - (b.displayOrder ?? b.order ?? 0),
-      );
-  }, [testCategories, categorySearchQuery]);
+  // Redirect legacy detail tabs (?tab=series|sections|syllabus|versions|config) to StageConfiguration
+  if (delegatedConfigTab) {
+    return (
+      <Navigate
+        to={buildStageConfigUrl(
+          searchParams.get("stageId"),
+          delegatedConfigTab,
+        )}
+        replace
+      />
+    );
+  }
 
   if (loading || categoriesLoading) {
     return (
@@ -1020,10 +725,6 @@ export default function StagesManager() {
             />
             <div
               className="skeleton-enhanced h-9 w-36 rounded-xl shrink-0"
-              aria-hidden="true"
-            />
-            <div
-              className="skeleton-enhanced h-9 w-40 rounded-xl shrink-0"
               aria-hidden="true"
             />
           </div>
@@ -1095,10 +796,6 @@ export default function StagesManager() {
                     className="skeleton-enhanced h-4 w-20 rounded"
                     aria-hidden="true"
                   />
-                  <div
-                    className="skeleton-enhanced h-4 w-14 rounded"
-                    aria-hidden="true"
-                  />
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1118,9 +815,9 @@ export default function StagesManager() {
     );
   }
 
-  const activeExamObj = examsInCategory.find(
-    (e) => String(e.id || e.examId) === String(activeExamId),
-  );
+  const stagesWithSeriesCount = stages.filter(
+    (s) => (s.seriesCount || 0) > 0,
+  ).length;
 
   const bulkOverlayTitle =
     bulkOperationType === "link"
@@ -1139,14 +836,13 @@ export default function StagesManager() {
 
   return (
     <div className="p-3 sm:p-5 pb-24 sm:pb-8 max-w-7xl mx-auto relative">
-      {/* FIXED BUG [S-LOW-2]: Bulk Operation Overlay for better UX feedback */}
       {bulkLinking &&
         typeof document !== "undefined" &&
         createPortal(
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[99999] flex items-center justify-center p-4 animate-fade-in">
             <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-700 flex flex-col items-center max-w-xs text-center">
               <div className="relative mb-4">
-                <div className="w-16 h-16 border-4 border-indigo-100 dark:border-indigo-900 border-t-indigo-600 rounded-full animate-spin"></div>
+                <div className="w-16 h-16 border-4 border-indigo-100 dark:border-indigo-900 border-t-indigo-600 rounded-full animate-spin" />
                 <div className="absolute inset-0 flex items-center justify-center">
                   {bulkOperationType === "unlink" ||
                   bulkOperationType === "delete" ? (
@@ -1170,14 +866,13 @@ export default function StagesManager() {
 
       {/* 1. Single-Row Unified Top Navigation Bar with URL sync */}
       <div className="flex items-center justify-between gap-2 p-1 bg-white dark:bg-gray-800/90 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-700/80 mb-3.5 overflow-x-auto scrollbar-none">
-        {/* Left: Tab Switcher */}
         <div className="flex items-center gap-1 shrink-0">
           {[
             {
               id: "stages",
               label: "All Stages",
               icon: Layers,
-              count: allStages.length,
+              count: stages.length,
             },
             {
               id: "relations",
@@ -1185,14 +880,7 @@ export default function StagesManager() {
               icon: Link,
               count: activeExamId
                 ? stagesForExam.length
-                : allStages.filter((s) => parseIdsArray(s.examIds).length > 0)
-                    .length,
-            },
-            {
-              id: "series",
-              label: "Test Series Relations",
-              icon: ListTree,
-              count: linkedSeriesCount,
+                : stages.filter((s) => getStageExamIds(s).length > 0).length,
             },
           ].map(({ id, label, icon: Icon, count }) => (
             <button
@@ -1227,23 +915,27 @@ export default function StagesManager() {
           ))}
         </div>
 
-        {/* Right side: Refresh & Add Stage */}
         <div className="flex items-center gap-1.5 shrink-0 pl-1.5 pr-0.5">
           <div className="h-5 w-px bg-gray-200 dark:bg-gray-700/80 mx-1 shrink-0 hidden sm:block" />
 
+          <RouterLink
+            to="/admin/stage-configuration"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200/80 dark:border-indigo-800/60 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 transition-all shrink-0"
+            title="Open Stage Configuration workspace"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Stage Configuration</span>
+          </RouterLink>
+
           <button
             type="button"
-            onClick={() => {
-              fetchStages();
-              fetchTestSeries();
-              fetchTestCategories();
-            }}
-            disabled={loading || seriesLoading}
+            onClick={fetchStages}
+            disabled={loading}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-50 dark:bg-gray-700/70 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200/90 dark:border-gray-600/80 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 transition-all tap-feedback shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            title="Refresh Stages & Relations"
+            title="Refresh Stages"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${loading || seriesLoading ? "animate-spin text-indigo-600" : "text-gray-500"}`}
+              className={`w-3.5 h-3.5 ${loading ? "animate-spin text-indigo-600" : "text-gray-500"}`}
             />
             <span className="hidden sm:inline">Refresh</span>
           </button>
@@ -1264,9 +956,19 @@ export default function StagesManager() {
         <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-emerald-50 dark:bg-emerald-900/25 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-xs sm:text-sm text-emerald-800 dark:text-emerald-200">
           <div className="flex items-center gap-2 font-semibold">
             <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Stage created. Ready to assign tests to this stage?</span>
+            <span>
+              Stage created. Configure series, sections & syllabus or assign
+              tests.
+            </span>
           </div>
           <div className="flex items-center gap-2">
+            <RouterLink
+              to={buildStageConfigUrl(newlyCreatedStageId)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Configure Stage
+            </RouterLink>
             <button
               type="button"
               onClick={() => handleAssignTestsToStage(newlyCreatedStageId)}
@@ -1287,7 +989,7 @@ export default function StagesManager() {
         </div>
       )}
 
-      {/* 2. Top Summary KPI Cards (2 cols on mobile, 4 on desktop) */}
+      {/* 2. Top Summary KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 mb-4">
         <div className="bg-white dark:bg-gray-900 p-2.5 sm:p-3.5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-2xs card-hover-transitive flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between gap-1">
@@ -1299,7 +1001,7 @@ export default function StagesManager() {
             </div>
           </div>
           <p className="text-base sm:text-2xl font-black text-gray-900 dark:text-white mt-1 truncate">
-            {allStages.length}
+            {stages.length}
           </p>
           <p className="text-[10px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
             Configured phases
@@ -1316,7 +1018,11 @@ export default function StagesManager() {
             </div>
           </div>
           <p className="text-base sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1 truncate">
-            {allStages.filter((s) => s.isActive !== false).length}
+            {
+              stages.filter(
+                (s) => s.isActive !== false && s.is_active !== false,
+              ).length
+            }
           </p>
           <p className="text-[10px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
             Live on platform
@@ -1333,10 +1039,7 @@ export default function StagesManager() {
             </div>
           </div>
           <p className="text-base sm:text-2xl font-black text-cyan-600 dark:text-cyan-400 mt-1 truncate tabular-nums">
-            {
-              allStages.filter((s) => parseIdsArray(s.examIds).length > 0)
-                .length
-            }
+            {stages.filter((s) => getStageExamIds(s).length > 0).length}
           </p>
           <p className="text-[10px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
             Bound to exams
@@ -1346,24 +1049,28 @@ export default function StagesManager() {
         <div className="bg-white dark:bg-gray-900 p-2.5 sm:p-3.5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-2xs card-hover-transitive flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] sm:text-xs font-bold text-gray-500 dark:text-gray-400 truncate">
-              Series Linked
+              With Series
             </span>
             <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-purple-50 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-              <ListTree className="w-3.5 h-3.5" />
+              <Settings className="w-3.5 h-3.5" />
             </div>
           </div>
           <p className="text-base sm:text-2xl font-black text-purple-600 dark:text-purple-400 mt-1 truncate tabular-nums">
-            {linkedSeriesCount}
+            {stagesWithSeriesCount}
           </p>
           <p className="text-[10px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
-            of {testSeries.length} test series
+            <RouterLink
+              to="/admin/stage-configuration?tab=series"
+              className="hover:underline text-purple-600 dark:text-purple-400"
+            >
+              Configure in Stage Config
+            </RouterLink>
           </p>
         </div>
       </div>
 
       {viewMode === "relations" && (
         <>
-          {/* ===== EXAM CATEGORY TABS ===== */}
           <div className="flex gap-2 mb-4 overflow-x-auto pb-2">
             {categories.map((cat) => {
               const catId = cat.categoryId || cat.id;
@@ -1371,6 +1078,7 @@ export default function StagesManager() {
               return (
                 <button
                   key={catId}
+                  type="button"
                   onClick={() => {
                     setActiveCategoryId(catId);
                     setActiveExamId(null);
@@ -1387,7 +1095,6 @@ export default function StagesManager() {
             })}
           </div>
 
-          {/* ===== EXAM SUB-TABS ===== */}
           {activeCategoryId && (
             <div className="flex gap-2 mb-6 overflow-x-auto pb-2 pl-1">
               {examsInCategory.length === 0 ? (
@@ -1397,13 +1104,14 @@ export default function StagesManager() {
               ) : (
                 examsInCategory.map((exam) => {
                   const examId = exam.id || exam.examId;
-                  const isActive = String(activeExamId) === String(examId);
-                  const linkedCount = allStages.filter((s) =>
-                    examMatchesStage(s.examIds, exam),
+                  const isActive = idsEqual(activeExamId, examId);
+                  const linkedCount = stages.filter((s) =>
+                    examMatchesStage(getStageExamIds(s), exam),
                   ).length;
                   return (
                     <button
                       key={examId}
+                      type="button"
                       onClick={() => setActiveExamId(examId)}
                       className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all border flex items-center gap-2 ${
                         isActive
@@ -1428,10 +1136,8 @@ export default function StagesManager() {
             </div>
           )}
 
-          {/* ===== STAGE CARDS FOR SELECTED EXAM ===== */}
           {activeExamId && (
             <div className="space-y-6">
-              {/* Linked Stages */}
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
@@ -1442,14 +1148,16 @@ export default function StagesManager() {
                       ({stagesForExam.length} linked)
                     </span>
                   </h2>
-                  {allStages.length > 0 && (
+                  {stages.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           const allIds = [
-                            ...stagesForExam.map((s) => String(s._id || s.id)),
-                            ...unlinkedStages.map((s) => String(s._id || s.id)),
+                            ...stagesForExam.map((s) => String(getEntityId(s))),
+                            ...unlinkedStages.map((s) =>
+                              String(getEntityId(s)),
+                            ),
                           ];
                           if (
                             allIds.length > 0 &&
@@ -1505,7 +1213,6 @@ export default function StagesManager() {
 
                 {stagesForExam.length === 0 ? (
                   <div className="text-center py-8 bg-gray-50 dark:bg-gray-900 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-700">
-                    <div className="text-4xl mb-3"> </div>
                     <h3 className="text-base font-semibold text-gray-700 dark:text-gray-300 mb-1">
                       No stages linked
                     </h3>
@@ -1518,14 +1225,14 @@ export default function StagesManager() {
                     {[...stagesForExam]
                       .sort((a, b) => (a.order || 0) - (b.order || 0))
                       .map((stage, idx) => {
-                        const stageId = stage._id || stage.id;
+                        const stageId = getEntityId(stage);
                         const linkedExamNames = getLinkedExamNames(stage);
                         const isSelected = selectedStages.has(String(stageId));
+                        const isActive =
+                          stage.isActive !== false && stage.is_active !== false;
                         return (
                           <div
                             key={stageId}
-                            onMouseEnter={() => setHoveredStage(stageId)}
-                            onMouseLeave={() => setHoveredStage(null)}
                             className="group bg-white dark:bg-gray-800 border-b border-gray-100 last:border-b-0 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900 transition-all flex items-center px-2 py-1 gap-1.5"
                           >
                             <button
@@ -1550,7 +1257,6 @@ export default function StagesManager() {
                             </div>
 
                             <div className="flex-1 min-w-0">
-                              {/* Row 1: Name, Slug, Status */}
                               <div className="flex items-center gap-1 flex-wrap">
                                 <h3
                                   className="font-bold text-gray-900 dark:text-white text-xs truncate"
@@ -1563,18 +1269,15 @@ export default function StagesManager() {
                                 </span>
                                 <span
                                   className={`px-1 rounded text-xs font-semibold ${
-                                    stage.isActive !== false
+                                    isActive
                                       ? "text-emerald-600 dark:text-emerald-400"
                                       : "text-gray-400 dark:text-gray-500"
                                   }`}
                                 >
-                                  {stage.isActive !== false
-                                    ? "Active"
-                                    : "Inactive"}
+                                  {isActive ? "Active" : "Inactive"}
                                 </span>
                               </div>
 
-                              {/* Row 2: Linked Exam Names - Prominent Badges */}
                               {linkedExamNames.length > 0 && (
                                 <div className="flex flex-wrap gap-0.5 mt-0.5">
                                   {linkedExamNames.map((name) => (
@@ -1588,48 +1291,47 @@ export default function StagesManager() {
                                 </div>
                               )}
 
-                              {/* Row 3: Count Badges */}
                               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                                <button
-                                  type="button"
-                                  onClick={(e) => fetchStageDetails(stageId, e)}
-                                  className="text-indigo-600 dark:text-indigo-400 text-xs font-medium hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors cursor-pointer tabular-nums"
-                                  title="View details: categories, series, tests"
+                                <RouterLink
+                                  to={buildStageConfigUrl(stageId, "overview")}
+                                  className="text-indigo-600 dark:text-indigo-400 text-xs font-medium hover:text-indigo-800 dark:hover:text-indigo-300 transition-colors tabular-nums"
+                                  title="Open Stage Configuration"
                                   aria-label={`View ${stage.testCount || 0} linked tests for ${stage.name}`}
                                 >
                                   {stage.testCount || 0} tests
-                                </button>
+                                </RouterLink>
                                 {stage.categoryCount > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) =>
-                                      fetchStageDetails(stageId, e)
-                                    }
-                                    className="text-blue-600 dark:text-blue-400 text-xs font-medium hover:text-blue-800 dark:hover:text-blue-300 transition-colors cursor-pointer tabular-nums"
-                                    title="View linked categories"
+                                  <RouterLink
+                                    to={buildStageConfigUrl(stageId, "series")}
+                                    className="text-blue-600 dark:text-blue-400 text-xs font-medium hover:text-blue-800 dark:hover:text-blue-300 transition-colors tabular-nums"
+                                    title="Configure stage categories"
                                     aria-label={`View ${stage.categoryCount} linked categories for ${stage.name}`}
                                   >
                                     {stage.categoryCount} cat
-                                  </button>
+                                  </RouterLink>
                                 )}
                                 {stage.seriesCount > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) =>
-                                      fetchStageDetails(stageId, e)
-                                    }
-                                    className="text-purple-600 dark:text-purple-400 text-xs font-medium hover:text-purple-800 dark:hover:text-purple-300 transition-colors cursor-pointer tabular-nums"
-                                    title="View linked series"
+                                  <RouterLink
+                                    to={buildStageConfigUrl(stageId, "series")}
+                                    className="text-purple-600 dark:text-purple-400 text-xs font-medium hover:text-purple-800 dark:hover:text-purple-300 transition-colors tabular-nums"
+                                    title="Configure stage series"
                                     aria-label={`View ${stage.seriesCount} linked series for ${stage.name}`}
                                   >
                                     {stage.seriesCount} ser
-                                  </button>
+                                  </RouterLink>
                                 )}
                               </div>
                             </div>
 
-                            {/* Always-Accessible Actions */}
                             <div className="flex items-center gap-1 opacity-100 sm:opacity-80 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                              <RouterLink
+                                to={buildStageConfigUrl(stageId)}
+                                className="p-1.5 hover:bg-indigo-100 dark:hover:bg-indigo-900/30 rounded text-indigo-600 dark:text-indigo-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                                title="Configure Stage"
+                                aria-label={`Configure ${stage.name}`}
+                              >
+                                <Settings className="w-3.5 h-3.5" />
+                              </RouterLink>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1676,7 +1378,6 @@ export default function StagesManager() {
                 )}
               </div>
 
-              {/* Available stages to link */}
               {unlinkedStages.length > 0 && (
                 <div>
                   <h3 className="text-sm font-semibold text-gray-500 dark:text-gray-400 mb-3 flex items-center gap-2">
@@ -1685,7 +1386,7 @@ export default function StagesManager() {
                   </h3>
                   <div className="flex flex-wrap gap-2">
                     {unlinkedStages.map((stage) => {
-                      const stageId = stage._id || stage.id;
+                      const stageId = getEntityId(stage);
                       const isSelected = selectedStages.has(String(stageId));
                       return (
                         <div
@@ -1728,187 +1429,17 @@ export default function StagesManager() {
             </div>
           )}
 
-          {viewMode === "relations" &&
-            !activeExamId &&
-            categories.length > 0 && (
-              <div className="text-center py-8 text-gray-400 dark:text-gray-500">
-                <div className="text-4xl mb-3"> </div>
-                <p>Select a category and exam above to manage its stages</p>
-              </div>
-            )}
-        </>
-      )}
-
-      {/* ===== TEST SERIES RELATIONS TAB (S-03 fix) ===== */}
-      {viewMode === "series" && (
-        <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <ListTree className="w-5 h-5 text-indigo-500" />
-              Test Series & Stages
-            </h2>
-            <button
-              type="button"
-              onClick={fetchTestSeries}
-              disabled={seriesLoading}
-              className="flex items-center gap-2 px-4 py-2 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 rounded-lg text-sm font-medium hover:bg-indigo-100 dark:bg-indigo-900/30 disabled:opacity-50"
-            >
-              <span className="w-3 h-3">{seriesLoading ? "⏳" : "🔄"}</span>{" "}
-              Refresh
-            </button>
-          </div>
-
-          {seriesLoading ? (
-            <div
-              className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              role="status"
-              aria-busy="true"
-              aria-label="Loading test series relations"
-            >
-              {[0, 1, 2, 3].map((card) => (
-                <div
-                  key={card}
-                  className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 space-y-3"
-                >
-                  <div className="flex items-center gap-3 pb-3 border-b border-gray-100 dark:border-gray-700">
-                    <div
-                      className="skeleton-enhanced w-10 h-10 rounded-lg shrink-0"
-                      aria-hidden="true"
-                    />
-                    <div className="flex-1 space-y-1.5">
-                      <div
-                        className="skeleton-enhanced h-4 w-48 rounded"
-                        aria-hidden="true"
-                      />
-                      <div
-                        className="skeleton-enhanced h-3 w-32 rounded"
-                        aria-hidden="true"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <div
-                      className="skeleton-enhanced h-6 w-20 rounded-full"
-                      aria-hidden="true"
-                    />
-                    <div
-                      className="skeleton-enhanced h-6 w-24 rounded-full"
-                      aria-hidden="true"
-                    />
-                    <div
-                      className="skeleton-enhanced h-6 w-16 rounded-full"
-                      aria-hidden="true"
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {testSeries.length === 0 ? (
-                <div className="col-span-2 text-center py-8 bg-gray-50 dark:bg-gray-900 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-700">
-                  <div className="text-4xl mb-3">📦</div>
-                  <h3 className="text-base font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    No test series found
-                  </h3>
-                  <p className="text-sm text-gray-400 dark:text-gray-500">
-                    Create test series to see stage relationships
-                  </p>
-                </div>
-              ) : (
-                testSeries.map((series) => {
-                  const seriesId = series._id || series.id;
-                  // Parse stages array from series
-                  const seriesStages = parseIdsArray(
-                    series.stages || series.stageIds || [],
-                  );
-                  const stageObjs = seriesStages
-                    .map((stageId) => stageMap.get(String(stageId)))
-                    .filter(Boolean);
-
-                  return (
-                    <div
-                      key={seriesId}
-                      className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 hover:border-indigo-300 hover:shadow-sm transition-all"
-                    >
-                      {/* Series Header */}
-                      <div className="flex items-center gap-3 mb-3 pb-3 border-b border-gray-100">
-                        <div className="w-10 h-10 bg-gradient-to-br from-indigo-50 to-purple-50 rounded-lg flex items-center justify-center text-xl shrink-0">
-                          {series.icon || "📚"}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h3
-                            className="font-bold text-gray-900 dark:text-white truncate"
-                            title={series.name || series.title}
-                          >
-                            {series.name || series.title}
-                          </h3>
-                          {series.description && (
-                            <p
-                              className="text-xs text-gray-400 dark:text-gray-500 truncate"
-                              title={series.description}
-                            >
-                              {series.description}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Linked Stages with Link/Unlink Controls */}
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                            Linked Stages
-                          </h4>
-                          <span className="text-xs font-medium bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded-full">
-                            {stageObjs.length} / {seriesStages.length}
-                          </span>
-                        </div>
-                        {stageObjs.length === 0 ? (
-                          <p className="text-xs text-gray-500 dark:text-gray-400">
-                            No stages linked to this series
-                          </p>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {stageObjs.map((stage) => (
-                              <span
-                                key={stage._id ?? stage.id}
-                                className="rounded border border-emerald-200 px-2 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:text-emerald-400"
-                              >
-                                {stage.name}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        <RouterLink
-                          to={`/admin/test-series?seriesId=${encodeURIComponent(seriesId)}&edit=stages`}
-                          className="mt-2 inline-flex text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                        >
-                          Edit Stage Assignments
-                        </RouterLink>
-                      </div>
-
-                      {/* Tests Count */}
-                      {(series.testCount || series.totalTests || 0) > 0 && (
-                        <div className="mt-2 pt-2 border-t border-gray-100">
-                          <span className="text-xs text-gray-500 dark:text-gray-400">
-                            {series.testCount || series.totalTests || 0} tests
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
+          {!activeExamId && categories.length > 0 && (
+            <div className="text-center py-8 text-gray-400 dark:text-gray-500">
+              <p>Select a category and exam above to manage its stages</p>
             </div>
           )}
-        </div>
+        </>
       )}
 
       {/* ===== ALL STAGES VIEW ===== */}
       {viewMode === "stages" && (
         <div className="space-y-4">
-          {/* Orphaned stages warning with quick link buttons (S-05 fix) */}
           {orphanedStages.length > 0 && (
             <div className="flex items-start gap-2.5 px-4 py-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 rounded-xl text-sm text-amber-700 dark:text-amber-400 mb-4">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1926,7 +1457,7 @@ export default function StagesManager() {
                 </span>
                 <div className="flex flex-wrap gap-2 mt-2">
                   {orphanedStages.map((stage) => {
-                    const stageId = stage._id || stage.id;
+                    const stageId = getEntityId(stage);
                     return (
                       <button
                         key={stageId}
@@ -1941,7 +1472,8 @@ export default function StagesManager() {
                         disabled={!examsInCategory.length}
                         className="flex items-center gap-1 px-2 py-1 bg-amber-100 dark:bg-amber-900/20 text-amber-800 rounded text-xs font-medium hover:bg-amber-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <Zap className="w-3 h-3" /> Quick link "{stage.name}"
+                        <Zap className="w-3 h-3" /> Quick link &ldquo;
+                        {stage.name}&rdquo;
                       </button>
                     );
                   })}
@@ -1961,8 +1493,7 @@ export default function StagesManager() {
             </div>
           )}
 
-          {/* Bulk operations toolbar (S-04 fix) */}
-          {allStages.length > 0 && (
+          {stages.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-4 p-2.5 sm:p-3 bg-gray-50 dark:bg-gray-800/80 rounded-xl border border-gray-100 dark:border-gray-700/60">
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
@@ -1970,7 +1501,7 @@ export default function StagesManager() {
                   onClick={selectAllStages}
                   className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 transition tap-feedback focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
                 >
-                  {selectedStages.size === allStages.length ? (
+                  {selectedStages.size === stages.length ? (
                     <>
                       <CheckSquare className="w-4 h-4" /> Deselect All
                     </>
@@ -2028,9 +1559,8 @@ export default function StagesManager() {
             </div>
           )}
 
-          {allStages.length === 0 ? (
+          {stages.length === 0 ? (
             <div className="text-center py-8 bg-gray-50 dark:bg-gray-900 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-700">
-              <div className="text-4xl mb-3"> </div>
               <h3 className="text-base font-semibold text-gray-700 dark:text-gray-300 mb-1">
                 No stages found
               </h3>
@@ -2040,17 +1570,17 @@ export default function StagesManager() {
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
-              {[...allStages]
+              {[...stages]
                 .sort((a, b) => (a.order || 0) - (b.order || 0))
                 .map((stage, idx) => {
-                  const stageId = stage._id || stage.id;
+                  const stageId = getEntityId(stage);
                   const linkedExamNames = getLinkedExamNames(stage);
                   const isSelected = selectedStages.has(String(stageId));
+                  const isActive =
+                    stage.isActive !== false && stage.is_active !== false;
                   return (
                     <div
                       key={stageId}
-                      onMouseEnter={() => setHoveredStage(stageId)}
-                      onMouseLeave={() => setHoveredStage(null)}
                       className={`group bg-white dark:bg-gray-800 rounded-2xl border transition-all p-3 sm:p-4 flex flex-col gap-2.5 ${
                         isSelected
                           ? "border-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 shadow-sm ring-1 ring-indigo-200 dark:ring-indigo-800/50"
@@ -2058,7 +1588,6 @@ export default function StagesManager() {
                       }`}
                       onClick={() => toggleStageSelection(String(stageId))}
                     >
-                      {/* Row 1: Checkbox, Order, Icon, Title, Status, and Actions */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                           <div className="shrink-0 cursor-pointer">
@@ -2083,18 +1612,26 @@ export default function StagesManager() {
                             </span>
                             <span
                               className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold ${
-                                stage.isActive !== false
+                                isActive
                                   ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400"
                                   : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400"
                               }`}
                             >
-                              {stage.isActive !== false ? "Active" : "Inactive"}
+                              {isActive ? "Active" : "Inactive"}
                             </span>
                           </div>
                         </div>
 
-                        {/* Top-Right Action Buttons */}
                         <div className="flex items-center gap-1 shrink-0">
+                          <RouterLink
+                            to={buildStageConfigUrl(stageId)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="p-2 bg-gray-50 dark:bg-gray-700/60 border border-gray-200 dark:border-gray-600/80 rounded-xl shadow-2xs hover:bg-indigo-50 dark:hover:bg-indigo-900/20 hover:border-indigo-200 text-indigo-600 dark:text-indigo-400 transition-all tap-feedback focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                            title="Open Stage Configuration"
+                            aria-label={`Configure ${stage.name}`}
+                          >
+                            <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                          </RouterLink>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2134,52 +1671,41 @@ export default function StagesManager() {
                         </div>
                       </div>
 
-                      {/* Row 2: Counts & Exam badges */}
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              fetchStageDetails(stageId, e);
-                            }}
-                            className="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 rounded-md text-[10px] font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors cursor-pointer tabular-nums"
-                            title="View details: categories, series, tests"
+                          <RouterLink
+                            to={buildStageConfigUrl(stageId, "overview")}
+                            onClick={(e) => e.stopPropagation()}
+                            className="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 rounded-md text-[10px] font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors tabular-nums"
+                            title="Open stage configuration overview"
                             aria-label={`View ${stage.testCount || 0} linked tests for ${stage.name}`}
                           >
                             {stage.testCount || 0} tests
-                          </button>
+                          </RouterLink>
                           {stage.categoryCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                fetchStageDetails(stageId, e);
-                              }}
-                              className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-md text-[10px] font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors cursor-pointer tabular-nums"
-                              title="View linked categories"
+                            <RouterLink
+                              to={buildStageConfigUrl(stageId, "series")}
+                              onClick={(e) => e.stopPropagation()}
+                              className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-md text-[10px] font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors tabular-nums"
+                              title="Configure stage categories"
                               aria-label={`View ${stage.categoryCount} linked categories for ${stage.name}`}
                             >
                               {stage.categoryCount} categories
-                            </button>
+                            </RouterLink>
                           )}
                           {stage.seriesCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                fetchStageDetails(stageId, e);
-                              }}
-                              className="px-2 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 rounded-md text-[10px] font-bold hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors cursor-pointer tabular-nums"
-                              title="View linked series"
+                            <RouterLink
+                              to={buildStageConfigUrl(stageId, "series")}
+                              onClick={(e) => e.stopPropagation()}
+                              className="px-2 py-0.5 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 rounded-md text-[10px] font-bold hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors tabular-nums"
+                              title="Configure stage series"
                               aria-label={`View ${stage.seriesCount} linked series for ${stage.name}`}
                             >
                               {stage.seriesCount} series
-                            </button>
+                            </RouterLink>
                           )}
                         </div>
 
-                        {/* Linked Exam Names */}
                         {linkedExamNames.length > 0 && (
                           <div className="flex flex-wrap gap-1">
                             {linkedExamNames.map((name) => (
@@ -2201,211 +1727,7 @@ export default function StagesManager() {
         </div>
       )}
 
-      {/* ===== STAGE DETAIL POPUP ===== */}
-      {detailStageId &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[99999] flex items-center justify-center p-4"
-            onClick={closeDetailPopup}
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-fade-in" />
-            <div
-              className="relative z-[100000] bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-sm max-h-[85vh] overflow-hidden animate-modal-pop"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {detailsLoading ? (
-                <div
-                  role="status"
-                  aria-busy="true"
-                  aria-label="Loading stage details"
-                >
-                  <div className="bg-gray-100 dark:bg-gray-800 px-4 py-3 flex items-center justify-between border-b border-gray-200 dark:border-gray-700">
-                    <div className="flex items-center gap-2">
-                      <div
-                        className="skeleton-enhanced w-6 h-6 rounded"
-                        aria-hidden="true"
-                      />
-                      <div
-                        className="skeleton-enhanced h-4 w-32 rounded"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    <div
-                      className="skeleton-enhanced w-6 h-6 rounded-lg"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <div className="p-4 space-y-4">
-                    {[0, 1, 2].map((section) => (
-                      <div key={section} className="space-y-2">
-                        <div
-                          className="skeleton-enhanced h-3 w-28 rounded"
-                          aria-hidden="true"
-                        />
-                        <div className="flex flex-wrap gap-1.5">
-                          <div
-                            className="skeleton-enhanced h-6 w-20 rounded"
-                            aria-hidden="true"
-                          />
-                          <div
-                            className="skeleton-enhanced h-6 w-24 rounded"
-                            aria-hidden="true"
-                          />
-                          <div
-                            className="skeleton-enhanced h-6 w-16 rounded"
-                            aria-hidden="true"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : stageDetails ? (
-                <>
-                  {/* Header */}
-                  <div className="bg-gradient-to-r from-indigo-600 to-purple-600 px-4 py-3 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xl">
-                        {stageDetails.stage.icon || "📋"}
-                      </span>
-                      <h3 className="text-sm font-bold text-white">
-                        {stageDetails.stage.name}
-                      </h3>
-                    </div>
-                    <button
-                      onClick={closeDetailPopup}
-                      className="p-1 hover:bg-white/20 rounded-lg transition-colors"
-                    >
-                      <X className="w-4 h-4 text-white" />
-                    </button>
-                  </div>
-
-                  <div className="p-4 space-y-4 max-h-[70vh] overflow-y-auto">
-                    <RouterLink
-                      to={`/admin/stage-configuration?stageId=${encodeURIComponent(detailStageId)}`}
-                      className="inline-flex text-sm font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                    >
-                      Open Stage Configuration
-                    </RouterLink>
-                    {/* Linked Exams */}
-                    <div>
-                      <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5" />
-                        Linked Exams ({stageDetails.linkedExams.length})
-                      </h4>
-                      {stageDetails.linkedExams.length === 0 ? (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 italic">
-                          None
-                        </p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {stageDetails.linkedExams.map((exam) => (
-                            <span
-                              key={exam.id}
-                              className="px-2 py-0.5 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded text-xs font-medium border border-amber-200"
-                            >
-                              {exam.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Test Categories */}
-                    <div>
-                      <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <Layers className="w-3.5 h-3.5" />
-                        Test Categories ({stageDetails.linkedCategories.length})
-                      </h4>
-                      {stageDetails.linkedCategories.length === 0 ? (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 italic">
-                          None
-                        </p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {stageDetails.linkedCategories.map((cat) => (
-                            <span
-                              key={cat.id}
-                              className="px-2 py-0.5 bg-blue-50 text-blue-700 dark:text-blue-400 rounded text-xs font-medium border border-blue-200"
-                            >
-                              {cat.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Test Series */}
-                    <div>
-                      <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <Layers className="w-3.5 h-3.5" />
-                        Test Series ({stageDetails.linkedSeries.length})
-                      </h4>
-                      {stageDetails.linkedSeries.length === 0 ? (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 italic">
-                          None
-                        </p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {stageDetails.linkedSeries.map((series) => (
-                            <span
-                              key={series.id}
-                              className="px-2 py-0.5 bg-purple-50 text-purple-700 dark:text-purple-400 rounded text-xs font-medium border border-purple-200"
-                            >
-                              {series.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Tests Breakdown */}
-                    <div>
-                      <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5" />
-                        Tests ({stageDetails.tests.total})
-                      </h4>
-                      {Object.keys(stageDetails.tests.byCategory).length ===
-                      0 ? (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 italic">
-                          No tests
-                        </p>
-                      ) : (
-                        <div className="space-y-1">
-                          {Object.entries(stageDetails.tests.byCategory).map(
-                            ([cat, count]) => (
-                              <div
-                                key={cat}
-                                className="flex items-center justify-between text-xs"
-                              >
-                                <span className="text-gray-600 dark:text-gray-400 truncate mr-2">
-                                  {cat}
-                                </span>
-                                <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 rounded font-medium text-xs shrink-0">
-                                  {count}
-                                </span>
-                              </div>
-                            ),
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="p-6 text-center text-gray-400 dark:text-gray-500 text-sm">
-                  Failed to load details
-                </div>
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
-
-      {/* ===== FORM MODAL ===== */}
+      {/* ===== FORM MODAL (Stage Metadata + Exam Relations; Series/Categories/Sections live in StageConfiguration) ===== */}
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
@@ -2415,21 +1737,21 @@ export default function StagesManager() {
             aria-modal="true"
           >
             <div className="bg-white dark:bg-gray-900 rounded-3xl w-full max-w-xl md:max-w-4xl shadow-2xl flex flex-col md:h-auto max-h-[92vh] overflow-hidden border border-gray-100 dark:border-gray-800 animate-modal-pop">
-              {/* Header */}
               <div className="bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-4 shrink-0">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg sm:text-xl font-bold text-white">
                     {editingId ? "Edit Stage" : "Create Stage"}
                   </h2>
                   <button
+                    type="button"
                     onClick={resetForm}
+                    aria-label="Close modal"
                     className="p-1 hover:bg-white/20 rounded-lg transition-colors"
                   >
                     <X className="w-5 h-5 text-white" />
                   </button>
                 </div>
 
-                {/* Step Indicator (Mobile Only) */}
                 <div className="flex md:hidden items-center gap-2 mt-3">
                   <button
                     type="button"
@@ -2458,8 +1780,7 @@ export default function StagesManager() {
                     <span className="w-4 h-4 rounded-full bg-current text-white flex items-center justify-center text-[10px]">
                       2
                     </span>
-                    Relations (
-                    {formData.examIds.length + formData.categoryIds.length})
+                    Exams ({formData.examIds.length})
                   </button>
                 </div>
               </div>
@@ -2468,7 +1789,6 @@ export default function StagesManager() {
                 onSubmit={handleSubmit}
                 className="flex flex-col md:flex-row flex-1 overflow-hidden min-h-0"
               >
-                {/* Step 1: Basic Info */}
                 <div
                   className={`flex-1 p-5 sm:p-6 space-y-4 overflow-y-auto ${formStep === 1 ? "block" : "hidden"} md:block md:w-1/2`}
                 >
@@ -2572,7 +1892,7 @@ export default function StagesManager() {
                           className="w-14 text-center text-lg px-2 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl"
                         />
                         <div className="flex-1 flex flex-wrap gap-1 items-center max-h-16 overflow-y-auto">
-                          {stageIcons.map((ic) => (
+                          {STAGE_ICONS.map((ic) => (
                             <button
                               key={ic}
                               type="button"
@@ -2602,7 +1922,7 @@ export default function StagesManager() {
                         onChange={(e) =>
                           setFormData({
                             ...formData,
-                            order: parseInt(e.target.value) || 0,
+                            order: parseInt(e.target.value, 10) || 0,
                           })
                         }
                         className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white"
@@ -2628,253 +1948,146 @@ export default function StagesManager() {
                     </label>
                   </div>
 
-                  {/* Mobile Next Step */}
+                  <div className="rounded-xl border border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/20 p-3 text-xs text-slate-600 dark:text-gray-300">
+                    {editingId ? (
+                      <>
+                        Manage series, categories, sections, syllabus, and
+                        versions in{" "}
+                        <RouterLink
+                          to={buildStageConfigUrl(editingId)}
+                          onClick={resetForm}
+                          className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          Stage Configuration
+                        </RouterLink>
+                        .
+                      </>
+                    ) : (
+                      "Series, categories, sections, and syllabus can be configured in Stage Configuration after creating the stage."
+                    )}
+                  </div>
+
                   <div className="pt-2 md:hidden">
                     <button
                       type="button"
                       onClick={() => setFormStep(2)}
                       className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
                     >
-                      Next: Link Exams & Categories (
-                      {formData.examIds.length + formData.categoryIds.length}{" "}
-                      selected)
+                      Next: Link Exams ({formData.examIds.length} selected)
                     </button>
                   </div>
                 </div>
 
-                {/* Step 2: Link Exams & Test Categories */}
                 <div
                   className={`flex-1 p-6 flex flex-col bg-gray-50 dark:bg-gray-900/50 md:border-l border-gray-100 dark:border-gray-800 ${formStep === 2 ? "flex" : "hidden"} md:flex md:w-1/2 min-h-0`}
                 >
-                  {/* Right-panel sub-tabs: Exams vs Test Categories */}
-                  <div className="flex items-center gap-1.5 mb-4 p-1 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setFormRightTab("exams")}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-colors ${
-                        formRightTab === "exams"
-                          ? "bg-indigo-600 text-white shadow-xs"
-                          : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
-                      }`}
-                    >
-                      Exams ({formData.examIds.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormRightTab("categories")}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-colors ${
-                        formRightTab === "categories"
-                          ? "bg-indigo-600 text-white shadow-xs"
-                          : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
-                      }`}
-                    >
-                      Test Categories ({formData.categoryIds.length})
-                    </button>
+                  <div className="space-y-4 flex-1 flex flex-col overflow-hidden min-h-0">
+                    <div className="flex gap-2 overflow-x-auto pb-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setFormActiveCategoryId(null)}
+                        className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
+                          !formActiveCategoryId
+                            ? "bg-indigo-600 text-white shadow-sm"
+                            : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600"
+                        }`}
+                      >
+                        All ({(examInfo || []).length})
+                      </button>
+                      {categories.map((cat) => {
+                        const catId = cat.categoryId || cat.id;
+                        const isActiveCat =
+                          String(formActiveCategoryId) === String(catId);
+                        const examCount = (examInfo || []).filter(
+                          (e) => String(e.categoryId) === String(catId),
+                        ).length;
+                        return (
+                          <button
+                            key={catId}
+                            type="button"
+                            onClick={() => setFormActiveCategoryId(catId)}
+                            className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
+                              isActiveCat
+                                ? "bg-indigo-600 text-white shadow-sm"
+                                : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600"
+                            }`}
+                          >
+                            {cat.icon} {cat.name || cat.label} ({examCount})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between px-1 shrink-0">
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Link to Exams
+                      </span>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 font-medium bg-gray-200/50 dark:bg-gray-700/60 px-2 py-0.5 rounded-full flex items-center gap-2">
+                        {formData.examIds.length} selected
+                        {formData.examIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormData({ ...formData, examIds: [] })
+                            }
+                            className="ml-1 text-xs uppercase font-bold text-red-500 hover:text-red-700 dark:text-red-400"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-y-auto flex-1 bg-white dark:bg-gray-800 max-h-72">
+                      {getFormFilteredExams().length === 0 ? (
+                        <div className="p-8 text-center text-gray-500 dark:text-gray-400">
+                          No exams found
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-gray-100 dark:divide-gray-700">
+                          {getFormFilteredExams().map((exam) => {
+                            const examId = exam.id || exam._id || exam.examId;
+                            const selected = isExamSelected(examId);
+
+                            return (
+                              <label
+                                key={examId}
+                                className={`flex items-center gap-3 p-3 cursor-pointer transition-colors ${
+                                  selected
+                                    ? "bg-indigo-50 dark:bg-indigo-900/20"
+                                    : "hover:bg-gray-50 dark:hover:bg-gray-700/60"
+                                }`}
+                              >
+                                <div
+                                  className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${
+                                    selected
+                                      ? "bg-indigo-600 border-indigo-600"
+                                      : "border-gray-300 dark:border-gray-600"
+                                  }`}
+                                >
+                                  <Check
+                                    className={`w-3.5 h-3.5 text-white transition-opacity ${selected ? "opacity-100" : "opacity-0"}`}
+                                  />
+                                </div>
+                                <span
+                                  className={`text-sm font-medium ${selected ? "text-indigo-900 dark:text-indigo-200" : "text-gray-700 dark:text-gray-300"}`}
+                                >
+                                  {exam.name || exam.title}
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select exam ${exam.name || exam.title || examId}`}
+                                  checked={selected}
+                                  onChange={() => toggleExam(examId)}
+                                  className="sr-only"
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
-
-                  {formRightTab === "exams" ? (
-                    <div className="space-y-4 flex-1 flex flex-col overflow-hidden min-h-0">
-                      {/* Category Filter in Modal */}
-                      <div className="flex gap-2 overflow-x-auto pb-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setFormActiveCategoryId(null)}
-                          className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
-                            !formActiveCategoryId
-                              ? "bg-indigo-600 text-white shadow-sm"
-                              : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600"
-                          }`}
-                        >
-                          All ({(examInfo || []).length})
-                        </button>
-                        {categories.map((cat) => {
-                          const catId = cat.categoryId || cat.id;
-                          const isActiveCat =
-                            String(formActiveCategoryId) === String(catId);
-                          const examCount = (examInfo || []).filter(
-                            (e) => String(e.categoryId) === String(catId),
-                          ).length;
-                          return (
-                            <button
-                              key={catId}
-                              type="button"
-                              onClick={() => setFormActiveCategoryId(catId)}
-                              className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
-                                isActiveCat
-                                  ? "bg-indigo-600 text-white shadow-sm"
-                                  : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600"
-                              }`}
-                            >
-                              {cat.icon} {cat.name || cat.label} ({examCount})
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Selected Exam Count */}
-                      <div className="flex items-center justify-between px-1 shrink-0">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          Link to Exams
-                        </span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400 font-medium bg-gray-200/50 dark:bg-gray-700/60 px-2 py-0.5 rounded-full flex items-center gap-2">
-                          {formData.examIds.length} selected
-                          {formData.examIds.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormData({ ...formData, examIds: [] })
-                              }
-                              className="ml-1 text-xs uppercase font-bold text-red-500 hover:text-red-700 dark:text-red-400"
-                            >
-                              Clear
-                            </button>
-                          )}
-                        </span>
-                      </div>
-
-                      {/* Exam List */}
-                      <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-y-auto flex-1 bg-white dark:bg-gray-800 max-h-72">
-                        {getFormFilteredExams().length === 0 ? (
-                          <div className="p-8 text-center text-gray-500 dark:text-gray-400">
-                            No exams found
-                          </div>
-                        ) : (
-                          <div className="divide-y divide-gray-100 dark:divide-gray-700">
-                            {getFormFilteredExams().map((exam) => {
-                              const examId = exam.id || exam._id || exam.examId;
-                              const selected = isExamSelected(examId);
-
-                              return (
-                                <label
-                                  key={examId}
-                                  className={`flex items-center gap-3 p-3 cursor-pointer transition-colors ${
-                                    selected
-                                      ? "bg-indigo-50 dark:bg-indigo-900/20"
-                                      : "hover:bg-gray-50 dark:hover:bg-gray-700/60"
-                                  }`}
-                                >
-                                  <div
-                                    className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${
-                                      selected
-                                        ? "bg-indigo-600 border-indigo-600"
-                                        : "border-gray-300 dark:border-gray-600"
-                                    }`}
-                                  >
-                                    <Check
-                                      className={`w-3.5 h-3.5 text-white transition-opacity ${selected ? "opacity-100" : "opacity-0"}`}
-                                    />
-                                  </div>
-                                  <span
-                                    className={`text-sm font-medium ${selected ? "text-indigo-900 dark:text-indigo-200" : "text-gray-700 dark:text-gray-300"}`}
-                                  >
-                                    {exam.name || exam.title}
-                                  </span>
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Select exam ${exam.name || exam.title || examId}`}
-                                    checked={selected}
-                                    onChange={() => toggleExam(examId)}
-                                    className="sr-only"
-                                  />
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-3 flex-1 flex flex-col overflow-hidden min-h-0">
-                      <input
-                        type="search"
-                        value={categorySearchQuery}
-                        onChange={(e) => setCategorySearchQuery(e.target.value)}
-                        placeholder="Search test categories..."
-                        aria-label="Search test categories"
-                        className="w-full px-3 py-2 text-xs sm:text-sm bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 shrink-0"
-                      />
-                      <div className="flex items-center justify-between px-1 shrink-0">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          Link to Test Categories
-                        </span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400 font-medium bg-gray-200/50 dark:bg-gray-700/60 px-2 py-0.5 rounded-full flex items-center gap-2">
-                          {formData.categoryIds.length} selected
-                          {formData.categoryIds.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormData({ ...formData, categoryIds: [] })
-                              }
-                              className="ml-1 text-xs uppercase font-bold text-red-500 hover:text-red-700 dark:text-red-400"
-                            >
-                              Clear
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                      <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-y-auto flex-1 bg-white dark:bg-gray-800 max-h-72">
-                        {sortedTestCategories.length === 0 ? (
-                          <div className="p-8 text-center text-gray-500 dark:text-gray-400 text-sm">
-                            No test categories found
-                          </div>
-                        ) : (
-                          <div className="divide-y divide-gray-100 dark:divide-gray-700">
-                            {sortedTestCategories.map((cat) => {
-                              const catId = cat._id || cat.id;
-                              const selected = isCategorySelected(catId);
-                              const pathLabel = getCategoryPathLabel(
-                                catId,
-                                testCategories,
-                              );
-                              return (
-                                <label
-                                  key={catId}
-                                  className={`flex items-center gap-3 p-3 cursor-pointer transition-colors ${
-                                    selected
-                                      ? "bg-indigo-50 dark:bg-indigo-900/20"
-                                      : "hover:bg-gray-50 dark:hover:bg-gray-700/60"
-                                  }`}
-                                >
-                                  <div
-                                    className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all shrink-0 ${
-                                      selected
-                                        ? "bg-indigo-600 border-indigo-600"
-                                        : "border-gray-300 dark:border-gray-600"
-                                    }`}
-                                  >
-                                    <Check
-                                      className={`w-3.5 h-3.5 text-white transition-opacity ${selected ? "opacity-100" : "opacity-0"}`}
-                                    />
-                                  </div>
-                                  <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                                    <span
-                                      className={`text-sm font-medium truncate ${selected ? "text-indigo-900 dark:text-indigo-200" : "text-gray-700 dark:text-gray-300"}`}
-                                    >
-                                      {pathLabel !== "Not linked"
-                                        ? pathLabel
-                                        : cat.name || cat.label}
-                                    </span>
-                                    {cat.isActive === false && (
-                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 shrink-0">
-                                        Inactive
-                                      </span>
-                                    )}
-                                  </div>
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Select category ${cat.name || cat.label || catId}`}
-                                    checked={selected}
-                                    onChange={() => toggleCategory(catId)}
-                                    className="sr-only"
-                                  />
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
 
                   <div className="flex gap-3 pt-4 md:hidden shrink-0 mt-4">
                     <button
@@ -2892,7 +2105,6 @@ export default function StagesManager() {
                     </button>
                   </div>
 
-                  {/* Desktop Common Buttons */}
                   <div className="hidden md:flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-gray-700 shrink-0">
                     <button
                       type="button"
@@ -2914,8 +2126,6 @@ export default function StagesManager() {
           </div>,
           document.body,
         )}
-
-      {/* Bulk Operation Loading Overlay */}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import { getUserEnrollmentsSummary } from "../../services/EnrollmentService.js";
 import { getAttemptedTestsPayload } from "../../shared/utils/attempt-utils.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { availableProfileAsset } from "../../shared/utils/user-utils.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = Router();
 
@@ -48,7 +49,7 @@ const requireRegistrationEnabled = async (req, res, next) => {
     // Fail-closed: if we cannot verify whether registration is enabled,
     // block the request. An attacker who can cause a DB error on this
     // query could otherwise bypass the feature flag entirely.
-    console.error(
+    logger.error(
       "[Auth] Registration feature check failed (fail-closed):",
       err.message,
     );
@@ -273,7 +274,7 @@ router.get(
                 [],
             })),
             getAttemptedTestsPayload(user.id, dbHelpers).catch((attemptErr) => {
-              console.warn(
+              logger.warn(
                 "[auth/me] Failed to compute attempted tests:",
                 attemptErr.message,
               );

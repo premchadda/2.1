@@ -74,6 +74,7 @@ import { publicIdResponseMiddleware } from "./middleware/public-id-response.midd
 import cacheControlMiddleware from "./middleware/cacheControl.js";
 import { traceMiddleware } from "./middleware/trace.middleware.js";
 import { getClientIp } from "./shared/utils/clientIp.js";
+import { redactUrlForLogging } from "./shared/utils/urlRedaction.js";
 import adminRoutes from "./api/routes/admin.js";
 import { mountExtractedRoutes } from "./api/routes/public-routes-index.js";
 import logger from "./infrastructure/logger/logger.js";
@@ -129,6 +130,8 @@ import analyticsRoutes from "./api/routes/analytics.js";
 // An earlier direct import was unused and implied a second mount point.
 import { adminIpAllowlist } from "./middleware/adminIpAllowlist.middleware.js";
 import { maintenanceMiddleware } from "./middleware/maintenance.middleware.js";
+import { createHttpsRedirectMiddleware } from "./middleware/httpsRedirect.middleware.js";
+import { createUploadLimiter } from "./middleware/uploadRateLimit.js";
 import { setupSwagger } from "./api/docs/swagger.js";
 import fortskyRoutes from "./api/routes/fortspy.js";
 import importRoutes from "./modules/import/bulkImport.routes.js";
@@ -220,7 +223,7 @@ const requiredEnvVars = ["DATABASE_URL", "JWT_SECRET", "JWT_REFRESH_SECRET"];
 const missingEnvVars = requiredEnvVars.filter((v) => !process.env[v]);
 if (missingEnvVars.length > 0) {
   const errMsg = `❌ Missing required environment variable(s): ${missingEnvVars.join(", ")}. Please set them in your deployment dashboard.`;
-  console.error(errMsg);
+  logger.error(errMsg);
   logger.error(errMsg);
   process.exit(1);
 }
@@ -355,32 +358,13 @@ if (process.env.NODE_ENV === "production") {
     },
   };
 }
-// HTTPS redirection middleware in production (Issue: Add HTTPS enforcement)
+// HTTPS enforcement. The redirect target comes from CANONICAL_API_ORIGIN
+// only (never the Host header), so a poisoned Host cannot redirect off-site.
 if (
   process.env.NODE_ENV === "production" &&
   process.env.ENFORCE_HTTPS === "true"
 ) {
-  const canonicalOrigin = new URL(process.env.CANONICAL_API_ORIGIN);
-  if (
-    canonicalOrigin.protocol !== "https:" ||
-    canonicalOrigin.username ||
-    canonicalOrigin.password ||
-    canonicalOrigin.pathname !== "/" ||
-    canonicalOrigin.search ||
-    canonicalOrigin.hash
-  ) {
-    throw new Error("CANONICAL_API_ORIGIN must be an HTTPS origin.");
-  }
-  app.use((req, res, next) => {
-    if (req.secure) return next();
-    const location = new URL(canonicalOrigin);
-    const incoming = req.originalUrl || "/";
-    const queryIndex = incoming.indexOf("?");
-    location.pathname =
-      queryIndex < 0 ? incoming : incoming.slice(0, queryIndex);
-    location.search = queryIndex < 0 ? "" : incoming.slice(queryIndex);
-    return res.redirect(308, location.href);
-  });
+  app.use(createHttpsRedirectMiddleware(process.env.CANONICAL_API_ORIGIN));
 }
 app.use(helmet(helmetOptions));
 
@@ -582,39 +566,10 @@ app.use(
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
-// Sanitize URL to avoid leaking PII in query logs (Issue #164)
-morgan.token("url-sanitize", (req) => {
-  const urlStr = (req.originalUrl || req.url || "").replace(
-    /(\/auth\/verify-email\/)[^/?#]+/gi,
-    "$1[MASKED]",
-  );
-  try {
-    const [path, query] = urlStr.split("?");
-    if (!query) return urlStr;
-    const searchParams = new URLSearchParams(query);
-    const sensitive = [
-      "token",
-      "email",
-      "phone",
-      "otp",
-      "password",
-      "key",
-      "refresh_token",
-      "code",
-      "secret",
-    ];
-    let changed = false;
-    for (const key of sensitive) {
-      if (searchParams.has(key)) {
-        searchParams.set(key, "[MASKED]");
-        changed = true;
-      }
-    }
-    return changed ? `${path}?${searchParams.toString()}` : urlStr;
-  } catch {
-    return urlStr;
-  }
-});
+// Sanitize URL to avoid leaking PII/tokens in logs (Issue #164, #83)
+morgan.token("url-sanitize", (req) =>
+  redactUrlForLogging(req.originalUrl || req.url || ""),
+);
 
 const morganFormat = isProduction
   ? ":method :url-sanitize :status :response-time ms"
@@ -765,23 +720,7 @@ app.use(cacheControlMiddleware);
 app.use(maintenanceMiddleware);
 app.use("/api/auth", authLimiter, authRoutes);
 
-const UPLOAD_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
-const UPLOAD_RATE_LIMIT_MAX = parseInt(
-  process.env.UPLOAD_RATE_LIMIT_MAX || "10",
-  10,
-);
-const uploadLimiter = rateLimit({
-  windowMs: UPLOAD_RATE_LIMIT_WINDOW_MS,
-  max: UPLOAD_RATE_LIMIT_MAX,
-  message: {
-    success: false,
-    message: "Too many uploads from this IP, please try again later.",
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-app.use("/api/admin/assets/upload", uploadLimiter);
+app.use("/api/admin/assets/upload", createUploadLimiter());
 
 // QUESTION ENGINE FIX #5 (HIGH): question/answer/solution images under
 // /uploads and /storage must not be publicly fetchable. Guard image requests
@@ -1105,7 +1044,7 @@ app.get(
           .send("Unauthorized: invalid or missing METRICS_AUTH_TOKEN");
       }
     } else if (process.env.NODE_ENV === "production") {
-      console.error(
+      logger.error(
         "[SECURITY] /metrics endpoint blocked: no METRICS_AUTH_TOKEN configured in production!",
       );
       return res
@@ -1756,7 +1695,7 @@ let isShuttingDown = false;
 const fatalShutdown = (label, err) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
-  console.error(`[Fatal Error] ${label}:`, err);
+  logger.error(`[Fatal Error] ${label}:`, err);
   logger.error({ err }, label);
   void gracefulShutdown(label, 1);
 };

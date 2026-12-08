@@ -15,6 +15,7 @@ const mockFindById = jest.fn();
 const mockPoolQuery = jest.fn();
 const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
+const mockRedisDel = jest.fn().mockResolvedValue(1);
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -36,13 +37,24 @@ jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
   getRedisClient: () => ({
     get: (...args) => mockRedisGet(...args),
     set: (...args) => mockRedisSet(...args),
+    del: (...args) => mockRedisDel(...args),
   }),
   isRedisReady: () => true,
 }));
 
 // Import after mocks
-const { protect, optionalAuth, admin, clearAuthCaches } =
-  await import("../middleware/auth.middleware.js");
+const {
+  protect,
+  optionalAuth,
+  admin,
+  isUserAdminRequest,
+  authRateLimiter,
+  setCachedSession,
+  setCachedUser,
+  invalidateSessionCache,
+  invalidateUserCache,
+  clearAuthCaches,
+} = await import("../middleware/auth.middleware.js");
 
 const JWT_SECRET = "test-secret-key-for-testing-only-1234567890!@#";
 
@@ -555,5 +567,136 @@ describe("admin middleware", () => {
     admin(req, res, next);
 
     expect(next).toHaveBeenCalled();
+  });
+});
+
+describe("isUserAdminRequest (BE-06 fail-closed admin exemption)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    clearAuthCaches();
+    process.env.JWT_SECRET = JWT_SECRET;
+    mockRedisGet.mockResolvedValue(null);
+    mockRedisSet.mockResolvedValue("OK");
+    mockPoolQuery.mockResolvedValue({ rows: [{ is_active: true }] });
+  });
+
+  afterEach(() => {
+    delete process.env.JWT_SECRET;
+  });
+
+  it("fails closed for an admin JWT when protect() has not hydrated current session/user state", () => {
+    const token = signToken({
+      id: 42,
+      sessionId: "sess-cold-42",
+      isAdmin: true,
+      role: "admin",
+      type: "session",
+    });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+
+    expect(isUserAdminRequest(req)).toBe(false);
+  });
+
+  it("fails closed for a sessionless admin JWT even if user cache exists", async () => {
+    await setCachedUser(42, {
+      id: 42,
+      isActive: true,
+      isEmailVerified: true,
+      isAdmin: true,
+      role: "admin",
+    });
+    const sessionlessToken = jwt.sign(
+      { id: 42, isAdmin: true, role: "admin", type: "session" },
+      JWT_SECRET,
+      { algorithm: "HS256" },
+    );
+    const req = makeReq({
+      headers: { authorization: `Bearer ${sessionlessToken}` },
+    });
+
+    expect(isUserAdminRequest(req)).toBe(false);
+  });
+
+  it("grants early exemption only when both session and current admin user state are active, and revokes immediately", async () => {
+    const token = signToken({
+      id: 42,
+      sessionId: "sess-admin-42",
+      isAdmin: true,
+      role: "admin",
+      type: "session",
+    });
+    mockFindById.mockResolvedValue({
+      id: 42,
+      isActive: true,
+      isEmailVerified: true,
+      isAdmin: true,
+      role: "admin",
+      password: "x",
+    });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+
+    // Cold cache before protect(): fail closed
+    expect(isUserAdminRequest(req)).toBe(false);
+
+    // protect() verifies DB/Redis and hydrates current session + admin user
+    await protect(
+      makeReq({ headers: { authorization: `Bearer ${token}` } }),
+      makeRes(),
+      jest.fn(),
+    );
+    expect(isUserAdminRequest(req)).toBe(true);
+
+    // Demoting or deactivating the cached user revokes the exemption immediately
+    await setCachedUser(42, {
+      id: 42,
+      isActive: true,
+      isEmailVerified: true,
+      isAdmin: false,
+      role: "user",
+    });
+    expect(isUserAdminRequest(req)).toBe(false);
+
+    // Restore admin, then revoke session
+    await setCachedUser(42, {
+      id: 42,
+      isActive: true,
+      isEmailVerified: true,
+      isAdmin: true,
+      role: "admin",
+    });
+    expect(isUserAdminRequest(req)).toBe(true);
+
+    await invalidateSessionCache("sess-admin-42");
+    expect(isUserAdminRequest(req)).toBe(false);
+
+    // Re-hydrate session, then invalidate user cache -> fails closed
+    await setCachedSession("sess-admin-42", { isActive: true });
+    expect(isUserAdminRequest(req)).toBe(true);
+    await invalidateUserCache(42);
+    expect(isUserAdminRequest(req)).toBe(false);
+  });
+
+  it("rejects deactivated req.user or non-session token types", async () => {
+    expect(
+      isUserAdminRequest(
+        makeReq({ user: { id: 1, isAdmin: true, isActive: false } }),
+      ),
+    ).toBe(false);
+
+    await setCachedSession("sess-2fa", { isActive: true });
+    await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
+    const resetToken = signToken({
+      id: 42,
+      sessionId: "sess-2fa",
+      isAdmin: true,
+      role: "admin",
+      type: "2fa-pending",
+    });
+    expect(
+      isUserAdminRequest(
+        makeReq({ headers: { authorization: `Bearer ${resetToken}` } }),
+      ),
+    ).toBe(false);
+    expect(authRateLimiter).toBeDefined();
   });
 });

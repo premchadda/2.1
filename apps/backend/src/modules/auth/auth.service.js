@@ -1,4 +1,5 @@
 import jwt from "jsonwebtoken";
+import logger from "../../infrastructure/logger/logger.js";
 
 // Generate JWT Token
 // Can include additional claims via options.claims (e.g., refreshTokenVersion)
@@ -26,7 +27,7 @@ const cookieSameSite =
 const cookieDomain = process.env.COOKIE_DOMAIN || undefined;
 const cookieSecure = process.env.COOKIE_SECURE === "true" || isProduction;
 
-console.info(
+logger.info(
   `[Auth Service] Cookie policy: sameSite="${cookieSameSite}", secure=${cookieSecure}, domain=${cookieDomain || "(host)"}`,
 );
 

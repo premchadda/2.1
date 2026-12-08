@@ -29,6 +29,7 @@ import {
 } from "../../services/core/sessionHandoffService.js";
 import { processSyncReplay } from "../../services/core/syncReplayService.js";
 import attemptControllerRouter from "./attempt.controller.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -131,7 +132,7 @@ async function logAttemptEvent(
       eventTimestamp: new Date().toISOString(),
     });
   } catch (error) {
-    console.error("[Attempt Events] Failed to log event:", error.message);
+    logger.error("[Attempt Events] Failed to log event:", error.message);
   }
 }
 
@@ -426,7 +427,7 @@ router.post("/pause", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("[Attempt Pause] Error:", error);
+    logger.error("[Attempt Pause] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -545,7 +546,7 @@ router.post("/resume", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("[Attempt Resume] Error:", error);
+    logger.error("[Attempt Resume] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -715,7 +716,7 @@ router.post("/save-progress", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("[Attempt Save Progress] Error:", error);
+    logger.error("[Attempt Save Progress] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -828,7 +829,7 @@ router.get("/:attemptId/state", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("[Attempt Get State] Error:", error);
+    logger.error("[Attempt Get State] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -902,7 +903,7 @@ router.post("/:attemptId/event", protect, async (req, res) => {
 
     res.json({ success: true });
   } catch (error) {
-    console.error("[Attempt Event] Error:", error);
+    logger.error("[Attempt Event] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1110,7 +1111,7 @@ router.post("/:attemptId/events", protect, async (req, res) => {
 
     // Realtime notification (best-effort, outside tx)
     if (shouldRevoke) {
-      console.log(
+      logger.info(
         `🚫 [Anti-Cheat] Attempt ${internalAttemptId} auto-revoked: ${revokeReason}`,
       );
       try {
@@ -1139,7 +1140,7 @@ router.post("/:attemptId/events", protect, async (req, res) => {
 
     res.json({ success: true });
   } catch (error) {
-    console.error("[Attempt Batch Events] Error:", error);
+    logger.error("[Attempt Batch Events] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1218,7 +1219,7 @@ router.post("/:attemptId/heartbeat", protect, async (req, res) => {
       attemptStatus,
     });
   } catch (error) {
-    console.error("[Attempt Heartbeat] Error:", error);
+    logger.error("[Attempt Heartbeat] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1316,7 +1317,7 @@ router.get("/:attemptId/analytics", protect, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("[Attempt Analytics] Error:", error);
+    logger.error("[Attempt Analytics] Error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1361,7 +1362,7 @@ router.post("/:attemptId/proctoring", protect, async (req, res) => {
       data: report,
     });
   } catch (error) {
-    console.error("[Proctoring Telemetry] Ingest error:", error);
+    logger.error("[Proctoring Telemetry] Ingest error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1400,7 +1401,7 @@ router.get("/:attemptId/proctoring", protect, async (req, res) => {
       data: report,
     });
   } catch (error) {
-    console.error("[Proctoring Telemetry] Report error:", error);
+    logger.error("[Proctoring Telemetry] Report error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -1486,7 +1487,7 @@ router.post("/:attemptId/handoff/create", protect, async (req, res) => {
       data: result,
     });
   } catch (error) {
-    console.error("[Session Handoff] Create error:", error);
+    logger.error("[Session Handoff] Create error:", error);
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

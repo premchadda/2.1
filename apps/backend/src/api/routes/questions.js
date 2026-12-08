@@ -12,6 +12,7 @@ import { getPublicResponseId } from "../../shared/utils/public-id-response.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { fetchTestQuestions } from "../../modules/tests/test.helpers.js";
+import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
@@ -164,7 +165,7 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
       data: sanitizedQuestions,
     });
   } catch (error) {
-    console.error("[Questions Test] Error:", error.message);
+    logger.error("[Questions Test] Error:", error.message);
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),

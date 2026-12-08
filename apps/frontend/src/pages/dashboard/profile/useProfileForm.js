@@ -11,7 +11,7 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
     location: "",
     education: "",
     bio: "",
-    category: "UR",
+    category: "",
   });
   const [editErrors, setEditErrors] = useState({});
   const [editSuccess, setEditSuccess] = useState(false);
