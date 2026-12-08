@@ -1,6 +1,17 @@
 // @vitest-environment happy-dom
-import { describe, test, expect } from "vitest";
-import { isValidApiEndpoint, fetchFromAPI } from "../apiClient.js";
+import { afterEach, describe, test, expect } from "vitest";
+import {
+  clearCsrfToken,
+  getCsrfToken,
+  setCsrfToken,
+} from "@trstprep/shared-config";
+import {
+  apiClient,
+  clearStoredTokens,
+  isValidApiEndpoint,
+  fetchFromAPI,
+  setMemoryToken,
+} from "../apiClient.js";
 import { isSafeImageUrl } from "../sanitizeHtml.js";
 import { DataService } from "../dataService.js";
 
@@ -75,6 +86,82 @@ describe("Admin Panel Security & apiClient Validation", () => {
       );
       await expect(fetchFromAPI("no-slash-endpoint")).rejects.toThrow(
         "Invalid API endpoint",
+      );
+    });
+  });
+
+  describe("admin transport policy", () => {
+    const originalAdapter = apiClient.defaults.adapter;
+
+    afterEach(() => {
+      apiClient.defaults.adapter = originalAdapter;
+      clearStoredTokens();
+      clearCsrfToken();
+    });
+
+    test("strips a duplicated API prefix and retries a CSRF error with the rotated token", async () => {
+      setMemoryToken("fixture-admin-token");
+      setCsrfToken("old-token");
+      const requests = [];
+      apiClient.defaults.adapter = async (config) => {
+        requests.push({
+          url: config.url,
+          client: config.headers["X-Client-App"],
+          bearer: config.headers.Authorization,
+          csrf: config.headers["X-CSRF-Token"],
+        });
+        if (requests.length === 1) {
+          throw Object.assign(new Error("CSRF expired"), {
+            config,
+            response: {
+              status: 403,
+              headers: { "x-csrf-token": "rotated-token" },
+              data: { message: "CSRF expired", csrfToken: "body-token" },
+            },
+          });
+        }
+        return {
+          config,
+          status: 200,
+          headers: {},
+          data: { success: true, data: { csrfToken: "success-token" } },
+        };
+      };
+
+      await expect(
+        apiClient.post("/api/fixture", { value: 1 }),
+      ).resolves.toMatchObject({
+        status: 200,
+      });
+      expect(requests).toEqual([
+        {
+          url: "/fixture",
+          client: "admin-web",
+          bearer: "Bearer fixture-admin-token",
+          csrf: "old-token",
+        },
+        {
+          url: "/fixture",
+          client: "admin-web",
+          bearer: "Bearer fixture-admin-token",
+          csrf: "rotated-token",
+        },
+      ]);
+      expect(getCsrfToken()).toBe("success-token");
+    });
+
+    test("leaves the multipart content type and boundary to the adapter", async () => {
+      const data = new FormData();
+      data.append("fixture", "value");
+      apiClient.defaults.adapter = async (config) => {
+        expect(config.data).toBe(data);
+        expect(config.headers.get("Content-Type")).not.toBe("application/json");
+        return { config, status: 200, headers: {}, data: { success: true } };
+      };
+      await expect(apiClient.post("/api/fixture", data)).resolves.toMatchObject(
+        {
+          status: 200,
+        },
       );
     });
   });

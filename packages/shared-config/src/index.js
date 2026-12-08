@@ -526,6 +526,14 @@ export {
   RateLimitError,
 } from "./apiClient.js";
 
+export {
+  attachCsrfToken,
+  clearMultipartContentType,
+  createRefreshQueue,
+  hasUnsafeApiUrlPrefix,
+  readResponseCsrfToken,
+} from "./apiTransport.js";
+
 // ===== LOGGER =====
 export { logger } from "./logger.js";
 

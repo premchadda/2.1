@@ -4,16 +4,22 @@
 // leading "/api/" prefix normalization (shared endpoint strings), the
 // "admin-web" X-Client-App header, CSRF 403 single-retry, 401/419 refresh
 // queue that strips stale bearer on cookie-only refresh, and fetchFromAPI.
-// The shared factory (packages/shared-config/src/apiClient.js) covers the
-// generic case; this file mirrors its CSRF capture incl. data.data.csrfToken.
+// Reuse the shared HTTP transport helpers without replacing admin-specific
+// auth and refresh policies with the student factory defaults.
 // Admin enrollment flows already delegate to adminAPI (shared/lib/api/),
 // which re-exports this instance — keep that delegation.
 import axios from "axios";
-import { logger } from "@trstprep/shared-config";
 import { API_BASE_URL } from "./apiBase.js";
 import { withRefreshLock } from "./refreshLock.js";
 import {
+  attachCsrfToken,
+  clearMultipartContentType,
+  createRefreshQueue,
   getCsrfToken,
+  hasUnsafeApiUrlPrefix,
+  isValidApiEndpoint,
+  logger,
+  readResponseCsrfToken,
   setCsrfToken,
   DataError,
   NetworkError,
@@ -58,24 +64,7 @@ export const setLastRefreshTimestamp = (ts = Date.now()) => {
   }
 };
 
-/**
- * Validates that an API endpoint is a safe relative path and does NOT contain
- * protocol-relative sequences (// or /\) or backslashes that could trigger SSRF / open redirect.
- */
-export function isValidApiEndpoint(endpoint) {
-  if (typeof endpoint !== "string") return false;
-  const trimmed = endpoint.trim();
-  if (!trimmed.startsWith("/")) return false;
-  if (
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/\\") ||
-    trimmed.startsWith("\\\\") ||
-    trimmed.startsWith("\\/")
-  ) {
-    return false;
-  }
-  return true;
-}
+export { isValidApiEndpoint };
 
 export const getMemoryToken = () => memoryToken;
 export const setMemoryToken = (token) => {
@@ -176,13 +165,7 @@ apiClient.interceptors.request.use(
   (config) => {
     // Validate request URL against protocol-relative / backslash SSRF vectors
     if (config.url && typeof config.url === "string") {
-      const trimmed = config.url.trim();
-      if (
-        trimmed.startsWith("//") ||
-        trimmed.startsWith("/\\") ||
-        trimmed.startsWith("\\\\") ||
-        trimmed.startsWith("\\/")
-      ) {
+      if (hasUnsafeApiUrlPrefix(config.url)) {
         return Promise.reject(
           new ValidationError(`Invalid request URL: ${config.url}`, {
             url: config.url,
@@ -193,10 +176,7 @@ apiClient.interceptors.request.use(
       // when endpoints or utilities are shared or copied between frontend and admin-panel
       config.url = config.url.replace(/^\/?api\//, "/");
     }
-    if (typeof FormData !== "undefined" && config.data instanceof FormData) {
-      delete config.headers["Content-Type"];
-      delete config.headers["content-type"];
-    }
+    clearMultipartContentType(config);
     if (!config.headers["Authorization"] && !config.headers["authorization"]) {
       try {
         const token = readStoredToken();
@@ -205,32 +185,18 @@ apiClient.interceptors.request.use(
         // ignore storage access errors
       }
     }
-    const method = config.method?.toUpperCase();
-    if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
-      const csrfToken = getCsrfToken();
-      if (csrfToken) config.headers["X-CSRF-Token"] = csrfToken;
-    }
+    attachCsrfToken(config);
     return config;
   },
   (error) => Promise.reject(new NetworkError("Request setup failed", error)),
 );
 
 let isRefreshing = false;
-let failedQueue = [];
-const processQueue = (error) => {
-  failedQueue.forEach(({ resolve, reject }) =>
-    error ? reject(error) : resolve(),
-  );
-  failedQueue = [];
-};
+const refreshQueue = createRefreshQueue();
 
 apiClient.interceptors.response.use(
   (response) => {
-    const csrfToken =
-      response.headers?.["x-csrf-token"] ||
-      response.headers?.["X-CSRF-Token"] ||
-      response.data?.data?.csrfToken ||
-      response.data?.csrfToken;
+    const csrfToken = readResponseCsrfToken(response);
     if (csrfToken) setCsrfToken(csrfToken);
     return response;
   },
@@ -244,11 +210,7 @@ apiClient.interceptors.response.use(
     const originalRequest = error.config;
     const errorResponse = error.response;
     if (errorResponse) {
-      const rotatedCsrf =
-        errorResponse.headers?.["x-csrf-token"] ||
-        errorResponse.headers?.["X-CSRF-Token"] ||
-        errorResponse.data?.data?.csrfToken ||
-        errorResponse.data?.csrfToken;
+      const rotatedCsrf = readResponseCsrfToken(errorResponse);
       if (rotatedCsrf) {
         setCsrfToken(rotatedCsrf);
         if (originalRequest?.headers)
@@ -265,11 +227,7 @@ apiClient.interceptors.response.use(
       ) {
         originalRequest._csrfRetry = true;
         const freshCsrf =
-          error.response.headers?.["x-csrf-token"] ||
-          error.response.headers?.["X-CSRF-Token"] ||
-          error.response.data?.data?.csrfToken ||
-          error.response.data?.csrfToken ||
-          getCsrfToken();
+          readResponseCsrfToken(error.response) || getCsrfToken();
         if (freshCsrf) {
           setCsrfToken(freshCsrf);
           originalRequest.headers = originalRequest.headers || {};
@@ -331,7 +289,7 @@ apiClient.interceptors.response.use(
               // Retry against the shared cookie session instead of refreshing
               // again (never replay the pre-lock token).
               isRefreshing = false;
-              processQueue(null);
+              refreshQueue.finish(null);
               if (originalRequest.headers) {
                 delete originalRequest.headers["Authorization"];
                 delete originalRequest.headers["authorization"];
@@ -371,11 +329,11 @@ apiClient.interceptors.response.use(
                 delete originalRequest.headers["authorization"];
               }
               isRefreshing = false;
-              processQueue(null);
+              refreshQueue.finish(null);
               return apiClient(originalRequest);
             } catch (refreshError) {
               isRefreshing = false;
-              processQueue(refreshError);
+              refreshQueue.finish(refreshError);
               const refreshStatus = refreshError?.response?.status;
               if (refreshStatus === 401 || refreshStatus === 419)
                 typeof window !== "undefined"
@@ -390,14 +348,12 @@ apiClient.interceptors.response.use(
           return withRefreshLock(executeRefresh).catch((lockError) => {
             if (lockError?.code === "REFRESH_LOCK_TIMEOUT") {
               isRefreshing = false;
-              processQueue(lockError);
+              refreshQueue.finish(lockError);
             }
             throw lockError;
           });
         }
-        return new Promise((resolve, reject) =>
-          failedQueue.push({ resolve, reject }),
-        ).then(() => {
+        return refreshQueue.wait().then(() => {
           if (originalRequest.headers) {
             const token = readStoredToken();
             if (token) {

@@ -2,6 +2,7 @@ import axios from "axios";
 import { API_BASE_URL } from "./apiBase.js";
 import {
   createApiClient,
+  hasUnsafeApiUrlPrefix,
   DataError,
   NetworkError,
   ValidationError,
@@ -203,8 +204,7 @@ export const fetchFromAPI = async (endpoint, options = {}) => {
   if (
     typeof endpoint !== "string" ||
     !endpoint.startsWith("/") ||
-    endpoint.startsWith("//") ||
-    endpoint.startsWith("/\\")
+    hasUnsafeApiUrlPrefix(endpoint)
   ) {
     throw new ValidationError(`Invalid API endpoint: ${endpoint}`, {
       endpoint,

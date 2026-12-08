@@ -68,10 +68,8 @@ describe("App route smoke tests", () => {
     const { container } = await renderRoute("/login");
     expectNoRenderedError(container);
 
-    const dialog = container.querySelector('[role="dialog"]');
-    if (dialog) {
-      expect(dialog).toHaveClass("w-[min(100%,24rem)]");
-    }
+    const dialog = await screen.findByRole("dialog", { name: "Login" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
   });
 
   it("renders /signup without crashing", async () => {
