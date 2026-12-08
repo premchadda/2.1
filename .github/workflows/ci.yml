@@ -53,7 +53,8 @@ jobs:
           run_install: false
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
-          node-version: '22'
+          # Jest's VM loader needs Node 24.9+ for the jsdom dependency chain.
+          node-version: '24'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter="${{ matrix.workspace }}" run test ${{ matrix.args }}
