@@ -54,12 +54,11 @@ export async function runMigrations(pool, { afterMigrations } = {}) {
     }
 
     if (!acquired) {
-      logger.warn(
-        "[Migrations] Could not acquire exclusive advisory lock after 10s. Checking migration status...",
+      throw new Error(
+        "[Migrations] Could not acquire exclusive advisory lock after 10s. Refusing to run migrations concurrently.",
       );
-    } else {
-      logger.info("[Migrations] Advisory lock acquired.");
     }
+    logger.info("[Migrations] Advisory lock acquired.");
 
     await runMigrationsLocked(pool, lockClient, migrationsDir, {
       afterMigrations,
