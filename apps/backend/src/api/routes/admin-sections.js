@@ -1,3 +1,4 @@
+import { activeQuestionPlacementSql } from "../../modules/tests/questionPlacements.js";
 import { validateSectionInput } from "../../modules/sections/section.validation.js";
 import express from "express";
 import {
@@ -467,7 +468,7 @@ router.get(
         SELECT q.section, COUNT(*)::int as cnt
         FROM questions q
         WHERE q.is_active = true AND q.section IS NOT NULL
-          ${testId ? "AND q.test_id = $1" : ""}
+          ${testId ? `AND EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id AND tq.test_id = $1 AND ${activeQuestionPlacementSql()})` : ""}
         GROUP BY q.section
       ),
       question_counts AS (

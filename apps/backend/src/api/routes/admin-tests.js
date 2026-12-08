@@ -1847,7 +1847,7 @@ router.post("/tests/:id/shuffle-preview", async (req, res) => {
 
     const result = await pool.query(
       `SELECT q.id, q.question_text, COALESCE(tq.marks, q.marks) AS marks,
-              q.difficulty, q.topic, COALESCE(tq.section_id, q.section_id) AS section_id
+              q.difficulty, q.topic, tq.section_id AS section_id
        FROM questions q ${testQuestionPlacementJoin}
        WHERE ${testQuestionPlacementFilter} ORDER BY q.id ASC`,
       [Number(test.id)],
