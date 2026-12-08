@@ -127,9 +127,11 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
             ts.path AS section_path,
             ts.component_level AS section_level,
             version.id AS question_version_id,
+            version.version_number AS question_version_number,
             p.content AS passage_content,
             p.content_hi AS passage_content_hi,
-            p.title AS passage_title
+            p.title AS passage_title,
+            pb.blank_keys AS passage_blanks
      FROM questions q
      ${testQuestionPlacementJoin}
      LEFT JOIN passages p
@@ -137,10 +139,18 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
      LEFT JOIN test_sections ts
        ON ts.id = ${sectionId} AND (ts.test_id IS NULL OR ts.test_id = $1)
      LEFT JOIN LATERAL (
-       SELECT id FROM question_versions
+       SELECT id, version_number FROM question_versions
        WHERE question_id = q.id AND is_current = true
        ORDER BY version_number DESC LIMIT 1
      ) version ON true
+     LEFT JOIN LATERAL (
+       SELECT ARRAY_AGG(
+         blank_key
+         ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
+       ) AS blank_keys
+       FROM passage_blanks
+       WHERE passage_id = q.passage_id
+     ) pb ON q.passage_id IS NOT NULL
      WHERE ${testQuestionPlacementFilter}
      ORDER BY ${testQuestionDisplayOrder} NULLS LAST, ${testQuestionNumber} NULLS LAST, q.id`,
     [testId],
