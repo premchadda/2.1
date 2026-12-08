@@ -367,6 +367,44 @@ if (servicePool !== writePool) {
 export const getServicePool = () => servicePool;
 
 /**
+ * Short-lived owner pool for schema releases. Keep web/worker query timeouts
+ * unchanged: production backfills can legitimately take longer than a request.
+ * The runner needs two sessions (advisory lock holder and migration client).
+ */
+export function createMigrationPool() {
+  const connectionString =
+    sanitizeDatabaseUrl(process.env.PG_MIGRATION_DATABASE_URL) ||
+    ownerConnectionUrl;
+  if (!connectionString) {
+    throw new Error("A database owner URL is required for migrations");
+  }
+  const statementTimeout = Math.min(
+    parsePositiveInt(process.env.PG_MIGRATION_STATEMENT_TIMEOUT_MS, 180000),
+    600000,
+  );
+  const migrationPool = new Pool({
+    connectionString,
+    ssl: sslConfig,
+    max: 2,
+    connectionTimeoutMillis: parsePositiveInt(
+      process.env.PG_CONNECTION_TIMEOUT_MS,
+      20000,
+    ),
+    keepAlive: true,
+    application_name: "trstprep-backend-migration",
+    statement_timeout: statementTimeout,
+    // Give PostgreSQL time to return its error before node-postgres stops
+    // waiting. This also leaves room to receive successful query results.
+    query_timeout: statementTimeout + 30000,
+  });
+  migrationPool.on("error", (err) => {
+    console.error("[DB migration pool background error]:", err.message);
+  });
+  return migrationPool;
+}
+
+
+/**
  * Sets transaction-local service-role GUCs on a worker transaction client so
  * RLS policies checking is_service_role() or current_is_admin() allow worker
  * operations even under FORCE ROW LEVEL SECURITY.

@@ -38,6 +38,7 @@ import {
 import {
   warmPools,
   verifyRuntimeDatabaseRoles,
+  createMigrationPool,
   getServicePool,
 } from "../config/database-replicas.js";
 import {
@@ -1375,16 +1376,18 @@ const startServer = async () => {
     //   RUN_MIGRATIONS_AT_BOOT unset  -> apply in production, SKIP in development
     //   RUN_MIGRATIONS_AT_BOOT=true   -> always apply
     //   RUN_MIGRATIONS_AT_BOOT=false  -> never apply (preview only)
-    const migrationPool =
-      typeof getServicePool === "function" ? getServicePool() : pool;
-    const migrateAtBoot = resolveMigrateAtBoot();
-    if (migrateAtBoot) {
+    if (resolveMigrateAtBoot()) {
       logger.info("Verifying and applying database migrations...");
-      await runMigrations(migrationPool, {
-        afterMigrations: () => dbHelpers.clearColumnExistsCache(),
-      });
+      const migrationPool = createMigrationPool();
+      try {
+        await runMigrations(migrationPool, {
+          afterMigrations: () => dbHelpers.clearColumnExistsCache(),
+        });
+      } finally {
+        await migrationPool.end();
+      }
     } else {
-      const preview = await previewMigrations(migrationPool);
+      const preview = await previewMigrations(getServicePool());
       logger.warn(
         `Migrations NOT applied at boot (development default). ` +
           (preview.pending.length
