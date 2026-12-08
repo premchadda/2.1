@@ -156,17 +156,9 @@ export default defineConfig(({ mode }) => {
         ? [visualizer({ open: true, filename: "stats.html", gzipSize: true })]
         : []),
       VitePWA({
-        // "prompt" (NOT "autoUpdate"): with autoUpdate the generated SW client calls
-        // window.location.reload() unconditionally on the `activated` event, which can
-        // fire mid-exam and destroy an in-progress attempt. It also never fires
-        // `onNeedRefresh`, leaving PwaUpdatePrompt.jsx's isInActiveTest deferral dead.
-        // "prompt" surfaces the update through the prompt component so the author's
-        // active-test guard can decide when it is safe to reload.
+        // Leave workers waiting until the learner explicitly asks to reload.
         registerType: "prompt",
-        // Registration is owned by src/shared/hooks/usePwaUpdate.js, which
-        // imports virtual:pwa-register/react to expose the update state to the
-        // UI. Letting the plugin inject registerSW.js as well would register
-        // the same worker twice.
+        // Native registration and update prompts are owned by usePwaUpdate.js.
         injectRegister: null,
         includeAssets: ["favicon.svg"],
         manifest: {

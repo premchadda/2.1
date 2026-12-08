@@ -1,78 +1,149 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useRegisterSW } from "virtual:pwa-register/react";
 import { markUpdateApplied } from "../lib/pwaUpdate";
 
-// How often an open tab/app re-checks sw.js for a new deploy.
-const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-// Coalesce bursts of focus/visibility events into a single network check.
-const MIN_CHECK_GAP_MS = 60 * 1000;
+export const UPDATE_CHECK_INTERVAL_MS = 60_000;
+const MIN_CHECK_GAP_MS = 15_000;
 
-/**
- * Keeps the service worker fresh and exposes the update state to the UI.
- *
- * A new deploy is detected by re-running registration.update(): on mount, on
- * focus/visibility/online, and every 5 minutes while the tab is visible.
- * The previous prompt-only implementation checked once per HOUR, so an open
- * tab or installed PWA could keep the old bundle for a long time.
- */
-export default function usePwaUpdate() {
-  const registrationRef = useRef(null);
-  const lastCheckRef = useRef(0);
+// Watch native waiting workers: Workbox's window heuristic can confuse a fast
+// second deploy with the first installation when both happen within a minute.
+export function monitorPwaUpdates(registration, serviceWorker, onAvailable, {
+  doc = document,
+  win = window,
+  isOnline = () => navigator.onLine !== false,
+} = {}) {
+  let currentController = serviceWorker.controller;
+  let installing;
+  let lastCheck = -Infinity;
+  let checking = false;
+  let disposed = false;
+  let controllerChanged = false;
+  let approvedReload = null;
 
-  const checkForUpdate = useCallback((force = false) => {
-    const registration = registrationRef.current;
-    if (!registration) return;
+  const reportWaiting = () => {
+    if (disposed) return;
+    if (registration.waiting && (currentController || registration.active)) onAvailable();
+  };
+
+  const watchInstalling = () => {
+    installing?.removeEventListener("statechange", reportWaiting);
+    installing = registration.installing;
+    installing?.addEventListener("statechange", reportWaiting);
+    reportWaiting();
+  };
+
+  const onControllerChange = () => {
+    const previous = currentController;
+    currentController = serviceWorker.controller;
+    if (!previous || !currentController || previous === currentController) return;
+    controllerChanged = true;
+    onAvailable();
+    // Activation in another tab is never consent to reload this tab.
+    const reload = approvedReload;
+    approvedReload = null;
+    reload?.();
+  };
+
+  const check = (resume = false) => {
+    if (
+      disposed || checking || !isOnline() || registration.installing ||
+      registration.waiting || doc.visibilityState === "hidden"
+    ) return;
     const now = Date.now();
-    if (!force && now - lastCheckRef.current < MIN_CHECK_GAP_MS) return;
-    lastCheckRef.current = now;
-    // Resolves when no new SW exists; rejects when offline or unregistered.
-    registration.update().catch(() => {});
-  }, []);
+    if (!resume && now - lastCheck < MIN_CHECK_GAP_MS) return;
+    lastCheck = now;
+    checking = true;
+    Promise.resolve()
+      .then(() => !disposed && registration.update())
+      .then(reportWaiting)
+      .catch(() => {}) // Unregistered or temporarily offline.
+      .finally(() => { checking = false; });
+  };
 
-  const {
-    needRefresh: [needRefresh],
-    offlineReady: [offlineReady],
-    updateServiceWorker,
-  } = useRegisterSW({
-    onRegisteredSW(_swUrl, registration) {
-      registrationRef.current = registration || null;
-      // Check immediately: a deploy may have landed while the tab was closed
-      // or the installed PWA was suspended in the background.
-      if (registration) checkForUpdate(true);
+  const onVisible = () => check();
+  const onOnline = () => check(true);
+  registration.addEventListener("updatefound", watchInstalling);
+  serviceWorker.addEventListener("controllerchange", onControllerChange);
+  doc.addEventListener("visibilitychange", onVisible);
+  win.addEventListener("focus", onVisible);
+  win.addEventListener("pageshow", onVisible);
+  win.addEventListener("online", onOnline);
+  const timer = win.setInterval(onVisible, UPDATE_CHECK_INTERVAL_MS);
+  watchInstalling();
+  check(true);
+
+  return {
+    apply(reload) {
+      if (controllerChanged && !registration.waiting) {
+        reload();
+        return;
+      }
+      if (!registration.waiting) throw new Error("No waiting update found");
+      approvedReload = reload;
+      try {
+        // Workbox's generated worker accepts this message in prompt mode.
+        registration.waiting.postMessage({ type: "SKIP_WAITING" });
+      } catch (error) {
+        approvedReload = null;
+        throw error;
+      }
     },
-    onRegisterError(error) {
-      logger.error("[PWA] Service worker registration failed", error);
+    cancel() {
+      approvedReload = null;
     },
-  });
+    dispose() {
+      disposed = true;
+      approvedReload = null;
+      win.clearInterval(timer);
+      registration.removeEventListener("updatefound", watchInstalling);
+      installing?.removeEventListener("statechange", reportWaiting);
+      serviceWorker.removeEventListener("controllerchange", onControllerChange);
+      doc.removeEventListener("visibilitychange", onVisible);
+      win.removeEventListener("focus", onVisible);
+      win.removeEventListener("pageshow", onVisible);
+      win.removeEventListener("online", onOnline);
+    },
+  };
+}
+
+export default function usePwaUpdate() {
+  const monitorRef = useRef(null);
+  const [needRefresh, setNeedRefresh] = useState(false);
 
   useEffect(() => {
-    const checkWhenVisible = () => {
-      if (document.visibilityState === "visible") checkForUpdate();
-    };
-    const checkOnOnline = () => checkForUpdate(true);
-
-    window.addEventListener("focus", checkWhenVisible);
-    window.addEventListener("online", checkOnOnline);
-    document.addEventListener("visibilitychange", checkWhenVisible);
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") checkForUpdate();
-    }, UPDATE_CHECK_INTERVAL_MS);
-
+    if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+    let active = true;
+    const sw = navigator.serviceWorker;
+    const base = import.meta.env.BASE_URL;
+    sw.register(`${base}sw.js`, { updateViaCache: "none" })
+      .then((registration) => {
+        if (active) monitorRef.current = monitorPwaUpdates(
+          registration, sw, () => setNeedRefresh(true),
+        );
+      })
+      .catch((error) => {
+        if (active) logger.error("[PWA] Service worker registration failed", error);
+      });
     return () => {
-      window.removeEventListener("focus", checkWhenVisible);
-      window.removeEventListener("online", checkOnOnline);
-      document.removeEventListener("visibilitychange", checkWhenVisible);
-      clearInterval(interval);
+      active = false;
+      monitorRef.current?.dispose();
+      monitorRef.current = null;
     };
-  }, [checkForUpdate]);
+  }, []);
 
-  const applyUpdate = useCallback(async () => {
-    markUpdateApplied();
-    // true = reload the page once the new worker takes control.
-    await updateServiceWorker(true);
-  }, [updateServiceWorker]);
+  const cancelUpdate = useCallback(() => monitorRef.current?.cancel(), []);
 
-  return { needRefresh, offlineReady, applyUpdate };
+  const applyUpdate = useCallback((canReload, onBlocked) => {
+    if (!monitorRef.current) throw new Error("Service worker is not ready");
+    monitorRef.current.apply(() => {
+      if (!canReload()) {
+        onBlocked?.();
+        return;
+      }
+      markUpdateApplied();
+      window.location.reload();
+    });
+  }, []);
+
+  return { needRefresh, applyUpdate, cancelUpdate };
 }

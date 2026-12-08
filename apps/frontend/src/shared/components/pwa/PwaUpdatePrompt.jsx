@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
   ArrowUpCircle,
@@ -8,15 +8,14 @@ import {
   X,
 } from "lucide-react";
 import usePwaUpdate from "../../hooks/usePwaUpdate";
+import { useAuth } from "../../providers/useAuth";
 import {
   consumeJustUpdated,
   isActiveTestPath,
+  isAuthUpdatePath,
   isUserEditing,
 } from "../../lib/pwaUpdate";
 
-// Auto-apply delay. Long enough to read the card, short enough that a deploy
-// reaches an idle user almost immediately. The user can cancel ("Later").
-const AUTO_APPLY_SECONDS = 10;
 // After "Later", re-offer the update instead of hiding it for the session.
 const SNOOZE_MS = 10 * 60 * 1000;
 const CELEBRATION_MS = 6000;
@@ -38,30 +37,25 @@ function useDocumentVisible() {
 }
 
 /**
- * PWA / SPA update prompt.
- *
- * Shows an animated card as soon as a new deployed build is detected, then
- * auto-applies it after a short countdown UNLESS:
- *   - the student is inside an active test (/tests/, /live-tests/, /practice/...),
- *   - the user is typing or a modal is open,
- *   - the tab is hidden, or
- *   - the user pressed "Later" (snoozed, then re-offered).
- *
- * After the reload a short "interface upgraded" celebration confirms it.
+ * Offer the available update promptly. Only the learner can start a reload,
+ * and only outside a test or an authentication flow.
  */
 export default function PwaUpdatePrompt() {
-  const location = useLocation();
-  const { needRefresh, applyUpdate } = usePwaUpdate();
+  const { pathname } = useLocation();
+  const { loading, authResolved } = useAuth();
+  const { needRefresh, applyUpdate, cancelUpdate } = usePwaUpdate();
   const docVisible = useDocumentVisible();
 
   const [isApplying, setIsApplying] = useState(false);
   const [applyFailed, setApplyFailed] = useState(false);
   const [snoozed, setSnoozed] = useState(false);
-  const [countdown, setCountdown] = useState(AUTO_APPLY_SECONDS);
   const [wasDeferred, setWasDeferred] = useState(false);
   const [showCelebration, setShowCelebration] = useState(false);
 
-  const isInActiveTest = isActiveTestPath(location.pathname);
+  const isInActiveTest = isActiveTestPath(pathname);
+  const authBusy = loading || !authResolved || isAuthUpdatePath(pathname);
+  const guard = useRef({ pathname, authBusy });
+  guard.current = { pathname, authBusy };
 
   // Read-and-clear the marker left by the reload. Done in an effect so
   // StrictMode's double-invoked initializers can't eat the celebration.
@@ -88,50 +82,48 @@ export default function PwaUpdatePrompt() {
   }, [snoozed]);
 
   const promptVisible =
-    needRefresh && !isInActiveTest && !snoozed && !isApplying;
+    needRefresh && docVisible && !isInActiveTest && !authBusy && !snoozed && !isApplying;
 
-  // Countdown ticker: pauses while the tab is hidden or the user is editing.
-  useEffect(() => {
-    setCountdown(AUTO_APPLY_SECONDS);
-    if (!promptVisible || !docVisible) return;
-    const id = setInterval(() => {
-      if (isUserEditing()) return;
-      setCountdown((value) => Math.max(0, value - 1));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [promptVisible, docVisible]);
+  const canReload = useCallback(() => {
+    const { pathname: latestPath, authBusy: latestAuthBusy } = guard.current;
+    return document.visibilityState !== "hidden" &&
+      !latestAuthBusy && !isActiveTestPath(latestPath) && !isUserEditing();
+  }, []);
 
-  const handleApply = useCallback(async () => {
-    setIsApplying(true);
-    setApplyFailed(false);
-    try {
-      await applyUpdate();
-    } catch {
-      setIsApplying(false);
+  const handleApply = useCallback(() => {
+    if (!canReload()) {
       setApplyFailed(true);
-      setCountdown(AUTO_APPLY_SECONDS);
-    }
-  }, [applyUpdate]);
-
-  // Auto-apply when the countdown finishes, but never mid-edit.
-  useEffect(() => {
-    if (!promptVisible || countdown > 0) return;
-    if (isUserEditing()) {
-      setCountdown(5);
       return;
     }
-    handleApply();
-  }, [promptVisible, countdown, handleApply]);
+    setIsApplying(true);
+    setApplyFailed(false);
+    const reportFailure = () => {
+      setIsApplying(false);
+      setApplyFailed(true);
+    };
+    try {
+      applyUpdate(canReload, reportFailure);
+    } catch {
+      reportFailure();
+    }
+  }, [applyUpdate, canReload]);
 
   // Safety net: if the reload doesn't happen, don't leave the overlay forever.
   useEffect(() => {
     if (!isApplying) return;
     const timer = setTimeout(() => {
+      cancelUpdate();
       setIsApplying(false);
       setApplyFailed(true);
     }, APPLY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [isApplying]);
+  }, [cancelUpdate, isApplying]);
+
+  useEffect(() => {
+    if (!isApplying || (!authBusy && !isInActiveTest && docVisible)) return;
+    cancelUpdate();
+    setIsApplying(false);
+  }, [authBusy, cancelUpdate, docVisible, isApplying, isInActiveTest]);
 
   return (
     <>
@@ -222,24 +214,11 @@ export default function PwaUpdatePrompt() {
                 </button>
               </div>
 
-              <div className="mt-3">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  <span>
-                    {applyFailed
-                      ? "Update could not be applied automatically"
-                      : `Updating automatically in ${countdown}s`}
-                  </span>
-                  <span className="text-gray-400">v-next</span>
-                </div>
-                <div className="mt-1 h-1 overflow-hidden rounded-full bg-indigo-100 dark:bg-indigo-950">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-1000 ease-linear"
-                    style={{
-                      width: `${(countdown / AUTO_APPLY_SECONDS) * 100}%`,
-                    }}
-                  />
-                </div>
-              </div>
+              {applyFailed && (
+                <p role="status" className="mt-3 text-xs text-gray-600 dark:text-gray-300">
+                  Could not update yet. Finish any open form and try again.
+                </p>
+              )}
 
               <div className="mt-3 flex items-center gap-2">
                 <button

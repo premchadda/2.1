@@ -874,18 +874,22 @@ app.use(
     if (fs.existsSync(inImages)) {
       return res.sendFile(inImages);
     }
-    const match = filename.match(/^avatar_(\d+)_/i);
+    const match = filename.match(/^(avatar|banner)_(\d+)_/i);
     if (match) {
-      const userId = match[1];
+      const [, kind, userId] = match;
       const avatarsDir = path.join(__dirname, "..", "uploads", "avatars");
       if (fs.existsSync(avatarsDir)) {
         const files = fs
           .readdirSync(avatarsDir)
-          .filter((f) => f.startsWith(`avatar_${userId}_`));
+          .filter((f) => f.startsWith(`${kind}_${userId}_`))
+          .sort();
         if (files.length > 0) {
           return res.sendFile(path.join(avatarsDir, files[files.length - 1]));
         }
       }
+    }
+    if (/^banner_/i.test(filename)) {
+      return res.status(404).set("Cache-Control", "no-store").end();
     }
     res
       .status(200)

@@ -1,5 +1,6 @@
 import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import fs from "fs";
+import { randomInt } from "node:crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 import { dirname } from "path";
@@ -195,44 +196,42 @@ const deleteOldProfileAsset = (oldPath, userId = null) => {
 };
 
 /**
- * Save profile asset and optionally delete old file
+ * Validate and store a new profile asset, without touching the previous one.
  * @param {string} imageData - Base64 image data
  * @param {string} userId - User ID
  * @param {string} prefix - File prefix (avatar/banner)
- * @param {string} oldPath - Old file path to delete (optional)
- * @returns {string|null} New file path
+ * @returns {Promise<string>} New file path
  */
-const saveProfileAsset = async (imageData, userId, prefix, oldPath = null) => {
+class ProfileAssetError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+const saveProfileAsset = async (imageData, userId, prefix) => {
   // Only accept standard image mime types; reject text/html, svg, or other scriptable types
   const matches = String(imageData).match(
     /^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/i,
   );
 
-  if (!matches) {
-    return null;
-  }
+  const invalidImage = () =>
+    new ProfileAssetError(
+      400,
+      "Choose a valid JPG, PNG or WebP photo under 5 MB.",
+    );
+  if (!matches) throw invalidImage();
 
-  // Delete old file if provided (with ownership verification)
-  if (oldPath) {
-    deleteOldProfileAsset(oldPath, userId);
-  }
-
-  const base64Data = matches[2];
-  let buffer;
-  try {
-    buffer = Buffer.from(base64Data, "base64");
-    if (!buffer || buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-      return null;
-    }
-  } catch {
-    return null;
+  const buffer = Buffer.from(matches[2], "base64");
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    throw invalidImage();
   }
 
   // Compress and transcode to WebP: avatars are square thumbnails, banners are wide.
   const maxWidth = prefix === "banner" ? 1280 : 256;
   const maxHeight = prefix === "banner" ? 480 : 256;
   let compressedBuffer;
-  const fileName = `${prefix}_${userId}_${Date.now()}.webp`;
+  const fileName = `${prefix}_${userId}_${Date.now()}${String(randomInt(1_000_000)).padStart(6, "0")}.webp`;
   const mimetype = "image/webp";
 
   try {
@@ -247,8 +246,7 @@ const saveProfileAsset = async (imageData, userId, prefix, oldPath = null) => {
       `❌ [assetSaveError] Failed to compress and transcode ${fileName}:`,
       error.message,
     );
-    // Never fall back to writing raw unvalidated buffers; return null on decode failure
-    return null;
+    throw invalidImage();
   }
 
   // Build a synthetic file object for the storage provider
@@ -260,27 +258,50 @@ const saveProfileAsset = async (imageData, userId, prefix, oldPath = null) => {
   };
 
   const provider = (process.env.STORAGE_PROVIDER || "local").toLowerCase();
+  const storageUnavailable = () =>
+    new ProfileAssetError(
+      503,
+      "Photo storage is temporarily unavailable. Your previous photo was kept.",
+    );
   if (provider === "s3" || provider === "supabase") {
     try {
       const result = await storeUploadedAssetFile(syntheticFile, {
         category: "avatars",
+        requireRemote: true,
       });
+      if (result.provider !== provider || !result.publicUrl)
+        throw storageUnavailable();
       return result.publicUrl;
     } catch (error) {
       logger.error(
-        `❌ [assetSaveError] Remote storage failed for ${fileName}:`,
-        error.message,
+        `[assetSaveError] Profile photo storage failed: ${error.message}`,
       );
+      throw storageUnavailable();
     }
+  }
+
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.PROFILE_UPLOADS_PERSISTENT !== "true"
+  ) {
+    throw storageUnavailable();
   }
 
   // Local storage: write directly to uploads/avatars and return /assets/avatar/${fileName}
   const uploadDir = path.join(__dirname, "../../../uploads/avatars");
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
+  try {
+    await fs.promises.mkdir(uploadDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(uploadDir, fileName),
+      compressedBuffer,
+      { flag: "wx" },
+    );
+  } catch (error) {
+    logger.error(
+      `[assetSaveError] Profile photo disk write failed: ${error.message}`,
+    );
+    throw storageUnavailable();
   }
-  const filePath = path.join(uploadDir, fileName);
-  await fs.promises.writeFile(filePath, compressedBuffer);
   return `/assets/avatar/${fileName}`;
 };
 
@@ -398,43 +419,32 @@ router.put(
         if (bio !== undefined) sanitizedData.bio_enc = encryptPii(bio);
       }
 
-      // Fetch current user data to get old file paths
-      const currentUser = await dbHelpers.findById("users", req.user.id);
-      const oldAvatar = currentUser?.avatar || null;
-      const oldBanner = currentUser?.banner || null;
-
-      if (avatar === "") {
-        // Deleting avatar - remove old file (scoped to requesting user)
-        if (oldAvatar) deleteOldProfileAsset(oldAvatar, req.user.id);
-        sanitizedData.avatar = null;
-      } else if (avatar && avatar.startsWith("data:image")) {
-        // Uploading new avatar - delete old and save new
-        sanitizedData.avatar = await saveProfileAsset(
-          avatar,
-          req.user.id,
-          "avatar",
-          oldAvatar,
-        );
-      } else if (avatar) {
-        // Setting avatar from URL
-        sanitizedData.avatar = String(avatar).trim().substring(0, 500);
-      }
-
-      if (banner === "") {
-        // Deleting banner - remove old file (scoped to requesting user)
-        if (oldBanner) deleteOldProfileAsset(oldBanner, req.user.id);
-        sanitizedData.banner = null;
-      } else if (banner && banner.startsWith("data:image")) {
-        // Uploading new banner - delete old and save new
-        sanitizedData.banner = await saveProfileAsset(
-          banner,
-          req.user.id,
-          "banner",
-          oldBanner,
-        );
-      } else if (banner) {
-        // Setting banner from URL
-        sanitizedData.banner = String(banner).trim().substring(0, 500);
+      const oldAssets = [];
+      if (avatar !== undefined || banner !== undefined) {
+        const currentUser = await dbHelpers.findById("users", req.user.id);
+        for (const [kind, value] of [
+          ["avatar", avatar],
+          ["banner", banner],
+        ]) {
+          if (value === "") {
+            sanitizedData[kind] = null;
+          } else if (value && /^data:/i.test(value)) {
+            sanitizedData[kind] = await saveProfileAsset(
+              value,
+              req.user.id,
+              kind,
+            );
+          } else if (value) {
+            sanitizedData[kind] = String(value).trim().substring(0, 500);
+          }
+          if (
+            Object.hasOwn(sanitizedData, kind) &&
+            currentUser?.[kind] &&
+            currentUser[kind] !== sanitizedData[kind]
+          ) {
+            oldAssets.push(currentUser[kind]);
+          }
+        }
       }
 
       if (
@@ -494,6 +504,13 @@ router.put(
         req.user.id,
         sanitizedData,
       );
+      if (!user) {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      // The durable profile pointer must commit before removing its old file.
+      for (const asset of oldAssets) deleteOldProfileAsset(asset, req.user.id);
       const decryptedUser = isPiiEncryptionEnabled()
         ? decryptUserPii(user)
         : user;
@@ -515,6 +532,11 @@ router.put(
         },
       });
     } catch (error) {
+      if (error instanceof ProfileAssetError) {
+        return res
+          .status(error.statusCode)
+          .json({ success: false, message: error.message });
+      }
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),

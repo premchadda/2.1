@@ -1,3 +1,4 @@
+import { profileMediaFrom } from "../../shared/utils/profileMedia.js";
 import { savedReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -46,6 +47,15 @@ function Profile({ initialTab = "personal" }) {
   const fileInputRef = useRef(null);
   const bannerFileInputRef = useRef(null);
   const profileOwnerRef = useRef(null);
+  const mediaMutationVersion = useRef(0);
+  const [profileMedia, setProfileMedia] = useState(null);
+  const profileOwner = user
+    ? String(user.id ?? user._id ?? user.publicId ?? user.email ?? "")
+    : null;
+  const displayUser =
+    user && profileMedia?.owner === profileOwner
+      ? { ...user, ...profileMedia.assets }
+      : user;
 
   const getInitialActiveTab = () => {
     const urlTab = searchParams.get("tab");
@@ -280,8 +290,8 @@ function Profile({ initialTab = "personal" }) {
       personalInfo.dateOfBirth,
       personalInfo.location,
       personalInfo.education,
-      user.avatar,
-      user.banner,
+      displayUser?.avatar,
+      displayUser?.banner,
       editForm.bio,
     ];
     const filled = fields.filter(
@@ -297,9 +307,7 @@ function Profile({ initialTab = "personal" }) {
       return;
     }
     const initialSource = user;
-    const owner = String(
-      user.id ?? user._id ?? user.publicId ?? user.email ?? "",
-    );
+    const owner = profileOwner;
     const isSameProfile = profileOwnerRef.current === owner;
     profileOwnerRef.current = owner;
     const toPersonalInfo = (source, category) => ({
@@ -321,11 +329,15 @@ function Profile({ initialTab = "personal" }) {
     }
 
     const controller = new AbortController();
+    const requestMediaVersion = mediaMutationVersion.current;
     userAPI
       .getProfile({ signal: controller.signal })
       .then((response) => {
         const freshProfile = response?.data?.data;
         if (!freshProfile || controller.signal.aborted) return;
+        if (requestMediaVersion === mediaMutationVersion.current) {
+          setProfileMedia({ owner, assets: profileMediaFrom(freshProfile) });
+        }
         setPersonalInfo(
           toPersonalInfo(
             freshProfile,
@@ -582,7 +594,7 @@ function Profile({ initialTab = "personal" }) {
     };
     fetchUserData();
     return () => controller.abort();
-  }, [user, authLoading, authResolved, navigate, syncFromUser]);
+  }, [user, profileOwner, authLoading, authResolved, navigate, syncFromUser]);
 
   const handleLogout = async () => {
     const ok = await confirm({
@@ -594,8 +606,16 @@ function Profile({ initialTab = "personal" }) {
   };
 
   const handlePhotoClick = () => {
-    if (user?.avatar) setShowPhotoOptionsModal(true);
+    if (displayUser?.avatar) setShowPhotoOptionsModal(true);
     else fileInputRef.current?.click();
+  };
+
+  const acceptSavedMedia = (response, owner) => {
+    if (profileOwnerRef.current !== owner) return;
+    const savedProfile = response.data?.data;
+    if (!savedProfile) return;
+    mediaMutationVersion.current += 1;
+    setProfileMedia({ owner, assets: profileMediaFrom(savedProfile) });
   };
 
   const handleRemovePhoto = async () => {
@@ -603,7 +623,8 @@ function Profile({ initialTab = "personal" }) {
       setSaving(true);
       const response = await userAPI.updateProfile({ avatar: "" });
       if (response.data?.success) {
-        refreshUser();
+        acceptSavedMedia(response, profileOwner);
+        void refreshUser();
         setShowPhotoOptionsModal(false);
       }
     } catch (error) {
@@ -650,10 +671,15 @@ function Profile({ initialTab = "personal" }) {
       setSaving(true);
       const field = cropperState.type === "avatar" ? "avatar" : "banner";
       const response = await userAPI.updateProfile({ [field]: croppedBase64 });
-      if (response.data?.success) await refreshUser();
+      if (response.data?.success) {
+        acceptSavedMedia(response, profileOwner);
+        void refreshUser();
+      }
     } catch (error) {
       logger.error("Failed to update photo:", error?.message ?? error);
-      toast.error("Failed to update photo.");
+      toast.error(
+        error?.details?.message || error?.message || "Failed to update photo.",
+      );
     } finally {
       setSaving(false);
       setCropperState({ isOpen: false, src: null, type: null });
@@ -724,7 +750,7 @@ function Profile({ initialTab = "personal" }) {
       </Helmet>
       <div className="bg-gray-50 dark:bg-gray-900 pb-4 md:pb-8">
         <ProfileHeader
-          user={user}
+          user={displayUser}
           personalInfo={personalInfo}
           userStats={userStats}
           fileInputRef={fileInputRef}
@@ -860,18 +886,18 @@ function Profile({ initialTab = "personal" }) {
             <div className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-xs overflow-hidden shadow-2xl">
               <div className="p-6">
                 <div className="w-20 h-20 mx-auto mb-4 rounded-full border-2 border-gray-100 dark:border-gray-700 p-1 flex items-center justify-center overflow-hidden">
-                  {user.avatar ? (
+                  {displayUser?.avatar ? (
                     <img
                       alt="Profile"
                       loading="lazy"
                       decoding="async"
-                      src={user.avatar}
+                      src={displayUser.avatar}
                       className="w-full h-full rounded-full object-cover"
                       onError={handleAvatarError}
                     />
                   ) : null}
                   <div
-                    className={`${user.avatar ? "hidden" : "flex"} w-full h-full rounded-full items-center justify-center bg-gradient-to-br from-indigo-500 to-purple-600 text-white text-xl font-bold`}
+                    className={`${displayUser?.avatar ? "hidden" : "flex"} w-full h-full rounded-full items-center justify-center bg-gradient-to-br from-indigo-500 to-purple-600 text-white text-xl font-bold`}
                   >
                     {user.name?.[0]?.toUpperCase() || "U"}
                   </div>

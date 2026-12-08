@@ -2,6 +2,8 @@ import express from "express";
 import { jest, it, expect } from "@jest/globals";
 
 let savedUser;
+const storeUploadedAssetFile = jest.fn();
+const deleteStoredAssetFile = jest.fn(async () => true);
 const updateById = jest.fn(async (_collection, _id, change) => {
   savedUser = { ...savedUser, ...change };
   return savedUser;
@@ -30,8 +32,8 @@ jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
 jest.unstable_mockModule(
   "../infrastructure/storage/storageProvider.js",
   () => ({
-    storeUploadedAssetFile: jest.fn(),
-    deleteStoredAssetFile: jest.fn(),
+    storeUploadedAssetFile,
+    deleteStoredAssetFile,
   }),
 );
 jest.unstable_mockModule("../services/core/index.js", () => ({
@@ -93,6 +95,72 @@ it("round-trips the saved category, normalizes explicit UR, and never assigns it
     expect((await put({ category: "unsupported" })).status).toBe(400);
     expect(await read()).toBeNull();
   } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+it("keeps the previous cover if replacement validation, provider, or database save fails", async () => {
+  const previousProvider = process.env.STORAGE_PROVIDER;
+  process.env.STORAGE_PROVIDER = "supabase";
+  const oldCover =
+    "https://storage.example.test/storage/v1/object/public/profile-assets/banner_1_1.png";
+  const newCover =
+    "https://storage.example.test/storage/v1/object/public/profile-assets/banner_1_2.webp";
+  savedUser = { id: 1, name: "Learner", banner: oldCover };
+  updateById.mockClear();
+  storeUploadedAssetFile.mockReset();
+  deleteStoredAssetFile.mockClear();
+  const app = express();
+  app.use("/api/users", userRoutes);
+  const server = await new Promise((resolve) => {
+    const instance = app.listen(0, "127.0.0.1", () => resolve(instance));
+  });
+  const url = `http://127.0.0.1:${server.address().port}/api/users/profile`;
+  const upload = (banner) =>
+    fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ banner }),
+    });
+  const validImage =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFElEQVQImWP4v5Th/1IGEP6/lAEAMfoGke+6TYoAAAAASUVORK5CYII=";
+  try {
+    expect((await upload("data:image/png;base64,aW52YWxpZA==")).status).toBe(
+      400,
+    );
+    expect(storeUploadedAssetFile).not.toHaveBeenCalled();
+    expect(updateById).not.toHaveBeenCalled();
+    expect(deleteStoredAssetFile).not.toHaveBeenCalled();
+
+    storeUploadedAssetFile.mockRejectedValueOnce(
+      new Error("Storage unavailable"),
+    );
+    expect((await upload(validImage)).status).toBe(503);
+    expect(storeUploadedAssetFile).toHaveBeenCalledWith(expect.any(Object), {
+      category: "avatars",
+      requireRemote: true,
+    });
+    expect(updateById).not.toHaveBeenCalled();
+    expect(deleteStoredAssetFile).not.toHaveBeenCalled();
+
+    storeUploadedAssetFile.mockResolvedValue({
+      provider: "supabase",
+      publicUrl: newCover,
+    });
+    updateById.mockRejectedValueOnce(new Error("Database unavailable"));
+    expect((await upload(validImage)).status).toBe(500);
+    expect(deleteStoredAssetFile).not.toHaveBeenCalled();
+    expect(savedUser.banner).toBe(oldCover);
+
+    expect((await upload(validImage)).status).toBe(200);
+    expect(savedUser.banner).toBe(newCover);
+    expect(deleteStoredAssetFile).toHaveBeenCalledTimes(1);
+    expect(deleteStoredAssetFile.mock.invocationCallOrder[0]).toBeGreaterThan(
+      updateById.mock.invocationCallOrder.at(-1),
+    );
+  } finally {
+    if (previousProvider === undefined) delete process.env.STORAGE_PROVIDER;
+    else process.env.STORAGE_PROVIDER = previousProvider;
     await new Promise((resolve) => server.close(resolve));
   }
 });

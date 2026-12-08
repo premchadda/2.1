@@ -11,8 +11,8 @@ const __dirname = path.dirname(__filename);
 const UPLOADS_ROOT = path.resolve(__dirname, "../../../uploads");
 
 /**
- * Validates whether a local profile asset (avatar/banner) actually exists on disk.
- * If missing, returns null so clients avoid requesting broken paths.
+ * Normalizes profile asset URLs. Canonical media links are kept even when
+ * this API worker cannot access the local disk serving the image.
  */
 export const availableProfileAsset = (asset) => {
   if (typeof asset !== "string" || !asset) return asset;
@@ -65,11 +65,11 @@ export const availableProfileAsset = (asset) => {
   };
 
   if (checkPath.startsWith("/assets/avatar/")) {
-    const filename = path.basename(checkPath);
-    if (fs.existsSync(path.join(UPLOADS_ROOT, "avatars", filename))) {
-      return `/assets/avatar/${filename}`;
-    }
-    return findUserFallbackAsset(filename);
+    return /^\/assets\/avatar\/(?:avatar|banner)_\d+_\d+\.(?:webp|jpe?g|png)$/i.test(
+      checkPath,
+    )
+      ? checkPath
+      : null;
   }
 
   if (checkPath.startsWith("/uploads/")) {
