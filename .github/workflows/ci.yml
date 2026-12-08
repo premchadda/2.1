@@ -130,7 +130,7 @@ jobs:
       - run: pnpm run build:all
 
       - name: Upload Frontend Artifact
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee7cdcfdb0d # v4.3.1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: frontend-build
           path: apps/frontend/dist/
@@ -138,7 +138,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Admin Panel Artifact
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee7cdcfdb0d # v4.3.1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: admin-build
           path: apps/admin-panel/dist/
