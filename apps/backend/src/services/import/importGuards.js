@@ -1,3 +1,4 @@
+import { activeQuestionPlacementSql } from "../../modules/tests/questionPlacements.js";
 import {
   getInvalidQuestionRows,
   lintQuestionImport,
@@ -62,9 +63,9 @@ export const loadExistingQuestionsForTests = async (client, testIds = []) => {
   const { rows } = await client.query(
     `SELECT DISTINCT q.id, q.question_text
        FROM questions q
-       LEFT JOIN test_questions tq
+       JOIN test_questions tq
          ON tq.question_id = q.id AND tq.test_id = ANY($1::int[])
-      WHERE (q.test_id = ANY($1::int[]) OR tq.question_id IS NOT NULL)
+      WHERE ${activeQuestionPlacementSql()}
         AND COALESCE(q.is_deleted, false) = false
       LIMIT ${MAX_EXISTING_QUESTIONS}`,
     [ids],

@@ -263,10 +263,12 @@ export async function importClassXQuestions(rows, config = {}) {
         // Link to test via test_questions junction table if testId provided
         if (mapped.testId) {
           await client.query(
-            `INSERT INTO test_questions (test_id, question_id, question_number)
-             VALUES ($1, $2, $3)
+            `INSERT INTO test_questions (test_id, question_id, question_number, order_index, section_id)
+             VALUES ($1, $2, $3, $3, (
+               SELECT id FROM test_sections WHERE id = $4 AND (test_id IS NULL OR test_id = $1)
+             ))
              ON CONFLICT DO NOTHING`,
-            [mapped.testId, questionId, i + 1],
+            [mapped.testId, questionId, i + 1, mapped.sectionId],
           );
         }
 
@@ -507,10 +509,12 @@ export async function importClassXTestsWithQuestions(data, config = {}) {
         // Link via junction table
         if (resolvedTestId) {
           await client.query(
-            `INSERT INTO test_questions (test_id, question_id, question_number)
-             VALUES ($1, $2, $3)
+            `INSERT INTO test_questions (test_id, question_id, question_number, order_index, section_id)
+             VALUES ($1, $2, $3, $3, (
+               SELECT id FROM test_sections WHERE id = $4 AND (test_id IS NULL OR test_id = $1)
+             ))
              ON CONFLICT DO NOTHING`,
-            [resolvedTestId, questionId, i + 1],
+            [resolvedTestId, questionId, i + 1, mapped.sectionId],
           );
         }
 

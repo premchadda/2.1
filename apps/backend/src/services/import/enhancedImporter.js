@@ -524,9 +524,11 @@ export async function batchImport(rows, config = {}, onProgress = null) {
           // Link to test
           if (mapped.testId) {
             await client.query(
-              `INSERT INTO test_questions (test_id, question_id, question_number)
-               VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-              [mapped.testId, questionId, globalIndex + 1],
+              `INSERT INTO test_questions (test_id, question_id, question_number, order_index, section_id)
+               VALUES ($1, $2, $3, $3, (
+                 SELECT id FROM test_sections WHERE id = $4 AND (test_id IS NULL OR test_id = $1)
+               )) ON CONFLICT DO NOTHING`,
+              [mapped.testId, questionId, globalIndex + 1, mapped.sectionId],
             );
           }
 
