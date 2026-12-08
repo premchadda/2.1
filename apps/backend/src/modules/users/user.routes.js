@@ -713,10 +713,7 @@ router.post(
           }
         }
       } catch (autoEnrollError) {
-        logger.error(
-          "[Enroll] Error during auto-enrollment:",
-          autoEnrollError,
-        );
+        logger.error("[Enroll] Error during auto-enrollment:", autoEnrollError);
       }
 
       try {

@@ -101,11 +101,7 @@ const computeLiveQuestionRevisionId = (question) => {
     .digest("hex");
 };
 
-const serializeLiveQuestion = (
-  row,
-  index,
-  { stripSolutions = true } = {},
-) => {
+const serializeLiveQuestion = (row, index, { stripSolutions = true } = {}) => {
   const rawOptions = parseJsonSafe(row.options, []);
   const rawOptionsHi = parseJsonSafe(row.options_hi ?? row.optionsHi, null);
   const rawOptionIds = parseJsonSafe(row.option_ids ?? row.optionIds, null);
@@ -133,8 +129,7 @@ const serializeLiveQuestion = (
   };
 
   const questionText = getQuestionText(normalizedInput);
-  const questionTextHi =
-    row.question_text_hi ?? row.questionTextHi ?? null;
+  const questionTextHi = row.question_text_hi ?? row.questionTextHi ?? null;
   const optionIds = getQuestionOptionIds(normalizedInput);
   const canonicalOptions = getQuestionOptions(normalizedInput);
   const safeOptions = sanitizeOptions(canonicalOptions);
@@ -142,17 +137,14 @@ const serializeLiveQuestion = (
     ? sanitizeOptions(rawOptionsHi)
     : null;
   const questionType = getQuestionType(normalizedInput);
-  const questionFormat =
-    row.question_format ?? row.questionFormat ?? null;
+  const questionFormat = row.question_format ?? row.questionFormat ?? null;
   const passageId = row.passage_id ?? row.passageId ?? null;
   const passage = row.passage_content ?? row.passage ?? null;
   const passageHi =
     row.passage_content_hi ?? row.passageHi ?? row.passage_hi ?? null;
-  const passageTitle =
-    row.passage_title ?? row.passageTitle ?? null;
+  const passageTitle = row.passage_title ?? row.passageTitle ?? null;
   const directions = row.directions ?? null;
-  const directionsHi =
-    row.directions_hi ?? row.directionsHi ?? null;
+  const directionsHi = row.directions_hi ?? row.directionsHi ?? null;
 
   const rawClozeMeta =
     row.cloze_metadata ??
@@ -173,9 +165,7 @@ const serializeLiveQuestion = (
     directionsHi,
   );
   const isCloze =
-    questionFormat === "cloze" ||
-    blankKeys.length > 0 ||
-    Boolean(rawClozeMeta);
+    questionFormat === "cloze" || blankKeys.length > 0 || Boolean(rawClozeMeta);
   const clozeMetadata = isCloze
     ? {
         ...(typeof rawClozeMeta === "object" && rawClozeMeta !== null
@@ -216,10 +206,8 @@ const serializeLiveQuestion = (
       row.external_question_id ?? row.externalQuestionId ?? null,
     external_question_id:
       row.external_question_id ?? row.externalQuestionId ?? null,
-    questionNumber:
-      row.question_number ?? row.questionNumber ?? index + 1,
-    question_number:
-      row.question_number ?? row.questionNumber ?? index + 1,
+    questionNumber: row.question_number ?? row.questionNumber ?? index + 1,
+    question_number: row.question_number ?? row.questionNumber ?? index + 1,
     orderIndex: row.order_index ?? row.orderIndex ?? index,
     order_index: row.order_index ?? row.orderIndex ?? index,
     text: questionText,
@@ -304,10 +292,8 @@ const serializeLiveQuestion = (
     explanation: row.explanation ?? null,
     explanationHi: row.explanation_hi ?? row.explanationHi ?? null,
     explanation_hi: row.explanation_hi ?? row.explanationHi ?? null,
-    solutionImageUrl:
-      row.solution_image_url ?? row.solutionImageUrl ?? null,
-    solution_image_url:
-      row.solution_image_url ?? row.solutionImageUrl ?? null,
+    solutionImageUrl: row.solution_image_url ?? row.solutionImageUrl ?? null,
+    solution_image_url: row.solution_image_url ?? row.solutionImageUrl ?? null,
   };
 };
 
@@ -315,7 +301,9 @@ const computeAttemptDeadline = (session, attemptStartedAt) => {
   const contestEnd = session?.end_time ? new Date(session.end_time) : null;
   const durationMs = Number(session?.duration || 0) * 60 * 1000;
   const attemptDeadline =
-    durationMs > 0 && attemptStartedAt instanceof Date && !Number.isNaN(attemptStartedAt.getTime())
+    durationMs > 0 &&
+    attemptStartedAt instanceof Date &&
+    !Number.isNaN(attemptStartedAt.getTime())
       ? new Date(attemptStartedAt.getTime() + durationMs)
       : null;
   const candidates = [contestEnd, attemptDeadline].filter(
@@ -629,7 +617,8 @@ const liveMockService = {
         const rawStatus = String(attemptRow.status || "")
           .trim()
           .toLowerCase();
-        const needsStart = rawStatus === "not_started" || !attemptRow.started_at;
+        const needsStart =
+          rawStatus === "not_started" || !attemptRow.started_at;
 
         if (!needsStart) {
           // Existing active attempt on refresh/reconnect: preserve started_at

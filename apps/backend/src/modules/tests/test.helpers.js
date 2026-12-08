@@ -1074,10 +1074,7 @@ export const publishEvent = async (eventName, payload) => {
   try {
     await emitDomainEvent(eventName, payload);
   } catch (error) {
-    logger.error(
-      `[EventBus] Failed to publish "${eventName}":`,
-      error.message,
-    );
+    logger.error(`[EventBus] Failed to publish "${eventName}":`, error.message);
   }
 };
 

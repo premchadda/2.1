@@ -67,8 +67,6 @@ import logger from "../../infrastructure/logger/logger.js";
 
 const BCRYPT_SALT_ROUNDS = 12;
 
-
-
 const getGoogleClientId = () => {
   return process.env.GOOGLE_CLIENT_ID || null;
 };
@@ -675,10 +673,7 @@ export const authController = {
           name: newUser.name,
         });
       } catch (evtErr) {
-        logger.warn(
-          "Failed to publish user.registered event:",
-          evtErr.message,
-        );
+        logger.warn("Failed to publish user.registered event:", evtErr.message);
       }
 
       return respond();
@@ -2604,12 +2599,10 @@ export const authController = {
             decoded.exp,
           ))
         ) {
-          return res
-            .status(401)
-            .json({
-              success: false,
-              message: "Verification code or temporary token already used",
-            });
+          return res.status(401).json({
+            success: false,
+            message: "Verification code or temporary token already used",
+          });
         }
 
         if (matchedBackup) {

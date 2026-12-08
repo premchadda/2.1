@@ -13,7 +13,7 @@ export const getRefreshSecret = () => {
   const secret = process.env.JWT_REFRESH_SECRET;
   if (!secret) {
     throw new Error(
-      "JWT_REFRESH_SECRET must be set. Deriving it from JWT_SECRET is not allowed for security reasons."
+      "JWT_REFRESH_SECRET must be set. Deriving it from JWT_SECRET is not allowed for security reasons.",
     );
   }
   return secret;

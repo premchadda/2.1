@@ -32,7 +32,9 @@ const getOptionLabel = (option) => {
     return String(option);
   }
   if (typeof option === "object") {
-    return String(option.text ?? option.en ?? option.label ?? option.value ?? "");
+    return String(
+      option.text ?? option.en ?? option.label ?? option.value ?? "",
+    );
   }
   return String(option);
 };
@@ -1023,7 +1025,9 @@ const LiveTestInterface = () => {
                         {String.fromCharCode(65 + index)}
                       </span>
                       <span className="test-option-label">
-                        <MathRenderer text={sanitizeHtml(getOptionLabel(option))} />
+                        <MathRenderer
+                          text={sanitizeHtml(getOptionLabel(option))}
+                        />
                       </span>
                     </label>
                   );

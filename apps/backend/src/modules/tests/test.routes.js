@@ -863,7 +863,10 @@ router.get("/:testId/questions", protect, async (req, res) => {
       if (!frozen.length && attempt) {
         const revisionId = getAttemptRevisionId(attempt);
         if (revisionId) {
-          pinnedRevision = await getTestRevisionById(dbHelpers.pool, revisionId);
+          pinnedRevision = await getTestRevisionById(
+            dbHelpers.pool,
+            revisionId,
+          );
           if (!pinnedRevision) {
             return res.status(409).json({
               success: false,
@@ -1517,8 +1520,7 @@ const getAttemptRevisionId = (attempt) => {
 
 const resolveActiveRevisionForStart = async (client, test, userId) => {
   const testInternalId = getInternalId(test);
-  const isPublished =
-    String(test?.status || "").toLowerCase() === "published";
+  const isPublished = String(test?.status || "").toLowerCase() === "published";
   let revisionSummary = null;
 
   if (isPublished) {
@@ -1546,9 +1548,7 @@ const resolveActiveRevisionForStart = async (client, test, userId) => {
       );
       await client.query("RELEASE SAVEPOINT revision_pin");
     } catch (pinErr) {
-      await client
-        .query("ROLLBACK TO SAVEPOINT revision_pin")
-        .catch(() => {});
+      await client.query("ROLLBACK TO SAVEPOINT revision_pin").catch(() => {});
       logger.warn(
         `[tests.start] Non-published revision pinning skipped for test ${testInternalId}:`,
         pinErr?.message,
@@ -2618,9 +2618,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       correct + wrong > 0 ? (correct / (correct + wrong)) * 100 : 0;
 
     const resolvedRevisionId =
-      timingCtx.revision?.id ??
-      getAttemptRevisionId(attemptRow) ??
-      null;
+      timingCtx.revision?.id ?? getAttemptRevisionId(attemptRow) ?? null;
     const attemptData = {
       userId: req.user.id,
       testId: test._id || test.id,
@@ -3088,7 +3086,10 @@ router.get(
       if (!snapshotQuestions.length) {
         const revisionId = getAttemptRevisionId(attempt);
         if (revisionId) {
-          resultRevision = await getTestRevisionById(dbHelpers.pool, revisionId);
+          resultRevision = await getTestRevisionById(
+            dbHelpers.pool,
+            revisionId,
+          );
         }
       }
       const effectiveResultTest = buildEffectiveTestFromRevision(

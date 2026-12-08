@@ -37,9 +37,9 @@ apps/admin-panel/.env*
 !apps/*/.env.*.example
 
 # Uploads and exports
-uploads/
-exports/
-storage/
+/uploads/
+/exports/
+/storage/
 apps/backend/uploads/
 apps/backend/exports/
 apps/backend/storage/

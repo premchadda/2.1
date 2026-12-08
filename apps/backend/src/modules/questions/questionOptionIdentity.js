@@ -55,8 +55,7 @@ const validIds = (ids, size) =>
   Array.isArray(ids) &&
   ids.length === size &&
   ids.every(
-    (id) =>
-      typeof id === "string" && id.trim().length > 0 && id.length <= 128,
+    (id) => typeof id === "string" && id.trim().length > 0 && id.length <= 128,
   ) &&
   new Set(ids).size === ids.length;
 

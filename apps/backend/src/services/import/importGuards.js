@@ -1,4 +1,7 @@
-import { getInvalidQuestionRows, lintQuestionImport } from "./questionImportLinter.js";
+import {
+  getInvalidQuestionRows,
+  lintQuestionImport,
+} from "./questionImportLinter.js";
 
 const MAX_EXISTING_QUESTIONS = 500;
 
