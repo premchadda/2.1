@@ -549,9 +549,11 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     const base = await startTestApp();
     mockFindById.mockResolvedValueOnce({ id: 300, testId: 20 });
     mockUpdateById.mockResolvedValueOnce({ id: 300, testId: 20 });
-    mockPoolQuery.mockResolvedValue({
-      rows: [{ id: 1, q_count: "1", total_marks: "3" }],
-    });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("SELECT tq.test_id FROM test_questions tq")
+        ? [{ test_id: 20 }]
+        : [{ id: 1, q_count: "1", total_marks: "3" }],
+    }));
 
     const response = await fetch(`${base}/api/admin/questions/300`, {
       method: "PUT",
@@ -614,14 +616,16 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(mockInvalidateCache).toHaveBeenCalledWith("tests-list-v2");
   });
 
-  it("admin-questions & questionBuilder & bulkRowMappers: cleans old test_questions on testId change, restores Hindi text properly, and honors bulk subject", async () => {
+  it("admin-questions & questionBuilder & bulkRowMappers: retires old test_questions on testId change, restores Hindi text properly, and honors bulk subject", async () => {
     const base = await startTestApp();
 
     mockFindById.mockResolvedValueOnce({ id: 300, testId: 10 });
     mockUpdateById.mockResolvedValueOnce({ id: 300, testId: 20 });
-    mockPoolQuery.mockResolvedValue({
-      rows: [{ q_count: "1", total_marks: "2", max_idx: 0 }],
-    });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("SELECT tq.test_id FROM test_questions tq")
+        ? [{ test_id: 10 }]
+        : [{ q_count: "1", total_marks: "2", max_idx: 0 }],
+    }));
 
     const putRes = await fetch(`${base}/api/admin/questions/300`, {
       method: "PUT",
@@ -630,8 +634,8 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     });
     expect(putRes.status).toBe(200);
     expect(mockPoolQuery).toHaveBeenCalledWith(
-      "DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2",
-      [10, 300],
+      expect.stringContaining("UPDATE test_questions SET is_active = false"),
+      [10, [300]],
     );
     expect(mockInvalidateCache).toHaveBeenCalledWith("admin-questions-stats");
 

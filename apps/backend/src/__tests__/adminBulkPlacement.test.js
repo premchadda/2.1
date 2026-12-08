@@ -47,7 +47,7 @@ it("reorders shared questions by the selected test placement only", async () => 
     expect.objectContaining({ success: true }),
   );
   expect(client.query.mock.calls[2]).toEqual([
-    expect.stringContaining("INSERT INTO test_questions"),
+    expect.stringContaining("UPDATE test_questions tq"),
     [3, [5, 4], [1, 2]],
   ]);
   expect(

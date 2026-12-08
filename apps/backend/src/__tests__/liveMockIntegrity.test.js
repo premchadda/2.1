@@ -6,7 +6,7 @@ jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
     pool: { connect: (...args) => mockConnect(...args) },
-    dbHelpers: {},
+    dbHelpers: { toCamel: (row) => row },
   }),
 );
 
@@ -486,6 +486,46 @@ describe("live mock attempt integrity", () => {
     )[1];
     expect(marker[2]).toBe(revisionId);
     expect(JSON.parse(marker[1]).questionSnapshotCount).toBe(1);
+    expect(client.query.mock.calls.at(-1)).toEqual(["COMMIT"]);
+  });
+
+  it("uses canonical junction placements for an unversioned, newly started live test", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const began = new Date().toISOString();
+    const client = makeClient((sql) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        return { rows: [{ id: 16, status: "not_started" }] };
+      }
+      if (/UPDATE attempts SET status = 'in_progress'/.test(sql)) {
+        return { rows: [{ id: 16, status: "in_progress", started_at: began }] };
+      }
+      if (/SELECT id, status FROM tests/.test(sql)) {
+        return { rows: [{ id: 5, status: "live" }] };
+      }
+      if (/FROM questions q/.test(sql)) {
+        return {
+          rows: [
+            { ...mockQuestion, question_text: "Canonical live placement" },
+          ],
+        };
+      }
+      if (/FROM test_questions tq/.test(sql))
+        throw new Error("Must not use legacy index ordering");
+      return { rows: [] };
+    });
+
+    const response = await liveMockService.startAttempt(7, 5, {
+      answerProtocol: 2,
+    });
+    expect(response.questions[0]).toMatchObject({
+      text: "Canonical live placement",
+      attemptQuestionId: "live:16:0",
+    });
+    const [query] = client.query.mock.calls.find(([sql]) =>
+      /FROM questions q/.test(sql),
+    );
+    expect(query).toContain("JOIN test_questions tq");
+    expect(query).toContain("NOT COALESCE(tq.is_deleted, false)");
     expect(client.query.mock.calls.at(-1)).toEqual(["COMMIT"]);
   });
 

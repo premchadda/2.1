@@ -199,7 +199,8 @@ describe("question search exfiltration hardening (#36)", () => {
       expect(selectList(sql)).not.toContain("qsi.keywords");
       expect(sql).toContain("q.is_deleted IS NOT TRUE");
       expect(sql).toContain("q.is_practice IS TRUE");
-      expect(sql).toContain("FROM test_questions tq");
+      expect(sql).toContain("FROM test_questions restricted");
+      expect(sql).toContain("restricted.question_id = q.id");
       expect(sql).toContain("sm.is_pro IS TRUE");
     }
   });
