@@ -1,5 +1,9 @@
 import express from "express";
 import {
+  activeQuestionPlacementSql,
+  primaryQuestionTestSql,
+  listActiveQuestionPlacements,
+  updateQuestionPlacementLinks,
   testQuestionPlacementFilter,
   testQuestionPlacementJoin,
   testQuestionDisplayOrder,
@@ -730,7 +734,10 @@ const fetchQuestionsWithRelations = async (
       whereClauses.push("(q.is_practice = false OR q.is_practice IS NULL)");
     }
     if (filters.testId) {
-      whereClauses.push(`q.test_id = $${paramIndex}`);
+      whereClauses.push(`EXISTS (
+        SELECT 1 FROM test_questions link WHERE link.question_id = q.id
+          AND link.test_id = $${paramIndex} AND ${activeQuestionPlacementSql("link")}
+      )`);
       params.push(filters.testId);
       paramIndex++;
     }
@@ -743,7 +750,7 @@ const fetchQuestionsWithRelations = async (
     const whereSql = whereClauses.join(" AND ");
 
     const query = `
-      SELECT q.*, 
+      SELECT q.*, t.id AS test_id,
              s.name as subjectName,
              t.title as testTitle,
              a.url as imageUrl
@@ -753,7 +760,7 @@ const fetchQuestionsWithRelations = async (
         OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
         OR (q.subject IS NOT NULL AND NOT (q.subject::text ~ '^[0-9]+$') AND LOWER(s.name) = LOWER(q.subject::text))
       )
-      LEFT JOIN tests t ON q.test_id = t.id
+      LEFT JOIN tests t ON t.id = ${primaryQuestionTestSql()}
       LEFT JOIN assets a ON q.image_asset_id = a.id AND a.is_active = true
       WHERE ${whereSql}
       ORDER BY q.question_number ASC, q.id ASC
@@ -793,7 +800,7 @@ router.get(
           COALESCE(tc.name, q.category, 'Uncategorized') AS category_name,
           COUNT(*)::int AS count
         FROM questions q
-        LEFT JOIN tests t ON q.test_id = t.id
+        LEFT JOIN tests t ON t.id = ${primaryQuestionTestSql()}
         LEFT JOIN test_categories tc ON t.test_category_id = tc.id
         WHERE q.is_active = true
         GROUP BY 1
@@ -953,7 +960,7 @@ router.get("/questions", async (req, res) => {
           SELECT 1 FROM test_questions tqe
           WHERE tqe.question_id = q.id AND tqe.test_id = $${paramIdx}
             AND COALESCE(tqe.is_active, true) AND NOT COALESCE(tqe.is_deleted, false)
-        ) AND COALESCE(q.test_id, 0) <> $${paramIdx}`,
+        )`,
       );
       params.push(excludeTestId);
       paramIdx++;
@@ -1041,7 +1048,7 @@ router.get("/questions", async (req, res) => {
                COALESCE(tq.marks, q.marks) AS marks,
                COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
              `
-                 : ""
+                 : "t.id AS test_id,"
              }
              s.name as subjectName,
              t.title as testTitle,
@@ -1053,7 +1060,7 @@ router.get("/questions", async (req, res) => {
         OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
         OR (q.subject IS NOT NULL AND NOT (q.subject::text ~ '^[0-9]+$') AND LOWER(s.name) = LOWER(q.subject::text))
       )
-      LEFT JOIN tests t ON ${placementTestRef ?? "q.test_id"} = t.id
+      LEFT JOIN tests t ON ${placementTestRef ?? primaryQuestionTestSql()} = t.id
       LEFT JOIN assets a ON q.image_asset_id = a.id AND a.is_active = true
       WHERE ${whereSql}
       ORDER BY ${orderByClause}
@@ -1132,9 +1139,9 @@ const moveQuestionToTrash = (questionId, userId) =>
     );
     if (!deleted) return null;
     const { rows } = await client.query(
-      `SELECT test_id FROM test_questions WHERE question_id = $1
-     UNION SELECT test_id FROM questions WHERE id = $1 AND test_id IS NOT NULL
-     ORDER BY test_id`,
+      `SELECT tq.test_id FROM test_questions tq
+       WHERE tq.question_id = $1 AND ${activeQuestionPlacementSql()}
+       ORDER BY tq.test_id`,
       [deleted.id ?? deleted._id],
     );
     for (const { test_id: testId } of rows)
@@ -1246,11 +1253,7 @@ router.get("/questions/count-by-test", async (req, res) => {
       WITH effective_placements AS (
         SELECT j.test_id, j.question_id FROM test_questions j
         WHERE COALESCE(j.is_active, true) AND COALESCE(j.is_deleted, false) = false
-        UNION ALL
-        SELECT q.test_id, q.id FROM questions q
-        WHERE q.test_id IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM test_questions j WHERE j.question_id = q.id
-        )
+
       )
       SELECT t.id as test_id, t.title as test_title, COUNT(q.id) as question_count
       FROM tests t
@@ -1643,10 +1646,19 @@ router.get("/questions/:id", async (req, res) => {
       }
     }
 
+    const placementList = await listActiveQuestionPlacements(
+      pool,
+      question.id ?? question._id,
+    );
+    const testIds = placementList.map(({ test_id }) => test_id);
+    const primaryTestId = testIds.length === 1 ? testIds[0] : null;
     res.json({
       success: true,
       data: {
         ...withOptionIds(question),
+        test_id: primaryTestId,
+        testId: primaryTestId,
+        testIds,
         imageAssetId,
         imageUrl: imageUrl || question.imageUrl || question.image_url || null,
         subjectName,
@@ -1888,11 +1900,16 @@ router.put("/questions/reorder", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Question not found" });
     }
-    const testId =
-      req.body.testId ??
-      req.body.test_id ??
-      question.testId ??
-      question.test_id;
+    let testId = req.body.testId ?? req.body.test_id;
+    if (!testId) {
+      const { rows } = await pool.query(
+        `SELECT t.test_id FROM test_questions t
+         WHERE t.question_id = $1 AND ${activeQuestionPlacementSql("t")}
+         ORDER BY t.test_id LIMIT 2`,
+        [question.id],
+      );
+      if (rows.length === 1) testId = rows[0].test_id;
+    }
     if (!testId) {
       return res.status(400).json({
         success: false,
@@ -1921,20 +1938,11 @@ router.put("/questions/reorder", async (req, res) => {
       const [moved] = order.splice(from, 1);
       order.splice(to, 0, moved);
       await client.query(
-        `INSERT INTO test_questions
-           (test_id, question_id, order_index, question_number, section_id, marks, negative_marks)
-         SELECT $1, q.id, ordering.position, ordering.position,
-                CASE WHEN q.test_id = $1 THEN q.section_id END, q.marks, q.negative_marks
+        `UPDATE test_questions tq
+         SET order_index = ordering.position, question_number = ordering.position
          FROM unnest($2::int[]) WITH ORDINALITY AS ordering(question_id, position)
-         JOIN questions q ON q.id = ordering.question_id
-         ON CONFLICT (test_id, question_id) DO UPDATE
-           SET order_index = EXCLUDED.order_index, question_number = EXCLUDED.question_number`,
-        [testId, order],
-      );
-      await client.query(
-        `UPDATE questions q SET question_number = ordering.position
-         FROM unnest($2::int[]) WITH ORDINALITY AS ordering(question_id, position)
-         WHERE q.test_id = $1 AND q.id = ordering.question_id`,
+         WHERE tq.test_id = $1 AND tq.question_id = ordering.question_id
+           AND ${activeQuestionPlacementSql()}`,
         [testId, order],
       );
       return true;
@@ -2041,8 +2049,8 @@ router.put("/questions/:id", async (req, res) => {
         existingQuestion.questionNumber ?? existingQuestion.question_number;
     }
     payload.version = Number(existingQuestion.version ?? 1) + 1;
-    const oldTestId =
-      existingQuestion.testId ?? existingQuestion.test_id ?? null;
+    const hasPlacementInput =
+      Object.hasOwn(payload, "testId") || Object.hasOwn(payload, "test_id");
 
     const updated = await runInTransaction(async (client) => {
       if (
@@ -2074,24 +2082,26 @@ router.put("/questions/:id", async (req, res) => {
       if (!updatedRow) return null;
 
       const qId = updatedRow.id || req.params.id;
-      const newTestId = updatedRow.testId ?? updatedRow.test_id ?? null;
-
-      if (
-        oldTestId !== null &&
-        oldTestId !== undefined &&
-        String(oldTestId) !== String(newTestId ?? "")
-      ) {
-        await client.query(
-          "DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2",
-          [oldTestId, qId],
-        );
-        await syncTestStats(oldTestId, client);
+      const placements = await listActiveQuestionPlacements(client, qId);
+      const requestedTestId = updatedRow.testId ?? updatedRow.test_id ?? null;
+      const placementTestId = hasPlacementInput
+        ? requestedTestId
+        : placements.length === 1
+          ? placements[0].test_id
+          : null;
+      const affected = hasPlacementInput
+        ? await updateQuestionPlacementLinks(
+            client,
+            qId,
+            placements,
+            requestedTestId,
+            req.body.placementSourceTestId ?? req.body.placement_source_test_id,
+          )
+        : placements.map(({ test_id }) => test_id);
+      if (placementTestId) {
+        await syncTestQuestionsJunction(placementTestId, qId, payload, client);
       }
-
-      if (newTestId) {
-        await syncTestQuestionsJunction(newTestId, qId, payload, client);
-        await syncTestStats(newTestId, client);
-      }
+      for (const testId of affected) await syncTestStats(testId, client);
       await questionBuilderService.createVersion(
         qId,
         updatedRow,
@@ -2186,6 +2196,10 @@ router.post("/questions/:id/duplicate", async (req, res) => {
     delete clone.id;
     delete clone.created_at;
     delete clone.updated_at;
+    delete clone.testId;
+    delete clone.test_id;
+    delete clone.sectionId;
+    delete clone.section_id;
 
     delete clone.public_id;
     delete clone.publicId;
@@ -2237,12 +2251,27 @@ router.put("/questions/:id/restore", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Question not found in trash" });
     }
-    const restored = await dbHelpers.updateById("questions", existing.id, {
-      is_deleted: false,
-      is_active: true,
-      isActive: true,
-      deleted_by: null,
-      deleted_at: null,
+    const restored = await runInTransaction(async (client) => {
+      const question = await dbHelpers.updateById(
+        "questions",
+        existing.id,
+        {
+          is_deleted: false,
+          is_active: true,
+          isActive: true,
+          deleted_by: null,
+          deleted_at: null,
+        },
+        client,
+      );
+      if (!question) return null;
+      const placements = await listActiveQuestionPlacements(
+        client,
+        existing.id,
+      );
+      for (const { test_id } of placements)
+        await syncTestPlacementStats(client, test_id);
+      return question;
     });
     if (!restored) {
       return res
