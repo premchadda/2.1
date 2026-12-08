@@ -257,17 +257,21 @@ describe("test question history", () => {
     );
   });
 
-  it("only uses a direct link when a question has no junction placement", async () => {
+  it("only reads active canonical junctions and their section", async () => {
     const db = { query: jest.fn().mockResolvedValueOnce({ rows: [] }) };
     await expect(fetchQuestionsByTestId(27, db)).resolves.toEqual([]);
     expect(db.query).toHaveBeenCalledWith(
-      expect.stringContaining("WHERE existing_placement.question_id = q.id"),
+      expect.stringContaining(
+        "JOIN test_questions tq ON tq.question_id = q.id AND tq.test_id = $1",
+      ),
       [27],
     );
     expect(db.query.mock.calls[0][0]).toContain("COALESCE(tq.marks, q.marks)");
+    expect(db.query.mock.calls[0][0]).toContain("tq.section_id AS section_id");
     expect(db.query.mock.calls[0][0]).toContain(
-      "CASE WHEN q.test_id = $1 THEN q.section_id END",
+      "NOT COALESCE(tq.is_deleted, false)",
     );
+    expect(db.query.mock.calls[0][0]).not.toMatch(/(?<!t)q\.test_id/);
   });
 });
 
