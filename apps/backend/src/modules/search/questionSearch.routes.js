@@ -1,5 +1,6 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
 import questionSearchService from "./questionSearch.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -13,14 +14,37 @@ const boundInteger = (value, fallback, minimum, maximum) => {
     : fallback;
 };
 
-// Defense in depth for the response layer: the embedding and the derived
-// search_text (built from the question explanation) are index internals and
-// must never leave the API.
-const safeSearchRow = ({
-  embedding: _embedding,
-  search_text: _searchText,
-  ...row
-}) => row;
+// Do not serialize raw index data (including legacy explanation-derived
+// keywords), even if another query accidentally returns it.
+const resultFields = [
+  "id",
+  "question_id",
+  "difficulty",
+  "topic_id",
+  "subtopic_id",
+  "subject",
+  "question_type",
+  "language",
+  "is_indexed",
+  "last_indexed_at",
+  "created_at",
+  "updated_at",
+  "question_text",
+  "q_difficulty",
+  "rank",
+  "similarity",
+];
+const safeSearchRow = (row) =>
+  Object.fromEntries(
+    resultFields
+      .filter((key) => Object.hasOwn(row, key))
+      .map((key) => [key, row[key]]),
+  );
+
+const accessFor = (user) => {
+  const { isAdmin, isPro } = EntitlementService.resolveEntitlement(user);
+  return { isAdmin, canAccessPro: isAdmin || isPro };
+};
 
 router.get("/search", protect, aiRateLimiter, async (req, res) => {
   try {
@@ -39,6 +63,7 @@ router.get("/search", protect, aiRateLimiter, async (req, res) => {
         .json({ success: false, message: "Search query (q) is required" });
     }
     const results = await questionSearchService.searchByText(q, {
+      ...accessFor(req.user),
       difficulty,
       topicId,
       subject,
@@ -71,6 +96,7 @@ router.post("/search/embedding", protect, aiRateLimiter, async (req, res) => {
         .json({ success: false, message: "Embedding is required" });
     }
     const results = await questionSearchService.searchByEmbedding(embedding, {
+      ...accessFor(req.user),
       difficulty,
       topicId,
       subject,
@@ -95,6 +121,7 @@ router.post("/search/keywords", protect, aiRateLimiter, async (req, res) => {
         .json({ success: false, message: "Keywords array is required" });
     }
     const results = await questionSearchService.searchByKeywords(keywords, {
+      ...accessFor(req.user),
       difficulty,
       topicId,
       limit: boundInteger(limit, 20, 1, 50),
@@ -182,7 +209,10 @@ router.delete(
 
 router.get("/:id", protect, aiRateLimiter, async (req, res) => {
   try {
-    const entry = await questionSearchService.getById(req.params.id);
+    const entry = await questionSearchService.getById(
+      req.params.id,
+      accessFor(req.user),
+    );
     if (!entry) {
       return res
         .status(404)

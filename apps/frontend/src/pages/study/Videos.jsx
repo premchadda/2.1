@@ -329,23 +329,35 @@ function Videos() {
     if (c && c !== selectedChapter) setSelectedChapter(c);
   }, [searchParams]);
 
-  // Load user video activity & progress checkpoints
+  // Restore browser-local progress for guests. Only signed-in viewers
+  // use server checkpoints, and old account requests must not win a switch.
   useEffect(() => {
+    let localProgress = {};
     try {
       const raw = localStorage.getItem(
         getAccountStorageKey("trstprep_user_video_progress_map", user),
       );
-      if (raw) setUserProgressMap(JSON.parse(raw));
+      if (raw) localProgress = JSON.parse(raw);
     } catch {}
+    setUserProgressMap(localProgress);
+    if (!user) return;
 
+    const controller = new AbortController();
     api
-      .get("/api/videos/user/progress-map")
+      .get("/api/videos/user/progress-map", { signal: controller.signal })
       .then((res) => {
-        if (res.data?.success && res.data?.data) {
-          setUserProgressMap((prev) => ({ ...prev, ...res.data.data }));
+        if (controller.signal.aborted || !res.data?.success || !res.data?.data)
+          return;
+        const merged = { ...localProgress };
+        for (const [id, progress] of Object.entries(res.data.data)) {
+          if ((progress.updatedAt ?? 0) >= (merged[id]?.updatedAt ?? 0)) {
+            merged[id] = progress;
+          }
         }
+        setUserProgressMap(merged);
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [user?.id, user?._id, user?.email]);
 
   // Fetch hierarchical video data

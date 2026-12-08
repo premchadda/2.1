@@ -23,7 +23,7 @@ export default function VideoPlayer({
   const [, setCurrentTime] = useState(0);
   const [duration, _setDuration] = useState(0);
   const [showSecurityInfo, setShowSecurityInfo] = useState(false);
-  const [savedProgress, setSavedProgress] = useState({
+  const [_savedProgress, setSavedProgress] = useState({
     lastTimestamp: 0,
     totalTimeSpent: 0,
   });
@@ -80,29 +80,33 @@ export default function VideoPlayer({
   }, [isOpen, inline, onClose]);
 
   const accountId = getAccountId(user);
+  const viewerId = user?.id ?? null;
   const isEncrypted = videoData?.isEncrypted || false;
   const encryptionType = videoData?.encryptionType || "Standard";
   const videoId = videoData?.publicId || videoData?.id || videoData?._id;
 
   useEffect(() => {
     if (isOpen && videoId) {
+      const progressKey = getAccountStorageKey(`video_progress_${videoId}`, {
+        id: accountId,
+      });
+      let initialOffset = 0;
+      try {
+        const localProgress = JSON.parse(
+          localStorage.getItem(progressKey) || "{}",
+        );
+        initialOffset = Number(localProgress?.lastTimestamp) || 0;
+      } catch {}
       videoTelemetry.startSession({
         videoId,
         duration,
-        initialOffset: savedProgress.lastTimestamp || 0,
+        initialOffset,
         videoTitle: videoData?.title || "",
-        userId: user?.id || null,
+        userId: viewerId,
       });
     }
     return () => videoTelemetry.endSession();
-  }, [
-    isOpen,
-    videoId,
-    duration,
-    savedProgress.lastTimestamp,
-    videoData?.title,
-    user?.id,
-  ]);
+  }, [isOpen, videoId, duration, videoData?.title, accountId, viewerId]);
 
   useEffect(() => {
     if (!isOpen || !videoId) return;
@@ -117,10 +121,9 @@ export default function VideoPlayer({
         typeof window !== "undefined" ? localStorage.getItem(localKey) : null;
       if (raw) localData = JSON.parse(raw);
     } catch {}
-    if (localData && localData.lastTimestamp > 3) {
-      setSavedProgress(localData);
-      _setShowResumeBanner(true);
-    }
+    setSavedProgress(localData || { lastTimestamp: 0, totalTimeSpent: 0 });
+    _setShowResumeBanner((localData?.lastTimestamp || 0) > 3);
+    if (accountId === "guest") return;
     const controller = new AbortController();
     api
       .get(`/api/videos/${videoId}/progress`, { signal: controller.signal })
@@ -128,16 +131,9 @@ export default function VideoPlayer({
         if (controller.signal.aborted) return;
         if (res.data?.success && res.data?.data) {
           const apiData = res.data.data;
-          if (apiData.lastTimestamp > 3) {
-            setSavedProgress((prev) => ({
-              lastTimestamp: Math.max(
-                prev.lastTimestamp || 0,
-                apiData.lastTimestamp || 0,
-              ),
-              totalTimeSpent:
-                (prev.totalTimeSpent || 0) + (apiData.totalTimeSpent || 0),
-            }));
-            _setShowResumeBanner(true);
+          if ((apiData.updatedAt ?? 0) >= (localData?.updatedAt ?? 0)) {
+            setSavedProgress(apiData);
+            _setShowResumeBanner((apiData.lastTimestamp || 0) > 3);
           }
         }
       })

@@ -121,6 +121,7 @@ router.post("/:id/start", protect, liveTestLimiter, async (req, res) => {
     const result = await liveMockService.startAttempt(
       req.user.id,
       req.params.id,
+      { answerProtocol: req.body?.answerProtocol },
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -135,11 +136,12 @@ router.post("/:id/start", protect, liveTestLimiter, async (req, res) => {
 router.post("/:id/submit", protect, liveTestLimiter, async (req, res) => {
   try {
     if (!(await requireLiveTestEntitlement(req, res))) return;
-    const { answers } = req.body;
+    const { answers, attemptId, answerVersions } = req.body ?? {};
     const result = await liveMockService.submitAttempt(
       req.user.id,
       req.params.id,
       answers,
+      { attemptId, answerVersions },
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -155,11 +157,12 @@ router.post("/:id/submit", protect, liveTestLimiter, async (req, res) => {
 router.post("/:id/attempt", protect, async (req, res) => {
   try {
     if (!(await requireLiveTestEntitlement(req, res))) return;
-    const { answers } = req.body;
+    const { answers, attemptId, answerVersions } = req.body ?? {};
     const result = await liveMockService.submitAttempt(
       req.user.id,
       req.params.id,
       answers || req.body,
+      { attemptId, answerVersions },
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -178,7 +181,7 @@ router.post("/:id/save-answer", protect, async (req, res) => {
     const result = await liveMockService.saveAnswer(
       req.user.id,
       req.params.id,
-      req.body,
+      req.body ?? {},
     );
     if (result && result.success === false) {
       return res.status(result.statusCode || 409).json(result);

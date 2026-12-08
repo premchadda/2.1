@@ -1,7 +1,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /repo
 
-RUN corepack enable && corepack prepare pnpm@11.0.0 --activate
+RUN npm install -g pnpm@11.25.0
 
 # Copy monorepo lockfile and workspace manifests for frozen-lockfile production install
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./

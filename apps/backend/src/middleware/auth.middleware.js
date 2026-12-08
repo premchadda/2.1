@@ -1262,13 +1262,10 @@ export const requireRole = (requiredRole) => {
 };
 
 export const proPass = (req, res, next) => {
-  // BACKWARD COMPAT: legacy callers set req.user.isProUser directly (tests,
-  // custom chains) — that flag still passes. Otherwise derive entitlement
-  // from the real source (users.is_pro_user + pro_expiry + pass_type via the
-  // shared helper; protect()/optionalAuth pre-compute it). Admins are
-  // entitled (mirrors shared isProUser() semantics).
+  // Re-evaluate the same server-side policy rather than bypassing expiry
+  // via an already-present legacy flag.
   const u = req.user;
-  if (u && (u.isProUser === true || isProUserHelper(u) || u.isAdmin === true)) {
+  if (isProUserHelper(u)) {
     return next();
   }
   return res.status(403).json({

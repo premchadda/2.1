@@ -360,8 +360,8 @@ router.get(
 // @access  Public
 router.get(
   "/:slug",
-  responseCache("series-detail", 60, { userScoped: true }),
   optionalAuth,
+  responseCache("series-detail", 60, { userScoped: true }),
   async (req, res) => {
     try {
       const series = await findEntityByIdentifier(

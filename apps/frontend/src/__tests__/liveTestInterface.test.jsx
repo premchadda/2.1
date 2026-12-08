@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import {
+  render,
+  screen,
+  waitFor,
+  act,
+  fireEvent,
+} from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
@@ -126,10 +132,12 @@ describe("LiveTestInterface timing, reconnect & canonical question rendering", (
               serverTime: serverNow,
               deadlineAt: serverDeadline,
               remainingSeconds: 120,
-              answers: { 0: "Opt A" },
+              answers: { "live:501:0": "uuid-a" },
+              answerVersions: { "live:501:0": 1 },
               questions: [
                 {
                   id: 101,
+                  attemptQuestionId: "live:501:0",
                   text: "Fill {{blank:1}} carefully.",
                   questionText: "Fill {{blank:1}} carefully.",
                   type: "single_correct",
@@ -169,6 +177,58 @@ describe("LiveTestInterface timing, reconnect & canonical question rendering", (
 
     // Timer reflects server remaining ~2:00 (02:00), NOT full 60:00 or skewed 07:00
     expect(screen.getByText(/02:00|01:59/)).toBeTruthy();
+  });
+
+  it("posts stable option and placement identities even while earlier saves are pending", async () => {
+    const now = Date.now();
+    mocks.apiGet.mockResolvedValue({
+      data: { data: { title: "Stable Identity", duration: 60 } },
+    });
+    mocks.apiPost.mockImplementation((url) => {
+      if (url.endsWith("/start"))
+        return Promise.resolve({
+          data: {
+            data: {
+              attemptId: 550,
+              serverTime: new Date(now).toISOString(),
+              deadlineAt: new Date(now + 120_000).toISOString(),
+              questions: [
+                {
+                  id: 1,
+                  text: "Duplicate label",
+                  type: "mcq",
+                  options: ["Choice", "Choice"],
+                  optionIds: ["uuid-a", "uuid-b"],
+                  attemptQuestionId: "live:550:0",
+                },
+              ],
+            },
+          },
+        });
+      if (url.endsWith("/save-answer")) return new Promise(() => {});
+      return Promise.resolve({ data: { data: { score: 2 } } });
+    });
+    renderLiveInterface();
+    const [first, second] = await screen.findAllByRole("radio");
+    fireEvent.click(first);
+    fireEvent.click(second);
+    expect(second.checked).toBe(true);
+    const saves = mocks.apiPost.mock.calls.filter(([url]) =>
+      url.endsWith("/save-answer"),
+    );
+    expect(saves.map(([, input]) => input)).toMatchObject([
+      { attemptId: 550, attemptQuestionId: "live:550:0", answer: "uuid-a" },
+      { attemptId: 550, attemptQuestionId: "live:550:0", answer: "uuid-b" },
+    ]);
+    expect(saves[1][1].sequence).toBeGreaterThan(saves[0][1].sequence);
+
+    fireEvent.click(screen.getByRole("button", { name: /submit test/i }));
+    await screen.findByTestId("live-results-page");
+    expect(mocks.apiPost).toHaveBeenCalledWith("/api/live-tests/42/attempt", {
+      attemptId: 550,
+      answers: { "live:550:0": "uuid-b" },
+      answerVersions: { "live:550:0": saves[1][1].sequence },
+    });
   });
 
   it("shows View Results link cleanly when start returns ATTEMPT_ALREADY_COMPLETED", async () => {
@@ -223,6 +283,8 @@ describe("LiveTestInterface timing, reconnect & canonical question rendering", (
               questions: [
                 {
                   id: 1,
+                  attemptQuestionId: "live:502:0",
+                  optionIds: ["uuid-a", "uuid-b"],
                   text: "Q1",
                   type: "mcq",
                   options: ["A", "B"],

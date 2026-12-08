@@ -18,37 +18,6 @@ export const toIdList = (value) => {
     .filter(Boolean);
 };
 
-/**
- * A category is available for a stage when its series_stage_scopes is NULL
- * (legacy independent scopes), or contains an allowed {seriesId, stageId}.
- * An explicit empty array means "available for no pair".
- */
-export const isCategoryAvailableForStage = (
-  scopes,
-  seriesIds = [],
-  stageId,
-) => {
-  if (scopes === null || scopes === undefined) return true;
-  let parsed = scopes;
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      return true;
-    }
-  }
-  if (!Array.isArray(parsed)) return true;
-  if (!parsed.length) return false;
-  const allowedSeries = new Set(seriesIds.map(String));
-  return parsed.some(
-    (pair) =>
-      pair &&
-      String(pair.stageId ?? pair.stage_id) === String(stageId) &&
-      (allowedSeries.size === 0 ||
-        allowedSeries.has(String(pair.seriesId ?? pair.series_id))),
-  );
-};
-
 /** Compact counts for version lists and summary cards. */
 export const summarizeStageConfig = (config = {}) => ({
   exams: Array.isArray(config.exams) ? config.exams.length : 0,

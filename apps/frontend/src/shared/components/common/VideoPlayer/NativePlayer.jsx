@@ -108,10 +108,8 @@ export default function NativePlayer({
         typeof window !== "undefined" ? localStorage.getItem(localKey) : null;
       if (raw) localData = JSON.parse(raw);
     } catch {}
-    if (localData && localData.lastTimestamp > 3) {
-      setSavedProgress(localData);
-      setShowResumeBanner(true);
-    }
+    setSavedProgress(localData || { lastTimestamp: 0, totalTimeSpent: 0 });
+    setShowResumeBanner((localData?.lastTimestamp || 0) > 3);
   }, [videoId, accountId]);
 
   useEffect(() => {

@@ -148,9 +148,129 @@ router.get("/:id", optionalAuth, async (req, res) => {
   }
 });
 
-// In-memory progress tracker fallback and session storage
-const userVideoProgressMap = new Map();
-const userVideoActivitySessions = new Map();
+const noProgress = { lastTimestamp: 0, totalTimeSpent: 0 };
+
+const progressProjection =
+  "video_id, last_timestamp, total_time_spent, EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at";
+
+const toProgress = (row) =>
+  row
+    ? {
+        videoId: row.video_id,
+        lastTimestamp: Number(row.last_timestamp) || 0,
+        totalTimeSpent: Number(row.total_time_spent) || 0,
+        updatedAt: Number(row.updated_at),
+      }
+    : { ...noProgress };
+
+const maxProgressValue = 99_999_999.99;
+
+const progressNumber = (value) => {
+  const number =
+    typeof value === "number" || typeof value === "string"
+      ? Number(value)
+      : NaN;
+  return Number.isFinite(number)
+    ? Math.round(Math.min(maxProgressValue, Math.max(number, 0)) * 100) / 100
+    : 0;
+};
+
+const viewerId = (req) => {
+  const id = Number(req.user?.id);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+const writeProgress = async (userId, id, timestamp, time, mode) => {
+  // The mode is chosen by the route, not by a request field.
+  const total =
+    mode === "delta"
+      ? "LEAST(99999999.99, COALESCE(video_progress.total_time_spent, 0) + EXCLUDED.total_time_spent)"
+      : "GREATEST(COALESCE(video_progress.total_time_spent, 0), EXCLUDED.total_time_spent)";
+  const { rows } = await pool.query(
+    `INSERT INTO video_progress (user_id, video_id, last_timestamp, total_time_spent, updated_at)
+     VALUES ($1, $2, $3, $4, NOW())
+     ON CONFLICT (user_id, video_id) DO UPDATE SET
+       last_timestamp = EXCLUDED.last_timestamp,
+       total_time_spent = ${total},
+       updated_at = NOW()
+     RETURNING ${progressProjection}`,
+    [userId, id, timestamp, time],
+  );
+  return toProgress(rows[0]);
+};
+
+const recordActivity = async (
+  userId,
+  id,
+  sessionId,
+  sequence,
+  timestamp,
+  time,
+) => {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query(
+      `INSERT INTO video_progress (user_id, video_id)
+       VALUES ($1, $2) ON CONFLICT (user_id, video_id) DO NOTHING`,
+      [userId, id],
+    );
+    // Lock the shared progress row before reading a session's high-water
+    // mark. This serializes updates from multiple backend instances.
+    const { rows: progress } = await db.query(
+      `SELECT ${progressProjection} FROM video_progress
+       WHERE user_id = $1 AND video_id = $2 FOR UPDATE`,
+      [userId, id],
+    );
+    const { rows: previous } = await db.query(
+      `SELECT total_time_spent, last_sequence FROM video_progress_session_totals
+       WHERE user_id = $1 AND video_id = $2 AND session_id = $3`,
+      [userId, id, sessionId],
+    );
+    const previousTime = Number(previous[0]?.total_time_spent) || 0;
+    const previousSequence = Number(previous[0]?.last_sequence) || 0;
+    const isLatest =
+      sequence > 0
+        ? sequence > previousSequence
+        : previousSequence === 0 && time >= previousTime;
+    const delta = Math.max(0, time - previousTime);
+    let updated = progress[0];
+    if (isLatest || delta > 0) {
+      await db.query(
+        `INSERT INTO video_progress_session_totals
+           (user_id, video_id, session_id, total_time_spent, last_sequence)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, video_id, session_id) DO UPDATE SET
+           total_time_spent = EXCLUDED.total_time_spent,
+           last_sequence = EXCLUDED.last_sequence`,
+        [
+          userId,
+          id,
+          sessionId,
+          Math.max(time, previousTime),
+          Math.max(sequence, previousSequence),
+        ],
+      );
+      const { rows } = await db.query(
+        `UPDATE video_progress SET
+           last_timestamp = CASE WHEN $3::boolean THEN $4 ELSE last_timestamp END,
+           total_time_spent = LEAST(99999999.99, COALESCE(total_time_spent, 0) + $5),
+           updated_at = NOW()
+         WHERE user_id = $1 AND video_id = $2
+         RETURNING ${progressProjection}`,
+        [userId, id, isLatest, timestamp, delta],
+      );
+      updated = rows[0];
+    }
+    await db.query("COMMIT");
+    return toProgress(updated);
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    db.release();
+  }
+};
 
 // @route   POST /api/videos/:id/view
 router.post("/:id/view", async (req, res) => {
@@ -169,206 +289,102 @@ router.post("/:id/view", async (req, res) => {
   }
 });
 
-// @route   POST /api/videos/:id/activity
-// @desc    Ingest real-time video telemetry events (play, pause, resume, seek, heartbeat, complete)
+// Guests keep progress in browser storage. No anonymous progress is
+// retained or ever sent to a second guest by the server.
 router.post("/:id/activity", optionalAuth, async (req, res) => {
   try {
+    const userId = viewerId(req);
+    if (!userId) return res.json({ success: true, data: noProgress });
     const { id } = req.params;
-    const { sessionId, events = [], lastTimestamp, totalTimeSpent } = req.body;
-    const userId = req.user?.id ? Number(req.user.id) : null;
-    const key = `${userId || "guest"}_${id}`;
-    const prev = userVideoProgressMap.get(key) || {
-      lastTimestamp: 0,
-      totalTimeSpent: 0,
-    };
-
-    const updated = {
-      videoId: id,
-      lastTimestamp: parseFloat(lastTimestamp || prev.lastTimestamp || 0),
-      totalTimeSpent: Math.max(
-        prev.totalTimeSpent || 0,
-        parseFloat(totalTimeSpent || 0),
-      ),
-      updatedAt: Date.now(),
-    };
-    userVideoProgressMap.set(key, updated);
-
-    if (userId) {
-      try {
-        await pool.query(
-          `INSERT INTO video_progress (user_id, video_id, last_timestamp, total_time_spent, updated_at)
-           VALUES ($1, $2, $3, $4, NOW())
-           ON CONFLICT (user_id, video_id) DO UPDATE SET
-             last_timestamp = EXCLUDED.last_timestamp,
-             total_time_spent = EXCLUDED.total_time_spent,
-             updated_at = NOW()`,
-          [userId, String(id), updated.lastTimestamp, updated.totalTimeSpent],
-        );
-      } catch {
-        // Fallback to in-memory map
-      }
+    const {
+      sessionId,
+      lastTimestamp,
+      totalTimeSpent,
+      batchSequence,
+      expectedUserId,
+    } = req.body ?? {};
+    // An unload beacon from an old account can arrive after the browser's
+    // cookie has switched accounts. The client ID only fences stale writes;
+    // the authenticated request remains the authority for DB ownership.
+    if (expectedUserId != null && String(expectedUserId) !== String(userId)) {
+      return res
+        .status(409)
+        .json({ success: false, message: "Video session account changed" });
     }
-
-    if (sessionId) {
-      const sessionKey = `${userId || "guest"}_${sessionId}`;
-      const existingSession = userVideoActivitySessions.get(sessionKey) || {
-        userId: userId || "guest",
-        videoId: id,
-        sessionId,
-        events: [],
-        startedAt: Date.now(),
-      };
-      existingSession.events.push(...events);
-      existingSession.lastTimestamp = updated.lastTimestamp;
-      existingSession.totalTimeSpent = updated.totalTimeSpent;
-      existingSession.updatedAt = Date.now();
-      userVideoActivitySessions.set(sessionKey, existingSession);
-    }
-
-    res.json({ success: true, data: updated });
+    const timestamp = progressNumber(lastTimestamp);
+    const total = progressNumber(totalTimeSpent);
+    const sequence =
+      Number.isSafeInteger(batchSequence) && batchSequence > 0
+        ? batchSequence
+        : 0;
+    const validSession =
+      typeof sessionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(sessionId);
+    const data = validSession
+      ? await recordActivity(userId, id, sessionId, sequence, timestamp, total)
+      : await writeProgress(userId, id, timestamp, total, "checkpoint");
+    return res.json({ success: true, data });
   } catch (error) {
-    res
+    return res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-// @route   GET /api/videos/user/progress-map
-// @desc    Get all video progress checkpoints for the current user
 router.get("/user/progress-map", optionalAuth, async (req, res) => {
   try {
-    const userId = req.user?.id ? Number(req.user.id) : null;
-    const userMap = {};
-
-    if (userId) {
-      try {
-        const { rows } = await pool.query(
-          `SELECT video_id, last_timestamp, total_time_spent, EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at
-           FROM video_progress WHERE user_id = $1`,
-          [userId],
-        );
-        for (const r of rows) {
-          userMap[r.video_id] = {
-            videoId: r.video_id,
-            lastTimestamp: parseFloat(r.last_timestamp || 0),
-            totalTimeSpent: parseFloat(r.total_time_spent || 0),
-            updatedAt: Number(r.updated_at || Date.now()),
-          };
-        }
-      } catch {
-        // Fallback to in-memory map
-      }
-    }
-
-    // Merge in-memory progress for any video not yet in DB or for guests
-    const prefix = `${userId || "guest"}_`;
-    for (const [key, value] of userVideoProgressMap.entries()) {
-      if (key.startsWith(prefix)) {
-        const videoId = key.substring(prefix.length);
-        if (
-          !userMap[videoId] ||
-          value.updatedAt > (userMap[videoId].updatedAt || 0)
-        ) {
-          userMap[videoId] = value;
-        }
-      }
-    }
-
-    res.json({ success: true, data: userMap });
+    const userId = viewerId(req);
+    if (!userId) return res.json({ success: true, data: {} });
+    const { rows } = await pool.query(
+      `SELECT ${progressProjection} FROM video_progress WHERE user_id = $1`,
+      [userId],
+    );
+    return res.json({
+      success: true,
+      data: Object.fromEntries(
+        rows.map((row) => [row.video_id, toProgress(row)]),
+      ),
+    });
   } catch (error) {
-    res
+    return res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-// @route   POST /api/videos/:id/progress
 router.post("/:id/progress", optionalAuth, async (req, res) => {
   try {
+    const userId = viewerId(req);
+    if (!userId) return res.json({ success: true, data: noProgress });
     const { id } = req.params;
-    const { lastTimestamp, totalTimeSpent } = req.body;
-    const userId = req.user?.id ? Number(req.user.id) : null;
-    const key = `${userId || "guest"}_${id}`;
-    const prev = userVideoProgressMap.get(key) || {
-      lastTimestamp: 0,
-      totalTimeSpent: 0,
-    };
-
-    const updated = {
-      videoId: id,
-      lastTimestamp: parseFloat(lastTimestamp || 0),
-      totalTimeSpent:
-        (prev.totalTimeSpent || 0) +
-        Math.max(0, parseFloat(totalTimeSpent || 0)),
-      updatedAt: Date.now(),
-    };
-    userVideoProgressMap.set(key, updated);
-
-    if (userId) {
-      try {
-        await pool.query(
-          `INSERT INTO video_progress (user_id, video_id, last_timestamp, total_time_spent, updated_at)
-           VALUES ($1, $2, $3, $4, NOW())
-           ON CONFLICT (user_id, video_id) DO UPDATE SET
-             last_timestamp = EXCLUDED.last_timestamp,
-             total_time_spent = EXCLUDED.total_time_spent,
-             updated_at = NOW()`,
-          [userId, String(id), updated.lastTimestamp, updated.totalTimeSpent],
-        );
-      } catch {
-        // Fallback to in-memory map
-      }
-    }
-
-    res.json({ success: true, data: updated });
+    const { lastTimestamp, totalTimeSpent } = req.body ?? {};
+    const data = await writeProgress(
+      userId,
+      id,
+      progressNumber(lastTimestamp),
+      progressNumber(totalTimeSpent),
+      "delta",
+    );
+    return res.json({ success: true, data });
   } catch (error) {
-    res
+    return res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-// @route   GET /api/videos/:id/progress
 router.get("/:id/progress", optionalAuth, async (req, res) => {
   try {
+    const userId = viewerId(req);
+    if (!userId) return res.json({ success: true, data: noProgress });
     const { id } = req.params;
-    const userId = req.user?.id ? Number(req.user.id) : null;
-    const key = `${userId || "guest"}_${id}`;
-    let progress = userVideoProgressMap.get(key);
-
-    if (userId) {
-      try {
-        const { rows } = await pool.query(
-          `SELECT last_timestamp, total_time_spent, EXTRACT(EPOCH FROM updated_at) * 1000 AS updated_at
-           FROM video_progress WHERE user_id = $1 AND video_id = $2 LIMIT 1`,
-          [userId, String(id)],
-        );
-        if (rows.length > 0) {
-          const dbProgress = {
-            videoId: id,
-            lastTimestamp: parseFloat(rows[0].last_timestamp || 0),
-            totalTimeSpent: parseFloat(rows[0].total_time_spent || 0),
-            updatedAt: Number(rows[0].updated_at || Date.now()),
-          };
-          if (!progress || dbProgress.updatedAt >= (progress.updatedAt || 0)) {
-            progress = dbProgress;
-          }
-        }
-      } catch {
-        // Fallback to in-memory map
-      }
-    }
-
-    if (!progress) {
-      progress = {
-        lastTimestamp: 0,
-        totalTimeSpent: 0,
-      };
-    }
-
-    res.json({ success: true, data: progress });
+    const { rows } = await pool.query(
+      `SELECT ${progressProjection} FROM video_progress
+       WHERE user_id = $1 AND video_id = $2`,
+      [userId, id],
+    );
+    return res.json({ success: true, data: toProgress(rows[0]) });
   } catch (error) {
-    res
+    return res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }

@@ -15,6 +15,25 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 
+const optionLabel = (option) =>
+  String(
+    option && typeof option === "object"
+      ? (option.text ?? option.en ?? option.label ?? option.value ?? "")
+      : (option ?? ""),
+  );
+
+const matchesLegacyOption = (raw, option, index) => {
+  const answers = Array.isArray(raw) ? raw : [raw];
+  return answers.some(
+    (value) =>
+      value != null &&
+      value !== "" &&
+      (optionLabel(option) === String(value) ||
+        index === Number(value) ||
+        String.fromCharCode(65 + index) === String(value).toUpperCase()),
+  );
+};
+
 export default function LiveTestReview() {
   const { liveTestId } = useParams();
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
@@ -252,6 +271,28 @@ export default function LiveTestReview() {
             />
           </div>
 
+          {result?.reviewUsesLegacyQuestions && (
+            <p className="mb-3 text-xs text-amber-700">
+              This older attempt has no saved question version. The review may
+              differ from what you saw during the test.
+            </p>
+          )}
+          {!currentQuestion.options.length && (
+            <div className="mb-3 text-sm space-y-2">
+              <div>
+                Your answer:{" "}
+                {currentQuestion.userAnswer == null
+                  ? "Not answered"
+                  : String(currentQuestion.userAnswer)}
+              </div>
+              <div>
+                Correct answer:{" "}
+                {currentQuestion.correctOption == null
+                  ? "Unavailable"
+                  : String(currentQuestion.correctOption)}
+              </div>
+            </div>
+          )}
           <div className="space-y-2">
             {currentQuestion.options.map((option, index) => {
               const rawCorrect =
@@ -263,28 +304,30 @@ export default function LiveTestReview() {
                 currentQuestion.correct_answer ??
                 currentQuestion.correct ??
                 currentQuestion.answer;
+              const optionId =
+                currentQuestion.optionIds?.[index] ??
+                currentQuestion.option_ids?.[index];
+              const correctIds =
+                currentQuestion.correctOptionIds ??
+                currentQuestion.correct_option_ids;
               const isCorrectOption =
-                rawCorrect !== undefined &&
-                rawCorrect !== null &&
-                rawCorrect !== "" &&
-                (String(option) === String(rawCorrect) ||
-                  index === Number(rawCorrect) ||
-                  String.fromCharCode(65 + index) ===
-                    String(rawCorrect).toUpperCase());
+                optionId && correctIds?.length
+                  ? correctIds.includes(optionId)
+                  : matchesLegacyOption(rawCorrect, option, index);
               const rawUserAns =
                 currentQuestion.userAnswer ?? currentQuestion.selectedOption;
+              const selected = Array.isArray(rawUserAns)
+                ? rawUserAns
+                : [rawUserAns];
               const isSelectedOption =
-                rawUserAns !== undefined &&
-                rawUserAns !== null &&
-                (String(option) === String(rawUserAns) ||
-                  index === Number(rawUserAns) ||
-                  String.fromCharCode(65 + index) ===
-                    String(rawUserAns).toUpperCase());
+                optionId && currentQuestion.attemptQuestionId
+                  ? selected.includes(optionId)
+                  : matchesLegacyOption(rawUserAns, option, index);
 
               let optionClasses = "border-slate-200 bg-white";
               if (isCorrectOption)
                 optionClasses = "border-green-500 bg-green-50";
-              if (isSelectedOption && !currentQuestion.isCorrect)
+              if (isSelectedOption && !isCorrectOption)
                 optionClasses = "border-red-500 bg-red-50";
 
               return (
@@ -294,7 +337,7 @@ export default function LiveTestReview() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="text-slate-800 flex-1 min-w-0 text-xs sm:text-sm font-medium">
-                      <MathRenderer text={sanitizeHtml(option)} />
+                      <MathRenderer text={sanitizeHtml(optionLabel(option))} />
                     </div>
                     <div className="flex items-center gap-1.5 text-[11px] font-bold shrink-0">
                       {isCorrectOption && (

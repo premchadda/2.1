@@ -12,11 +12,12 @@
 
 const PLACEMENT_SELECT = `
   SELECT tq.question_id, tq.section_id, tq.question_number, tq.order_index,
-         tq.marks, tq.negative_marks,
+         COALESCE(tq.marks, q.marks) AS marks,
+         COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
          q.question_text, q.question_text_hi, q.options, q.options_hi,
          q.explanation, q.explanation_hi, q.difficulty, q.type,
          q.question_type, q.question_format, q.directions, q.directions_hi,
-         q.option_ids, q.correct_option_ids, q.correct_option,
+         q.option_ids, q.correct_option_ids, q.correct_option, q.source_config,
          q.correct_answer, q.passage_id, q.version,
          q.image_asset_id, q.image AS image_url, q.subject_id, q.chapter_id,
          q.topic_id, q.subtopic_id,

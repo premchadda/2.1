@@ -38,13 +38,11 @@ jobs:
           pnpm audit --dev --audit-level=high || true
       - name: Run lint
         run: pnpm run lint
+  trivy:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup-trivy
       - name: Run Trivy security/SAST scan
-        # Pinned to the v0.28.0 release SHA (the bare `@0.28.0` ref does not
-        # exist upstream and fails action resolution).
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        with:
-          scan-type: 'fs'
-          ignore-unfixed: true
-          format: 'table'
-          exit-code: '1'
-          severity: 'HIGH,CRITICAL'
+        run: trivy fs --ignore-unfixed --format table --exit-code 1 --severity HIGH,CRITICAL .

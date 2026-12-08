@@ -1,4 +1,5 @@
 import fs from "fs";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import { buildPublicIdLookup, mapLookupId } from "./public-id-response.js";
@@ -294,24 +295,7 @@ export const mapEnrolledSeriesIdsForResponse = async (
  * @param {object} user
  * @returns {boolean}
  */
-export const isProUser = (user) => {
-  if (!user) return false;
-  if (user.role === "admin") return true;
-  const passType = String(user.passType || user.pass_type || "").toLowerCase();
-  if (passType && passType !== "free" && passType !== "none") return true;
-  if (
-    user.isProUser === true ||
-    user.is_pro_user === true ||
-    user.isPro === true ||
-    user.is_pro === true
-  ) {
-    if (user.proExpiry || user.pro_expiry) {
-      return new Date(user.proExpiry || user.pro_expiry) > new Date();
-    }
-    return true;
-  }
-  return false;
-};
+export const isProUser = (user) => EntitlementService.isPro(user);
 
 /**
  * Checks if a test requires a Pro account

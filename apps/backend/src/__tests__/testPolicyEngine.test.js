@@ -251,6 +251,20 @@ describe("TestPolicyEngine Matrix Suite", () => {
       expect(entitlement.isPro).toBe(false);
     });
 
+    test.each([
+      { pass_type: "pro_yearly", pro_expiry: "2000-01-01" },
+      { passType: "pro_monthly", proExpiry: "2000-01-01" },
+      { plan: "pro_monthly", proPassExpiry: "invalid" },
+      { passType: "pro_quarterly", pro_pass_expiry: "2000-01-01" },
+    ])("rejects stale or invalid windows for named plans (%o)", (user) => {
+      const entitlement = TestPolicyEngine.resolveUserEntitlement({
+        ...user,
+        isProUser: true,
+      });
+      expect(entitlement.effectivePlan).toBe(USER_PLANS.FREE);
+      expect(entitlement.isPro).toBe(false);
+    });
+
     test("active pro pass with future expiry retains PRO_MONTHLY plan", () => {
       const activeProUser = {
         id: 51,

@@ -56,10 +56,20 @@ export class TestPolicyEngine {
       };
     }
 
-    const isAdmin = user.role === "admin";
+    const isAdmin = user.role === "admin" || user.isAdmin === true;
     const passType = String(
       user.passType || user.pass_type || "",
     ).toLowerCase();
+
+    // A known expiry must be valid and in the future for every Pro plan,
+    // not just legacy boolean flags. Keep undated legacy grants compatible.
+    const expiry =
+      user.proExpiry ??
+      user.pro_expiry ??
+      user.proPassExpiry ??
+      user.pro_pass_expiry;
+    const hasCurrentProWindow =
+      expiry == null || new Date(expiry).getTime() > Date.now();
 
     let effectivePlan = USER_PLANS.FREE;
     let isPro = false;
@@ -67,33 +77,35 @@ export class TestPolicyEngine {
     if (isAdmin) {
       effectivePlan = USER_PLANS.ADMIN;
     } else if (
-      passType.includes("yearly") ||
-      user.plan === "yearly" ||
-      user.plan === "pro_yearly"
+      hasCurrentProWindow &&
+      (passType.includes("yearly") ||
+        user.plan === "yearly" ||
+        user.plan === "pro_yearly")
     ) {
       effectivePlan = USER_PLANS.PRO_YEARLY;
       isPro = true;
     } else if (
-      passType.includes("monthly") ||
-      user.plan === "monthly" ||
-      user.plan === "pro_monthly" ||
-      passType === "pro"
+      hasCurrentProWindow &&
+      (passType.includes("monthly") ||
+        user.plan === "monthly" ||
+        user.plan === "pro_monthly" ||
+        ["pro", "pro_quarterly", "quarterly", "pro_lifetime"].includes(
+          passType,
+        ))
     ) {
       effectivePlan = USER_PLANS.PRO_MONTHLY;
       isPro = true;
     } else if (passType.includes("series") || passType === "test_series") {
       effectivePlan = USER_PLANS.TEST_SERIES;
     } else if (
-      user.isProUser === true ||
-      user.is_pro_user === true ||
-      user.isPro === true ||
-      user.is_pro === true
+      hasCurrentProWindow &&
+      (user.isProUser === true ||
+        user.is_pro_user === true ||
+        user.isPro === true ||
+        user.is_pro === true)
     ) {
-      const expiry = user.proExpiry || user.pro_expiry;
-      if (!expiry || new Date(expiry) > new Date()) {
-        effectivePlan = USER_PLANS.PRO_MONTHLY;
-        isPro = true;
-      }
+      effectivePlan = USER_PLANS.PRO_MONTHLY;
+      isPro = true;
     }
 
     return {

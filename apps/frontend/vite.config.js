@@ -278,27 +278,11 @@ export default defineConfig(({ mode }) => {
                 },
               },
             },
-            // 2. CRITICAL: NetworkOnly for sensitive & transactional endpoints (auth, attempts, payments, telemetry, admin)
+            // API responses can vary by account/entitlement. Never reuse a
+            // response from the previous session in this browser's CacheStorage.
             {
-              urlPattern:
-                /\/api\/(auth|payments|telemetry|admin|test-attempts\/submit|test-attempts\/save-answer|test-attempts\/start).*/i,
+              urlPattern: /\/api(?:\/|$)/i,
               handler: "NetworkOnly",
-            },
-            // 3. User State & Dashboard (NetworkFirst with fast network timeout)
-            {
-              urlPattern:
-                /\/api\/(users\/profile|users\/dashboard|notifications|attempted-tests).*/i,
-              handler: "NetworkOnly",
-            },
-            // 4. Public Catalog & Study Material (StaleWhileRevalidate)
-            {
-              urlPattern:
-                /\/api\/(series|test-series|exams|exam-categories|test-categories|pyps\/categories|public-stats|settings\/public|subscriptions\/plans|subscription-plans|current-affairs|study|study-materials|testimonials|faqs|blogs|tests\/tag).*/i,
-              handler: "StaleWhileRevalidate",
-              options: {
-                cacheName: "api-public-catalog-v2",
-                expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 },
-              },
             },
           ],
         },

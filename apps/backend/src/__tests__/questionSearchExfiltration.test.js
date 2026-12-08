@@ -12,6 +12,7 @@ jest.unstable_mockModule(
   () => ({
     dbHelpers: { pool: { query: (...args) => mockClientQuery(...args) } },
     pool: {
+      query: (...args) => mockClientQuery(...args),
       connect: jest.fn(async () => ({
         query: (...args) => mockClientQuery(...args),
         release: mockRelease,
@@ -188,13 +189,46 @@ describe("question search exfiltration hardening (#36)", () => {
     );
   });
 
-  it("GET /:id strips embedding and search_text from the response", async () => {
+  it("scopes each learner search method before result pagination", async () => {
+    await QuestionSearchIndex.searchByText("algebra");
+    await QuestionSearchIndex.searchByEmbedding([0.1]);
+    await QuestionSearchIndex.searchByKeywords(["algebra"]);
+    await QuestionSearchIndex.findById("7");
+
+    for (const [sql] of mockClientQuery.mock.calls) {
+      expect(selectList(sql)).not.toContain("qsi.keywords");
+      expect(sql).toContain("q.is_deleted IS NOT TRUE");
+      expect(sql).toContain("q.is_practice IS TRUE");
+      expect(sql).toContain("FROM test_questions tq");
+      expect(sql).toContain("sm.is_pro IS TRUE");
+    }
+  });
+
+  it("grants premium question search only for the server-resolved current entitlement", async () => {
+    mockSearchByText.mockResolvedValue([]);
+    const query = { q: "algebra", canAccessPro: "true" };
+    await invokeFinalHandler(searchRouter, "GET", "/search", {
+      query,
+      user: { passType: "pro_monthly", proExpiry: "2000-01-01" },
+    });
+    await invokeFinalHandler(searchRouter, "GET", "/search", {
+      query,
+      user: { passType: "pro_monthly", proExpiry: "2999-01-01" },
+    });
+    expect(
+      mockSearchByText.mock.calls.map(([, args]) => args.canAccessPro),
+    ).toEqual([false, true]);
+  });
+
+  it("GET /:id omits all private index internals from the response", async () => {
     mockGetById.mockResolvedValue({
       id: 7,
       question_id: 11,
       question_text: "What is 2 + 2?",
       search_text: "What is 2 + 2? 4 Because addition",
       embedding: [0.1, 0.2],
+      keywords: ["fixture-keyword"],
+      explanation: "hidden fixture",
     });
 
     const { statusCode, body } = await invokeFinalHandler(

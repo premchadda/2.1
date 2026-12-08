@@ -1,8 +1,5 @@
-import {
-  isCategoryAvailableForStage,
-  summarizeStageConfig,
-  toIdList,
-} from "./stageConfig.utils.js";
+import { summarizeStageConfig, toIdList } from "./stageConfig.utils.js";
+import { resolveCategoryScopeError } from "../tests/categoryScope.js";
 
 const parseJson = (value, fallback) => {
   if (value === null || value === undefined) return fallback;
@@ -38,21 +35,115 @@ const loadSeries = async (pool, stageId) =>
     )
   ).rows;
 
-const loadCategories = async (pool, seriesIds) => {
+const loadCategories = async (pool, seriesIds, stageId) => {
   if (!seriesIds.length) return [];
-  const { rows } = await pool.query(
-    `SELECT tc.id, tc.name, tc.parent_id, tc.slug, tc.is_active,
-            tc.series_stage_scopes,
-            array_agg(DISTINCT tcs.test_series_id)
-              FILTER (WHERE tcs.test_series_id IS NOT NULL) AS series_ids
-     FROM test_categories tc
-     JOIN test_category_series tcs ON tcs.test_category_id = tc.id
-     WHERE tcs.test_series_id = ANY($1::int[])
-     GROUP BY tc.id
-     ORDER BY tc.parent_id NULLS FIRST, tc.id`,
-    [seriesIds],
-  );
-  return rows;
+  const [{ rows: categories }, { rows: placements }] = await Promise.all([
+    pool.query(
+      `SELECT tc.id, tc.name, tc.parent_id, tc.slug, tc.is_active,
+              tc.is_deleted, tc.stage_ids, tc.series_stage_scopes,
+              ARRAY(SELECT test_series_id FROM test_category_series
+                    WHERE test_category_id = tc.id) AS series_ids
+       FROM test_categories tc
+       ORDER BY tc.parent_id NULLS FIRST, tc.id`,
+    ),
+    pool.query(
+      `SELECT a.category_id AS id, a.series_id, a.stage_id,
+              a.parent_category_id AS parent_id, a.is_visible,
+              a.local_label, a.sort_order
+       FROM series_stage_categories a
+       WHERE a.series_id = ANY($1::int[])
+       ORDER BY a.series_id, a.stage_id, a.sort_order, a.category_id`,
+      [seriesIds],
+    ),
+  ]);
+
+  const categoryById = new Map(categories.map((row) => [row.id, row]));
+  const available = (row) =>
+    Boolean(row && row.is_active !== false && !row.is_deleted);
+  const bySeries = new Map();
+  const byCategory = new Map();
+  for (const row of placements) {
+    const node = { ...row, available: available(categoryById.get(row.id)) };
+    if (!bySeries.has(node.series_id)) bySeries.set(node.series_id, []);
+    if (!byCategory.has(node.id)) byCategory.set(node.id, []);
+    bySeries.get(node.series_id).push(node);
+    byCategory.get(node.id).push(node);
+  }
+
+  return categories.flatMap((row) => {
+    if (row.is_deleted) return [];
+    const explicitPairs = parseJson(row.series_stage_scopes, null);
+    const stagePlacements = (byCategory.get(row.id) ?? []).filter(
+      (placement) => Number(placement.stage_id) === Number(stageId),
+    );
+    const linkedSeries = new Set([
+      ...toIdList(row.series_ids),
+      ...(byCategory.get(row.id) ?? []).map((node) => String(node.series_id)),
+      ...(Array.isArray(explicitPairs)
+        ? explicitPairs.map((pair) => String(pair?.seriesId ?? pair?.series_id))
+        : []),
+    ]);
+    const stageOnly =
+      linkedSeries.size === 0 &&
+      !Array.isArray(explicitPairs) &&
+      toIdList(row.stage_ids).includes(String(stageId));
+    const candidateSeries = seriesIds.filter(
+      (id) => stageOnly || linkedSeries.has(String(id)),
+    );
+    if (!candidateSeries.length) return [];
+
+    const ancestors = [];
+    const visited = new Set([row.id]);
+    let blockedAncestry = !available(row);
+    let cursor = row.parent_id;
+    while (cursor != null) {
+      const parent = categoryById.get(cursor);
+      if (visited.has(cursor) || !available(parent)) {
+        blockedAncestry = true;
+        break;
+      }
+      visited.add(cursor);
+      ancestors.push(parent);
+      cursor = parent.parent_id;
+    }
+    const { stage_ids, is_deleted: _deleted, ...details } = row;
+    const scope = {
+      ...row,
+      series_stage_scopes: explicitPairs,
+      blocked_ancestry: blockedAncestry,
+      ancestor_scopes: ancestors.map((parent) =>
+        parseJson(parent.series_stage_scopes, null),
+      ),
+      legacy_ancestors: ancestors
+        .filter(
+          (parent) =>
+            !Array.isArray(parseJson(parent.series_stage_scopes, null)),
+        )
+        .map((parent) => ({
+          series: parent.series_ids,
+          stages: parent.stage_ids,
+        })),
+    };
+    return [
+      {
+        ...details,
+        series_ids: candidateSeries,
+        series_stage_scopes: explicitPairs,
+        available_for_stage: candidateSeries.some(
+          (id) =>
+            !resolveCategoryScopeError(
+              { ...scope, scoped_nodes: bySeries.get(id) },
+              row.id,
+              id,
+              [stageId],
+            ),
+        ),
+        scoped_placements: stagePlacements.map(
+          ({ available: _available, ...placement }) => placement,
+        ),
+      },
+    ];
+  });
 };
 
 const loadSections = async (pool, stageId, seriesIds) =>
@@ -110,7 +201,7 @@ export const getStageOverview = async (pool, stageId) => {
   const [exams, rawCategories, sections, tests, versions, syllabiRes] =
     await Promise.all([
       loadExams(pool, examIds),
-      loadCategories(pool, seriesIds),
+      loadCategories(pool, seriesIds, stageId),
       loadSections(pool, stageId, seriesIds),
       loadTestCounts(pool, seriesIds),
       pool.query(
@@ -133,19 +224,6 @@ export const getStageOverview = async (pool, stageId) => {
       ),
     ]);
 
-  const categories = rawCategories.map((row) => {
-    const scopes = parseJson(row.series_stage_scopes, null);
-    return {
-      ...row,
-      series_stage_scopes: scopes,
-      available_for_stage: isCategoryAvailableForStage(
-        scopes,
-        seriesIds,
-        stageId,
-      ),
-    };
-  });
-
   return {
     stage: {
       id: stage.id,
@@ -160,7 +238,7 @@ export const getStageOverview = async (pool, stageId) => {
       exam_pattern: parseJson(exam.exam_pattern, {}),
     })),
     series,
-    categories,
+    categories: rawCategories,
     sections,
     tests,
     syllabus: exams

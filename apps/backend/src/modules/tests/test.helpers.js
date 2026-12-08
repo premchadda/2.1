@@ -266,6 +266,8 @@ export const fetchQuestionsFromJsonFile = async (test) => {
             : null,
         optionIds: q.optionIds ?? q.option_ids ?? null,
         option_ids: q.optionIds ?? q.option_ids ?? null,
+        correctOptionIds: q.correctOptionIds ?? q.correct_option_ids ?? null,
+        correct_option_ids: q.correctOptionIds ?? q.correct_option_ids ?? null,
         difficulty: q.difficulty,
         marks: q.marks,
         negativeMarks: q.negativeMarks,
@@ -635,6 +637,12 @@ export const fetchAttemptSnapshotQuestions = async (
             reconstructedPassage?.id ??
             null,
           questionVersionId: r.question_version_id,
+          questionVersionNumber: meta.questionVersionNumber,
+          passageBlanks: meta.passageBlanks,
+          clozeMetadata: meta.clozeMetadata,
+          sectionLevel: meta.sectionLevel,
+          section_level: meta.sectionLevel,
+          solutionImageUrl: meta.solutionImageUrl,
           questionRevisionId: meta.questionRevisionId,
           answerKeyRevisionId: meta.answerKeyRevisionId,
           questionNumber: r.question_number,
@@ -930,6 +938,18 @@ export const saveAttemptQuestionSnapshots = async (
         directions: q.directions ?? null,
         directionsHi: q.directionsHi ?? q.directions_hi ?? null,
         questionFormat: q.questionFormat ?? q.question_format ?? null,
+        questionVersionNumber:
+          q.questionVersionNumber ??
+          q.question_version_number ??
+          q.version ??
+          null,
+        passageBlanks: q.passageBlanks ?? q.passage_blanks ?? null,
+        clozeMetadata:
+          q.clozeMetadata ??
+          q.cloze_metadata ??
+          (q.sourceConfig ?? q.source_config)?.cloze ??
+          null,
+        solutionImageUrl: q.solutionImageUrl ?? q.solution_image_url ?? null,
         sectionPath: q.sectionPath ?? q.section_path ?? null,
         sectionLevel: q.sectionLevel ?? q.section_level ?? null,
         questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,

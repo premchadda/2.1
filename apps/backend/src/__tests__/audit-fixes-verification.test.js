@@ -58,6 +58,13 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
   isUserAdminRequest: () => false,
 }));
 
+jest.unstable_mockModule(
+  "../middleware/featureAvailability.middleware.js",
+  () => ({
+    requireFeatureAvailable: () => (_req, _res, next) => next(),
+  }),
+);
+
 // Import routers after mocking
 const { default: examInfoRouter } =
   await import("../modules/exams/examInfo.routes.js");
@@ -173,8 +180,17 @@ describe("Audit Fixes Verification Suite", () => {
   });
 
   describe("Fix 4: Video Progress Persistence", () => {
-    it("persists video progress to database and memory", async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [] });
+    it("persists video progress in the database without process-local state", async () => {
+      mockQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            video_id: "vid_test_123",
+            last_timestamp: 45.5,
+            total_time_spent: 120,
+            updated_at: 1700000000000,
+          },
+        ],
+      });
 
       const postRes = await fetch(
         `${baseUrl}/api/videos/vid_test_123/progress`,
@@ -206,7 +222,10 @@ describe("Audit Fixes Verification Suite", () => {
       const getBody = await getRes.json();
       expect(getRes.status).toBe(200);
       expect(getBody.success).toBe(true);
-      expect(getBody.data["vid_test_123"]).toBeDefined();
+      expect(getBody.data["vid_test_123"]).toMatchObject({
+        lastTimestamp: 45.5,
+        totalTimeSpent: 120,
+      });
     });
   });
 

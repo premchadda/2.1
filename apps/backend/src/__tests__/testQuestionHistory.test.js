@@ -295,6 +295,62 @@ describe("test category scope", () => {
       getTestCategoryScopeError(db, 10, null, []),
     ).resolves.toBeNull();
   });
+  it("validates local scoped ancestry without inheriting global restrictions", async () => {
+    const assigned = {
+      id: 10,
+      stage_id: 2,
+      parent_id: 20,
+      is_visible: true,
+      available: true,
+    };
+    const parent = { ...assigned, id: 20, parent_id: null };
+    const rows = (scoped_nodes) => ({
+      rows: [
+        {
+          blocked_ancestry: true,
+          ancestor_scopes: [[]],
+          scoped_nodes,
+        },
+      ],
+    });
+    const db = {
+      query: jest.fn().mockResolvedValue(rows([assigned, parent])),
+    };
+
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 3, [2, 4])).resolves.toMatch(
+      /assigned series-stage tree/,
+    );
+    for (const brokenParent of [
+      { ...parent, is_visible: false },
+      { ...parent, available: false },
+      { ...parent, parent_id: 10 },
+      { ...parent, stage_id: 4 },
+    ]) {
+      db.query.mockResolvedValueOnce(rows([assigned, brokenParent]));
+      await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toMatch(
+        /assigned series-stage tree/,
+      );
+    }
+    db.query.mockResolvedValueOnce(rows([{ ...assigned, parent_id: null }]));
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+  });
+
+  it("enforces legacy parent series and stages for an unassigned category", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rows: [{ legacy_ancestors: [{ series: [3], stages: [2] }] }],
+      }),
+    };
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 3, [4])).resolves.toMatch(
+      /parent/,
+    );
+    await expect(getTestCategoryScopeError(db, 10, 4, [2])).resolves.toMatch(
+      /parent/,
+    );
+  });
+
   it("applies exact pairs on the selected category and all configured ancestors", async () => {
     const scope = {
       stage_ids: [9],
