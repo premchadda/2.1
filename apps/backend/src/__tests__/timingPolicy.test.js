@@ -2,6 +2,7 @@ import { describe, it, expect } from "@jest/globals";
 import {
   applySectionStart,
   computeSectionDeadlines,
+  computeContestAttemptDeadline,
   computeServerSectionElapsed,
   deriveSectionStates,
   getSectionAllotments,
@@ -14,6 +15,39 @@ import {
 } from "../shared/utils/timingPolicy.js";
 
 describe("timing policy", () => {
+  it("shares the timer calculation without letting a contest extend the attempt", () => {
+    const startedAt = "2026-12-08T00:00:00.000Z";
+    const picker = (durationSeconds, contestEnd) =>
+      computeContestAttemptDeadline({
+        startedAt,
+        durationSeconds,
+        contestEnd,
+      })?.toISOString();
+    expect(picker(60, "2026-12-08T01:00:00.000Z")).toBe(
+      "2026-12-08T00:01:00.000Z",
+    );
+    expect(picker(60, "2026-12-08T00:00:30.000Z")).toBe(
+      "2026-12-08T00:00:30.000Z",
+    );
+    expect(picker(0, "2026-12-08T00:00:30.000Z")).toBe(
+      "2026-12-08T00:00:30.000Z",
+    );
+    expect(picker(60, "invalid")).toBe("2026-12-08T00:01:00.000Z");
+    expect(
+      computeContestAttemptDeadline({
+        startedAt: null,
+        durationSeconds: 60,
+        contestEnd: "invalid",
+      }),
+    ).toBeNull();
+    expect(
+      computeSectionDeadlines(
+        { mode: "overall", durationSeconds: 60 },
+        startedAt,
+      )[0].deadlineAt,
+    ).toBe(picker(60));
+  });
+
   it("normalizes defaults and rejects unknown modes", () => {
     expect(normalizeTimingPolicy({})).toMatchObject({
       mode: "overall",

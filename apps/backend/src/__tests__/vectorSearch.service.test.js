@@ -270,7 +270,9 @@ describe("VectorSearchService", () => {
       await vectorSearchService.findSimilar(42, { canAccessPro: false });
 
       const sql = mockClientQuery.mock.calls[1][0];
-      expect(sql).toContain("AND COALESCE(t.is_pro, false) = false");
+      expect(sql).toContain("placement_test.is_pro IS TRUE");
+      expect(sql).toContain("FROM test_questions restricted");
+      expect(sql).not.toContain(" t.id = q.test_id");
     });
 
     it("does not filter Pro-test questions from findSimilar for entitled users", async () => {
@@ -281,7 +283,7 @@ describe("VectorSearchService", () => {
       await vectorSearchService.findSimilar(42, { canAccessPro: true });
 
       const sql = mockClientQuery.mock.calls[1][0];
-      expect(sql).not.toContain("COALESCE(t.is_pro, false) = false");
+      expect(sql).not.toContain("placement_test.is_pro IS TRUE");
     });
 
     it("treats admins as entitled in findSimilar", async () => {
@@ -292,7 +294,7 @@ describe("VectorSearchService", () => {
       await vectorSearchService.findSimilar(42, { isAdmin: true });
 
       const sql = mockClientQuery.mock.calls[1][0];
-      expect(sql).not.toContain("COALESCE(t.is_pro, false) = false");
+      expect(sql).not.toContain("placement_test.is_pro IS TRUE");
     });
 
     it("excludes Pro-test questions from semanticSearch for free users", async () => {
@@ -310,7 +312,9 @@ describe("VectorSearchService", () => {
       });
 
       const sql = mockClientQuery.mock.calls[0][0];
-      expect(sql).toContain("AND COALESCE(tst.is_pro, false) = false");
+      expect(sql).toContain("placement_test.is_pro IS TRUE");
+      expect(sql).toContain("FROM test_questions restricted");
+      expect(sql).not.toContain(" t.id = q.test_id");
     });
 
     it("does not filter Pro-test questions from semanticSearch for entitled users", async () => {
@@ -328,7 +332,7 @@ describe("VectorSearchService", () => {
       });
 
       const sql = mockClientQuery.mock.calls[0][0];
-      expect(sql).not.toContain("COALESCE(tst.is_pro, false) = false");
+      expect(sql).not.toContain("placement_test.is_pro IS TRUE");
     });
 
     it("fails closed when no entitlement option is supplied", async () => {
@@ -339,7 +343,9 @@ describe("VectorSearchService", () => {
       await vectorSearchService.findSimilar(42);
 
       const sql = mockClientQuery.mock.calls[1][0];
-      expect(sql).toContain("AND COALESCE(t.is_pro, false) = false");
+      expect(sql).toContain("placement_test.is_pro IS TRUE");
+      expect(sql).toContain("FROM test_questions restricted");
+      expect(sql).not.toContain(" t.id = q.test_id");
     });
   });
 
