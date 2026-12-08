@@ -4,6 +4,10 @@ import {
 } from "../../modules/tests/scopedCategories.js";
 import express from "express";
 import {
+  checkScopedCategoryAncestry,
+  indexScopedCategories,
+} from "../../modules/categories/scopedCategoryAncestry.js";
+import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
@@ -18,6 +22,7 @@ import {
   buildCategoryTree,
   deriveCategoryLevel,
   normalizeCategoryParentId,
+  validateDepth,
 } from "../../modules/categories/categoryHierarchy.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
@@ -37,27 +42,70 @@ const invalidateCategoryCaches = async () => {
   ]);
 };
 
-const runInTransaction = (fn) => {
-  if (typeof dbHelpers.withTransaction === "function") {
-    return dbHelpers.withTransaction(fn);
+// Serialize hierarchy writers so concurrent A→B and B→A moves cannot
+// both pass validation against an old graph. The lock releases on commit.
+const withCategoryMutation = (fn) =>
+  dbHelpers.withTransaction(async (client) => {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      ["test_categories:hierarchy"],
+    );
+    return fn(client);
+  });
+
+class CategoryMutationError extends Error {
+  constructor(status, body) {
+    super(body.message);
+    this.status = status;
+    this.body = body;
   }
-  return fn(pool);
+}
+
+const rejectCategoryMutation = (status, body) => {
+  throw new CategoryMutationError(status, { success: false, ...body });
 };
+
+// Send the success response and invalidate only after COMMIT (which may fail
+// on deferred constraints). Validation errors throw so even preceding writes
+// are rolled back rather than committed by an early response.
+const categoryMutationHandler = (status, mutate) =>
+  asyncHandler(async (req, res) => {
+    let data;
+    try {
+      data = await withCategoryMutation((client) => mutate(req, client));
+    } catch (error) {
+      if (error instanceof CategoryMutationError)
+        return res.status(error.status).json(error.body);
+      if (error instanceof CategoryHierarchyError)
+        return res.status(error.status).json({
+          success: false,
+          message: error.message,
+          code: error.code,
+        });
+      throw error;
+    }
+    await invalidateCategoryCaches();
+    res.status(status).json({ success: true, data });
+  });
 
 // The hierarchy is small (tens of rows), so mutations load it once and run
 // every ancestor/descendant/level check in memory. This replaces the old
 // per-descendant updateById loop with a single set-based query.
 const CATEGORY_GRAPH_LIMIT = 10000;
 
-const loadCategoryGraph = (client = null) =>
-  dbHelpers.find(
-    "testCategories",
-    { includeInactive: true },
-    CATEGORY_GRAPH_LIMIT,
-    null,
-    null,
-    client,
+const loadCategoryGraph = async (client) => {
+  const { rows } = await client.query(
+    `SELECT id, parent_id, is_deleted, is_active, level
+     FROM test_categories ORDER BY id LIMIT $1`,
+    [CATEGORY_GRAPH_LIMIT + 1],
   );
+  if (rows.length > CATEGORY_GRAPH_LIMIT)
+    throw new CategoryHierarchyError(
+      "Category hierarchy is too large to update safely",
+      "CATEGORY_GRAPH_LIMIT_EXCEEDED",
+    );
+  return rows;
+};
 
 const hierarchyFailure = (error) => {
   if (error instanceof CategoryHierarchyError) {
@@ -94,7 +142,7 @@ const validateCategoryReparent = (categories, id, parentId) => {
 };
 
 // One UPDATE for the whole subtree instead of one round-trip per descendant.
-const applySubtreeLevels = async (levels, updatedAt) => {
+const applySubtreeLevels = async (client, levels, updatedAt) => {
   const ids = [];
   const nextLevels = [];
   for (const entry of levels) {
@@ -106,7 +154,7 @@ const applySubtreeLevels = async (levels, updatedAt) => {
   }
   if (ids.length === 0) return 0;
 
-  const { rowCount } = await pool.query(
+  const { rowCount } = await client.query(
     `UPDATE test_categories AS tc
      SET level = subtree.level, updated_at = $3
      FROM unnest($1::int[], $2::int[]) AS subtree(id, level)
@@ -127,18 +175,22 @@ const readScopeInput = (body) => {
   return body.seriesStageScopes;
 };
 
-const validateScopeInput = async (body) => {
+const validateScopeInput = async (body, client) => {
   const input = readScopeInput(body);
   if (input === undefined) return {};
-  if (
-    !(await dbHelpers.columnExists("test_categories", "series_stage_scopes"))
-  ) {
+  const { rows } = await client.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'test_categories'
+       AND column_name = 'series_stage_scopes'
+       AND to_regclass('public.series_stage_categories') IS NOT NULL`,
+  );
+  if (!rows.length) {
     return {
       status: 409,
       error: "Exact series and stage scope is not available in this database",
     };
   }
-  const result = await validateSeriesStageScopes(pool, input);
+  const result = await validateSeriesStageScopes(client, input);
   return result.error ? { ...result, status: 400 } : result;
 };
 
@@ -166,13 +218,10 @@ router.put(
     const seriesId = Number(req.body.seriesId ?? req.body.series_id),
       stageId = Number(req.body.stageId ?? req.body.stage_id);
     const categoryId = Number(req.params.id);
-    const valid = await validateSeriesStageScopes(pool, [
-      { seriesId, stageId },
-    ]);
-    if (valid.error || !Number.isSafeInteger(categoryId) || categoryId <= 0)
+    if (!Number.isSafeInteger(categoryId) || categoryId <= 0)
       return res
         .status(400)
-        .json({ success: false, message: valid.error || "Invalid category" });
+        .json({ success: false, message: "Invalid category" });
     const parentId =
       req.body.parentCategoryId ?? req.body.parent_category_id ?? null;
     if (
@@ -193,34 +242,34 @@ router.put(
       typeof visible !== "boolean" ||
       !Number.isSafeInteger(sortOrder)
     )
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Invalid scoped label, visibility or order",
-        });
-    await runInTransaction(async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock($1,$2)", [
-        seriesId,
-        stageId,
+      return res.status(400).json({
+        success: false,
+        message: "Invalid scoped label, visibility or order",
+      });
+    await withCategoryMutation(async (client) => {
+      const valid = await validateSeriesStageScopes(client, [
+        { seriesId, stageId },
       ]);
+      if (valid.error) {
+        const e = new Error(valid.error);
+        e.statusCode = 400;
+        throw e;
+      }
       const tree = await getScopedCategoryTree(client, seriesId, stageId);
-      const parents = new Map(
-        tree.map((row) => [
-          Number(row.id),
-          row.parent_id === null ? null : Number(row.parent_id),
-        ]),
-      );
-      let cursor = parentId === null ? null : Number(parentId);
-      const visited = new Set([categoryId]);
-      while (cursor !== null) {
-        if (visited.has(cursor) || !parents.has(cursor)) {
-          const e = new Error("Scoped parent is missing or cyclic");
-          e.statusCode = 400;
-          throw e;
-        }
-        visited.add(cursor);
-        cursor = parents.get(cursor);
+      const stageNodes =
+        indexScopedCategories(tree).get(String(stageId)) ?? new Map();
+      stageNodes.set(String(categoryId), {
+        parent_id: parentId,
+        is_visible: visible,
+      });
+      if (
+        !checkScopedCategoryAncestry(stageNodes, categoryId, {
+          requireVisible: false,
+        })
+      ) {
+        const e = new Error("Scoped parent is missing or cyclic");
+        e.statusCode = 400;
+        throw e;
       }
       await client.query(
         `INSERT INTO series_stage_categories(series_id,stage_id,category_id,local_label,parent_category_id,is_visible,sort_order)
@@ -310,168 +359,119 @@ router.post(
 
 router.post(
   "/test-categories/templates/:id/apply",
-  asyncHandler(async (req, res) => {
-    let client;
-    let settled = false;
-    const settle = async (commit) => {
-      if (settled || !client) return;
-      settled = true;
-      try {
-        await client.query(commit ? "COMMIT" : "ROLLBACK");
-      } finally {
-        client.release();
-      }
-    };
-    try {
-      client = await pool.connect();
-      const templateId = req.params.id;
-      const { rows: templateRows } = await client.query(
-        "SELECT * FROM category_templates WHERE id = $1",
-        [templateId],
-      );
-      if (!templateRows.length) {
-        await settle(false);
-        return res
-          .status(404)
-          .json({ success: false, message: "Template not found" });
-      }
-      const tree =
-        typeof templateRows[0].tree === "string"
-          ? JSON.parse(templateRows[0].tree)
-          : templateRows[0].tree;
-      const parentIdRaw = req.body?.parentId ?? req.body?.parent_id ?? null;
-      const parentId =
-        parentIdRaw === null || parentIdRaw === "" ? null : Number(parentIdRaw);
-      const stageIds = Array.isArray(req.body?.stageIds)
-        ? req.body.stageIds
-            .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0)
-        : [];
-      const scopes =
-        req.body?.seriesStageScopes ?? req.body?.series_stage_scopes ?? null;
-      const conflictMode = ["skip", "overwrite", "fail"].includes(
-        req.body?.conflictMode,
-      )
-        ? req.body.conflictMode
-        : "skip";
+  categoryMutationHandler(200, async (req, client) => {
+    const { rows: templateRows } = await client.query(
+      "SELECT * FROM category_templates WHERE id = $1",
+      [req.params.id],
+    );
+    if (!templateRows.length)
+      rejectCategoryMutation(404, { message: "Template not found" });
 
-      let baseLevel = -1;
-      if (parentId != null) {
-        const graph = await loadCategoryGraph(client);
-        const parent = graph.find(
-          (c) => String(c.id ?? c._id) === String(parentId),
-        );
-        if (!parent) {
-          await settle(false);
-          return res
-            .status(400)
-            .json({ success: false, message: "Parent category not found" });
-        }
-        baseLevel = Number(parent.level ?? 0);
-      }
+    const tree =
+      typeof templateRows[0].tree === "string"
+        ? JSON.parse(templateRows[0].tree)
+        : templateRows[0].tree;
+    const parentId =
+      normalizeCategoryParentId(req.body?.parentId ?? req.body?.parent_id) ??
+      null;
+    const stageIds = Array.isArray(req.body?.stageIds)
+      ? req.body.stageIds
+          .map(Number)
+          .filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    const scope = await validateScopeInput(req.body ?? {}, client);
+    if (scope.error)
+      rejectCategoryMutation(scope.status, { message: scope.error });
+    const scopedFields =
+      scope.scopes === undefined
+        ? {}
+        : {
+            seriesStageScopes:
+              scope.scopes === null ? null : JSON.stringify(scope.scopes),
+          };
+    const conflictMode = ["skip", "overwrite", "fail"].includes(
+      req.body?.conflictMode,
+    )
+      ? req.body.conflictMode
+      : "skip";
 
-      await client.query("BEGIN");
-      let createdCount = 0;
-      let skippedCount = 0;
-      let updatedCount = 0;
-      const warnings = [];
-      const applyNode = async (node, currentParentId, depth) => {
-        let nodeId = null;
-        if (node.slug) {
-          const existing = await client.query(
-            `SELECT id FROM test_categories
-           WHERE parent_id IS NOT DISTINCT FROM $1 AND slug = $2
-             AND NOT COALESCE(is_deleted, false) LIMIT 1`,
-            [currentParentId, node.slug],
-          );
-          if (existing.rows.length) {
-            if (conflictMode === "fail") {
-              const conflictErr = new Error(
-                `Category slug ${node.slug} already exists under the target parent`,
-              );
-              conflictErr.status = 409;
-              conflictErr.code = "TEMPLATE_CONFLICT";
-              throw conflictErr;
-            }
-            nodeId = existing.rows[0].id;
-            if (conflictMode === "overwrite") {
-              await dbHelpers.updateById(
-                "testCategories",
-                nodeId,
-                {
-                  name: node.name,
-                  icon: node.icon || "",
-                  description: node.description || "",
-                  ...(stageIds.length ? { stageIds } : {}),
-                  ...(scopes
-                    ? { seriesStageScopes: JSON.stringify(scopes) }
-                    : {}),
-                },
-                client,
-              );
-              updatedCount++;
-            } else {
-              skippedCount++;
-            }
-          }
-        }
-        if (!nodeId) {
-          try {
-            const created = await dbHelpers.insertOne(
-              "testCategories",
-              {
-                name: node.name,
-                slug: node.slug || undefined,
-                icon: node.icon || "",
-                description: node.description || "",
-                parentId: currentParentId,
-                level: baseLevel + 1 + depth,
-                stageIds,
-                ...(scopes
-                  ? { seriesStageScopes: JSON.stringify(scopes) }
-                  : {}),
-              },
-              client,
-            );
-            nodeId = created?.id ?? created?._id;
-            createdCount++;
-          } catch (err) {
-            if (conflictMode === "fail") throw err;
-            warnings.push(`${node.name}: ${err.message}`);
-            return;
-          }
-        }
-        for (const child of node.children || []) {
-          await applyNode(child, nodeId, depth + 1);
-        }
-      };
-      await applyNode(tree, parentId, 0);
-      await settle(true);
-
-      await invalidateCategoryCaches();
-      res.json({
-        success: true,
-        data: {
-          createdCount,
-          skippedCount,
-          updatedCount,
-          warnings,
-          conflictMode,
-        },
+    const graph = parentId === null ? [] : await loadCategoryGraph(client);
+    const validation = validateNewCategoryParent(graph, parentId);
+    if (validation.error)
+      rejectCategoryMutation(validation.status, {
+        message: validation.error,
+        code: validation.code,
       });
-    } catch (error) {
-      await settle(false).catch(() => {});
-      if (error.status) {
-        return res.status(error.status).json({
-          success: false,
-          message: error.message,
-          code: error.code || "TEMPLATE_APPLY_FAILED",
-        });
+
+    let createdCount = 0;
+    let skippedCount = 0;
+    let updatedCount = 0;
+    const applyNode = async (node, currentParentId, level) => {
+      validateDepth(level);
+      let nodeId = null;
+      if (node.slug) {
+        const existing = await client.query(
+          `SELECT id FROM test_categories
+             WHERE parent_id IS NOT DISTINCT FROM $1 AND slug = $2
+               AND NOT COALESCE(is_deleted, false) LIMIT 1`,
+          [currentParentId, node.slug],
+        );
+        nodeId = existing.rows[0]?.id ?? null;
       }
-      throw error;
-    } finally {
-      await settle(false).catch(() => {});
-    }
+      let changed = false;
+      const detail = {
+        name: node.name,
+        icon: node.icon || "",
+        description: node.description || "",
+        ...scopedFields,
+      };
+      if (nodeId !== null) {
+        if (conflictMode === "fail")
+          rejectCategoryMutation(409, {
+            message: `Category slug ${node.slug} already exists under the target parent`,
+            code: "TEMPLATE_CONFLICT",
+          });
+        if (conflictMode === "overwrite") {
+          await dbHelpers.updateById(
+            "testCategories",
+            nodeId,
+            { ...detail, ...(stageIds.length ? { stageIds } : {}) },
+            client,
+          );
+          changed = true;
+          updatedCount++;
+        } else {
+          skippedCount++;
+        }
+      } else {
+        const created = await dbHelpers.insertOne(
+          "testCategories",
+          {
+            ...detail,
+            slug: node.slug || undefined,
+            parentId: currentParentId,
+            level,
+            stageIds,
+          },
+          client,
+        );
+        nodeId = created?.id ?? created?._id;
+        changed = true;
+        createdCount++;
+      }
+      if (changed && scope.scopes !== undefined)
+        await saveCategoryAssignments(client, nodeId, scope.scopes);
+      for (const child of node.children || [])
+        await applyNode(child, nodeId, level + 1);
+    };
+    await applyNode(tree, parentId, validation.level);
+    return {
+      createdCount,
+      skippedCount,
+      updatedCount,
+      warnings: [],
+      conflictMode,
+    };
   }),
 );
 
@@ -583,12 +583,10 @@ router.get(
 
 router.post(
   "/test-categories",
-  asyncHandler(async (req, res) => {
-    const scope = await validateScopeInput(req.body);
+  categoryMutationHandler(201, async (req, client) => {
+    const scope = await validateScopeInput(req.body, client);
     if (scope.error) {
-      return res
-        .status(scope.status)
-        .json({ success: false, message: scope.error });
+      rejectCategoryMutation(scope.status, { message: scope.error });
     }
     const parentId =
       normalizeCategoryParentId(
@@ -599,11 +597,10 @@ router.post(
 
     let level = 0;
     if (parentId !== null) {
-      const categories = await loadCategoryGraph();
+      const categories = await loadCategoryGraph(client);
       const validation = validateNewCategoryParent(categories, parentId);
       if (validation.error) {
-        return res.status(validation.status).json({
-          success: false,
+        rejectCategoryMutation(validation.status, {
           message: validation.error,
           error: { code: validation.code },
         });
@@ -613,9 +610,7 @@ router.post(
 
     const name = (req.body.name || req.body.label || "").trim();
     if (!name) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Category name is required" });
+      rejectCategoryMutation(400, { message: "Category name is required" });
     }
 
     let slug = (req.body.slug || "").trim();
@@ -627,7 +622,7 @@ router.post(
     }
 
     if (slug) {
-      const existingCat = await pool.query(
+      const existingCat = await client.query(
         "SELECT id, name, slug, is_deleted, is_active FROM test_categories WHERE slug = $1 LIMIT 1",
         [slug],
       );
@@ -635,7 +630,7 @@ router.post(
         const existing = existingCat.rows[0];
         if (existing.is_deleted) {
           // Free up the slug from the soft-deleted record so it can be reused
-          await pool.query(
+          await client.query(
             "UPDATE test_categories SET slug = $1 WHERE id = $2",
             [
               `${existing.slug}-deleted-${existing.id}-${Date.now()}`,
@@ -643,8 +638,7 @@ router.post(
             ],
           );
         } else {
-          return res.status(409).json({
-            success: false,
+          rejectCategoryMutation(409, {
             message: `A category with the slug "${slug}" already exists (Name: "${existing.name}"). Please choose a different name or slug.`,
             error: {
               code: "DUPLICATE_SLUG",
@@ -696,26 +690,30 @@ router.post(
     const rawIsActive = req.body.isActive ?? req.body.is_active;
     const isActive = rawIsActive !== undefined ? Boolean(rawIsActive) : true;
 
-    const newCategory = await dbHelpers.insertOne("testCategories", {
-      name,
-      slug,
-      icon: req.body.icon || "",
-      description: req.body.description || "",
-      parentId: parentId ?? null,
-      level,
-      examCategoryId,
-      stageIds,
-      ...(scope.scopes !== undefined
-        ? {
-            seriesStageScopes:
-              scope.scopes === null ? null : JSON.stringify(scope.scopes),
-          }
-        : {}),
-      displayOrder,
-      isActive,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+    const newCategory = await dbHelpers.insertOne(
+      "testCategories",
+      {
+        name,
+        slug,
+        icon: req.body.icon || "",
+        description: req.body.description || "",
+        parentId: parentId ?? null,
+        level,
+        examCategoryId,
+        stageIds,
+        ...(scope.scopes !== undefined
+          ? {
+              seriesStageScopes:
+                scope.scopes === null ? null : JSON.stringify(scope.scopes),
+            }
+          : {}),
+        displayOrder,
+        isActive,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      client,
+    );
 
     if (testSeriesId.length > 0) {
       const categoryId = newCategory._id || newCategory.id;
@@ -723,7 +721,7 @@ router.post(
       const placeholders = testSeriesId
         .map((_, i) => `($1, $${i + 2})`)
         .join(", ");
-      await pool.query(
+      await client.query(
         `INSERT INTO test_category_series (test_category_id, test_series_id)
          VALUES ${placeholders} ON CONFLICT DO NOTHING`,
         [categoryId, ...testSeriesId],
@@ -731,30 +729,25 @@ router.post(
     }
 
     if (scope.scopes !== undefined)
-      await runInTransaction((client) =>
-        saveCategoryAssignments(
-          client,
-          newCategory._id || newCategory.id,
-          scope.scopes,
-        ),
+      await saveCategoryAssignments(
+        client,
+        newCategory._id || newCategory.id,
+        scope.scopes,
       );
-    await invalidateCategoryCaches();
-
-    res.status(201).json({ success: true, data: newCategory });
+    return newCategory;
   }),
 );
 
 router.put(
   "/test-categories/:id",
-  asyncHandler(async (req, res) => {
+  categoryMutationHandler(200, async (req, client) => {
     const { id } = req.params;
-    const scope = await validateScopeInput(req.body);
+    const scope = await validateScopeInput(req.body, client);
     if (scope.error) {
-      return res
-        .status(scope.status)
-        .json({ success: false, message: scope.error });
+      rejectCategoryMutation(scope.status, { message: scope.error });
     }
     const updateData = { ...req.body, updatedAt: new Date().toISOString() };
+    delete updateData.level; // Always derived from the validated tree.
     delete updateData.seriesStageScopes;
     delete updateData.series_stage_scopes;
     delete updateData.test_series_ids;
@@ -767,14 +760,14 @@ router.put(
 
     if (updateData.slug) {
       updateData.slug = String(updateData.slug).trim();
-      const existingSlug = await pool.query(
+      const existingSlug = await client.query(
         "SELECT id, name, is_deleted FROM test_categories WHERE slug = $1 AND id != $2 LIMIT 1",
         [updateData.slug, id],
       );
       if (existingSlug.rows.length > 0) {
         const existing = existingSlug.rows[0];
         if (existing.is_deleted) {
-          await pool.query(
+          await client.query(
             "UPDATE test_categories SET slug = $1 WHERE id = $2",
             [
               `${existing.slug}-deleted-${existing.id}-${Date.now()}`,
@@ -782,8 +775,7 @@ router.put(
             ],
           );
         } else {
-          return res.status(409).json({
-            success: false,
+          rejectCategoryMutation(409, {
             message: `A category with the slug "${updateData.slug}" already exists (Name: "${existing.name}"). Please choose a different slug.`,
             error: {
               code: "DUPLICATE_SLUG",
@@ -806,7 +798,7 @@ router.put(
 
     let reparentedSubtree = null;
     if (requestedParentId !== undefined) {
-      const allCategoriesForReparent = await loadCategoryGraph();
+      const allCategoriesForReparent = await loadCategoryGraph(client);
       const cleanParentId = normalizeCategoryParentId(requestedParentId);
       const validation = validateCategoryReparent(
         allCategoriesForReparent,
@@ -814,8 +806,7 @@ router.put(
         cleanParentId,
       );
       if (validation.error) {
-        return res.status(validation.status).json({
-          success: false,
+        rejectCategoryMutation(validation.status, {
           message: validation.error,
           error: { code: validation.code },
         });
@@ -924,48 +915,41 @@ router.put(
       "testCategories",
       id,
       updateData,
+      client,
     );
 
     if (!updated) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Category not found" });
+      rejectCategoryMutation(404, { message: "Category not found" });
     }
 
     // Recalculate descendant levels when reparented (single set-based UPDATE
     // using the levels computed during validation; the root row was already
     // updated above, so only descendants actually change here).
     if (requestedParentId !== undefined && Array.isArray(reparentedSubtree)) {
-      await applySubtreeLevels(reparentedSubtree, updateData.updatedAt);
+      await applySubtreeLevels(client, reparentedSubtree, updateData.updatedAt);
     }
 
     if (testSeriesIdArray !== null) {
-      await runInTransaction(async (client) => {
-        await client.query(
-          "DELETE FROM test_category_series WHERE test_category_id = $1",
-          [id],
-        );
+      await client.query(
+        "DELETE FROM test_category_series WHERE test_category_id = $1",
+        [id],
+      );
 
-        if (testSeriesIdArray.length > 0) {
-          const placeholders = testSeriesIdArray
-            .map((_, i) => `($1, $${i + 2})`)
-            .join(", ");
-          await client.query(
-            `INSERT INTO test_category_series (test_category_id, test_series_id)
+      if (testSeriesIdArray.length > 0) {
+        const placeholders = testSeriesIdArray
+          .map((_, i) => `($1, $${i + 2})`)
+          .join(", ");
+        await client.query(
+          `INSERT INTO test_category_series (test_category_id, test_series_id)
              VALUES ${placeholders} ON CONFLICT DO NOTHING`,
-            [id, ...testSeriesIdArray],
-          );
-        }
-      });
+          [id, ...testSeriesIdArray],
+        );
+      }
     }
 
     if (scope.scopes !== undefined)
-      await runInTransaction((client) =>
-        saveCategoryAssignments(client, id, scope.scopes),
-      );
-    await invalidateCategoryCaches();
-
-    res.json({ success: true, data: updated });
+      await saveCategoryAssignments(client, id, scope.scopes);
+    return updated;
   }),
 );
 
@@ -979,35 +963,39 @@ router.delete(
       req.query.permanent === true ||
       req.body?.permanent === true;
 
-    const allCategories = await dbHelpers.find("testCategories", {
-      includeInactive: true,
-    });
+    const result = await withCategoryMutation(async (client) => {
+      const allCategories = await loadCategoryGraph(client);
 
-    const collectDescendantIds = (parentId, visited = new Set()) => {
-      const ids = [];
-      if (visited.has(String(parentId))) return ids;
-      visited.add(String(parentId));
-      const children = allCategories.filter(
-        (cat) => String(cat.parentId || cat.parent_id) === String(parentId),
-      );
-      for (const child of children) {
-        const cid = child._id || child.id;
-        if (!visited.has(String(cid))) {
-          ids.push(cid);
-          ids.push(...collectDescendantIds(cid, visited));
+      const collectDescendantIds = (parentId, visited = new Set()) => {
+        const ids = [];
+        if (visited.has(String(parentId))) return ids;
+        visited.add(String(parentId));
+        const children = allCategories.filter(
+          (cat) => String(cat.parentId || cat.parent_id) === String(parentId),
+        );
+        for (const child of children) {
+          const cid = child._id || child.id;
+          if (!visited.has(String(cid))) {
+            ids.push(cid);
+            ids.push(...collectDescendantIds(cid, visited));
+          }
         }
-      }
-      return ids;
-    };
+        return ids;
+      };
 
-    const descendantIds = collectDescendantIds(id);
-    const allIdsToDelete = [id, ...descendantIds].map((x) =>
-      typeof x === "number" || /^\d+$/.test(String(x)) ? Number(x) : x,
-    );
-    const targetId =
-      typeof id === "number" || /^\d+$/.test(String(id)) ? Number(id) : id;
+      const descendantIds = collectDescendantIds(id);
+      const allIdsToDelete = [id, ...descendantIds].map((x) =>
+        typeof x === "number" || /^\d+$/.test(String(x)) ? Number(x) : x,
+      );
+      const targetId =
+        typeof id === "number" || /^\d+$/.test(String(id)) ? Number(id) : id;
 
-    const deleted = await runInTransaction(async (client) => {
+      if (
+        !allCategories.some(
+          (category) => String(category.id ?? category._id) === String(id),
+        )
+      )
+        return null;
       // Clean up active junction rows inside the transaction while preserving
       // series_stage_scopes on soft-deleted test_categories rows for auditability.
       await client.query(
@@ -1024,24 +1012,32 @@ router.delete(
               .map(Number),
           ],
         );
-        return rowCount > 0;
+        return rowCount > 0 ? descendantIds.length : null;
       }
 
       for (const childId of descendantIds) {
-        await dbHelpers.softDelete("testCategories", childId, userId);
+        await dbHelpers.softDelete("testCategories", childId, userId, client);
       }
 
-      return dbHelpers.softDelete("testCategories", targetId, userId);
+      const deleted = await dbHelpers.softDelete(
+        "testCategories",
+        targetId,
+        userId,
+        client,
+      );
+      if (!deleted)
+        throw new Error("Test category disappeared during deletion");
+      return descendantIds.length;
     });
 
-    if (!deleted) {
+    if (result === null) {
       return res
         .status(404)
         .json({ success: false, message: "Category not found" });
     }
 
     logger.info(
-      `[Categories] ${isPermanent ? "Permanently deleted" : "Soft-deleted"} test category ${id} (${descendantIds.length} descendants)`,
+      `[Categories] ${isPermanent ? "Permanently deleted" : "Soft-deleted"} test category ${id} (${result} descendants)`,
     );
 
     await invalidateCategoryCaches();

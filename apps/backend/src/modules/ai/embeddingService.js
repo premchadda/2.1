@@ -1,3 +1,8 @@
+import {
+  liveQuestionTestSql,
+  proQuestionTestSql,
+  visibleQuestionPlacementSql,
+} from "../tests/questionPlacements.js";
 /**
  * Embedding Service
  *
@@ -568,7 +573,6 @@ const embeddingService = {
           1 - (e.embedding <=> $1::vector) as similarity
         FROM embeddings e
         LEFT JOIN questions q ON e.content_type = 'question' AND q.id = e.content_id
-        LEFT JOIN tests t ON t.id = q.test_id
         LEFT JOIN study_materials sm ON e.content_type = 'study_material' AND sm.id = e.content_id
         WHERE e.embedding IS NOT NULL
           AND 1 - (e.embedding <=> $1::vector) >= $2
@@ -578,16 +582,9 @@ const embeddingService = {
               AND q.id IS NOT NULL
               AND q.is_active = true
               AND COALESCE(q.is_deleted, false) = false
-              AND (
-                q.test_id IS NULL
-                OR (
-                  t.id IS NOT NULL
-                  AND COALESCE(t.is_deleted, false) = false
-                  AND COALESCE(t.is_active, true) = true
-                  AND (t.status IS NULL OR LOWER(t.status) IN ('active', 'published'))
-                  ${canAccessPro ? "" : "AND COALESCE(t.is_pro, false) = false"}
-                )
-              )
+              AND ${visibleQuestionPlacementSql("q.id")}
+            AND NOT ${liveQuestionTestSql("q.id")}
+            ${canAccessPro ? "" : `AND NOT ${proQuestionTestSql("q.id")}`}
             )
             OR (
               e.content_type = 'study_material'

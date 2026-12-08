@@ -59,7 +59,8 @@ vi.mock("../authSession.js", () => ({
   saveUserCache: vi.fn(),
 }));
 
-vi.mock("@trstprep/shared-config", () => ({
+vi.mock("@trstprep/shared-config", async (importOriginal) => ({
+  ...(await importOriginal()),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getCsrfToken: vi.fn(),
 }));

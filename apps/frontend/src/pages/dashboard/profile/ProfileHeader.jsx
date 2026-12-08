@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Crown,
   Camera,
@@ -20,6 +21,8 @@ function ProfileHeader({
   handlePhotoChange,
   handleBannerChange,
 }) {
+  const [failedCoverSrc, setFailedCoverSrc] = useState(null);
+  const showCover = user?.banner && user.banner !== failedCoverSrc;
   if (!user) return null;
 
   return (
@@ -45,11 +48,12 @@ function ProfileHeader({
       <div className="relative">
         <div className="md:hidden h-52 relative overflow-hidden">
           <div className="absolute inset-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-500">
-            {user.banner && (
+            {showCover && (
               <>
                 <img
                   src={user.banner}
                   alt="Cover"
+                  onError={() => setFailedCoverSrc(user.banner)}
                   className="absolute inset-0 w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/40 backdrop-blur-[2px]" />
@@ -70,11 +74,12 @@ function ProfileHeader({
         <div className="hidden md:block max-w-5xl mx-auto">
           <div className="h-72 relative overflow-hidden rounded-b-3xl">
             <div className="absolute inset-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-500">
-              {user.banner && (
+              {showCover && (
                 <>
                   <img
                     src={user.banner}
                     alt="Cover"
+                    onError={() => setFailedCoverSrc(user.banner)}
                     className="absolute inset-0 w-full h-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/40 backdrop-blur-[2px]" />
@@ -185,12 +190,12 @@ function ProfileHeader({
                       <span>{personalInfo.phone}</span>
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[11px] font-bold rounded-lg backdrop-blur-sm shrink-0 shadow-2xs">
-                    <Award className="w-3 h-3 text-blue-300" />
-                    <span>
-                      Category: {user.category || personalInfo.category || "UR"}
+                  {personalInfo.category && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[11px] font-bold rounded-lg backdrop-blur-sm shrink-0 shadow-2xs">
+                      <Award className="w-3 h-3 text-blue-300" />
+                      <span>Category: {personalInfo.category}</span>
                     </span>
-                  </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -326,10 +331,12 @@ function ProfileHeader({
                           })
                         : "N/A"}
                     </span>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-xs font-bold rounded-lg backdrop-blur-sm shadow-2xs">
-                      <Award className="w-3.5 h-3.5 text-blue-300" /> Category:{" "}
-                      {user.category || personalInfo.category || "UR"}
-                    </span>
+                    {personalInfo.category && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-xs font-bold rounded-lg backdrop-blur-sm shadow-2xs">
+                        <Award className="w-3.5 h-3.5 text-blue-300" />{" "}
+                        Category: {personalInfo.category}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3">

@@ -1,4 +1,5 @@
 import fs from "fs";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import { buildPublicIdLookup, mapLookupId } from "./public-id-response.js";
@@ -10,8 +11,8 @@ const __dirname = path.dirname(__filename);
 const UPLOADS_ROOT = path.resolve(__dirname, "../../../uploads");
 
 /**
- * Validates whether a local profile asset (avatar/banner) actually exists on disk.
- * If missing, returns null so clients avoid requesting broken paths.
+ * Normalizes profile asset URLs. Canonical media links are kept even when
+ * this API worker cannot access the local disk serving the image.
  */
 export const availableProfileAsset = (asset) => {
   if (typeof asset !== "string" || !asset) return asset;
@@ -64,11 +65,11 @@ export const availableProfileAsset = (asset) => {
   };
 
   if (checkPath.startsWith("/assets/avatar/")) {
-    const filename = path.basename(checkPath);
-    if (fs.existsSync(path.join(UPLOADS_ROOT, "avatars", filename))) {
-      return `/assets/avatar/${filename}`;
-    }
-    return findUserFallbackAsset(filename);
+    return /^\/assets\/avatar\/(?:avatar|banner)_\d+_\d+\.(?:webp|jpe?g|png)$/i.test(
+      checkPath,
+    )
+      ? checkPath
+      : null;
   }
 
   if (checkPath.startsWith("/uploads/")) {
@@ -294,24 +295,7 @@ export const mapEnrolledSeriesIdsForResponse = async (
  * @param {object} user
  * @returns {boolean}
  */
-export const isProUser = (user) => {
-  if (!user) return false;
-  if (user.role === "admin") return true;
-  const passType = String(user.passType || user.pass_type || "").toLowerCase();
-  if (passType && passType !== "free" && passType !== "none") return true;
-  if (
-    user.isProUser === true ||
-    user.is_pro_user === true ||
-    user.isPro === true ||
-    user.is_pro === true
-  ) {
-    if (user.proExpiry || user.pro_expiry) {
-      return new Date(user.proExpiry || user.pro_expiry) > new Date();
-    }
-    return true;
-  }
-  return false;
-};
+export const isProUser = (user) => EntitlementService.isPro(user);
 
 /**
  * Checks if a test requires a Pro account

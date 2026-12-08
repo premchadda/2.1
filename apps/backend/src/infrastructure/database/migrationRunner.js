@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import logger from "../logger/logger.js";
+import { inspectMigrationSql } from "./migrationSql.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,43 +21,6 @@ function migrationIdentity(name) {
   return String(name ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
-}
-
-// Returns only the executable SQL: strips `--` line comments, `/* */`
-// block comments, and string/identifier/dollar-quoted literals before sniff
-// tests run. Without this, a comment mentioning an index build (or a string
-// containing the word) would be misread as an executable statement and route
-// the file down the wrong execution path.
-function stripSqlNonExecutable(sql) {
-  let out = sql;
-  // Dollar-quoted bodies ($tag$...$tag_) first — they can span lines and may
-  // contain comment markers or quotes that must not be parsed.
-  out = out.replace(
-    /\$[A-Za-z_][A-Za-z_0-9]*\$[\s\S]*?\$[A-Za-z_][A-Za-z_0-9]*\$/g,
-    " ",
-  );
-  out = out.replace(/\$\$[\s\S]*?\$\$/g, " ");
-  // Single-quoted strings ('' escape) and double-quoted identifiers ("" escape).
-  out = out.replace(/'(?:[^']|'')*'/g, "''");
-  out = out.replace(/"(?:[^"]|"")*"/g, '""');
-  // Block comments, then line comments (safe now that literals are gone).
-  out = out.replace(/\/\*[\s\S]*?\*\//g, " ");
-  out = out.replace(/--[^\r\n]*/g, " ");
-  return out;
-}
-
-// Sniffs the executable SQL of a migration file. Leading comments are
-// ignored when detecting an explicit transaction wrapper; the concurrent
-// path requires an actual executable CREATE ... INDEX ... CONCURRENTLY —
-// a bare word in a comment or string no longer qualifies.
-function sniffMigrationStatements(trimmedSql) {
-  const executableSql = stripSqlNonExecutable(trimmedSql);
-  return {
-    hasTransaction: /^\s*BEGIN\b/i.test(executableSql),
-    isConcurrent: /CREATE\b[\s\S]*\bINDEX\b[\s\S]*\bCONCURRENTLY\b/i.test(
-      executableSql,
-    ),
-  };
 }
 
 export async function runMigrations(pool, { afterMigrations } = {}) {
@@ -204,6 +168,15 @@ async function runMigrationsLocked(
     const filePath = path.join(migrationsDir, file);
     const sql = fs.readFileSync(filePath, "utf8");
 
+    const trimmedSql = sql.trim();
+    const { hasTransaction, isConcurrent, statements } =
+      inspectMigrationSql(trimmedSql);
+    if (hasTransaction && isConcurrent) {
+      throw new Error(
+        `[Migrations] ${file} mixes CONCURRENTLY with an explicit transaction`,
+      );
+    }
+
     let client;
     try {
       client = await pool.connect();
@@ -229,14 +202,10 @@ async function runMigrationsLocked(
         cryptoKey,
       ]);
 
-      const trimmedSql = sql.trim();
-      const { hasTransaction, isConcurrent } =
-        sniffMigrationStatements(trimmedSql);
       if (hasTransaction) {
         await client.query(trimmedSql);
       } else if (isConcurrent) {
-        // CONCURRENTLY cannot run inside a transaction block — run outside
-        await client.query(trimmedSql);
+        for (const statement of statements) await client.query(statement);
       } else {
         await client.query("BEGIN");
         await client.query(trimmedSql);
@@ -248,10 +217,7 @@ async function runMigrationsLocked(
       );
       logger.info(`[Migrations] Successfully applied: ${file}`);
     } catch (error) {
-      const trimmedSql = sql.trim();
-      const { hasTransaction, isConcurrent } =
-        sniffMigrationStatements(trimmedSql);
-      if (client && !hasTransaction && !isConcurrent) {
+      if (client && !isConcurrent) {
         try {
           await client.query("ROLLBACK");
         } catch (rollbackError) {
@@ -262,6 +228,9 @@ async function runMigrationsLocked(
       logger.error(error);
       throw error; // halt backend startup on migration failure
     } finally {
+      if (client && isConcurrent) {
+        await client.query("RESET maintenance_work_mem").catch(() => {});
+      }
       if (client) client.release();
     }
   }

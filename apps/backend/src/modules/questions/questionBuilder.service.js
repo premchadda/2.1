@@ -1,3 +1,9 @@
+import {
+  activeQuestionPlacementSql,
+  appendTestQuestionPlacements,
+  primaryQuestionTestSql,
+  syncTestPlacementStats,
+} from "../tests/questionPlacements.js";
 /**
  * Admin Question Builder Service
  *
@@ -11,7 +17,10 @@
  * - Hindi language support
  */
 
-import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import Question from "../../data/models/question/Question.js";
 import { isValidDifficulty, DIFFICULTY_KEYS } from "./difficultyConfig.js";
 import {
@@ -92,7 +101,22 @@ const questionBuilderService = {
       optionIds,
     });
 
-    const created = await Question.create(questionData);
+    const created = questionData.testId
+      ? await dbHelpers.withTransaction(async (client) => {
+          await client.query("SELECT id FROM tests WHERE id = $1 FOR UPDATE", [
+            questionData.testId,
+          ]);
+          const createdQuestion = await Question.create(questionData, client);
+          await appendTestQuestionPlacements(
+            client,
+            questionData.testId,
+            [createdQuestion.id ?? createdQuestion._id],
+            questionData.sectionId,
+          );
+          await syncTestPlacementStats(client, questionData.testId);
+          return createdQuestion;
+        })
+      : await Question.create(questionData);
     return { ...created, quality: this.assessQuality(data) };
   },
 
@@ -223,9 +247,17 @@ const questionBuilderService = {
           if (question.testId || question.test_id || config.testId) {
             const testId = question.testId || question.test_id || config.testId;
             await client.query(
-              `INSERT INTO test_questions (test_id, question_id, question_number)
-               VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-              [testId, questionId, i + 1],
+              `INSERT INTO test_questions (test_id, question_id, question_number, order_index, section_id)
+               VALUES ($1, $2, $3, $3, $4) ON CONFLICT DO NOTHING`,
+              [
+                testId,
+                questionId,
+                i + 1,
+                question.sectionId ??
+                  question.section_id ??
+                  config.sectionId ??
+                  null,
+              ],
             );
           }
 
@@ -242,14 +274,7 @@ const questionBuilderService = {
 
       // Update test stats if linking to a test
       if (config.testId && results.created > 0) {
-        await client.query(
-          `UPDATE tests SET
-            total_questions = (SELECT COUNT(*) FROM test_questions WHERE test_id = $1),
-            total_marks = (SELECT COALESCE(SUM(q.marks), 0) FROM test_questions tq JOIN questions q ON q.id = tq.question_id WHERE tq.test_id = $1),
-            updated_at = NOW()
-           WHERE id = $1`,
-          [config.testId],
-        );
+        await syncTestPlacementStats(client, config.testId);
       }
 
       await client.query("COMMIT");
@@ -278,6 +303,10 @@ const questionBuilderService = {
 
     const cloneData = {
       ...original,
+      testId: null,
+      test_id: null,
+      sectionId: null,
+      section_id: null,
       ...modifications,
       id: undefined,
       publicId: undefined,
@@ -752,11 +781,11 @@ const questionBuilderService = {
         SELECT q.*,
                t.name as topic_name,
                s.name as subject_name,
-               ts.name as test_name
+               ts.title as test_name
         FROM questions q
         LEFT JOIN subject_topics t ON t.id = q.topic_id
         LEFT JOIN subjects s ON s.id = t.subject_id
-        LEFT JOIN tests ts ON ts.id = q.test_id
+        LEFT JOIN tests ts ON ts.id = ${primaryQuestionTestSql()}
         WHERE 1=1
       `;
       const params = [];
@@ -778,7 +807,8 @@ const questionBuilderService = {
         paramIndex++;
       }
       if (filters.testId) {
-        sql += ` AND q.test_id = $${paramIndex}`;
+        sql += ` AND EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id
+          AND tq.test_id = $${paramIndex} AND ${activeQuestionPlacementSql()})`;
         params.push(filters.testId);
         paramIndex++;
       }

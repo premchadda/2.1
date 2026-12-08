@@ -549,9 +549,11 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     const base = await startTestApp();
     mockFindById.mockResolvedValueOnce({ id: 300, testId: 20 });
     mockUpdateById.mockResolvedValueOnce({ id: 300, testId: 20 });
-    mockPoolQuery.mockResolvedValue({
-      rows: [{ id: 1, q_count: "1", total_marks: "3" }],
-    });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("SELECT tq.test_id FROM test_questions tq")
+        ? [{ test_id: 20 }]
+        : [{ id: 1, q_count: "1", total_marks: "3" }],
+    }));
 
     const response = await fetch(`${base}/api/admin/questions/300`, {
       method: "PUT",
@@ -579,6 +581,77 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     });
     expect(response.status).toBe(400);
     expect(mockUpdateById).not.toHaveBeenCalled();
+  });
+
+  it("persists cycles by their canonical slug, rejects cross-exam links, and clears links explicitly", async () => {
+    const base = await startTestApp();
+    const send = (path, method, payload) =>
+      fetch(`${base}/api/admin${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FROM exam_seasons") ? [{ id: 40, exam_id: 12 }] : [],
+    }));
+    const invalid = await send("/test-series", "POST", {
+      title: "Test Series",
+      examId: 4,
+      seasonId: "ssc-2027",
+    });
+    expect(invalid.status).toBe(400);
+    expect(mockInsertOne).not.toHaveBeenCalled();
+    const saved = await send("/test-series", "POST", {
+      title: "Test Series",
+      examId: 12,
+      seasonId: "ssc-2027",
+    });
+    expect(saved.status).toBe(201);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("LOWER(season_slug)"),
+      ["ssc-2027"],
+    );
+    expect(mockInsertOne).toHaveBeenCalledWith(
+      "testSeries",
+      expect.objectContaining({ exam_id: 12, season_id: 40 }),
+    );
+
+    mockFindSeriesByIdentifier.mockResolvedValue({
+      id: 7,
+      examId: 12,
+      seasonId: 40,
+    });
+    const stale = await send("/test-series/7", "PUT", { examId: 4 });
+    expect(stale.status).toBe(400);
+    const cleared = await send("/test-series/7", "PUT", {
+      examId: 4,
+      season_id: null,
+    });
+    expect(cleared.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "testSeries",
+      7,
+      expect.objectContaining({ exam_id: 4, season_id: null }),
+    );
+  });
+
+  it("adds canonical subject IDs to linked materials and legacy chapters without equating both IDs", async () => {
+    const base = await startTestApp();
+    mockColumnExists.mockResolvedValue(true);
+    mockFind.mockResolvedValueOnce([{ id: 4, subject_id: 17, title: "Notes" }]);
+    const materials = await fetch(`${base}/api/admin/study-materials`);
+    expect(materials.status).toBe(200);
+    expect((await materials.json()).data[0]).toMatchObject({
+      id: 4,
+      subjectId: 17,
+    });
+    mockPoolQuery.mockClear();
+    const chapters = await fetch(`${base}/api/admin/chapters?subjectId=17`);
+    expect(chapters.status).toBe(200);
+    const [sql, values] = mockPoolQuery.mock.calls[0];
+    expect(values).toEqual([17]);
+    expect(sql).toContain("m.id = subject_chapters.study_material_id");
+    expect(sql).toContain("SELECT m.subject_id FROM study_materials");
   });
 
   it("admin-test-series: excludes live tests from totalTests and soft-deletes in transaction hiding orphaned tests", async () => {
@@ -614,14 +687,16 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(mockInvalidateCache).toHaveBeenCalledWith("tests-list-v2");
   });
 
-  it("admin-questions & questionBuilder & bulkRowMappers: cleans old test_questions on testId change, restores Hindi text properly, and honors bulk subject", async () => {
+  it("admin-questions & questionBuilder & bulkRowMappers: retires old test_questions on testId change, restores Hindi text properly, and honors bulk subject", async () => {
     const base = await startTestApp();
 
     mockFindById.mockResolvedValueOnce({ id: 300, testId: 10 });
     mockUpdateById.mockResolvedValueOnce({ id: 300, testId: 20 });
-    mockPoolQuery.mockResolvedValue({
-      rows: [{ q_count: "1", total_marks: "2", max_idx: 0 }],
-    });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("SELECT tq.test_id FROM test_questions tq")
+        ? [{ test_id: 10 }]
+        : [{ q_count: "1", total_marks: "2", max_idx: 0 }],
+    }));
 
     const putRes = await fetch(`${base}/api/admin/questions/300`, {
       method: "PUT",
@@ -630,8 +705,8 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     });
     expect(putRes.status).toBe(200);
     expect(mockPoolQuery).toHaveBeenCalledWith(
-      "DELETE FROM test_questions WHERE test_id = $1 AND question_id = $2",
-      [10, 300],
+      expect.stringContaining("UPDATE test_questions SET is_active = false"),
+      [10, [300]],
     );
     expect(mockInvalidateCache).toHaveBeenCalledWith("admin-questions-stats");
 

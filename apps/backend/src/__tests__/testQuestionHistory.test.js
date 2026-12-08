@@ -241,6 +241,49 @@ describe("test question history", () => {
     );
   });
 
+  it("freezes optional authoring speed guidance without leaking it during the attempt", async () => {
+    const client = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 21 }] }),
+    };
+    await saveAttemptQuestionSnapshots(client, 21, [
+      {
+        id: 14,
+        questionText: "Fast question",
+        options: ["A", "B"],
+        correctOption: 0,
+        source_config: {
+          speed_drill: {
+            speed_tip: "Use the unit digit.",
+            target_seconds: 25,
+            predicted_weight: "High",
+            method: "Check the units first",
+            trap: "Do not multiply first",
+          },
+        },
+      },
+    ]);
+    const [snapshot] = JSON.parse(client.query.mock.calls[1][1][1]);
+    expect(snapshot.metadata.reviewSpeedGuidance).toEqual({
+      speedTip: "Use the unit digit.",
+      targetSeconds: 25,
+      predictedWeight: "High",
+      method: "Check the units first",
+      trap: "Do not multiply first",
+    });
+    client.query
+      .mockResolvedValueOnce({ rows: [snapshot] })
+      .mockResolvedValueOnce({ rows: [] });
+    const [saved] = await fetchAttemptSnapshotQuestions(21, client);
+    expect(saved).toMatchObject(snapshot.metadata.reviewSpeedGuidance);
+    const active = sanitizeQuestionForAttempt(saved);
+    for (const key of Object.keys(snapshot.metadata.reviewSpeedGuidance)) {
+      expect(active).not.toHaveProperty(key);
+    }
+  });
+
   it("fails closed if persisted snapshot rows are not visible", async () => {
     const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
     await expect(
@@ -257,17 +300,21 @@ describe("test question history", () => {
     );
   });
 
-  it("only uses a direct link when a question has no junction placement", async () => {
+  it("only reads active canonical junctions and their section", async () => {
     const db = { query: jest.fn().mockResolvedValueOnce({ rows: [] }) };
     await expect(fetchQuestionsByTestId(27, db)).resolves.toEqual([]);
     expect(db.query).toHaveBeenCalledWith(
-      expect.stringContaining("WHERE existing_placement.question_id = q.id"),
+      expect.stringContaining(
+        "JOIN test_questions tq ON tq.question_id = q.id AND tq.test_id = $1",
+      ),
       [27],
     );
     expect(db.query.mock.calls[0][0]).toContain("COALESCE(tq.marks, q.marks)");
+    expect(db.query.mock.calls[0][0]).toContain("tq.section_id AS section_id");
     expect(db.query.mock.calls[0][0]).toContain(
-      "CASE WHEN q.test_id = $1 THEN q.section_id END",
+      "NOT COALESCE(tq.is_deleted, false)",
     );
+    expect(db.query.mock.calls[0][0]).not.toMatch(/(?<!t)q\.test_id/);
   });
 });
 
@@ -295,6 +342,62 @@ describe("test category scope", () => {
       getTestCategoryScopeError(db, 10, null, []),
     ).resolves.toBeNull();
   });
+  it("validates local scoped ancestry without inheriting global restrictions", async () => {
+    const assigned = {
+      id: 10,
+      stage_id: 2,
+      parent_id: 20,
+      is_visible: true,
+      available: true,
+    };
+    const parent = { ...assigned, id: 20, parent_id: null };
+    const rows = (scoped_nodes) => ({
+      rows: [
+        {
+          blocked_ancestry: true,
+          ancestor_scopes: [[]],
+          scoped_nodes,
+        },
+      ],
+    });
+    const db = {
+      query: jest.fn().mockResolvedValue(rows([assigned, parent])),
+    };
+
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 3, [2, 4])).resolves.toMatch(
+      /assigned series-stage tree/,
+    );
+    for (const brokenParent of [
+      { ...parent, is_visible: false },
+      { ...parent, available: false },
+      { ...parent, parent_id: 10 },
+      { ...parent, stage_id: 4 },
+    ]) {
+      db.query.mockResolvedValueOnce(rows([assigned, brokenParent]));
+      await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toMatch(
+        /assigned series-stage tree/,
+      );
+    }
+    db.query.mockResolvedValueOnce(rows([{ ...assigned, parent_id: null }]));
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+  });
+
+  it("enforces legacy parent series and stages for an unassigned category", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rows: [{ legacy_ancestors: [{ series: [3], stages: [2] }] }],
+      }),
+    };
+    await expect(getTestCategoryScopeError(db, 10, 3, [2])).resolves.toBeNull();
+    await expect(getTestCategoryScopeError(db, 10, 3, [4])).resolves.toMatch(
+      /parent/,
+    );
+    await expect(getTestCategoryScopeError(db, 10, 4, [2])).resolves.toMatch(
+      /parent/,
+    );
+  });
+
   it("applies exact pairs on the selected category and all configured ancestors", async () => {
     const scope = {
       stage_ids: [9],

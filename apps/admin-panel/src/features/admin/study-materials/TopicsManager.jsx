@@ -88,12 +88,7 @@ export default function TopicsManager() {
     if (fallbackSubjectId) return fallbackSubjectId;
     const ch = chapters.find((c) => chapterMatchesId(c, chapterId));
     if (!ch) return "";
-    const direct =
-      ch.subjectId ??
-      ch.subject_id ??
-      ch.studyMaterialId ??
-      ch.study_material_id ??
-      ch.subject;
+    const direct = ch.subjectId ?? ch.subject_id;
     if (direct) return direct;
     const unitId = ch.unitId ?? ch.unit_id;
     if (!unitId) return "";

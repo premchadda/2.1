@@ -212,7 +212,7 @@ export async function materializeSeasonRollover(
   const targetYear = Number(season.year);
 
   const { rows: examRows } = await client.query(
-    `SELECT id, category_id, title, slug, exam_id FROM exams WHERE id = $1 LIMIT 1`,
+    `SELECT id, category_id, title, slug, exam_id, public_id FROM exams WHERE id = $1 LIMIT 1`,
     [season.exam_id],
   );
   const exam = examRows[0] ?? null;
@@ -236,7 +236,15 @@ export async function materializeSeasonRollover(
     { rows: hasSectionExamCatRows },
   ] = await Promise.all([
     client.query(
-      `SELECT id, name, slug FROM stages WHERE NOT COALESCE(is_deleted, false)`,
+      `SELECT id, name, slug FROM stages s
+       WHERE NOT COALESCE(is_deleted, false) AND is_active IS NOT FALSE
+         AND (s.exam_id = $1 OR COALESCE(to_jsonb(s)->'exam_ids' ?| $2::text[], false))`,
+      [
+        season.exam_id,
+        [season.exam_id, exam?.slug, exam?.exam_id, exam?.public_id]
+          .filter((value) => value != null)
+          .map(String),
+      ],
     ),
     client.query(
       `SELECT id, slug, name, series_stage_scopes FROM test_categories WHERE NOT COALESCE(is_deleted, false)`,
@@ -359,6 +367,38 @@ export async function materializeSeasonRollover(
         }
       }
       scopeCount += 1;
+    }
+
+    // Old rollovers only appended legacy category JSON, leaving the actual
+    // per-series stage tree empty. Insert every planned exact pair, carrying
+    // a catalog parent only when that parent is also assigned in this stage.
+    if (seriesPlan.categoryScopes.length) {
+      await client.query(
+        `WITH configured AS (
+           SELECT DISTINCT category_id, stage_id
+           FROM jsonb_to_recordset($2::jsonb) AS row(category_id int, stage_id int)
+         )
+         INSERT INTO series_stage_categories
+           (series_id, stage_id, category_id, parent_category_id)
+         SELECT $1, configured.stage_id, c.id,
+                CASE WHEN c.parent_id <> c.id AND (
+                  EXISTS (SELECT 1 FROM configured parent
+                          WHERE parent.category_id = c.parent_id AND parent.stage_id = configured.stage_id)
+                  OR EXISTS (SELECT 1 FROM series_stage_categories parent
+                             WHERE parent.series_id = $1 AND parent.category_id = c.parent_id AND parent.stage_id = configured.stage_id)
+                ) THEN c.parent_id END
+         FROM configured JOIN test_categories c ON c.id = configured.category_id
+         ON CONFLICT (series_id, stage_id, category_id) DO NOTHING`,
+        [
+          seriesRow.id,
+          JSON.stringify(
+            seriesPlan.categoryScopes.map(({ categoryId, stageId }) => ({
+              category_id: categoryId,
+              stage_id: stageId,
+            })),
+          ),
+        ],
+      );
     }
 
     for (const testShell of seriesPlan.draftTests) {

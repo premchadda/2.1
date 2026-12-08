@@ -59,7 +59,8 @@ export class RateLimitError extends AppError {
  * Catches all errors and returns consistent JSON responses
  * In production, raw error messages are sanitized to prevent information leaks
  */
-export const errorHandler = (err, req, res, _next) => {
+export const errorHandler = (err, req, res, next) => {
+  if (res.headersSent && typeof next === "function") return next(err);
   const isProduction = process.env.NODE_ENV === "production";
 
   // Route through the centralized pino logger (redacts secrets, feeds logBuffer)

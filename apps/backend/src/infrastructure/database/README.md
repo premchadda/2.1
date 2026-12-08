@@ -131,3 +131,24 @@ Tracked in `cleanup_legacy_tables.sql`:
   camelCase ↔ snake_case conversion in `dbHelpers`.
 - The `RbacManager` admin UI uses `user.role` (VARCHAR), not the `user_roles`
   table — tracked separately.
+
+## Fresh PostgreSQL and migration CI
+
+The historical 000–182 files are an upgrade chain, not a reproducible
+from-zero chain: 001 already expects the application `public.users`, which
+is different from Supabase's `auth.users`. Do not prepend a late repair file
+or mark the history as applied on a blank schema.
+
+GitHub Actions restores the [schema-only checkpoint](./bootstrap/) through
+182 into a fresh **disposable** Supabase PostgreSQL service. It verifies
+checksums for the schema sections and every historical file, records precisely
+those migrations after the checkpoint has loaded, applies 183 and later
+using the normal runner, and runs the database audit. Nothing in the
+checkpoint contains table records, auth credentials, deployed URLs, or storage
+objects. It is a schema baseline, not a production-data backup or content seed.
+
+For an existing deployment, continue to run `scripts/run-migrations.mjs`
+against the already-provisioned environment as usual. The baseline installer
+rejects remote targets and an existing application schema. The regular runner
+sends concurrent-index statements separately, because PostgreSQL treats a
+multi-statement request as a transaction even without an explicit `BEGIN`.

@@ -9,8 +9,7 @@ import { ArrowRight, Calendar, ChevronDown, ChevronUp } from "lucide-react";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import {
   getExamCategories,
-  getTests,
-  getTestSeries,
+  getPublicStats,
 } from "../../shared/lib/dataService";
 
 // Dynamic category configuration - generates config from live data with sensible defaults
@@ -159,10 +158,8 @@ export default function ExamCategory() {
 
       setCategoryData(categoryInfo);
 
-      // Fetch test counts for each exam
-      const [testSeries, tests, seasons] = await Promise.all([
-        getTestSeries(),
-        getTests(),
+      const [stats, seasons] = await Promise.all([
+        getPublicStats().catch(() => null),
         fetchExamSeasons({ signal }).catch((error) => {
           if (!signal.aborted)
             logger.error("Could not load exam seasons:", error);
@@ -171,31 +168,16 @@ export default function ExamCategory() {
       ]);
       if (signal?.aborted) return;
 
-      // Calculate counts by exam type
       const testCounts = {};
       const seriesCounts = {};
-
-      if (categoryInfo.exams) {
-        categoryInfo.exams.forEach((exam) => {
-          const examId = exam.id || exam.examId;
-          // Count tests for this exam
-          testCounts[examId] = tests.filter(
-            (t) =>
-              t.category === categoryId ||
-              t.examId === examId ||
-              t.tags?.includes(examId),
-          ).length;
-
-          // Count test series for this exam
-          seriesCounts[examId] = testSeries.filter(
-            (s) =>
-              s.category === categoryId ||
-              s.examId === examId ||
-              s.tags?.includes(examId),
-          ).length;
-        });
+      for (const exam of categoryInfo.exams || []) {
+        const id = exam.id || exam.examId;
+        const totals = stats?.examTotals?.[id];
+        if (totals) {
+          testCounts[id] = totals.tests;
+          seriesCounts[id] = totals.series;
+        }
       }
-
       setExamSeasons(seasons);
       setExamTestCounts(testCounts);
       setExamSeriesCounts(seriesCounts);
@@ -386,8 +368,8 @@ export default function ExamCategory() {
                 exam.slug,
               ).map((season) => String(season.year));
               const isExpanded = expandedExams[examId];
-              const testCount = examTestCounts[examId] || 0;
-              const seriesCount = examSeriesCounts[examId] || 0;
+              const testCount = examTestCounts[examId] ?? null;
+              const seriesCount = examSeriesCounts[examId] ?? null;
 
               return (
                 <div
@@ -452,13 +434,13 @@ export default function ExamCategory() {
                                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-500"></span>
                               </span>
                               <span className="font-medium text-gray-700 dark:text-gray-300">
-                                {seriesCount} Test Series
+                                {seriesCount ?? "—"} Test Series
                               </span>
                             </div>
                             <div className="flex items-center gap-1.5 bg-gray-50 dark:bg-gray-700/50 px-2.5 py-1 rounded-md border border-gray-100 dark:border-gray-600">
                               <span className="w-1.5 h-1.5 bg-blue-500 rounded-full"></span>
                               <span className="font-medium text-gray-700 dark:text-gray-300">
-                                {testCount} Tests
+                                {testCount ?? "—"} Published Tests
                               </span>
                             </div>
                           </div>

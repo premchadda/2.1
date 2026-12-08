@@ -9,14 +9,17 @@
  * - Results publication
  */
 
+import { computeContestAttemptDeadline } from "../../shared/utils/timingPolicy.js";
 import { createHash } from "node:crypto";
 import {
   getQuestionType,
   resolveQuestionMarks,
-  scoreMcqAnswer,
 } from "../../shared/utils/scoreAttempt.js";
-import { idsMatch } from "../../services/core/common.js";
 import {
+  extractQuestionsFromRevisionSnapshot,
+  fetchPinnedAttemptQuestions,
+  fetchQuestionsByTestId,
+  fetchTestQuestions,
   getCorrectOption,
   getQuestionText,
   sanitizeOptions,
@@ -28,7 +31,25 @@ import {
   getQuestionOptions,
   getQuestionSourceIdentity,
 } from "../questions/questionOptionIdentity.js";
-import { isAttemptClosed } from "../attempts/attemptGuards.js";
+import {
+  isAttemptClosed,
+  normalizeAttemptStatus,
+} from "../attempts/attemptGuards.js";
+import {
+  AttemptRevisionUnavailable,
+  persistAttemptSnapshot,
+  resolveAttemptStartRevision,
+} from "../tests/attemptRevisionContext.js";
+import {
+  answerPosition,
+  attemptQuestionId,
+  getAnswer,
+  isAnswerVersion,
+  liveError,
+  normalizeLiveAnswer,
+  normalizeLiveAnswers,
+  scoreLiveResponse,
+} from "./liveAttemptAnswers.js";
 
 const CLOZE_BLANK_PATTERN = /\{\{blank:([0-9]+)\}\}/g;
 
@@ -297,21 +318,335 @@ const serializeLiveQuestion = (row, index, { stripSolutions = true } = {}) => {
   };
 };
 
-const computeAttemptDeadline = (session, attemptStartedAt) => {
-  const contestEnd = session?.end_time ? new Date(session.end_time) : null;
-  const durationMs = Number(session?.duration || 0) * 60 * 1000;
-  const attemptDeadline =
-    durationMs > 0 &&
-    attemptStartedAt instanceof Date &&
-    !Number.isNaN(attemptStartedAt.getTime())
-      ? new Date(attemptStartedAt.getTime() + durationMs)
-      : null;
-  const candidates = [contestEnd, attemptDeadline].filter(
-    (value) => value instanceof Date && !Number.isNaN(value.getTime()),
-  );
-  if (candidates.length === 0) return null;
-  return new Date(Math.min(...candidates.map((value) => value.getTime())));
+const withLiveClient = async (run, { transaction = false } = {}) => {
+  const { pool } =
+    await import("../../infrastructure/database/postgres-helpers.js");
+  const client = await pool.connect();
+  try {
+    if (transaction) await client.query("BEGIN");
+    const result = await run(client);
+    if (transaction) await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    if (transaction) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // Preserve the original error if the connection is already gone.
+      }
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 };
+
+const record = (value) => {
+  const data = parseJsonSafe(value, {});
+  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+};
+
+const withoutLiveSessionSecrets = ({
+  questions: _questions,
+  answers: _answers,
+  solutions: _solutions,
+  question_results: _questionResults,
+  metadata: _metadata,
+  ...session
+}) => session;
+
+const getAttemptMeta = (attempt) => record(attempt?.metadata);
+const answerVersionMap = (raw) => new Map(Object.entries(record(raw)));
+const getLiveBlueprint = (attempt) =>
+  getAttemptMeta(attempt).liveBlueprint ?? null;
+const getAttemptStartedAt = (attempt) => {
+  const value = attempt.live_started_at ?? attempt.started_at;
+  return value ? new Date(value) : null;
+};
+const getDeadline = (session, attempt) => {
+  const blueprint = getLiveBlueprint(attempt);
+  return computeContestAttemptDeadline({
+    startedAt: getAttemptStartedAt(attempt),
+    durationSeconds:
+      Number(blueprint ? blueprint.duration : session?.duration) * 60,
+    contestEnd: blueprint ? blueprint.endTime : session?.end_time,
+  });
+};
+
+const getLegacyLiveQuestions = async (client, testId) => {
+  const { rows } = await client.query(
+    `
+        SELECT q.*,
+               COALESCE(NULLIF(tq.question_number, 0), q.question_number) AS question_number,
+               COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) AS order_index,
+               tq.section_id AS section_id,
+               COALESCE(tq.marks, q.marks) AS marks,
+               COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+               ts.name AS section_name,
+               ts.path AS section_path,
+               ts.component_level AS section_level,
+               version.id AS question_version_id,
+               version.version_number AS question_version_number,
+               p.content AS passage_content,
+               p.content_hi AS passage_content_hi,
+               p.title AS passage_title,
+               pb.blank_keys AS passage_blanks
+        FROM test_questions tq
+        JOIN questions q ON q.id = tq.question_id
+        LEFT JOIN passages p
+          ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+        LEFT JOIN test_sections ts
+          ON ts.id = tq.section_id AND (ts.test_id IS NULL OR ts.test_id = $1)
+        LEFT JOIN LATERAL (
+          SELECT id, version_number
+          FROM question_versions
+          WHERE question_id = q.id AND is_current = true
+          ORDER BY version_number DESC
+          LIMIT 1
+        ) version ON true
+        LEFT JOIN LATERAL (
+          SELECT ARRAY_AGG(
+            blank_key
+            ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
+          ) AS blank_keys
+          FROM passage_blanks
+          WHERE passage_id = q.passage_id
+        ) pb ON q.passage_id IS NOT NULL
+        WHERE tq.test_id = $1
+          AND COALESCE(tq.is_active, true)
+          AND COALESCE(tq.is_deleted, false) = false
+          AND COALESCE(q.is_active, true)
+          AND COALESCE(q.is_deleted, false) = false
+        ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
+                 tq.question_number NULLS LAST,
+                 q.id
+      `,
+    [testId],
+  );
+  return rows;
+};
+
+const attemptSql = `SELECT *, started_at AT TIME ZONE 'UTC' AS live_started_at FROM attempts WHERE user_id = $1 AND test_id = $2
+    AND is_active = true AND NOT COALESCE(is_deleted, false)
+    AND (metadata->>'liveSessionId' IS NULL OR metadata->>'liveSessionId' = $3::text)
+    ORDER BY id DESC LIMIT 1 FOR UPDATE`;
+
+const findAttempt = async (client, userId, session) =>
+  (await client.query(attemptSql, [userId, session.test_id, session.id]))
+    .rows[0] || null;
+
+const assertSessionOpen = (session, now) => {
+  if (session.is_active === false) {
+    throw liveError("Live test is not active", "LIVE_TEST_NOT_ACTIVE");
+  }
+  if (session.end_time && new Date(session.end_time) <= now) {
+    throw liveError("Live test has ended", "LIVE_TEST_EXPIRED");
+  }
+};
+
+const lockLiveSession = async (client, session, service) => {
+  await client.query("SELECT pg_advisory_xact_lock(1508391151, $1::integer)", [
+    session.id,
+  ]);
+  return service.getById(String(session.id), client);
+};
+
+const ensureRegistrationSpace = async (client, session) => {
+  if (session.registration_open === false) {
+    throw liveError(
+      "Live test registration is closed",
+      "LIVE_REGISTRATION_CLOSED",
+    );
+  }
+  const { rows } = await client.query(
+    "SELECT trstprep_internal.live_registration_has_capacity($1) AS has_capacity",
+    [session.id],
+  );
+  if (rows[0]?.has_capacity !== true) {
+    throw liveError("Live test is full", "LIVE_TEST_FULL");
+  }
+};
+
+const insertAttempt = async (client, userId, session, start) =>
+  (
+    await client.query(
+      `INSERT INTO attempts (user_id, test_id, status, is_active, started_at, start_time, metadata, created_at, updated_at)
+     VALUES ($1, $2, $3, true, CASE WHEN $4::boolean THEN timezone('UTC', clock_timestamp()) ELSE NULL END,
+             timezone('UTC', clock_timestamp()), jsonb_build_object('liveSessionId', $5::int), NOW(), NOW())
+     RETURNING *, started_at AT TIME ZONE 'UTC' AS live_started_at`,
+      [
+        userId,
+        session.test_id,
+        start ? "in_progress" : "not_started",
+        start,
+        session.id,
+      ],
+    )
+  ).rows[0];
+
+const freezeQuestions = async (
+  client,
+  userId,
+  session,
+  attempt,
+  { legacy = false } = {},
+) => {
+  // Previously started attempts can only preserve the layout currently
+  // available to them; never bolt a newer published revision onto that old layout.
+  let revision = null;
+  if (!legacy) {
+    try {
+      revision = await resolveAttemptStartRevision(
+        client,
+        session.test_id,
+        userId,
+      );
+    } catch (error) {
+      if (error instanceof AttemptRevisionUnavailable) {
+        throw liveError(
+          "The live test revision is unavailable",
+          "LIVE_REVISION_UNAVAILABLE",
+        );
+      }
+      throw error;
+    }
+  }
+  const testConfig = revision?.snapshot?.test ?? session;
+  const jsonContent =
+    (testConfig.content_source ?? testConfig.contentSource) === "json-file";
+  // A legacy, already-started live attempt may have index-addressed answers
+  // in the old delivery order. Only a new attempt can use canonical placement
+  // order without changing which question an old answer refers to.
+  const questions =
+    jsonContent && !revision?.snapshot?.placements?.length
+      ? await fetchTestQuestions(
+          { ...testConfig, id: session.test_id, _id: session.test_id },
+          client,
+          { revision },
+        )
+      : revision
+        ? extractQuestionsFromRevisionSnapshot(revision)
+        : legacy
+          ? await getLegacyLiveQuestions(client, session.test_id)
+          : await fetchQuestionsByTestId(session.test_id, client);
+
+  if (!questions.length) {
+    throw liveError(
+      "No questions are available for this live test",
+      "LIVE_QUESTIONS_UNAVAILABLE",
+    );
+  }
+  const duration = Number(testConfig.duration ?? session.duration ?? 0);
+  const blueprint = {
+    duration,
+    endTime: session.end_time ?? null,
+    totalMarks: Number(testConfig.total_marks ?? testConfig.totalMarks ?? 0),
+  };
+  const deadline = getDeadline(session, {
+    ...attempt,
+    metadata: { liveBlueprint: blueprint },
+  });
+  const marksPerQuestion =
+    Number(testConfig.marks_per_question ?? testConfig.marksPerQuestion) || 2;
+  const negativeMarking =
+    testConfig.negative_marking ?? testConfig.negativeMarking;
+  const prepared = questions.map((q, index) => {
+    const { positive, negative } = resolveQuestionMarks(q, {
+      marksPerQuestion,
+      negativeMarking,
+    });
+    return {
+      ...q,
+      passage: q.passage ?? q.passage_content ?? null,
+      passageHi: q.passageHi ?? q.passage_hi ?? q.passage_content_hi ?? null,
+      questionNumber: q.questionNumber || q.question_number || index + 1,
+      orderIndex: index,
+      marks: positive,
+      negativeMarks: negative,
+      negative_marks: negative,
+    };
+  });
+  const snapshotMeta = await persistAttemptSnapshot(
+    client,
+    attempt.id,
+    prepared,
+    testConfig,
+    revision,
+  );
+  const pinnedMeta = {
+    ...snapshotMeta,
+    liveSessionId: session.id,
+    liveBlueprint: blueprint,
+  };
+  await client.query(
+    `UPDATE attempts
+     SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb,
+         test_revision_id = $3, expires_at = $4, duration = $5
+     WHERE id = $1`,
+    [
+      attempt.id,
+      JSON.stringify(pinnedMeta),
+      revision?.id ?? null,
+      deadline,
+      duration,
+    ],
+  );
+  return {
+    ...attempt,
+    expires_at: deadline,
+    metadata: { ...getAttemptMeta(attempt), ...pinnedMeta },
+  };
+};
+
+const getAttemptQuestions = async (client, session, attempt) =>
+  getLiveBlueprint(attempt)
+    ? fetchPinnedAttemptQuestions(
+        { ...attempt, metadata: getAttemptMeta(attempt) },
+        client,
+      )
+    : getLegacyLiveQuestions(client, session.test_id);
+
+const guardPinnedAttemptIdentity = (attempt, requestedId) => {
+  // Keep old tabs compatible while preventing a newly loaded tab from
+  // writing or submitting a replacement attempt.
+  if (requestedId != null && String(requestedId) !== String(attempt.id)) {
+    throw liveError(
+      "This live attempt has changed; reload the test",
+      "ATTEMPT_CHANGED",
+    );
+  }
+};
+
+const persistedAnswers = (attempt, questions) =>
+  normalizeLiveAnswers(
+    attempt.id,
+    questions,
+    parseJsonSafe(attempt.answers, {}),
+    {
+      legacy: true,
+      ignoreInvalid: true,
+    },
+  );
+
+// During a rolling deployment, old bundles expect index keys and MCQ labels.
+const legacyPlayerAnswers = (attemptId, questions, canonical) =>
+  Object.fromEntries(
+    questions.flatMap((question, index) => {
+      const answer = canonical.get(attemptQuestionId(attemptId, index));
+      if (answer == null) return [];
+      const optionIds = getQuestionOptionIds(question);
+      if (Array.isArray(answer))
+        return [[index, answer.map((id) => optionIds.indexOf(id))]];
+      const position = optionIds.indexOf(answer);
+      if (position === -1) return [[index, answer]];
+      const option = getQuestionOptions(question)[position];
+      const label =
+        option && typeof option === "object"
+          ? (option.text ?? option.en ?? option.label ?? option.value ?? "")
+          : String(option);
+      return [[index, label]];
+    }),
+  );
 
 const liveMockService = {
   /**
@@ -378,6 +713,8 @@ const liveMockService = {
         JOIN tests t ON t.id = lt.test_id
         LEFT JOIN test_series ts ON ts.id = t.series_id
         WHERE lt.is_active = true
+          AND NOT COALESCE(lt.is_deleted, false)
+          AND NOT COALESCE(t.is_deleted, false)
           AND (lt.end_time IS NULL OR lt.end_time >= NOW() - INTERVAL '2 hours')
         ORDER BY 
           CASE WHEN lt.start_time <= NOW() AND (lt.end_time IS NULL OR lt.end_time >= NOW()) THEN 0 ELSE 1 END,
@@ -387,7 +724,7 @@ const liveMockService = {
         [limit],
       );
 
-      return result.rows;
+      return result.rows.map(withoutLiveSessionSecrets);
     } finally {
       if (client) client.release();
     }
@@ -408,13 +745,15 @@ const liveMockService = {
         FROM live_tests lt
         JOIN tests t ON t.id = lt.test_id
         WHERE lt.is_active = true
+          AND NOT COALESCE(lt.is_deleted, false)
+          AND NOT COALESCE(t.is_deleted, false)
           AND lt.start_time <= NOW()
           AND (lt.end_time IS NULL OR lt.end_time > NOW())
         ORDER BY lt.start_time DESC
         LIMIT 1
       `);
 
-      return result.rows[0] || null;
+      return result.rows[0] ? withoutLiveSessionSecrets(result.rows[0]) : null;
     } finally {
       if (client) client.release();
     }
@@ -423,470 +762,298 @@ const liveMockService = {
   /**
    * Get live test details.
    */
-  async getById(id) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const cleanId = String(id || "").trim();
-      const rawUuid = cleanId.startsWith("tst_") ? cleanId.slice(4) : cleanId;
-      const isInteger = /^\d+$/.test(cleanId);
-
-      const result = await client.query(
-        `
-        SELECT lt.*, t.id as test_id, t.title, t.total_questions, t.duration, t.instructions,
-               t.public_id, t.slug, t.start_time as test_start_time, t.end_time as test_end_time,
-               t.scheduled_at as test_scheduled_at, ts.title as series_name
-        FROM tests t
-        LEFT JOIN live_tests lt ON lt.test_id = t.id
-        LEFT JOIN test_series ts ON ts.id = t.series_id
-        WHERE t.public_id = $1 
-           OR t.public_id = $2
-           OR t.slug = $1
-           OR (t.public_id_uuid IS NOT NULL AND t.public_id_uuid::text = $2)
-           OR ($3::boolean = true AND (t.id = $4::integer OR (lt.id IS NOT NULL AND lt.id = $4::integer)))
-        ORDER BY lt.id DESC NULLS LAST
-        LIMIT 1
-      `,
-        [cleanId, rawUuid, isInteger, isInteger ? parseInt(cleanId, 10) : 0],
-      );
-
-      if (result.rows[0]) {
-        const row = result.rows[0];
-        return {
-          ...row,
-          test_id: row.test_id,
-          start_time:
-            row.start_time || row.test_start_time || row.test_scheduled_at,
-          end_time: row.end_time || row.test_end_time,
-          max_participants: row.max_participants || 50000,
-        };
-      }
-
-      return null;
-    } finally {
-      if (client) client.release();
-    }
-  },
-
-  /**
-   * Register user for live test.
-   */
-  async register(userId, liveTestId) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const session = await this.getById(liveTestId);
-      if (!session) throw new Error("Live test not found");
-
-      // Check if already registered for this test
-      const existing = await client.query(
-        `SELECT id FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true`,
-        [userId, session.test_id],
-      );
-
-      if (existing.rows.length > 0) {
-        return { action: "already_registered", attemptId: existing.rows[0].id };
-      }
-
-      // Check capacity
-      const participantCount = await client.query(
-        `SELECT COUNT(*) as count FROM attempts WHERE test_id = $1 AND is_active = true`,
-        [session.test_id],
-      );
-
-      if (participantCount.rows[0].count >= session.max_participants) {
-        throw new Error("Live test is full");
-      }
-
-      // Create attempt
-      const result = await client.query(
-        `INSERT INTO attempts (
-          user_id, test_id, status, is_active, started_at, created_at, updated_at
-        ) VALUES (
-          $1, $2, 'not_started', true, NOW(), NOW(), NOW()
-        ) RETURNING id`,
-        [userId, session.test_id],
-      );
-
-      return { action: "registered", attemptId: result.rows[0].id };
-    } finally {
-      if (client) client.release();
-    }
-  },
-
-  /**
-   * Start live test attempt.
-   */
-  async startAttempt(userId, liveTestId) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const session = await this.getById(liveTestId);
-      if (!session) {
-        throw Object.assign(new Error("Live test not found"), {
-          statusCode: 404,
-          code: "LIVE_TEST_NOT_FOUND",
-        });
-      }
-
-      // Check if test has started
-      const now = new Date();
-      const contestStart = session.start_time
-        ? new Date(session.start_time)
+  async getById(id, db = null) {
+    if (!db) return withLiveClient((client) => this.getById(id, client));
+    const cleanId = String(id || "").trim();
+    const rawUuid = cleanId.startsWith("tst_") ? cleanId.slice(4) : cleanId;
+    const numericId = /^\d+$/.test(cleanId) ? Number(cleanId) : 0;
+    const internalId =
+      Number.isInteger(numericId) && numericId > 0 && numericId <= 2147483647
+        ? numericId
         : null;
-      const contestEnd = session.end_time ? new Date(session.end_time) : null;
-      if (
-        contestStart &&
-        !Number.isNaN(contestStart.getTime()) &&
-        contestStart > now
-      ) {
-        throw Object.assign(new Error("Live test has not started yet"), {
-          statusCode: 400,
-          code: "LIVE_TEST_NOT_STARTED",
-        });
-      }
 
-      const attemptSelectSql = `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, answers, created_at, updated_at FROM attempts`;
+    const result = await db.query(
+      `SELECT lt.*, t.id AS test_id, t.title, t.total_questions,
+              COALESCE((to_jsonb(lt)->>'duration_minutes')::integer, t.duration) AS duration,
+              t.instructions, t.public_id AS test_public_id, t.slug,
+              to_jsonb(t)->>'marks_per_question' AS marks_per_question,
+              t.negative_marking, t.total_marks,
+              t.content_source, t.start_time AS test_start_time,
+              t.end_time AS test_end_time, t.scheduled_at AS test_scheduled_at,
+              ts.title AS series_name
+       FROM live_tests lt
+       JOIN tests t ON t.id = lt.test_id
+       LEFT JOIN test_series ts ON ts.id = t.series_id
+       WHERE NOT COALESCE(lt.is_deleted, false) AND NOT COALESCE(t.is_deleted, false)
+         AND (t.public_id = $1 OR t.public_id = $2 OR t.slug = $1
+           OR t.public_id_uuid::text = $2 OR lt.public_id::text = $1
+           OR t.id = $3::int OR lt.id = $3::int)
+       ORDER BY CASE WHEN lt.id = $3 THEN 0 ELSE 1 END,
+                lt.is_active DESC NULLS LAST, lt.id DESC
+       LIMIT 1`,
+      [cleanId, rawUuid, internalId],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      ...withoutLiveSessionSecrets(row),
+      public_id: row.test_public_id ?? row.public_id,
+      start_time:
+        row.start_time ?? row.test_start_time ?? row.test_scheduled_at,
+      end_time: row.end_time ?? row.test_end_time,
+      max_participants: row.max_participants ?? 50000,
+    };
+  },
 
-      // Get existing active attempt (most recent if multiple exist)
-      let attempt = await client.query(
-        `${attemptSelectSql} WHERE user_id = $1 AND test_id = $2 AND is_active = true ORDER BY id DESC LIMIT 1`,
-        [userId, session.test_id],
-      );
+  /** Register under a session lock so capacity and duplicate checks are serialized. */
+  async register(userId, liveTestId) {
+    return withLiveClient(
+      async (client) => {
+        const resolved = await this.getById(liveTestId, client);
+        if (!resolved)
+          throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+        const session = await lockLiveSession(client, resolved, this);
+        if (!session)
+          throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+        assertSessionOpen(session, new Date());
+        const existing = await findAttempt(client, userId, session);
+        if (existing)
+          return { action: "already_registered", attemptId: existing.id };
+        await ensureRegistrationSpace(client, session);
+        const attempt = await insertAttempt(client, userId, session, false);
+        return { action: "registered", attemptId: attempt.id };
+      },
+      { transaction: true },
+    );
+  },
 
-      let attemptRow = attempt.rows[0] || null;
-      // A terminal attempt must never be reopened by a refresh/start retry.
-      if (attemptRow && isAttemptClosed(attemptRow)) {
-        throw Object.assign(
-          new Error("Live test attempt is already completed"),
-          {
-            statusCode: 409,
-            code: "ATTEMPT_ALREADY_COMPLETED",
-          },
-        );
-      }
+  /** Resolve, create/start, and pin question order and content in one transaction. */
+  async startAttempt(userId, liveTestId, { answerProtocol } = {}) {
+    return withLiveClient(
+      async (client) => {
+        let session = await this.getById(liveTestId, client);
+        if (!session)
+          throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+        let attempt = await findAttempt(client, userId, session);
+        if (!attempt) {
+          // Auto-registration and explicit registration hold the same session lock.
+          session = await lockLiveSession(client, session, this);
+          if (!session)
+            throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+          attempt = await findAttempt(client, userId, session);
+        }
+        const now = new Date();
+        if (attempt && isAttemptClosed(attempt)) {
+          throw liveError(
+            "Live test attempt is already completed",
+            "ATTEMPT_ALREADY_COMPLETED",
+          );
+        }
+        assertSessionOpen(session, now);
+        if (session.start_time && new Date(session.start_time) > now) {
+          throw liveError(
+            "Live test has not started yet",
+            "LIVE_TEST_NOT_STARTED",
+            400,
+          );
+        }
 
-      if (
-        contestEnd &&
-        !Number.isNaN(contestEnd.getTime()) &&
-        contestEnd <= now
-      ) {
-        throw Object.assign(new Error("Live test has ended"), {
-          statusCode: 409,
-          code: "LIVE_TEST_EXPIRED",
-        });
-      }
-
-      if (!attemptRow) {
-        // Auto-register directly on the same client connection (avoids a second pool.connect)
-        const participantCount = await client.query(
-          `SELECT COUNT(*) as count FROM attempts WHERE test_id = $1 AND is_active = true`,
-          [session.test_id],
-        );
-        if (
-          Number(participantCount.rows[0]?.count || 0) >=
-          Number(session.max_participants || 50000)
-        ) {
-          throw Object.assign(new Error("Live test is full"), {
-            statusCode: 409,
-            code: "LIVE_TEST_FULL",
+        const wasStarted =
+          attempt &&
+          normalizeAttemptStatus(attempt) !== "not_started" &&
+          attempt.started_at;
+        if (!attempt) {
+          await ensureRegistrationSpace(client, session);
+          attempt = await insertAttempt(client, userId, session, true);
+        } else if (!wasStarted) {
+          attempt = (
+            await client.query(
+              `UPDATE attempts SET status = 'in_progress', started_at = timezone('UTC', clock_timestamp()),
+             start_time = timezone('UTC', clock_timestamp()), updated_at = NOW() WHERE id = $1
+             RETURNING *, started_at AT TIME ZONE 'UTC' AS live_started_at`,
+              [attempt.id],
+            )
+          ).rows[0];
+        }
+        const currentDeadline = wasStarted
+          ? getDeadline(session, attempt)
+          : null;
+        if (currentDeadline && currentDeadline <= now) {
+          throw liveError(
+            "Live test attempt deadline has passed",
+            "ATTEMPT_DEADLINE_PASSED",
+          );
+        }
+        if (!getLiveBlueprint(attempt)) {
+          attempt = await freezeQuestions(client, userId, session, attempt, {
+            legacy: Boolean(wasStarted),
           });
         }
-        const inserted = await client.query(
-          `INSERT INTO attempts (
-            user_id, test_id, status, is_active, started_at, created_at, updated_at
-          ) VALUES (
-            $1, $2, 'in_progress', true, NOW(), NOW(), NOW()
-          ) RETURNING id`,
-          [userId, session.test_id],
-        );
-        attempt = await client.query(`${attemptSelectSql} WHERE id = $1`, [
-          inserted.rows[0].id,
-        ]);
-        attemptRow = attempt.rows[0];
-      } else {
-        const rawStatus = String(attemptRow.status || "")
-          .trim()
-          .toLowerCase();
-        const needsStart =
-          rawStatus === "not_started" || !attemptRow.started_at;
-
-        if (!needsStart) {
-          // Existing active attempt on refresh/reconnect: preserve started_at
-          // and reject before mutating if its deadline already elapsed.
-          const existingStartedAt = new Date(attemptRow.started_at);
-          const existingDeadline = computeAttemptDeadline(
-            session,
-            existingStartedAt,
-          );
-          if (existingDeadline && existingDeadline <= now) {
-            throw Object.assign(
-              new Error("Live test attempt deadline has passed"),
-              {
-                statusCode: 409,
-                code: "ATTEMPT_DEADLINE_PASSED",
-              },
-            );
-          }
-          if (rawStatus !== "in_progress") {
-            await client.query(
-              `UPDATE attempts
-               SET status = CASE
-                     WHEN is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'revoked', 'expired', 'abandoned') THEN status
-                     ELSE 'in_progress'
-                   END,
-                   updated_at = NOW()
-               WHERE id = $1`,
-              [attemptRow.id],
-            );
-          }
-        } else {
-          // Transition not_started (or missing started_at) to in_progress and anchor started_at
-          await client.query(
-            `UPDATE attempts
-             SET status = CASE
-                   WHEN is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'revoked', 'expired', 'abandoned') THEN status
-                   ELSE 'in_progress'
-                 END,
-                 started_at = CASE
-                   WHEN started_at IS NULL OR LOWER(COALESCE(status, '')) = 'not_started' THEN NOW()
-                   ELSE started_at
-                 END,
-                 updated_at = NOW()
-             WHERE id = $1
-             RETURNING started_at`,
-            [attemptRow.id],
+        const deadlineAt = getDeadline(session, attempt);
+        if (deadlineAt && deadlineAt <= new Date()) {
+          throw liveError(
+            "Live test attempt deadline has passed",
+            "ATTEMPT_DEADLINE_PASSED",
           );
         }
 
-        const refreshedAttempt = await client.query(
-          `SELECT id, started_at, status, is_completed FROM attempts WHERE id = $1`,
-          [attemptRow.id],
-        );
-        const activeAttempt = refreshedAttempt.rows[0] || attemptRow;
-        if (isAttemptClosed(activeAttempt)) {
-          throw Object.assign(
-            new Error("Live test attempt is already completed"),
-            {
-              statusCode: 409,
-              code: "ATTEMPT_ALREADY_COMPLETED",
-            },
-          );
-        }
-        attemptRow = {
-          ...attemptRow,
-          started_at: activeAttempt.started_at ?? attemptRow.started_at,
-          status: activeAttempt.status ?? attemptRow.status,
-          is_completed: activeAttempt.is_completed ?? attemptRow.is_completed,
+        const questions = await getAttemptQuestions(client, session, attempt);
+        const serverTime = new Date();
+        const canonicalAnswers = persistedAnswers(attempt, questions);
+        const answers =
+          answerProtocol === 2
+            ? Object.fromEntries(canonicalAnswers)
+            : legacyPlayerAnswers(attempt.id, questions, canonicalAnswers);
+        return {
+          attemptId: attempt.id,
+          questions: questions.map((question, index) => ({
+            ...serializeLiveQuestion(question, index),
+            attemptQuestionId: attemptQuestionId(attempt.id, index),
+          })),
+          answers,
+          answerVersions: record(getAttemptMeta(attempt).liveAnswerVersions),
+          duration: getLiveBlueprint(attempt).duration,
+          startTime: session.start_time,
+          endTime: getLiveBlueprint(attempt).endTime,
+          startedAt: getAttemptStartedAt(attempt).toISOString(),
+          deadlineAt: deadlineAt?.toISOString() ?? null,
+          serverTime: serverTime.toISOString(),
+          remainingSeconds: deadlineAt
+            ? Math.max(
+                0,
+                Math.ceil((deadlineAt.getTime() - serverTime.getTime()) / 1000),
+              )
+            : null,
         };
-      }
-
-      const attemptStartedAt = attemptRow.started_at
-        ? new Date(attemptRow.started_at)
-        : now;
-      const deadlineAt = computeAttemptDeadline(session, attemptStartedAt);
-
-      if (deadlineAt && deadlineAt <= now) {
-        throw Object.assign(
-          new Error("Live test attempt deadline has passed"),
-          {
-            statusCode: 409,
-            code: "ATTEMPT_DEADLINE_PASSED",
-          },
-        );
-      }
-
-      // Retrieve full canonical question fields matching the standard test engine
-      const questions = await client.query(
-        `
-        SELECT q.*,
-               COALESCE(NULLIF(tq.question_number, 0), q.question_number) AS question_number,
-               COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) AS order_index,
-               tq.section_id AS section_id,
-               COALESCE(tq.marks, q.marks) AS marks,
-               COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
-               ts.name AS section_name,
-               ts.path AS section_path,
-               ts.component_level AS section_level,
-               version.id AS question_version_id,
-               version.version_number AS question_version_number,
-               p.content AS passage_content,
-               p.content_hi AS passage_content_hi,
-               p.title AS passage_title,
-               pb.blank_keys AS passage_blanks
-        FROM test_questions tq
-        JOIN questions q ON q.id = tq.question_id
-        LEFT JOIN passages p
-          ON p.id = q.passage_id AND COALESCE(p.is_active, true)
-        LEFT JOIN test_sections ts
-          ON ts.id = tq.section_id AND (ts.test_id IS NULL OR ts.test_id = $1)
-        LEFT JOIN LATERAL (
-          SELECT id, version_number
-          FROM question_versions
-          WHERE question_id = q.id AND is_current = true
-          ORDER BY version_number DESC
-          LIMIT 1
-        ) version ON true
-        LEFT JOIN LATERAL (
-          SELECT ARRAY_AGG(
-            blank_key
-            ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
-          ) AS blank_keys
-          FROM passage_blanks
-          WHERE passage_id = q.passage_id
-        ) pb ON q.passage_id IS NOT NULL
-        WHERE tq.test_id = $1
-          AND COALESCE(tq.is_active, true)
-          AND COALESCE(tq.is_deleted, false) = false
-          AND COALESCE(q.is_active, true)
-          AND COALESCE(q.is_deleted, false) = false
-        ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
-                 tq.question_number NULLS LAST,
-                 q.id
-      `,
-        [session.test_id],
-      );
-
-      // Strip all answer/solution keys and option correctness flags during active attempts
-      const safeQuestions = (questions.rows || []).map((q, index) =>
-        serializeLiveQuestion(q, index, { stripSolutions: true }),
-      );
-
-      const savedAnswers = parseJsonSafe(attemptRow.answers, {});
-      const remainingSeconds = deadlineAt
-        ? Math.max(0, Math.ceil((deadlineAt.getTime() - now.getTime()) / 1000))
-        : null;
-
-      return {
-        attemptId: attemptRow.id,
-        questions: safeQuestions,
-        answers:
-          savedAnswers && typeof savedAnswers === "object" ? savedAnswers : {},
-        duration: session.duration,
-        startTime: session.start_time,
-        endTime: session.end_time,
-        startedAt: attemptStartedAt.toISOString(),
-        deadlineAt: deadlineAt ? deadlineAt.toISOString() : null,
-        serverTime: now.toISOString(),
-        remainingSeconds,
-      };
-    } finally {
-      if (client) client.release();
-    }
+      },
+      { transaction: true },
+    );
   },
 
-  /**
-   * Get live leaderboard.
-   */
-  /**
-   * Save in-progress answer during live test.
-   */
+  /** Row lock serializes answer mutations with other saves and final grading. */
   async saveAnswer(userId, liveTestId, data) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const session = await this.getById(liveTestId);
-      const targetTestId = session ? session.test_id : liveTestId;
-
-      // Find in-progress attempt
-      const attempt = await client.query(
-        `SELECT id, answers, started_at, status, is_completed FROM attempts 
-         WHERE user_id = $1 AND test_id = $2 AND is_active = true 
-         ORDER BY id DESC LIMIT 1`,
-        [userId, targetTestId],
-      );
-
-      if (attempt.rows.length === 0) {
-        return {
-          success: false,
-          statusCode: 404,
-          code: "NO_ACTIVE_ATTEMPT",
-          message: "No active attempt found",
-        };
-      }
-      // An attempt that was only registered (never started) must not accept
-      // answers: otherwise a client could skip /start's entitlement and
-      // schedule checks and write answers straight into a registered attempt.
-      if (
-        String(attempt.rows[0].status || "")
-          .trim()
-          .toLowerCase() === "not_started"
-      ) {
-        return {
-          success: false,
-          statusCode: 409,
-          code: "ATTEMPT_NOT_STARTED",
-          message: "Live test has not been started",
-        };
-      }
-      if (isAttemptClosed(attempt.rows[0])) {
-        return {
-          success: false,
-          statusCode: 409,
-          code: "ATTEMPT_ALREADY_COMPLETED",
-          message: "Live test attempt is already completed",
-        };
-      }
-
-      const now = new Date();
-      const attemptStart = attempt.rows[0].started_at
-        ? new Date(attempt.rows[0].started_at)
-        : null;
-      const deadlineAt = computeAttemptDeadline(session, attemptStart);
-      if (deadlineAt && now >= deadlineAt) {
-        return {
-          success: false,
-          statusCode: 409,
-          code: "DEADLINE_PASSED",
-          message: "Live test deadline has passed",
-        };
-      }
-
-      let currentAnswers = {};
-      try {
-        if (
-          typeof attempt.rows[0].answers === "object" &&
-          attempt.rows[0].answers !== null
-        ) {
-          currentAnswers = attempt.rows[0].answers;
-        } else if (typeof attempt.rows[0].answers === "string") {
-          currentAnswers = JSON.parse(attempt.rows[0].answers);
+    return withLiveClient(
+      async (client) => {
+        const session = await this.getById(liveTestId, client);
+        if (!session)
+          throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+        const attempt = await findAttempt(client, userId, session);
+        if (!attempt)
+          throw liveError("No active attempt found", "NO_ACTIVE_ATTEMPT", 404);
+        guardPinnedAttemptIdentity(attempt, data.attemptId);
+        if (normalizeAttemptStatus(attempt) === "not_started") {
+          throw liveError(
+            "Live test has not been started",
+            "ATTEMPT_NOT_STARTED",
+          );
         }
-      } catch {
-        currentAnswers = {};
-      }
+        if (isAttemptClosed(attempt)) {
+          throw liveError(
+            "Live test attempt is already completed",
+            "ATTEMPT_ALREADY_COMPLETED",
+          );
+        }
+        const deadline = getDeadline(session, attempt);
+        if (deadline && deadline <= new Date()) {
+          throw liveError("Live test deadline has passed", "DEADLINE_PASSED");
+        }
 
-      if (data.questionId !== undefined) {
-        currentAnswers[data.questionId] =
-          data.selectedOption !== undefined ? data.selectedOption : data.answer;
-      } else if (data.questionIndex !== undefined) {
-        currentAnswers[data.questionIndex] =
-          data.selectedOption !== undefined ? data.selectedOption : data.answer;
-      } else if (data.answers && typeof data.answers === "object") {
-        Object.assign(currentAnswers, data.answers);
-      }
+        const versions = answerVersionMap(
+          getAttemptMeta(attempt).liveAnswerVersions,
+        );
+        const answers = new Map();
+        const changedVersions = new Map();
+        if (data.attemptQuestionId != null) {
+          const position = answerPosition(attempt.id, data.attemptQuestionId);
+          if (
+            !isAnswerVersion(data.sequence) ||
+            data.attemptId == null ||
+            position < 0
+          ) {
+            throw liveError(
+              "Invalid attempt answer identity or version",
+              "INVALID_ATTEMPT_ANSWER",
+              400,
+            );
+          }
+          const { rows } = await client.query(
+            `SELECT order_index, question_type, options, metadata->'optionIds' AS option_ids
+           FROM attempt_question_snapshots WHERE attempt_id = $1 AND order_index = $2`,
+            [attempt.id, position],
+          );
+          const snapshot = rows[0];
+          if (!snapshot) {
+            throw liveError(
+              "An answer does not match this attempt question",
+              "INVALID_ATTEMPT_ANSWER",
+              400,
+            );
+          }
 
-      await client.query(
-        `UPDATE attempts SET answers = $1, last_activity = NOW(), updated_at = NOW() WHERE id = $2`,
-        [JSON.stringify(currentAnswers), attempt.rows[0].id],
-      );
-
-      return { success: true, message: "Answer saved" };
-    } finally {
-      if (client) client.release();
-    }
+          // The request may only select a snapshot; it never supplies a write key.
+          const key = attemptQuestionId(attempt.id, snapshot.order_index);
+          if (Number(versions.get(key) ?? 0) >= data.sequence) {
+            return {
+              success: true,
+              stale: true,
+              message: "Newer answer already saved",
+            };
+          }
+          const value = getAnswer(data);
+          const normalized =
+            value !== undefined
+              ? normalizeLiveAnswer(snapshot, value)
+              : undefined;
+          if (normalized === undefined) {
+            throw liveError(
+              "An answer does not match this attempt question",
+              "INVALID_ATTEMPT_ANSWER",
+              400,
+            );
+          }
+          answers.set(key, normalized);
+          changedVersions.set(key, data.sequence);
+        } else {
+          // Rolling deployment compatibility: old players have no placement
+          // ids or sequence. They may not overwrite a versioned answer.
+          const questions = await getAttemptQuestions(client, session, attempt);
+          const normalized = normalizeLiveAnswers(
+            attempt.id,
+            questions,
+            data.answers ?? [data],
+            { legacy: true },
+          );
+          // Canonicalize previously persisted legacy keys once before merging.
+          for (const [placement, answer] of persistedAnswers(
+            attempt,
+            questions,
+          )) {
+            answers.set(placement, answer);
+          }
+          for (const [index] of questions.entries()) {
+            const placement = attemptQuestionId(attempt.id, index);
+            if (normalized.has(placement) && versions.get(placement) == null) {
+              answers.set(placement, normalized.get(placement));
+            }
+          }
+        }
+        await client.query(
+          `UPDATE attempts SET answers = COALESCE(
+            CASE WHEN jsonb_typeof(answers) = 'object' THEN answers END, '{}'::jsonb
+          ) || $1::jsonb,
+          metadata = COALESCE(metadata, '{}'::jsonb) ||
+            jsonb_build_object('liveAnswerVersions', COALESCE(metadata->'liveAnswerVersions', '{}'::jsonb) || $3::jsonb),
+          last_activity = NOW(), updated_at = NOW() WHERE id = $2`,
+          [
+            JSON.stringify(Object.fromEntries(answers)),
+            attempt.id,
+            JSON.stringify(Object.fromEntries(changedVersions)),
+          ],
+        );
+        return { success: true, message: "Answer saved" };
+      },
+      { transaction: true },
+    );
   },
 
   /**
@@ -899,8 +1066,9 @@ const liveMockService = {
 
     try {
       client = await pool.connect();
-      const session = await this.getById(liveTestId);
-      const targetTestId = session ? session.test_id : liveTestId;
+      const session = await this.getById(liveTestId, client);
+      if (!session) return [];
+      const targetTestId = session.test_id;
 
       const result = await client.query(
         `
@@ -920,14 +1088,15 @@ const liveMockService = {
           RANK() OVER (ORDER BY a.score DESC, a.time_spent ASC) as rank
         FROM attempts a
         JOIN users u ON u.id = a.user_id
-        WHERE (a.test_id = $1 OR a.test_id = $2)
+        WHERE a.test_id = $1
+          AND (a.metadata->>'liveSessionId' IS NULL OR a.metadata->>'liveSessionId' = $2::text)
           AND a.is_active = true
           AND a.status = 'completed'
           AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard', 'true') <> 'false'
         ORDER BY a.score DESC, a.time_spent ASC
         LIMIT 100
       `,
-        [targetTestId, liveTestId],
+        [targetTestId, session.id],
       );
 
       return result.rows;
@@ -939,261 +1108,160 @@ const liveMockService = {
   /**
    * Submit live test attempt.
    */
-  async submitAttempt(userId, liveTestId, answers = {}) {
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      await client.query("BEGIN");
-      const session = await this.getById(liveTestId);
-      if (!session) throw new Error("Live test not found");
-
-      // Get attempt
-      const attempt = await client.query(
-        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, answers, created_at, updated_at FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true FOR UPDATE`,
-        [userId, session.test_id],
-      );
-
-      if (attempt.rows.length === 0) {
-        throw new Error("No active attempt found");
-      }
-      const attemptRow = attempt.rows[0];
-      if (attemptRow.status === "not_started") {
-        throw new Error("Live test has not been started");
-      }
-      // Idempotent submission: an auto-submit racing a manual submit (or a
-      // retry after a lost response) must not re-grade the attempt. The row is
-      // locked (FOR UPDATE), so concurrent submits serialize and only the first
-      // one scores; every later call returns the stored result.
-      if (isAttemptClosed(attemptRow)) {
-        await client.query("ROLLBACK");
-        return {
-          attemptId: attemptRow.id,
-          score: Number(attemptRow.score || 0),
-          correct: Number(attemptRow.correct || 0),
-          wrong: Number(attemptRow.wrong || 0),
-          skipped: Number(attemptRow.unattempted || 0),
-          totalMarks: Number(attemptRow.total_marks || 0),
-          alreadySubmitted: true,
-        };
-      }
-
-      const now = new Date();
-      const contestEnd = session.end_time ? new Date(session.end_time) : null;
-      const durationMs = Number(session.duration || 0) * 60 * 1000;
-      const attemptStart = attemptRow.started_at
-        ? new Date(attemptRow.started_at)
-        : null;
-      const attemptDeadline =
-        durationMs > 0 && attemptStart
-          ? new Date(attemptStart.getTime() + durationMs)
-          : null;
-      const deadlines = [contestEnd, attemptDeadline].filter(
-        (value) => value instanceof Date && !Number.isNaN(value.getTime()),
-      );
-      const deadlineAt =
-        deadlines.length > 0
-          ? new Date(Math.min(...deadlines.map((value) => value.getTime())))
-          : null;
-      const isLate = Boolean(deadlineAt && now >= deadlineAt);
-
-      // A late submission (the auto-submit fired at the deadline, or the
-      // network was down) must still close the attempt and produce a result.
-      // To keep the deadline authoritative, answers sent after it are ignored
-      // and only the last server-persisted snapshot is graded.
-      let effectiveAnswers = answers;
-      if (isLate) {
-        try {
-          effectiveAnswers =
-            typeof attemptRow.answers === "string"
-              ? JSON.parse(attemptRow.answers)
-              : attemptRow.answers || {};
-        } catch {
-          effectiveAnswers = {};
-        }
-      }
-
-      // Get correct answers (order aligned with startAttempt so questionIndex answers match)
-      const questions = await client.query(
-        `SELECT q.id, q.options, q.options_hi, q.option_ids, q.correct_option,
-                q.correct_answer, q.correct_option_ids, q.source_config,
-                q.question_type, q.type,
-                COALESCE(tq.marks, q.marks) AS marks,
-                COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks
-         FROM test_questions tq
-         JOIN questions q ON q.id = tq.question_id
-         WHERE tq.test_id = $1
-           AND COALESCE(tq.is_active, true)
-           AND COALESCE(tq.is_deleted, false) = false
-         ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
-                  tq.question_number NULLS LAST,
-                  q.id`,
-        [session.test_id],
-      );
-
-      // Fetch test level marks defaults if available
-      const testMetaRes = await client.query(
-        `SELECT marks_per_question, negative_marking, total_marks FROM tests WHERE id = $1`,
-        [session.test_id],
-      );
-      const testMeta = testMetaRes.rows[0] || {};
-      const testMarksPerQ =
-        Number(testMeta.marks_per_question) > 0
-          ? Number(testMeta.marks_per_question)
-          : 2;
-      const testNeg =
-        testMeta.negative_marking !== null &&
-        testMeta.negative_marking !== undefined
-          ? Number(testMeta.negative_marking)
-          : undefined;
-
-      // Calculate score
-      let score = 0;
-      let correct = 0;
-      let wrong = 0;
-      let skipped = 0;
-      let calculatedTotalMarks = 0;
-
-      for (let i = 0; i < questions.rows.length; i++) {
-        const question = questions.rows[i];
-        let rawAnswer = undefined;
-
-        if (Array.isArray(effectiveAnswers)) {
-          const found = effectiveAnswers.find(
-            (a) =>
-              idsMatch(a.questionId, question.id) ||
-              Number(a.questionIndex) === i,
+  async submitAttempt(
+    userId,
+    liveTestId,
+    answers = {},
+    { attemptId, answerVersions } = {},
+  ) {
+    return withLiveClient(
+      async (client) => {
+        const session = await this.getById(liveTestId, client);
+        if (!session)
+          throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
+        let attempt = await findAttempt(client, userId, session);
+        if (!attempt)
+          throw liveError("No active attempt found", "NO_ACTIVE_ATTEMPT", 404);
+        guardPinnedAttemptIdentity(attempt, attemptId);
+        if (normalizeAttemptStatus(attempt) === "not_started") {
+          throw liveError(
+            "Live test has not been started",
+            "ATTEMPT_NOT_STARTED",
           );
-          rawAnswer = found?.selectedOption ?? found?.answer;
-        } else if (effectiveAnswers && typeof effectiveAnswers === "object") {
-          rawAnswer =
-            effectiveAnswers[question.id] ??
-            effectiveAnswers[String(question.id)] ??
-            effectiveAnswers[i] ??
-            effectiveAnswers[String(i)];
+        }
+        if (isAttemptClosed(attempt)) {
+          return {
+            attemptId: attempt.id,
+            score: Number(attempt.score || 0),
+            correct: Number(attempt.correct || 0),
+            wrong: Number(attempt.wrong || 0),
+            skipped: Number(attempt.unattempted || 0),
+            totalMarks: Number(attempt.total_marks || 0),
+            alreadySubmitted: true,
+          };
         }
 
-        // If rawAnswer is an optionId or matches option text, map to index
-        let resolvedSelected = rawAnswer;
-        const parsedOptions = parseJsonSafe(question.options, []);
-        const optionIds = getQuestionOptionIds({
-          ...question,
-          options: parsedOptions,
-        });
-        if (typeof rawAnswer === "string" && optionIds.includes(rawAnswer)) {
-          resolvedSelected = optionIds.indexOf(rawAnswer);
-        } else if (
-          typeof rawAnswer === "string" &&
-          Array.isArray(parsedOptions) &&
-          parsedOptions.length > 0
-        ) {
-          const optIdx = parsedOptions.findIndex(
-            (o) =>
-              String(
-                typeof o === "object" && o !== null ? o.text || o.en || "" : o,
-              )
-                .trim()
-                .toLowerCase() === rawAnswer.trim().toLowerCase(),
-          );
-          if (optIdx !== -1) resolvedSelected = optIdx;
+        const now = new Date();
+        if (!getLiveBlueprint(attempt)) {
+          attempt = await freezeQuestions(client, userId, session, attempt, {
+            legacy: true,
+          });
         }
-
-        const { positive: qMarks, negative: qNegMarks } = resolveQuestionMarks(
-          question,
-          {
-            marksPerQuestion: testMarksPerQ,
-            negativeMarking: testNeg,
-          },
+        const attemptStart = getAttemptStartedAt(attempt);
+        const deadline = getDeadline(session, attempt);
+        const late = deadline && now >= deadline;
+        const questions = await getAttemptQuestions(client, session, attempt);
+        const effectiveAnswers = persistedAnswers(attempt, questions);
+        const savedVersions = answerVersionMap(
+          getAttemptMeta(attempt).liveAnswerVersions,
         );
-        calculatedTotalMarks += qMarks;
+        if (!late) {
+          const versioned = attemptId != null;
+          const submittedVersions = answerVersionMap(answerVersions);
+          const normalized = normalizeLiveAnswers(
+            attempt.id,
+            questions,
+            answers,
+            { legacy: !versioned },
+          );
+          for (const [index] of questions.entries()) {
+            const key = attemptQuestionId(attempt.id, index);
+            if (!normalized.has(key)) continue;
+            const answer = normalized.get(key);
+            const sequence = submittedVersions.get(key);
+            const storedSequence = Number(savedVersions.get(key) ?? 0);
+            if (
+              versioned &&
+              !isAnswerVersion(sequence) &&
+              JSON.stringify(effectiveAnswers.get(key)) !==
+                JSON.stringify(answer)
+            ) {
+              throw liveError(
+                "A changed answer is missing its version",
+                "INVALID_ATTEMPT_ANSWER",
+                400,
+              );
+            }
+            if (
+              (versioned &&
+                isAnswerVersion(sequence) &&
+                sequence > storedSequence) ||
+              (!versioned && !storedSequence)
+            ) {
+              effectiveAnswers.set(key, answer);
+            }
+          }
+        }
 
-        const canonicalCorrect = getCorrectOption({
-          ...question,
-          options: parsedOptions,
+        let score = 0;
+        let correct = 0;
+        let wrong = 0;
+        let skipped = 0;
+        let calculatedTotalMarks = 0;
+        const questionResults = questions.map((question, index) => {
+          const key = attemptQuestionId(attempt.id, index);
+          const answer = effectiveAnswers.get(key) ?? null;
+          const scored = scoreLiveResponse(question, answer);
+          score += scored.delta;
+          correct += scored.correct;
+          wrong += scored.wrong;
+          skipped += scored.unattempted;
+          calculatedTotalMarks += resolveQuestionMarks(question).positive;
+          return {
+            attemptQuestionId: key,
+            userAnswer: answer,
+            answered: !scored.unattempted,
+            isCorrect: scored.isCorrect,
+            marksObtained: scored.delta,
+          };
         });
-        const scored = scoreMcqAnswer({
-          selectedOption: resolvedSelected,
-          correctOption: canonicalCorrect ?? question.correct_option,
-          positive: qMarks,
-          negative: qNegMarks,
-        });
+        const scoreRounded = Number(score.toFixed(2));
+        const totalMarks =
+          getLiveBlueprint(attempt).totalMarks || calculatedTotalMarks;
+        const timeSpent = attemptStart
+          ? Math.max(
+              0,
+              Math.round(
+                (Math.min(now.getTime(), deadline?.getTime() ?? Infinity) -
+                  attemptStart.getTime()) /
+                  1000,
+              ),
+            )
+          : null;
 
-        score += scored.delta;
-        correct += scored.correct;
-        wrong += scored.wrong;
-        skipped += scored.unattempted;
-      }
-
-      const totalMarks =
-        Number(testMeta.total_marks) > 0
-          ? Number(testMeta.total_marks)
-          : calculatedTotalMarks;
-
-      // Cap recorded time at the authoritative deadline so a late submit
-      // cannot inflate the leaderboard tie-breaker.
-      const elapsedSeconds = attemptStart
-        ? Math.max(
-            0,
-            Math.round((now.getTime() - attemptStart.getTime()) / 1000),
-          )
-        : null;
-      const timeSpent =
-        elapsedSeconds === null
-          ? null
-          : durationMs > 0
-            ? Math.min(elapsedSeconds, Math.round(durationMs / 1000))
-            : elapsedSeconds;
-
-      // Update attempt
-      await client.query(
-        `UPDATE attempts SET
-          status = 'completed',
-          is_completed = true,
-          score = $1,
-          total_marks = $2,
-          correct = $3,
-          wrong = $4,
-          unattempted = $5,
-          time_spent = COALESCE($7, EXTRACT(EPOCH FROM (NOW() - started_at))),
-          completed_at = NOW(),
-          submitted_at = NOW(),
-          updated_at = NOW()
+        await client.query(
+          `UPDATE attempts SET status = 'completed', is_completed = true,
+          score = $1, total_marks = $2, correct = $3, wrong = $4,
+          unattempted = $5, attempted = $3::integer + $4::integer, incorrect = $4, skipped = $5,
+          time_spent = $7, submitted_at = NOW(), updated_at = NOW(),
+          answers = $8::jsonb, question_results = $9::jsonb,
+          total_questions = $10
          WHERE id = $6`,
-        [
-          Number(score.toFixed(2)),
-          totalMarks,
+          [
+            scoreRounded,
+            totalMarks,
+            correct,
+            wrong,
+            skipped,
+            attempt.id,
+            timeSpent,
+            JSON.stringify(Object.fromEntries(effectiveAnswers)),
+            JSON.stringify(questionResults),
+            questions.length,
+          ],
+        );
+
+        return {
+          attemptId: attempt.id,
+          score: scoreRounded,
           correct,
           wrong,
           skipped,
-          attemptRow.id,
-          timeSpent,
-        ],
-      );
-
-      await client.query("COMMIT");
-
-      return {
-        attemptId: attemptRow.id,
-        score: Number(score.toFixed(2)),
-        correct,
-        wrong,
-        skipped,
-        totalMarks,
-      };
-    } catch (err) {
-      if (client) {
-        try {
-          await client.query("ROLLBACK");
-        } catch {
-          // Preserve the primary error.
-        }
-      }
-      throw err;
-    } finally {
-      if (client) client.release();
-    }
+          totalMarks,
+        };
+      },
+      { transaction: true },
+    );
   },
 
   /**
@@ -1206,8 +1274,9 @@ const liveMockService = {
 
     try {
       client = await pool.connect();
-      const session = await this.getById(liveTestId);
-      const targetTestId = session ? session.test_id : liveTestId;
+      const session = await this.getById(liveTestId, client);
+      if (!session) return null;
+      const targetTestId = session.test_id;
 
       // Rank and participant totals must be computed over EVERY completed
       // attempt of the test. A window function over this user-filtered result
@@ -1217,12 +1286,13 @@ const liveMockService = {
         SELECT
           a.*,
           t.title as test_title,
-          t.total_questions,
-          lt.result_time,
+          COALESCE(NULLIF(a.total_questions, 0), t.total_questions) AS total_questions,
+          $4::timestamptz AS result_time,
           (
             SELECT COUNT(*) + 1
             FROM attempts a2
             WHERE a2.test_id = a.test_id
+              AND (a2.metadata->>'liveSessionId' IS NULL OR a2.metadata->>'liveSessionId' = $3::text)
               AND a2.is_active = true
               AND a2.status = 'completed'
               AND (
@@ -1237,6 +1307,7 @@ const liveMockService = {
             SELECT COUNT(*)
             FROM attempts a3
             WHERE a3.test_id = a.test_id
+              AND (a3.metadata->>'liveSessionId' IS NULL OR a3.metadata->>'liveSessionId' = $3::text)
               AND a3.is_active = true
               AND a3.status = 'completed'
           )::int as total_participants,
@@ -1244,6 +1315,7 @@ const liveMockService = {
             SELECT ROUND(AVG(score)::numeric, 2)
             FROM attempts a4
             WHERE a4.test_id = a.test_id
+              AND (a4.metadata->>'liveSessionId' IS NULL OR a4.metadata->>'liveSessionId' = $3::text)
               AND a4.is_active = true
               AND a4.status = 'completed'
           ) as average_score,
@@ -1251,19 +1323,20 @@ const liveMockService = {
             SELECT MAX(score)
             FROM attempts a5
             WHERE a5.test_id = a.test_id
+              AND (a5.metadata->>'liveSessionId' IS NULL OR a5.metadata->>'liveSessionId' = $3::text)
               AND a5.is_active = true
               AND a5.status = 'completed'
           ) as highest_score
         FROM attempts a
         JOIN tests t ON t.id = a.test_id
-        LEFT JOIN live_tests lt ON lt.test_id = a.test_id
-        WHERE a.user_id = $1
-          AND (a.test_id = $2 OR lt.id = $3)
+        WHERE a.user_id = $1 AND a.test_id = $2
+          AND (a.metadata->>'liveSessionId' IS NULL OR a.metadata->>'liveSessionId' = $3::text)
           AND a.is_active = true
+          AND (a.is_completed = true OR LOWER(a.status) IN ('completed', 'submitted'))
         ORDER BY a.id DESC
         LIMIT 1
       `,
-        [userId, targetTestId, liveTestId],
+        [userId, targetTestId, session.id, session.result_time ?? null],
       );
 
       const row = result.rows[0];
@@ -1272,89 +1345,31 @@ const liveMockService = {
       const resultTime = row.result_time ? new Date(row.result_time) : null;
       const resultReleased = !resultTime || resultTime <= new Date();
 
-      let answers = {};
-      try {
-        answers =
-          typeof row.answers === "string"
-            ? JSON.parse(row.answers)
-            : row.answers || {};
-      } catch {
-        answers = {};
-      }
-
-      // Per-question review is only built once results are released; before
-      // that the payload must not carry correct options or the user's answers.
+      // Rows without a snapshot predate the fix. They can only offer a
+      // best-effort legacy review without changing existing awarded scores.
       let questions = [];
       if (resultReleased) {
-        const questionRows = await client.query(
-          `SELECT q.*,
-                  COALESCE(NULLIF(tq.question_number, 0), q.question_number) AS question_number,
-                  COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) AS order_index,
-                  tq.section_id AS section_id,
-                  COALESCE(tq.marks, q.marks) AS marks,
-                  COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
-                  ts.name AS section_name,
-                  ts.path AS section_path,
-                  ts.component_level AS section_level,
-                  version.id AS question_version_id,
-                  version.version_number AS question_version_number,
-                  p.content AS passage_content,
-                  p.content_hi AS passage_content_hi,
-                  p.title AS passage_title,
-                  pb.blank_keys AS passage_blanks
-           FROM test_questions tq
-           JOIN questions q ON q.id = tq.question_id
-           LEFT JOIN passages p
-             ON p.id = q.passage_id AND COALESCE(p.is_active, true)
-           LEFT JOIN test_sections ts
-             ON ts.id = tq.section_id AND (ts.test_id IS NULL OR ts.test_id = $1)
-           LEFT JOIN LATERAL (
-             SELECT id, version_number
-             FROM question_versions
-             WHERE question_id = q.id AND is_current = true
-             ORDER BY version_number DESC
-             LIMIT 1
-           ) version ON true
-           LEFT JOIN LATERAL (
-             SELECT ARRAY_AGG(
-               blank_key
-               ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
-             ) AS blank_keys
-             FROM passage_blanks
-             WHERE passage_id = q.passage_id
-           ) pb ON q.passage_id IS NOT NULL
-           WHERE tq.test_id = $1
-             AND COALESCE(tq.is_active, true)
-             AND COALESCE(tq.is_deleted, false) = false
-           ORDER BY COALESCE(NULLIF(tq.order_index, 0), NULLIF(tq.question_number, 0), q.question_number) NULLS LAST,
-                    tq.question_number NULLS LAST,
-                    q.id`,
-          [targetTestId],
-        );
-        questions = questionRows.rows.map((q, index) => {
-          const userAnswer =
-            answers[q.id] ??
-            answers[String(q.id)] ??
-            answers[index] ??
-            answers[String(index)];
-          const serialized = serializeLiveQuestion(q, index, {
-            stripSolutions: false,
-          });
-          const optionIds = serialized.optionIds || [];
-          const resolvedAnswer =
-            typeof userAnswer === "string" && optionIds.includes(userAnswer)
-              ? optionIds.indexOf(userAnswer)
-              : userAnswer;
-          const scored = scoreMcqAnswer({
-            selectedOption: resolvedAnswer,
-            correctOption: serialized.correctOption,
-            positive: 1,
-            negative: 0,
-          });
+        const rows = await getAttemptQuestions(client, session, row);
+        const answers = persistedAnswers(row, rows);
+        const historical = parseJsonSafe(row.question_results, []);
+        questions = rows.map((question, index) => {
+          const key = attemptQuestionId(row.id, index);
+          const savedGrade =
+            Array.isArray(historical) &&
+            historical[index]?.attemptQuestionId === key
+              ? historical[index]
+              : null;
+          const userAnswer = savedGrade
+            ? savedGrade.userAnswer
+            : (answers.get(key) ?? null);
+          const scored = savedGrade ?? scoreLiveResponse(question, userAnswer);
           return {
-            ...serialized,
-            userAnswer: userAnswer ?? null,
-            answered: userAnswer !== undefined && userAnswer !== null,
+            ...serializeLiveQuestion(question, index, {
+              stripSolutions: false,
+            }),
+            attemptQuestionId: key,
+            userAnswer,
+            answered: savedGrade ? savedGrade.answered : !scored.unattempted,
             isCorrect: scored.isCorrect,
           };
         });
@@ -1387,6 +1402,7 @@ const liveMockService = {
         answers: _rawAnswers,
         solutions: _rawSolutions,
         question_results: _rawQuestionResults,
+        metadata: _rawMetadata,
         ...safeRow
       } = row;
 
@@ -1423,6 +1439,7 @@ const liveMockService = {
         partial: 0,
         subjectPerformance,
         resultReleased,
+        reviewUsesLegacyQuestions: resultReleased && !getLiveBlueprint(row),
         questions,
       };
     } finally {

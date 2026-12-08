@@ -17,8 +17,12 @@ jest.unstable_mockModule(
   }),
 );
 
-const { saveSettings, getFullSettings, invalidateSettingsCache } =
-  await import("../services/SettingsService.js");
+const {
+  saveSettings,
+  getFullSettings,
+  getPublicSettings,
+  invalidateSettingsCache,
+} = await import("../services/SettingsService.js");
 
 const { decryptSettingsSecrets, encryptSettingsSecrets } =
   await import("../services/settingsSecrets.js");
@@ -473,5 +477,40 @@ describe("SettingsService.saveSettings", () => {
     expect(full.googleClientSecret).toBe("round-trip-google");
     // Nested secrets decrypt from their own JSON path as well.
     expect(full.email.smtpPassword).toBe("round-trip-nested");
+  });
+});
+
+describe("public contact details", () => {
+  beforeEach(() => {
+    invalidateSettingsCache();
+    mockPoolQuery.mockReset();
+  });
+
+  it("does not invent contact details when the settings are empty", async () => {
+    mockPoolQuery.mockResolvedValue({ rows: [{ site_config: {} }] });
+    expect(await getPublicSettings()).toMatchObject({
+      contactEmail: null,
+      contactPhone: null,
+      address: null,
+    });
+  });
+
+  it("preserves contact channels explicitly configured by the admin", async () => {
+    mockPoolQuery.mockResolvedValue({
+      rows: [
+        {
+          site_config: {
+            contactEmail: "help@example.test",
+            contactPhone: "+91 99 00",
+            address: "Office reception",
+          },
+        },
+      ],
+    });
+    expect(await getPublicSettings()).toMatchObject({
+      contactEmail: "help@example.test",
+      contactPhone: "+91 99 00",
+      address: "Office reception",
+    });
   });
 });

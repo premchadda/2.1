@@ -1,4 +1,8 @@
 import {
+  getVerifiedExamSchedule,
+  meaningfulExamDate,
+} from "./verifiedExamSchedule.js";
+import {
   fetchExamSeasons,
   listExamYears,
   mergeExamSeasonYears,
@@ -169,7 +173,11 @@ function ExamInfoNew() {
   const [yearlyData, setYearlyData] = useState({});
   const [updates, setUpdates] = useState([]);
   const [faqs, setFaqs] = useState([]);
-  const [pypPapers, setPypPapers] = useState([]);
+  const [pypState, setPypState] = useState(null);
+  const [pypRetry, setPypRetry] = useState(0);
+  const scopedPyp = pypState?.examId === examId ? pypState : null;
+  const pypPapers = scopedPyp?.papers || [];
+  const pypReady = scopedPyp?.status === "ready";
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [showAllPosts, setShowAllPosts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -194,6 +202,31 @@ function ExamInfoNew() {
     fetchExamData(controller.signal);
     return () => controller.abort();
   }, [examId]);
+
+  useEffect(() => {
+    if (activeTab !== "pyp" || pypReady) return undefined;
+    const controller = new AbortController();
+    const fetchPapers = async () => {
+      try {
+        const response = await api.get(
+          `/api/previous-year-papers?exam=${encodeURIComponent(examId)}&limit=50`,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        const papers = response.data?.data;
+        setPypState({
+          examId,
+          status: "ready",
+          papers: Array.isArray(papers) ? papers : [],
+        });
+      } catch {
+        if (!controller.signal.aborted)
+          setPypState({ examId, status: "error" });
+      }
+    };
+    fetchPapers();
+    return () => controller.abort();
+  }, [activeTab, examId, pypRetry, pypReady]);
 
   const fetchExamData = async (signal) => {
     try {
@@ -221,20 +254,12 @@ function ExamInfoNew() {
       const updatesList = updatesData.data?.data || [];
       const yearlyMap = yearlyRes.data?.data || {};
 
-      const [pypResult, faqResult, infoResult] = await Promise.allSettled([
-        api.get(
-          `/api/previous-year-papers?exam=${encodeURIComponent(examId)}&limit=50`,
-        ),
+      const [faqResult, infoResult] = await Promise.allSettled([
         api.get("/api/faqs"),
         api.get("/api/exam-info"),
       ]);
 
       if (!signal?.aborted) {
-        if (pypResult.status === "fulfilled") {
-          const pypData =
-            pypResult.value.data?.data || pypResult.value.data || [];
-          setPypPapers(Array.isArray(pypData) ? pypData : []);
-        }
         if (faqResult.status === "fulfilled") {
           const faqData =
             faqResult.value.data?.data || faqResult.value.data || [];
@@ -452,16 +477,44 @@ function ExamInfoNew() {
 
   // Get current year data (must be before examStatus which depends on it)
   const currentYearData = yearlyData[selectedYear];
+  const { entry: officialExamDate, officialCalendar } = getVerifiedExamSchedule(
+    examData?.slug ?? examId,
+    selectedYear,
+  );
+  const hasCycleDate = meaningfulExamDate(currentYearData?.tier1ExamDate);
+  const cycleDateText = hasCycleDate
+    ? currentYearData.tier1ExamDate
+    : officialExamDate?.date;
+  const cycleDateLabel =
+    officialExamDate?.event === "Computer-based exam" ||
+    ["ssc-gd", "ssc-mts", "ssc-steno"].includes(examData?.slug ?? examId)
+      ? "Computer-based exam"
+      : "Tier-I Date";
 
   const normalizedImportantDates = useMemo(() => {
     const yearlyDates = normalizeImportantDates(
       currentYearData?.importantDates ?? currentYearData?.important_dates,
     );
-    if (yearlyDates.length > 0) return yearlyDates;
-    return normalizeImportantDates(
-      examData?.importantDates ?? examData?.important_dates,
-    );
-  }, [currentYearData, examData]);
+    if (!officialExamDate) {
+      return yearlyDates.length || officialCalendar
+        ? yearlyDates
+        : normalizeImportantDates(
+            examData?.importantDates ?? examData?.important_dates,
+          );
+    }
+    const isExamDate = (item) =>
+      /tier[ -]?i(?!i)\b|computer[ -]based|\bcbe\b/i.test(item.event);
+    if (
+      yearlyDates.some(
+        (item) => isExamDate(item) && meaningfulExamDate(item.date),
+      )
+    )
+      return yearlyDates;
+    return [
+      ...yearlyDates.filter((item) => !isExamDate(item)),
+      officialExamDate,
+    ];
+  }, [currentYearData, officialExamDate, officialCalendar, examData]);
 
   // Compute exam cycle status from importantDates
   const examStatus = useMemo(() => {
@@ -651,12 +704,12 @@ function ExamInfoNew() {
                   <Clock className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-300 flex-shrink-0" />
                   <div>
                     <p className="text-[8px] md:text-[10px] text-white/50 uppercase tracking-wide font-semibold">
-                      Tier-I Date
+                      {cycleDateLabel}
                     </p>
                     <p className="font-extrabold text-xs md:text-sm text-white">
-                      {currentYearData?.tier1ExamDate
-                        ? formatDate(currentYearData.tier1ExamDate)
-                        : "TBA"}
+                      {cycleDateText
+                        ? formatDate(cycleDateText)
+                        : "Check official schedule"}
                     </p>
                   </div>
                 </div>
@@ -1502,7 +1555,19 @@ function ExamInfoNew() {
                         </div>
                         {item.date ? (
                           <span className="text-indigo-600 dark:text-indigo-400 font-semibold shrink-0">
-                            {formatDate(item.date)}
+                            {item.source ? (
+                              <a
+                                href={item.source}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="underline"
+                                title="Official notice"
+                              >
+                                {item.date}
+                              </a>
+                            ) : (
+                              formatDate(item.date)
+                            )}
                           </span>
                         ) : null}
                       </div>
@@ -1510,8 +1575,23 @@ function ExamInfoNew() {
                   </div>
                 ) : (
                   <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
-                    Important dates for {selectedYear || "this exam"} have not
-                    been announced yet.
+                    No dates are published here for{" "}
+                    {selectedYear || "this exam"}.
+                    {officialCalendar && (
+                      <>
+                        {" "}
+                        Check the{" "}
+                        <a
+                          className="underline"
+                          href={officialCalendar}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          official SSC calendar
+                        </a>{" "}
+                        for updates.
+                      </>
+                    )}
                   </p>
                 )}
               </div>
@@ -1967,7 +2047,23 @@ function ExamInfoNew() {
                   Previous Year Papers
                 </h2>
                 <div className="space-y-4">
-                  {pypPapers.length > 0 ? (
+                  {!scopedPyp ? (
+                    <p role="status">Loading previous year papers…</p>
+                  ) : scopedPyp.status === "error" ? (
+                    <div role="alert">
+                      Previous year papers could not be loaded.
+                      <button
+                        type="button"
+                        className="ml-2 underline"
+                        onClick={() => {
+                          setPypState(null);
+                          setPypRetry((count) => count + 1);
+                        }}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : pypPapers.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 sm:gap-4">
                       {pypPapers.map((paper) => {
                         const paperYear = paper.pyqYear || paper.year;
@@ -2090,11 +2186,11 @@ function ExamInfoNew() {
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-white/80">Tier-I Date</span>
+                  <span className="text-white/80">{cycleDateLabel}</span>
                   <span className="font-bold">
-                    {currentYearData?.tier1ExamDate
-                      ? formatDate(currentYearData.tier1ExamDate)
-                      : "TBA"}
+                    {cycleDateText
+                      ? formatDate(cycleDateText)
+                      : "Check official schedule"}
                   </span>
                 </div>
                 <div className="flex justify-between">

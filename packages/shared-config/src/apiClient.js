@@ -25,7 +25,15 @@ import {
   ForbiddenError,
   RateLimitError,
 } from "./errors.js";
-import { getCsrfToken, setCsrfToken } from "./csrf-token-store.js";
+import { setCsrfToken } from "./csrf-token-store.js";
+import {
+  attachCsrfToken,
+  clearMultipartContentType,
+  createRefreshQueue,
+  hasUnsafeApiUrlPrefix,
+  readResponseCsrfToken,
+} from "./apiTransport.js";
+export { isValidApiEndpoint } from "./apiTransport.js";
 export {
   DataError,
   NetworkError,
@@ -75,25 +83,6 @@ function getLastRefreshTimestamp() {
 
 function setLastRefreshTimestamp(ts = Date.now()) {
   safeStorageSet(getLocalStore(), REFRESH_TIMESTAMP_KEY, String(ts));
-}
-
-/**
- * SEC-API-03: Validates that an API endpoint is a safe relative path and does NOT contain
- * protocol-relative sequences (// or /\) or backslashes that could trigger SSRF / open redirect.
- */
-export function isValidApiEndpoint(endpoint) {
-  if (typeof endpoint !== "string") return false;
-  const trimmed = endpoint.trim();
-  if (!trimmed.startsWith("/")) return false;
-  if (
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/\\") ||
-    trimmed.startsWith("\\\\") ||
-    trimmed.startsWith("\\/")
-  ) {
-    return false;
-  }
-  return true;
 }
 
 // Extract a human-readable message from an error response body.
@@ -163,6 +152,9 @@ export function createApiClient(options = {}) {
     // SEC-CLIENT-05: Reading unvalidated bearer token from Web Storage is disabled by
     // default so httpOnly cookies remain primary and cannot be overridden by rogue scripts.
     allowStorageToken = false,
+    // Web apps opt out even when rolling out against an older backend that
+    // still includes a token in its refresh JSON response.
+    allowBearerRefresh = true,
   } = options;
   const baseHeaders = headers || { "Content-Type": "application/json" };
   // Empty baseURL keeps same-origin relative requests (documented default);
@@ -177,27 +169,15 @@ export function createApiClient(options = {}) {
 
   instance.interceptors.request.use(
     (config) => {
-      // SEC-API-03: Reject protocol-relative URLs (//attacker.com or /\attacker.com)
-      // which can bypass relative URL origin restrictions and leak credentials/tokens.
-      const url = config.url;
-      if (typeof url === "string") {
-        const trimmedUrl = url.trim();
-        if (
-          trimmedUrl.startsWith("//") ||
-          trimmedUrl.startsWith("/\\") ||
-          trimmedUrl.startsWith("\\\\") ||
-          trimmedUrl.startsWith("\\/")
-        ) {
-          return Promise.reject(
-            new ValidationError(`Invalid request URL: ${url}`, { url }),
-          );
-        }
+      if (hasUnsafeApiUrlPrefix(config.url)) {
+        return Promise.reject(
+          new ValidationError(`Invalid request URL: ${config.url}`, {
+            url: config.url,
+          }),
+        );
       }
 
-      if (typeof FormData !== "undefined" && config.data instanceof FormData) {
-        delete config.headers["Content-Type"];
-        delete config.headers["content-type"];
-      }
+      clearMultipartContentType(config);
       if (!config.headers["X-Client-App"] && !config.headers["x-client-app"]) {
         config.headers["X-Client-App"] =
           headers?.["X-Client-App"] ||
@@ -219,11 +199,7 @@ export function createApiClient(options = {}) {
           safeStorageGet(getLocalStore(), "trstprep_auth_token");
         if (token) config.headers["Authorization"] = `Bearer ${token}`;
       }
-      const method = config.method?.toUpperCase();
-      if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
-        const csrfToken = getCsrfToken();
-        if (csrfToken) config.headers["X-CSRF-Token"] = csrfToken;
-      }
+      attachCsrfToken(config);
       return config;
     },
     (error) => Promise.reject(new NetworkError("Request setup failed", error)),
@@ -231,7 +207,7 @@ export function createApiClient(options = {}) {
 
   // ---- Refresh queue (shared by concurrent 401/419s) ----
   let isRefreshing = false;
-  let failedQueue = [];
+  const refreshQueue = createRefreshQueue();
   // Last successfully rotated bearer token — applied to queued replays so
   // they do not retry with the expired token that triggered the 401.
   let lastRefreshedToken = null;
@@ -240,12 +216,6 @@ export function createApiClient(options = {}) {
   // a logout / account switch discards its rotated token instead of replaying
   // the previous session's bearer.
   let authGeneration = 0;
-  const processQueue = (error) => {
-    failedQueue.forEach(({ resolve, reject }) =>
-      error ? reject(error) : resolve(),
-    );
-    failedQueue = [];
-  };
 
   /**
    * Clears every piece of per-instance auth state held by this client:
@@ -269,7 +239,7 @@ export function createApiClient(options = {}) {
     lastRefreshedToken = null;
     isRefreshing = false;
     setLastRefreshTimestamp(0);
-    processQueue(
+    refreshQueue.finish(
       new AuthenticationError("Session changed — please sign in again", null),
     );
   };
@@ -287,11 +257,7 @@ export function createApiClient(options = {}) {
   };
   const captureRotatedCsrf = (response) => {
     if (!response) return;
-    const csrfToken =
-      response.headers?.["x-csrf-token"] ||
-      response.headers?.["X-CSRF-Token"] ||
-      response.data?.data?.csrfToken ||
-      response.data?.csrfToken;
+    const csrfToken = readResponseCsrfToken(response);
     if (csrfToken) setCsrfToken(csrfToken);
   };
 
@@ -367,12 +333,12 @@ export function createApiClient(options = {}) {
                   "Session changed — please sign in again",
                   null,
                 );
-                processQueue(staleSessionError);
+                refreshQueue.finish(staleSessionError);
                 onAuthFailure?.(staleSessionError, { isRefreshFailure: true });
                 return Promise.reject(staleSessionError);
               }
               isRefreshing = false;
-              processQueue(null);
+              refreshQueue.finish(null);
               applyReplayAuth(originalRequest);
               return instance(originalRequest);
             }
@@ -395,17 +361,18 @@ export function createApiClient(options = {}) {
                   "Session changed — please sign in again",
                   null,
                 );
-                processQueue(staleSessionError);
+                refreshQueue.finish(staleSessionError);
                 onAuthFailure?.(staleSessionError, { isRefreshFailure: true });
                 return Promise.reject(staleSessionError);
               }
               // Mark successful refresh time for sibling tabs
               setLastRefreshTimestamp(Date.now());
 
-              const newAccessToken =
-                refreshRes?.data?.data?.token || refreshRes?.data?.token;
+              const newAccessToken = allowBearerRefresh
+                ? refreshRes?.data?.data?.token || refreshRes?.data?.token
+                : null;
+              lastRefreshedToken = newAccessToken || null;
               if (newAccessToken) {
-                lastRefreshedToken = newAccessToken;
                 originalRequest.headers = originalRequest.headers || {};
                 originalRequest.headers["Authorization"] =
                   `Bearer ${newAccessToken}`;
@@ -415,13 +382,13 @@ export function createApiClient(options = {}) {
                 delete originalRequest.headers["authorization"];
               }
               isRefreshing = false;
-              processQueue(null);
+              refreshQueue.finish(null);
               return instance(originalRequest);
             } catch (refreshError) {
               // A reset during the in-flight refresh already cleared the auth
               // state; do not clobber the *new* session's refresh flag or queue.
               if (authGeneration !== refreshGeneration) {
-                processQueue(
+                refreshQueue.finish(
                   new AuthenticationError(
                     "Session changed — please sign in again",
                     null,
@@ -447,7 +414,7 @@ export function createApiClient(options = {}) {
                   : refreshError;
               if (typedRefreshError.status === undefined && refreshStatus)
                 typedRefreshError.status = refreshStatus;
-              processQueue(typedRefreshError);
+              refreshQueue.finish(typedRefreshError);
               if (refreshStatus === 401 || refreshStatus === 419)
                 onAuthFailure?.(typedRefreshError, { isRefreshFailure: true });
               return Promise.reject(typedRefreshError);
@@ -469,9 +436,7 @@ export function createApiClient(options = {}) {
 
           return executeRefresh();
         }
-        return new Promise((resolve, reject) =>
-          failedQueue.push({ resolve, reject }),
-        ).then(() => {
+        return refreshQueue.wait().then(() => {
           applyReplayAuth(originalRequest);
           return instance(originalRequest);
         });

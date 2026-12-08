@@ -144,7 +144,7 @@ describe("Group 3 Admin Fixes", () => {
     );
   });
 
-  it("ExamInfoManager keeps Step 2 notification separate from Step 4 importantDates and validates categoryId", async () => {
+  it("ExamInfoManager directs annual edits to Exam Seasons and validates categoryId", async () => {
     mockGet.mockImplementation((url) => {
       if (url === "/admin/exam-info") {
         return Promise.resolve({ data: { success: true, data: [] } });
@@ -174,13 +174,11 @@ describe("Group 3 Admin Fixes", () => {
     );
     fireEvent.click(screen.getAllByText("Add Exam")[0]);
 
-    // Series selector should be a <select> populated from /admin/test-series
-    const seriesSelect = document.getElementById("test-series-id");
-    expect(seriesSelect.tagName).toBe("SELECT");
-    expect(
-      screen.getByRole("option", { name: "SSC CGL Pro Series" }),
-    ).toBeInTheDocument();
-
+    expect(document.getElementById("test-series-id")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Exam Seasons" })).toHaveAttribute(
+      "href",
+      "/admin/exam-seasons",
+    );
     // Clear categoryId and submit -> should warn about required Category
     fireEvent.change(document.getElementById("exam-id"), {
       target: { value: "ssc-cgl" },
@@ -196,21 +194,13 @@ describe("Group 3 Admin Fixes", () => {
       expect(mockToast.error).toHaveBeenCalledWith("Please select a Category"),
     );
 
-    // Step 2 notification vs Step 4 importantDates do not overwrite each other
     fireEvent.click(screen.getByText("Details"));
-    fireEvent.change(document.getElementById("notification-details"), {
-      target: { value: "Official Notification 2026" },
-    });
-
-    fireEvent.click(screen.getByText("Dates"));
-    fireEvent.change(document.getElementById("all-important-dates"), {
-      target: { value: "Exam Date: 12/06/2026" },
-    });
-
-    fireEvent.click(screen.getByText("Details"));
-    expect(document.getElementById("notification-details").value).toBe(
-      "Official Notification 2026",
-    );
+    expect(
+      document.getElementById("notification-details"),
+    ).not.toBeInTheDocument();
+    expect(
+      document.getElementById("all-important-dates"),
+    ).not.toBeInTheDocument();
   });
 
   it("TagConfigsManager omits empty filterKey and surfaces seed errors", async () => {

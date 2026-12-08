@@ -1,62 +1,18 @@
-import { useState, useEffect, useRef } from "react";
 import { ScrollReveal } from "../../../shared/components";
 import { Users, Target, BookOpen } from "lucide-react";
 
-function AnimatedCounter({ end, duration = 1500, suffix = "" }) {
-  const [count, setCount] = useState(0);
-  const [hasStarted, setHasStarted] = useState(false);
-  const countRef = useRef(null);
-
-  useEffect(() => {
-    const target = Number(end) || 0;
-    if (target === 0) return;
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setHasStarted(true);
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.1 },
-    );
-
-    if (countRef.current) observer.observe(countRef.current);
-    return () => observer.disconnect();
-  }, [end]);
-
-  useEffect(() => {
-    if (!hasStarted) return;
-    const target = Number(end) || 0;
-    let startTimestamp = null;
-
-    const step = (timestamp) => {
-      if (!startTimestamp) startTimestamp = timestamp;
-      const progress = Math.min((timestamp - startTimestamp) / duration, 1);
-      const easeProgress = 1 - Math.pow(1 - progress, 3);
-      setCount(Math.floor(easeProgress * target));
-      if (progress < 1) {
-        requestAnimationFrame(step);
-      } else {
-        setCount(target);
-      }
-    };
-
-    const rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [hasStarted, end, duration]);
-
-  const target = Number(end) || 0;
-  const hasValue = end !== null && end !== undefined;
-  // Before the counter scrolls into view, show the real target instead of the
-  // pre-animation zero. That zero used to render as "0+" next to the suffix,
-  // which looked like a failed fetch even when the data had already arrived.
-  const display = hasStarted ? count : target;
-
+function StatCount({ value, suffix = "" }) {
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(Number(value))
+  ) {
+    return <span aria-label="Count unavailable">—</span>;
+  }
   return (
-    <span ref={countRef}>
-      {hasValue ? display.toLocaleString() : "—"}
-      {hasValue && display > 0 ? suffix : ""}
+    <span>
+      {Number(value).toLocaleString()}
+      {suffix}
     </span>
   );
 }
@@ -168,7 +124,7 @@ function StatsSection({
                     {pending ? (
                       <StatValuePlaceholder label={stat.label} />
                     ) : (
-                      <AnimatedCounter end={stat.value} suffix={stat.suffix} />
+                      <StatCount value={stat.value} suffix={stat.suffix} />
                     )}
                   </div>
                   <div className="text-purple-200/80 text-[10px] sm:text-xs font-semibold truncate max-w-full">
@@ -185,4 +141,3 @@ function StatsSection({
 }
 
 export default StatsSection;
-export { AnimatedCounter };

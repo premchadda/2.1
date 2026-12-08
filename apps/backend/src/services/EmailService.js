@@ -6,6 +6,10 @@
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
 import { createRequire } from "module";
 import logger from "../infrastructure/logger/logger.js";
+import {
+  createSmtpDelivery,
+  getFrontendEmailUrl as getFrontendUrl,
+} from "../infrastructure/email/smtpDelivery.js";
 const require = createRequire(import.meta.url);
 
 const DISABLED_PROVIDERS = new Set(["none", "disabled", "off"]);
@@ -23,18 +27,12 @@ const escapeHtml = (unsafe) => {
     .replace(/'/g, "&#039;");
 };
 
-const getFrontendUrl = () => {
-  const isHttps = process.env.ENFORCE_HTTPS === "true";
-  return (
-    process.env.FRONTEND_URL || `${isHttps ? "https" : "http"}://localhost:3000`
-  );
-};
-
 class EmailService {
   constructor() {
     this.provider = (process.env.EMAIL_PROVIDER || "none").toLowerCase();
     this.fromEmail = process.env.FROM_EMAIL || "noreply@trstprep.com";
     this.fromName = process.env.FROM_NAME || "Trstprep";
+    this.smtpDelivery = createSmtpDelivery();
     this.setupProvider();
   }
 
@@ -293,23 +291,7 @@ class EmailService {
   }
 
   async getTransporter() {
-    if (this.transporter) return this.transporter;
-    try {
-      this.nodemailer = require("nodemailer");
-      this.transporter = this.nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port: process.env.SMTP_PORT,
-        secure: process.env.SMTP_SECURE === "true",
-        auth: {
-          user: process.env.SMTP_USER,
-          pass: process.env.SMTP_PASSWORD,
-        },
-      });
-      return this.transporter;
-    } catch (e) {
-      logger.error("SMTP dynamic initialization failed:", e.message);
-      return null;
-    }
+    return this.smtpDelivery.getTransporter();
   }
 
   /**

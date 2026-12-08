@@ -926,6 +926,7 @@ export default function QuestionViewer({
       {reviewMode &&
         (!isReattemptActive || hasReattemptedCurrentQ) &&
         [
+          currentQ?.targetSeconds,
           currentQ?.speedTip,
           currentQ?.predictedWeight,
           currentQ?.method,
@@ -938,8 +939,12 @@ export default function QuestionViewer({
             aria-label="Speed review guidance"
           >
             {[
+              [
+                "Time target",
+                currentQ.targetSeconds ? `${currentQ.targetSeconds} s` : null,
+              ],
               ["Speed tip", currentQ.speedTip],
-              ["Predicted weight", currentQ.predictedWeight],
+              ["Predicted weight (editor estimate)", currentQ.predictedWeight],
               ["Method", currentQ.method],
               ["Trap", currentQ.trap],
             ].map(([label, value]) =>

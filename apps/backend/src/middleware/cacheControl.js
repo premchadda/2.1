@@ -1,9 +1,5 @@
 // PERF-05: Per-route cache-control headers based on data volatility.
-const staticEndpoints = [
-  "/api/series",
-  "/api/test-series",
-  "/api/exams",
-  "/api/videos",
+const staticEndpoints = new Set([
   "/api/subscriptions/plans",
   "/api/subscription-plans",
   "/api/exam-categories",
@@ -12,16 +8,8 @@ const staticEndpoints = [
   "/api/public-stats",
   "/api/settings/public",
   "/api/testimonials",
-  "/api/study",
   "/api/faqs",
-];
-
-const noCacheEndpoints = [
-  "/api/users/",
-  "/api/me",
-  "/api/sessions",
-  "/api/auth/",
-];
+]);
 
 const cacheControl = (req, res, next) => {
   const path = req.path;
@@ -36,22 +24,19 @@ const cacheControl = (req, res, next) => {
     res.set("Cache-Control", "private, no-store, must-revalidate");
     res.set("Vary", "Cookie, Authorization");
   }
-  // User-specific data — never cache
-  else if (noCacheEndpoints.some((prefix) => path.startsWith(prefix))) {
-    res.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
-  }
-  // Rarely-changing public data — cache for 5 minutes. Match the endpoint or
-  // any of its sub-paths (e.g. /api/test-series/123, not just the exact path).
+  // Only exact, audited public endpoints may be cached. Never inherit that
+  // decision for nested resources, or for browsing with session credentials.
   else if (
-    staticEndpoints.some(
-      (prefix) => path === prefix || path.startsWith(`${prefix}/`),
-    )
+    (req.method === "GET" || req.method === "HEAD") &&
+    !req.headers?.authorization &&
+    !req.headers?.cookie &&
+    staticEndpoints.has(path)
   ) {
     res.set("Cache-Control", "public, max-age=300");
     res.set("Vary", "Accept-Encoding, Cookie, Authorization, Origin");
   }
   // SEC-EDGE-07: Default fallback for all other API endpoints
-  else if (path.startsWith("/api/")) {
+  else if (path === "/api" || path.startsWith("/api/")) {
     res.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
   }
 

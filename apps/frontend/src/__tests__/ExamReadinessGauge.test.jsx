@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import ExamReadinessGauge from "../pages/dashboard/components/ExamReadinessGauge";
+import { api } from "../shared/lib/dataService";
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
 vi.mock("../shared/lib/dataService", () => ({
@@ -49,11 +50,11 @@ describe("ExamReadinessGauge Component", () => {
     });
   });
 
-  const renderComponent = () =>
+  const renderComponent = (category = "OBC") =>
     render(
       <MemoryRouter future={ROUTER_FUTURE_FLAGS}>
         <QueryClientProvider client={queryClient}>
-          <ExamReadinessGauge />
+          <ExamReadinessGauge category={category} userId={22} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
@@ -73,6 +74,21 @@ describe("ExamReadinessGauge Component", () => {
     expect(screen.getByText("+16 marks")).toBeDefined();
     expect(screen.getByText("79%")).toBeDefined();
     expect(screen.getByText("97.3")).toBeDefined();
+  });
+
+  it("reads the saved category on a fresh render and does not default a missing category", async () => {
+    const view = renderComponent(" sc ");
+    await screen.findByText("Category: SC");
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringContaining("category=SC"),
+    );
+    view.unmount();
+
+    vi.clearAllMocks();
+    renderComponent(null);
+    expect(screen.getByText("Choose a category in your profile")).toBeDefined();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(screen.queryByText("Category: UR")).toBeNull();
   });
 
   it("renders high-ROI actionable topic lift recommendations", async () => {

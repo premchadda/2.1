@@ -146,15 +146,24 @@ const resolveExamCategory = async (rawCategory, rawExamCategoryId) => {
   };
 };
 
-const resolveSeasonId = async (raw) => {
+const seasonIdFrom = (body) =>
+  Object.hasOwn(body, "season_id") ? body.season_id : body.seasonId;
+
+const resolveSeasonId = async (raw, examId) => {
   if (raw === undefined) return { provided: false, seasonId: undefined };
   if (raw === null || String(raw).trim() === "")
     return { provided: true, seasonId: null };
+  if (examId == null)
+    return {
+      provided: true,
+      error: "Choose an exam before assigning an exam cycle.",
+    };
   const text = String(raw).trim();
   const { rows } = await pool.query(
-    `SELECT id FROM exam_seasons
-     WHERE (id::text = $1 OR LOWER(slug) = LOWER($1))
-       AND COALESCE(is_deleted, false) = false
+    `SELECT id, exam_id FROM exam_seasons
+     WHERE (id::text = $1 OR LOWER(season_slug) = LOWER($1))
+       AND NOT COALESCE(is_deleted, false)
+     ORDER BY (id::text = $1) DESC, id
      LIMIT 1`,
     [text],
   );
@@ -162,6 +171,12 @@ const resolveSeasonId = async (raw) => {
     return {
       provided: true,
       error: `Invalid seasonId: "${raw}". Must be a valid exam season ID or slug.`,
+    };
+  }
+  if (String(rows[0].exam_id) !== String(examId)) {
+    return {
+      provided: true,
+      error: "The selected exam cycle belongs to a different exam.",
     };
   }
   return { provided: true, seasonId: rows[0].id };
@@ -472,8 +487,8 @@ router.post(
       });
     }
 
-    const rawSeason = body.season_id ?? body.seasonId;
-    const seasonResolution = await resolveSeasonId(rawSeason);
+    const rawSeason = seasonIdFrom(req.body);
+    const seasonResolution = await resolveSeasonId(rawSeason, resolvedExamId);
     if (seasonResolution.error) {
       return res.status(400).json({
         success: false,
@@ -606,14 +621,28 @@ router.put(
       }
     }
 
-    if ("season_id" in req.body || "seasonId" in req.body) {
-      const rawSeason = req.body.season_id ?? req.body.seasonId;
-      const seasonResolution = await resolveSeasonId(rawSeason);
+    const hasSeasonInput = "season_id" in req.body || "seasonId" in req.body;
+    const existingSeasonId = series.seasonId ?? series.season_id;
+    const effectiveExamId =
+      examInput === undefined
+        ? (series.examId ?? series.exam_id ?? null)
+        : payload.exam_id;
+    // Changing the exam must not leave a now-mismatched existing cycle.
+    if (
+      hasSeasonInput ||
+      (examInput !== undefined && existingSeasonId != null)
+    ) {
+      const rawSeason = hasSeasonInput
+        ? seasonIdFrom(req.body)
+        : existingSeasonId;
+      const seasonResolution = await resolveSeasonId(
+        rawSeason,
+        effectiveExamId,
+      );
       if (seasonResolution.error) {
-        return res.status(400).json({
-          success: false,
-          message: seasonResolution.error,
-        });
+        return res
+          .status(400)
+          .json({ success: false, message: seasonResolution.error });
       }
       payload.season_id = seasonResolution.seasonId;
       payload.seasonId = seasonResolution.seasonId;

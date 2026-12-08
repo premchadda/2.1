@@ -21,6 +21,8 @@ describe("PII Dual-Delimiter Auto-Detection & Cross-Cipher Decryption", () => {
     expect(enc).toContain("::");
     const parts = enc.split("::");
     expect(parts.length).toBe(3);
+    expect(Buffer.from(parts[0], "base64")).toHaveLength(12);
+    expect(Buffer.from(parts[1], "base64")).toHaveLength(16);
 
     const decrypted = decryptPii(enc);
     expect(decrypted).toBe(testPhone);
@@ -54,6 +56,25 @@ describe("PII Dual-Delimiter Auto-Detection & Cross-Cipher Decryption", () => {
     // Both decryptPii and decryptValue should successfully auto-detect and decrypt
     expect(decryptPii(legacyHex)).toBe(testPhone);
     expect(decryptValue(legacyHex)).toBe(testPhone);
+  });
+
+  test.each([
+    ["base64", "::"],
+    ["base64", ":"],
+    ["hex", "::"],
+    ["hex", ":"],
+  ])("keeps full-length GCM payloads readable (%s, %s)", (encoding, delimiter) => {
+    const parts = encryptPii(testPhone).split("::").map((part) =>
+      Buffer.from(part, "base64").toString(encoding)
+    );
+    expect(decryptPii(parts.join(delimiter))).toBe(testPhone);
+  });
+
+  test("an incomplete legacy hex tag never yields a plaintext value", () => {
+    const value = [Buffer.alloc(12), Buffer.alloc(8), Buffer.from("fixture")]
+      .map((part) => part.toString("hex"))
+      .join("::");
+    expect(decryptPii(value)).toBe(value);
   });
 
   test("Legacy CBC 2-part hex format is auto-detected and decrypted", () => {

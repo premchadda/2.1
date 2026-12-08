@@ -128,14 +128,10 @@ export default function SubjectRelationsManager() {
         if (materialIdToSubjectId.has(String(matId))) {
           return materialIdToSubjectId.get(String(matId));
         }
-        // Only fall back to raw studyMaterialId when bridge data is unavailable
-        if (studyMaterials.length === 0) {
-          return String(matId);
-        }
       }
       return "";
     },
-    [materialIdToSubjectId, studyMaterials.length],
+    [materialIdToSubjectId],
   );
 
   // Precomputed stats map for all subjects to avoid O(subjects * items) scans during render

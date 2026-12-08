@@ -1,3 +1,9 @@
+import {
+  testQuestionPlacementJoin,
+  testQuestionPlacementFilter,
+  testQuestionDisplayOrder,
+  testQuestionNumber,
+} from "../tests/questionPlacements.js";
 import { BaseRepository } from "../../infrastructure/repository/base.repository.js";
 
 export class QuestionRepository extends BaseRepository {
@@ -7,12 +13,12 @@ export class QuestionRepository extends BaseRepository {
 
   async findByTestId(testId) {
     return this.queryRaw(
-      `SELECT q.*, tq.marks as junction_marks, tq.negative_marks as junction_neg_marks,
-              tq.order_index, tq.section_id
-       FROM questions q
-       JOIN test_questions tq ON q.id = tq.question_id
-       WHERE tq.test_id = $1 AND q.is_active = true
-       ORDER BY tq.order_index`,
+      `SELECT q.*, tq.test_id, tq.section_id, ${testQuestionNumber} AS question_number,
+              ${testQuestionDisplayOrder} AS order_index, COALESCE(tq.marks, q.marks) AS marks,
+              COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks, tq.marks AS junction_marks, tq.negative_marks AS junction_neg_marks
+       FROM questions q ${testQuestionPlacementJoin}
+       WHERE ${testQuestionPlacementFilter}
+       ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
       [testId],
     );
   }
@@ -46,8 +52,21 @@ export class QuestionRepository extends BaseRepository {
         const testId = q.testId || q.test_id;
         if (testId) {
           await client.query(
-            "INSERT INTO test_questions (test_id, question_id, order_index) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-            [testId, result.rows[0].id, q.orderIndex || q.order_index || 0],
+            `INSERT INTO test_questions (test_id, question_id, order_index, question_number, section_id)
+             VALUES ($1, $2, $3, $4, (
+               SELECT id FROM test_sections WHERE id = $5 AND (test_id IS NULL OR test_id = $1)
+             )) ON CONFLICT DO NOTHING`,
+            [
+              testId,
+              result.rows[0].id,
+              q.orderIndex ??
+                q.order_index ??
+                q.questionNumber ??
+                q.question_number ??
+                0,
+              q.questionNumber ?? q.question_number ?? null,
+              q.sectionId ?? q.section_id ?? null,
+            ],
           );
         }
       }
@@ -73,8 +92,21 @@ export class QuestionRepository extends BaseRepository {
       const testId = q.testId || q.test_id;
       if (testId) {
         await this.executeRaw(
-          "INSERT INTO test_questions (test_id, question_id, order_index) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-          [testId, inserted.id, q.orderIndex || q.order_index || 0],
+          `INSERT INTO test_questions (test_id, question_id, order_index, question_number, section_id)
+             VALUES ($1, $2, $3, $4, (
+               SELECT id FROM test_sections WHERE id = $5 AND (test_id IS NULL OR test_id = $1)
+             )) ON CONFLICT DO NOTHING`,
+          [
+            testId,
+            inserted.id,
+            q.orderIndex ??
+              q.order_index ??
+              q.questionNumber ??
+              q.question_number ??
+              0,
+            q.questionNumber ?? q.question_number ?? null,
+            q.sectionId ?? q.section_id ?? null,
+          ],
         );
       }
       count++;

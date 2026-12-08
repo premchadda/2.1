@@ -1,3 +1,5 @@
+import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
+import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
@@ -127,9 +129,11 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
             ts.path AS section_path,
             ts.component_level AS section_level,
             version.id AS question_version_id,
+            version.version_number AS question_version_number,
             p.content AS passage_content,
             p.content_hi AS passage_content_hi,
-            p.title AS passage_title
+            p.title AS passage_title,
+            pb.blank_keys AS passage_blanks
      FROM questions q
      ${testQuestionPlacementJoin}
      LEFT JOIN passages p
@@ -137,10 +141,18 @@ export const fetchQuestionsByTestId = async (testId, db = dbHelpers.pool) => {
      LEFT JOIN test_sections ts
        ON ts.id = ${sectionId} AND (ts.test_id IS NULL OR ts.test_id = $1)
      LEFT JOIN LATERAL (
-       SELECT id FROM question_versions
+       SELECT id, version_number FROM question_versions
        WHERE question_id = q.id AND is_current = true
        ORDER BY version_number DESC LIMIT 1
      ) version ON true
+     LEFT JOIN LATERAL (
+       SELECT ARRAY_AGG(
+         blank_key
+         ORDER BY NULLIF(regexp_replace(blank_key, '[^0-9]', '', 'g'), '')::int NULLS LAST, blank_key
+       ) AS blank_keys
+       FROM passage_blanks
+       WHERE passage_id = q.passage_id
+     ) pb ON q.passage_id IS NOT NULL
      WHERE ${testQuestionPlacementFilter}
      ORDER BY ${testQuestionDisplayOrder} NULLS LAST, ${testQuestionNumber} NULLS LAST, q.id`,
     [testId],
@@ -266,6 +278,8 @@ export const fetchQuestionsFromJsonFile = async (test) => {
             : null,
         optionIds: q.optionIds ?? q.option_ids ?? null,
         option_ids: q.optionIds ?? q.option_ids ?? null,
+        correctOptionIds: q.correctOptionIds ?? q.correct_option_ids ?? null,
+        correct_option_ids: q.correctOptionIds ?? q.correct_option_ids ?? null,
         difficulty: q.difficulty,
         marks: q.marks,
         negativeMarks: q.negativeMarks,
@@ -288,6 +302,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         testId: content.testId,
         test_id: content.testId,
         sourceConfig: q.sourceConfig ?? q.source,
+        ...getReviewSpeedGuidance(q),
         imageAssetId: q.imageAssetId ?? q.image_asset_id,
         imageUrl: q.imageUrl ?? q.image_url ?? q.image,
         isActive: true,
@@ -635,6 +650,12 @@ export const fetchAttemptSnapshotQuestions = async (
             reconstructedPassage?.id ??
             null,
           questionVersionId: r.question_version_id,
+          questionVersionNumber: meta.questionVersionNumber,
+          passageBlanks: meta.passageBlanks,
+          clozeMetadata: meta.clozeMetadata,
+          sectionLevel: meta.sectionLevel,
+          section_level: meta.sectionLevel,
+          solutionImageUrl: meta.solutionImageUrl,
           questionRevisionId: meta.questionRevisionId,
           answerKeyRevisionId: meta.answerKeyRevisionId,
           questionNumber: r.question_number,
@@ -654,6 +675,7 @@ export const fetchAttemptSnapshotQuestions = async (
           sectionId: r.section_id,
           section_id: r.section_id,
           orderIndex: r.order_index,
+          ...getReviewSpeedGuidance({ metadata: meta }),
           metadata: meta,
         };
       });
@@ -902,6 +924,7 @@ export const saveAttemptQuestionSnapshots = async (
       metadata: {
         snapshotFormat: 2,
         ...revisions,
+        reviewSpeedGuidance: getReviewSpeedGuidance(q),
         sourceQuestionId: id,
         publicQuestionId: q.publicId ?? q.public_id ?? null,
         publicQuestionIdUuid: q.publicIdUuid ?? q.public_id_uuid ?? null,
@@ -930,6 +953,18 @@ export const saveAttemptQuestionSnapshots = async (
         directions: q.directions ?? null,
         directionsHi: q.directionsHi ?? q.directions_hi ?? null,
         questionFormat: q.questionFormat ?? q.question_format ?? null,
+        questionVersionNumber:
+          q.questionVersionNumber ??
+          q.question_version_number ??
+          q.version ??
+          null,
+        passageBlanks: q.passageBlanks ?? q.passage_blanks ?? null,
+        clozeMetadata:
+          q.clozeMetadata ??
+          q.cloze_metadata ??
+          (q.sourceConfig ?? q.source_config)?.cloze ??
+          null,
+        solutionImageUrl: q.solutionImageUrl ?? q.solution_image_url ?? null,
         sectionPath: q.sectionPath ?? q.section_path ?? null,
         sectionLevel: q.sectionLevel ?? q.section_level ?? null,
         questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
@@ -1232,6 +1267,14 @@ export const sanitizeQuestionForAttempt = (question) => {
     sourceConfig,
     source_config,
     answerKeyRevisionId,
+    speedTip,
+    speed_tip,
+    predictedWeight,
+    predicted_weight,
+    method,
+    trap,
+    targetSeconds,
+    target_seconds,
     ...safeQuestion
   } = question;
 
@@ -1448,7 +1491,7 @@ export const getRankAndPercentile = async (
   testId,
   attempt,
   testMeta = {},
-  userCategory = "UR",
+  userCategory = null,
 ) => {
   // Score 0 is valid (e.g. all wrong or zero). Only skip when attempt or score is missing/NaN.
   if (
@@ -1488,7 +1531,7 @@ export const getRankAndPercentile = async (
                   NULLIF(to_jsonb(a)->>'wrong', '')::int,
                   NULLIF(to_jsonb(a)->>'wrong_answers', '')::int
                 ) AS wrong_count,
-                COALESCE(u.category, 'UR') as user_category
+                u.category AS user_category
          FROM attempts a
          LEFT JOIN users u ON u.id = a.user_id
          WHERE a.test_id = $1 AND (a.is_completed = true OR a.status IN ('completed', 'submitted', 'Completed', 'Submitted'))
@@ -1501,7 +1544,7 @@ export const getRankAndPercentile = async (
         userId: row.user_id,
         testId: row.test_id,
         test_id: row.test_id,
-        category: row.user_category || "UR",
+        category: normalizeReservationCategory(row.user_category),
         score: Number(row.score || 0),
         timeSpent: row.time_spent,
         accuracy:
@@ -1570,9 +1613,7 @@ export const getRankAndPercentile = async (
   // Include the current attempt in the calculation without double-counting the user
   const currentUserId = attempt?.userId || attempt?.user_id;
   const attemptKey = String(currentUserId || attempt?._id || attempt?.id);
-  const normalizedUserCategory = String(
-    userCategory || attempt?.category || "UR",
-  ).toUpperCase();
+  const normalizedUserCategory = normalizeReservationCategory(userCategory);
   userBestMap.set(attemptKey, {
     ...attempt,
     category: normalizedUserCategory,
@@ -1622,11 +1663,16 @@ export const getRankAndPercentile = async (
   }
 
   // Category-wise ranking
-  const sameCategoryAttempts = bestAttempts.filter(
-    (a) => String(a.category || "UR").toUpperCase() === normalizedUserCategory,
-  );
-  const categoryParticipants = Math.max(1, sameCategoryAttempts.length);
-  let categoryRank = 1;
+  const sameCategoryAttempts = normalizedUserCategory
+    ? bestAttempts.filter(
+        (a) =>
+          normalizeReservationCategory(a.category) === normalizedUserCategory,
+      )
+    : [];
+  const categoryParticipants = normalizedUserCategory
+    ? sameCategoryAttempts.length
+    : null;
+  let categoryRank = normalizedUserCategory ? 1 : null;
   for (const other of sameCategoryAttempts) {
     if (idsMatch(other._id || other.id, attempt._id || attempt.id)) continue;
     const otherScore = Number(other.score ?? 0);
@@ -1761,15 +1807,14 @@ export const getRankAndPercentile = async (
     cutoffs = {};
     for (const [cat, val] of Object.entries(configuredCatCutoffs)) {
       if (val !== null && val !== undefined && !isNaN(Number(val))) {
-        cutoffs[cat] = Number(val);
+        cutoffs[normalizeReservationCategory(cat) ?? cat] = Number(val);
       }
     }
-    if (cutoffs[normalizedUserCategory] !== undefined) {
+    if (
+      normalizedUserCategory &&
+      cutoffs[normalizedUserCategory] !== undefined
+    ) {
       targetCategoryCutoff = cutoffs[normalizedUserCategory];
-    } else if (cutoffs.UR !== undefined) {
-      targetCategoryCutoff = cutoffs.UR;
-    } else if (baseCutoff !== null) {
-      targetCategoryCutoff = baseCutoff;
     }
   } else if (baseCutoff !== null) {
     cutoffs = { [normalizedUserCategory || "Cutoff"]: baseCutoff };
@@ -1778,7 +1823,7 @@ export const getRankAndPercentile = async (
 
   const userScore = Number(attempt.score ?? 0);
   const isCutoffCleared =
-    targetCategoryCutoff !== null ? userScore >= targetCategoryCutoff : true;
+    targetCategoryCutoff !== null ? userScore >= targetCategoryCutoff : null;
   const cutoffMargin =
     targetCategoryCutoff !== null
       ? Number((userScore - targetCategoryCutoff).toFixed(2))
@@ -1915,9 +1960,6 @@ export const buildResultPayload = (
       communityStatsMap[`idx_${idx}`] ??
       null;
 
-    const source = q.sourceConfig ?? q.source_config ?? {};
-    const drillMetadata = source.speedDrill ?? source.speed_drill ?? source;
-
     return {
       id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
       text: getQuestionText(q),
@@ -1947,20 +1989,7 @@ export const buildResultPayload = (
       chapter: q.chapter || q.chapterName || null,
       subtopic: q.subtopic || null,
       difficulty: q.difficulty || "Medium",
-      speedTip:
-        q.speedTip ??
-        q.speed_tip ??
-        drillMetadata.speedTip ??
-        drillMetadata.speed_tip ??
-        null,
-      predictedWeight:
-        q.predictedWeight ??
-        q.predicted_weight ??
-        drillMetadata.predictedWeight ??
-        drillMetadata.predicted_weight ??
-        null,
-      method: q.method ?? drillMetadata.method ?? null,
-      trap: q.trap ?? drillMetadata.trap ?? null,
+      ...getReviewSpeedGuidance(q),
       explanation: q.explanation || "",
       marks: qMarks,
       negativeMarks: qNeg,

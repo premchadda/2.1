@@ -505,6 +505,7 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
       // Return consistent numeric `id` (and `_id` / `numericId`) alongside `public_id`
       // so integer FK comparisons (chapterId, topicId, unitId, subjectId) match reliably.
       let cols = 'slug, is_active as "isActive"';
+      let subjectFilterSql = '"subject_id"';
       switch (collection) {
         case "studyMaterials":
           cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, "order" as "orderIndex"`;
@@ -529,9 +530,21 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
           cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject_id as "subjectId"${hasPartId ? ', part_id as "partId"' : ""}, order_index as "orderIndex", order_index as "sortOrder"${hasDesc ? ", description" : ""}${hasIcon ? ", icon" : ""}`;
           break;
         }
-        case "chapters":
-          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", subject_id as "subjectId", order_index as "orderIndex", order_index as "sortOrder"`;
+        case "chapters": {
+          const hasMaterialSubject = await hasColumnSafe(
+            "study_materials",
+            "subject_id",
+          );
+          // The bridge is a real foreign relationship, never an equality of
+          // sequence-generated IDs from two independent tables.
+          const canonicalSubject = hasMaterialSubject
+            ? `COALESCE(subject_id, (SELECT m.subject_id FROM study_materials m
+                 WHERE m.id = subject_chapters.study_material_id AND NOT COALESCE(m.is_deleted, false)))`
+            : "subject_id";
+          subjectFilterSql = canonicalSubject;
+          cols += `, id, id as "_id", id as "numericId"${publicIdCols}, title, description, icon, study_material_id as "studyMaterialId", unit_id as "unitId", ${canonicalSubject} as "subjectId", order_index as "orderIndex", order_index as "sortOrder"`;
           break;
+        }
         case "topics":
           cols += `, id, id as "_id", id as "numericId"${publicIdCols}, name, subject, description, icon, chapter_id as "chapterId", subject_id as "subjectId", order_index as "orderIndex", order_index as "sortOrder"`;
           break;
@@ -568,7 +581,9 @@ curriculumCrudRoutes.forEach(({ path, collection }) => {
         } else {
           params.push(raw);
         }
-        conditions.push(`"${snakeCol}" = $${params.length}`);
+        conditions.push(
+          `${snakeCol === "subject_id" ? subjectFilterSql : `"${snakeCol}"`} = $${params.length}`,
+        );
       }
 
       const orderBy = COLLECTION_ORDER[collection] || "id ASC";

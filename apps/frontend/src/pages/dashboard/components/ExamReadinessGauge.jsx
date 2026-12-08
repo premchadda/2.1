@@ -14,6 +14,7 @@ import {
   BookOpen,
   HelpCircle,
 } from "lucide-react";
+import { savedReservationCategory } from "../../../shared/utils/reservationCategory.js";
 import { api } from "../../../shared/lib/dataService";
 
 const EXAMS = [
@@ -24,15 +25,18 @@ const EXAMS = [
   { id: "rrb_ntpc", label: "RRB NTPC (CBT-1)" },
 ];
 
-const CATEGORIES = ["UR", "OBC", "EWS", "SC", "ST"];
-
-export default function ExamReadinessGauge({ className = "" }) {
+export default function ExamReadinessGauge({
+  className = "",
+  category,
+  userId,
+}) {
   const [selectedExam, setSelectedExam] = useState("ssc_cgl");
-  const [selectedCategory, setSelectedCategory] = useState("UR");
+  const selectedCategory = savedReservationCategory(category);
   const [showProbInfo, setShowProbInfo] = useState(false);
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["exam-readiness", selectedExam, selectedCategory],
+    queryKey: ["exam-readiness", userId, selectedExam, selectedCategory],
+    enabled: Boolean(selectedCategory),
     queryFn: async () => {
       const res = await api.get(
         `/api/intelligence/exam-readiness?exam=${encodeURIComponent(selectedExam)}&category=${encodeURIComponent(selectedCategory)}`,
@@ -44,6 +48,27 @@ export default function ExamReadinessGauge({ className = "" }) {
   });
 
   const readiness = data;
+
+  if (!selectedCategory) {
+    return (
+      <div
+        className={`rounded-2xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800 ${className}`}
+      >
+        <p className="text-sm font-bold">
+          Exam Readiness &amp; Cutoff Predictor
+        </p>
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          <Link
+            className="font-semibold text-indigo-600 dark:text-indigo-300"
+            to="/dashboard?tab=personal"
+          >
+            Choose a category in your profile
+          </Link>{" "}
+          to see your category cutoff.
+        </p>
+      </div>
+    );
+  }
 
   if (isLoading && !data) {
     return (
@@ -213,18 +238,9 @@ export default function ExamReadinessGauge({ className = "" }) {
             ))}
           </select>
 
-          <select
-            aria-label="Category"
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="min-h-[40px] flex-1 sm:flex-initial text-xs font-bold px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
-          >
-            {CATEGORIES.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
+          <span className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold dark:border-gray-700">
+            Category: {selectedCategory}
+          </span>
         </div>
       </div>
 
@@ -431,4 +447,6 @@ export default function ExamReadinessGauge({ className = "" }) {
 
 ExamReadinessGauge.propTypes = {
   className: PropTypes.string,
+  category: PropTypes.string,
+  userId: PropTypes.oneOfType([PropTypes.number, PropTypes.string]),
 };

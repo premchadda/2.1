@@ -83,17 +83,14 @@ export async function readQuestionRelationships(db, question) {
     db.query(
       `WITH links AS (
          SELECT test_id FROM test_questions WHERE question_id = $1
-         UNION
-         SELECT q.test_id FROM questions q
-         WHERE q.id = $1 AND q.test_id IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM test_questions WHERE question_id = q.id)
+
        )
        SELECT link.test_id AS "testId", t.title AS "testTitle",
               ${placement.sectionId} AS "sectionId", s.name AS "sectionTitle",
               ${placement.number} AS "questionNumber", ${placement.order} AS "orderIndex",
               COALESCE(tq.marks, q.marks) AS marks,
               COALESCE(tq.negative_marks, q.negative_marks) AS "negativeMarks",
-              CASE WHEN tq.question_id IS NULL THEN 'legacy' ELSE 'junction' END AS source,
+              'junction' AS source,
               CASE WHEN COALESCE(t.is_deleted, false) OR COALESCE(tq.is_deleted, false)
                      OR NOT COALESCE(tq.is_active, true) THEN 'retired' ELSE 'active' END AS status,
               (${placement.filter}) AND t.is_active = true AND NOT COALESCE(t.is_deleted, false)

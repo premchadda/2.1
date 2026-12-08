@@ -2,7 +2,7 @@
 name = "trstprep-python"
 version = "2.1.0"
 description = "AI PDF extraction, AST analysis, and document parsing utilities for Trstprep"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "pymupdf4llm>=0.0.17",
     "python-dotenv>=1.0.0",
@@ -18,4 +18,15 @@ ast-tools = [
 
 [tool.uv]
 package = false
+# Patched minimums for packages used by the optional OCR/document toolchain.
+# Keep these in the resolver inputs so lockfile refreshes cannot reintroduce
+# older vulnerable transitive releases.
+constraint-dependencies = [
+    "certifi>=2026.10.18",
+    "docling>=2.132.0",
+    "filelock>=4.2.1",
+    "pillow>=13.0.0",
+    "soupsieve>=4.0",
+    "urllib3>=2.8.0",
+]
 

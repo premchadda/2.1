@@ -1,8 +1,18 @@
+import { EntitlementService } from "../services/EntitlementService.js";
 import {
   getCache,
   setCache,
   deleteCacheByPrefix,
 } from "../infrastructure/cache/cacheService.js";
+
+// User-scoped routes must authenticate before looking up this key. Include
+// the current entitlement so a downgrade never reuses an old Pro response.
+const responseScope = (req, userScoped) => {
+  if (!userScoped) return "global";
+  if (!req.user?.id) return "v2:anon";
+  const { effectivePlan } = EntitlementService.resolveEntitlement(req.user);
+  return `v2:u:${req.user.id}:${effectivePlan}`;
+};
 
 /**
  * Invalidate all response cache entries for a given namespace
@@ -81,11 +91,7 @@ export const responseCache = (
       if (includePaths.length > 0 && !includePaths.some(matchesPath))
         return next();
 
-      const userScope = userScoped
-        ? req.user?.id
-          ? `u:${req.user.id}`
-          : "anon"
-        : "global";
+      const userScope = responseScope(req, userScoped);
       // Key carries scope + path only — the namespace is applied once by
       // cacheService.toNamespacedKey, so the prefix must NOT be repeated here
       // (getCache(prefix, `${prefix}:…`) would double-count it).
@@ -187,11 +193,7 @@ export const responseCache = (
     // For user-scoped endpoints, key is partitioned by user ID to prevent
     // data leakage between users. For public/shared endpoints (e.g. series lists,
     // public leaderboards), userScoped: false allows caching globally.
-    const userScope = userScoped
-      ? req.user?.id
-        ? `u:${req.user.id}`
-        : "anon"
-      : "global";
+    const userScope = responseScope(req, userScoped);
     // Key carries scope + path only — the namespace is applied once by
     // cacheService.toNamespacedKey (getCache(namespace, `${namespace}:…`)
     // would double-count it).
@@ -298,11 +300,7 @@ export const swrCache = (
   return async (req, res, next) => {
     if (req.method !== "GET") return next();
 
-    const userScope = userScoped
-      ? req.user?.id
-        ? `u:${req.user.id}`
-        : "anon"
-      : "global";
+    const userScope = responseScope(req, userScoped);
     // `swr:` marker kept so SWR envelopes never collide with plain bodies
     // under the same namespace; the namespace itself is applied once by
     // cacheService.toNamespacedKey.

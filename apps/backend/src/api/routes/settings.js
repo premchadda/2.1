@@ -13,11 +13,8 @@ async function handleGetSettings(req, res) {
       success: true,
       data: {
         ...settings,
-        contactEmail: settings.contactEmail || "support@trstprep.com",
-        supportEmail: settings.supportEmail || "support@trstprep.com",
-        contactPhone: settings.contactPhone || "+91 98765 43210",
-        phone: settings.phone || "+91 98765 43210",
-        address: settings.address || "New Delhi, India",
+        supportEmail: settings.contactEmail ?? null,
+        phone: settings.contactPhone ?? null,
       },
     });
   } catch (error) {
@@ -34,11 +31,11 @@ async function handleGetSettings(req, res) {
     res.json({
       success: true,
       data: {
-        contactEmail: "support@trstprep.com",
-        supportEmail: "support@trstprep.com",
-        contactPhone: "+91 98765 43210",
-        phone: "+91 98765 43210",
-        address: "New Delhi, India",
+        contactEmail: null,
+        supportEmail: null,
+        contactPhone: null,
+        phone: null,
+        address: null,
         features: {
           userRegistration: true,
           emailVerification: true,

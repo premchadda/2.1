@@ -465,7 +465,7 @@ router.post(
       age_limit: body.ageLimit ?? body.age_limit ?? null,
       syllabus: body.syllabus || null,
       display_order: Number(body.displayOrder ?? body.display_order) || 0,
-      year: !Number.isNaN(parsedYear) ? parsedYear : new Date().getFullYear(),
+      ...(!Number.isNaN(parsedYear) ? { year: parsedYear } : {}),
       icon: body.icon || null,
       category_id: categoryId,
       is_active: body.isActive !== false && body.is_active !== false,

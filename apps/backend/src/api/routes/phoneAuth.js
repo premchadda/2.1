@@ -30,7 +30,7 @@ import {
 import { getRedisClient } from "../../infrastructure/cache/redisClient.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
-import { encryptPII } from "../../shared/utils/piiCrypto.js";
+import { encryptPII, getPhoneLookup } from "../../shared/utils/piiCrypto.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 import { getRefreshSecret } from "../../modules/auth/refreshSecret.js";
 
@@ -54,7 +54,8 @@ let redisWarned = false;
 
 // Login-attempt tracking key for phone flows (lockout.middleware counts by
 // email OR ip; the phone: key gives per-number brute-force accounting).
-const phoneAttemptKey = (phoneNumber) => `phone:${String(phoneNumber)}`;
+const phoneAttemptKey = (phoneNumber) =>
+  `phone:v2:${getPhoneLookup(phoneNumber)}`;
 
 // getClientIp is imported from ../../shared/utils/clientIp.js
 
@@ -274,12 +275,19 @@ router.post(
         return res.status(400).json({ success: false, error: "Invalid OTP" });
       }
 
-      // OTP is valid, find or create user — query against phone_enc or mobile or phone
+      // Find the verified identity; keep legacy aliases readable during rollout.
       const encryptedPhone = encryptPII(phoneNumber);
+      const phoneLookup = getPhoneLookup(phoneNumber);
       const userResult = await dbHelpers.query(
-        "SELECT id, email, name, phone_verified, role, is_pro_user, session_limit FROM users WHERE phone = $1 OR mobile = $1 OR phone_enc = $2",
-        [phoneNumber, encryptedPhone],
+        "SELECT id, email, name, phone_verified, role, is_pro_user, session_limit FROM users WHERE (phone_lookup = $2 OR (phone_lookup IS NULL AND phone_verified IS TRUE AND (to_jsonb(users)->>'phone' = $1 OR mobile = $1))) AND NOT COALESCE(is_deleted, false) LIMIT 2",
+        [phoneNumber, phoneLookup],
       );
+      if (userResult.rows.length > 1) {
+        return res.status(409).json({
+          success: false,
+          error: "Phone identity needs account support",
+        });
+      }
 
       let userId,
         isNewUser = false;
@@ -291,8 +299,9 @@ router.post(
       const suppliedName =
         typeof name === "string" && name.trim()
           ? name.trim().slice(0, 255)
-          : `User${String(phoneNumber).slice(-4)}`;
-      const finalEmail = suppliedEmail || `${phoneNumber}@trstprep.local`;
+          : "Learner";
+      const finalEmail =
+        suppliedEmail || `phone-${crypto.randomUUID()}@trstprep.local`;
       if (userResult.rows.length === 0) {
         // Uniqueness-check email before insert so a taken email returns 409,
         // not a DB 23505 bubbling to 500.
@@ -310,21 +319,19 @@ router.post(
             });
           }
         }
-        // Phone OTP verifies phone possession. Only synthetic `<phone>@trstprep.local`
-        // emails (no real mailbox) are marked is_email_verified=true; any
+        // Phone OTP verifies phone possession. Only generated local
+        // aliases (no real mailbox) are marked is_email_verified=true; any
         // caller-supplied email starts unverified until mailbox verification.
         const isSyntheticEmail = !suppliedEmail;
         let createResult;
         try {
-          // Create new user with both plaintext alias and canonical phone_enc
           createResult = await dbHelpers.query(
-            `INSERT INTO users (phone, mobile, phone_enc, email, name, auth_type, phone_verified, is_email_verified, last_login, created_at)
-          VALUES ($1, $2, $3, $4, $5, 'phone', true, $6, NOW(), NOW())
+            `INSERT INTO users (phone_enc, phone_lookup, email, name, auth_type, phone_verified, is_email_verified, last_login, created_at)
+          VALUES ($1, $2, $3, $4, 'phone', true, $5, NOW(), NOW())
           RETURNING id, email, name`,
             [
-              phoneNumber,
-              phoneNumber,
               encryptedPhone,
+              phoneLookup,
               finalEmail,
               suppliedName,
               isSyntheticEmail,
@@ -353,10 +360,9 @@ router.post(
         // Update last login (H1: phone OTP verifies possession — also mark
         // is_email_verified so the production email-verification gate in
         // protect() does not 403 phone-authed users with synthetic emails).
-        // Synchronize mobile and phone_enc if previously null.
         await dbHelpers.query(
-          "UPDATE users SET last_login = NOW(), phone = COALESCE(phone, $1), mobile = COALESCE(mobile, $1), phone_enc = COALESCE(phone_enc, $2), phone_verified = true, is_email_verified = CASE WHEN email LIKE '%@trstprep.local' THEN true ELSE is_email_verified END WHERE id = $3",
-          [phoneNumber, encryptedPhone, userId],
+          "UPDATE users SET last_login = NOW(), phone_enc = $1, phone_lookup = $2, phone_verified = true, is_email_verified = CASE WHEN email LIKE '%@trstprep.local' THEN true ELSE is_email_verified END WHERE id = $3",
+          [encryptedPhone, phoneLookup, userId],
         );
       }
 
@@ -502,7 +508,6 @@ router.post(
       const phoneRole = userResult.rows[0]?.role || "user";
       const token = generateToken(userId, phoneRole, {
         claims: {
-          phone: phoneNumber,
           type: "phone",
           ...(sessionId ? { sessionId } : {}),
         },
@@ -673,11 +678,11 @@ router.post(
           .json({ success: false, error: "Invalid or expired OTP" });
       }
 
-      // Check if phone already linked to another user (query against phone, mobile, or phone_enc)
       const encryptedPhone = encryptPII(phoneNumber);
+      const phoneLookup = getPhoneLookup(phoneNumber);
       const existingUser = await dbHelpers.query(
-        "SELECT id FROM users WHERE (phone = $1 OR mobile = $1 OR phone_enc = $2) AND id != $3",
-        [phoneNumber, encryptedPhone, userId],
+        "SELECT id FROM users WHERE (phone_lookup = $2 OR (phone_lookup IS NULL AND phone_verified IS TRUE AND (to_jsonb(users)->>'phone' = $1 OR mobile = $1))) AND NOT COALESCE(is_deleted, false) AND id != $3",
+        [phoneNumber, phoneLookup, userId],
       );
 
       if (existingUser.rows.length > 0) {
@@ -687,11 +692,19 @@ router.post(
         });
       }
 
-      // Update user with phone (encrypt phone via encryptPII and store phone, mobile, and phone_enc)
-      await dbHelpers.query(
-        "UPDATE users SET phone = $1, mobile = $1, phone_enc = $2, phone_verified = true, updated_at = NOW() WHERE id = $3",
-        [phoneNumber, encryptedPhone, userId],
-      );
+      try {
+        await dbHelpers.query(
+          "UPDATE users SET mobile = NULL, phone_enc = $1, phone_lookup = $2, phone_verified = true, updated_at = NOW() WHERE id = $3",
+          [encryptedPhone, phoneLookup, userId],
+        );
+      } catch (err) {
+        if (err?.code === "23505")
+          return res.status(409).json({
+            success: false,
+            error: "Phone already linked to another account",
+          });
+        throw err;
+      }
 
       // Clear OTP
       await deleteFromStore(otpKey);

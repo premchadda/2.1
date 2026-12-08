@@ -1,4 +1,42 @@
+import {
+  liveQuestionTestSql,
+  proQuestionTestSql,
+} from "../../../modules/tests/questionPlacements.js";
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
+
+const searchColumns = `qsi.id, qsi.question_id, qsi.difficulty,
+  qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type, qsi.language,
+  qsi.is_indexed, qsi.last_indexed_at, qsi.created_at, qsi.updated_at,
+  q.question_text`;
+
+// Discoverable learner content must also be available in the practice
+// catalog. Authorization follows canonical placement history.
+const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
+  AND q.is_active = true
+  AND q.is_deleted IS NOT TRUE
+  ${
+    isAdmin === true
+      ? ""
+      : `
+    AND (q.is_practice IS TRUE OR q.tags @> ARRAY['practice']::text[]
+         OR LOWER(COALESCE(q.category, '')) = 'practice')
+    AND NOT ${liveQuestionTestSql("q.id")}
+    ${
+      canAccessPro === true
+        ? ""
+        : `
+      AND NOT (COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
+      AND LOWER(COALESCE(q.source_config->>'isPro', 'false')) <> 'true'
+      AND NOT ${proQuestionTestSql("q.id")}
+      AND NOT EXISTS (
+        SELECT 1 FROM study_materials sm
+        WHERE sm.id = q.study_material_id AND sm.is_pro IS TRUE
+      )
+    `
+    }
+  `
+  }
+`;
 
 class QuestionSearchIndex {
   static collection = "question_search_index";
@@ -7,8 +45,19 @@ class QuestionSearchIndex {
     return dbHelpers.find(this.collection, query);
   }
 
-  static async findById(id) {
-    return dbHelpers.findById(this.collection, id);
+  static async findById(id, access = {}) {
+    if (!/^[1-9]\d{0,9}$/.test(String(id)) || Number(id) > 2147483647) {
+      return null;
+    }
+    const { pool } =
+      await import("../../../infrastructure/database/postgres-helpers.js");
+    const { rows } = await pool.query(
+      `SELECT ${searchColumns}
+       FROM question_search_index qsi JOIN questions q ON q.id = qsi.question_id
+       WHERE qsi.id = $1 ${questionAccessSql(access)}`,
+      [id],
+    );
+    return rows[0] || null;
   }
 
   static async findByQuestionId(questionId) {
@@ -86,16 +135,12 @@ class QuestionSearchIndex {
         // stored embedding or search_text (which is built from the question
         // explanation) to authenticated callers.
         let sql = `
-          SELECT qsi.id, qsi.question_id, qsi.keywords, qsi.difficulty,
-                 qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type,
-                 qsi.language, qsi.is_indexed, qsi.last_indexed_at,
-                 qsi.created_at, qsi.updated_at,
-                 q.question_text, q.difficulty as q_difficulty,
+          SELECT ${searchColumns}, q.difficulty AS q_difficulty,
                  ts_rank(to_tsvector('${dict}', COALESCE(qsi.search_text, '')), plainto_tsquery('${dict}', $1)) as rank
           FROM question_search_index qsi
           JOIN questions q ON q.id = qsi.question_id
           WHERE to_tsvector('${dict}', COALESCE(qsi.search_text, '')) @@ plainto_tsquery('${dict}', $1)
-            AND q.is_active = true
+            ${questionAccessSql(options)}
         `;
         const params = [queryText, ...filterParams];
         // Filter placeholders are already 2-based ($1 is the query text).
@@ -141,17 +186,13 @@ class QuestionSearchIndex {
       // Minimal projection: the embedding is only an ORDER BY operand, it
       // must never be selected into the response.
       let sql = `
-        SELECT qsi.id, qsi.question_id, qsi.keywords, qsi.difficulty,
-               qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type,
-               qsi.language, qsi.is_indexed, qsi.last_indexed_at,
-               qsi.created_at, qsi.updated_at,
-               q.question_text,
+        SELECT ${searchColumns},
                1 - (qsi.embedding <=> $1::vector) as similarity
         FROM question_search_index qsi
         JOIN questions q ON q.id = qsi.question_id
         WHERE qsi.embedding IS NOT NULL
           AND 1 - (qsi.embedding <=> $1::vector) >= $2
-          AND q.is_active = true
+          ${questionAccessSql(options)}
       `;
       const params = [JSON.stringify(embedding), threshold];
       let paramIndex = 3;
@@ -195,15 +236,11 @@ class QuestionSearchIndex {
       client = await pool.connect();
       const { difficulty, topicId, limit = 20 } = options;
       let sql = `
-        SELECT qsi.id, qsi.question_id, qsi.keywords, qsi.difficulty,
-               qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type,
-               qsi.language, qsi.is_indexed, qsi.last_indexed_at,
-               qsi.created_at, qsi.updated_at,
-               q.question_text
+        SELECT ${searchColumns}
         FROM question_search_index qsi
         JOIN questions q ON q.id = qsi.question_id
         WHERE qsi.keywords && $1
-          AND q.is_active = true
+          ${questionAccessSql(options)}
       `;
       const params = [keywords];
       let paramIndex = 2;
@@ -307,7 +344,6 @@ class QuestionSearchIndex {
               CASE WHEN jsonb_typeof(q.options) = 'array' THEN q.options ELSE '[]'::jsonb END
             ) AS value)
           , '') as options_text,
-          COALESCE(q.explanation, '') as explanation_text,
           COALESCE(t.name, '') as topic_name,
           COALESCE(s.name, '') as subject_name,
           COALESCE(q.difficulty, '') as difficulty
@@ -324,7 +360,6 @@ class QuestionSearchIndex {
       return [
         row.question_text,
         row.options_text,
-        row.explanation_text,
         row.topic_name,
         row.subject_name,
         row.difficulty,
@@ -512,7 +547,6 @@ class QuestionSearchIndex {
           COALESCE(q.options->>'1', '') || ' ' ||
           COALESCE(q.options->>'2', '') || ' ' ||
           COALESCE(q.options->>'3', '') || ' ' ||
-          COALESCE(q.explanation, '') || ' ' ||
           COALESCE(t.name, '') || ' ' ||
           COALESCE(s.name, ''),
           ARRAY_REMOVE(ARRAY_REMOVE(ARRAY_REMOVE(ARRAY_REMOVE(
@@ -522,8 +556,7 @@ class QuestionSearchIndex {
               COALESCE(q.options->>'1', '') || ' ' ||
               COALESCE(q.options->>'2', '') || ' ' ||
               COALESCE(q.options->>'3', '') || ' ' ||
-              COALESCE(q.explanation, '') || ' ' ||
-              COALESCE(t.name, '') || ' ' ||
+                  COALESCE(t.name, '') || ' ' ||
               COALESCE(s.name, '')
             ), E'\\s+'), '', NULL), NULL, NULL), ''),
           q.difficulty,

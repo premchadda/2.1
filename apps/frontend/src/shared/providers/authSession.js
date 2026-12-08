@@ -1,4 +1,8 @@
-import { setCsrfToken, clearCsrfToken } from "@trstprep/shared-config";
+import {
+  setCsrfToken,
+  clearCsrfToken,
+  clearLegacyAuthStorage,
+} from "@trstprep/shared-config";
 
 export const USER_CACHE_KEY = "trstprep_user_profile";
 
@@ -8,9 +12,7 @@ export const USER_CACHE_KEY = "trstprep_user_profile";
  * WHY THIS EXISTS
  * ---------------
  * The real credentials live in httpOnly cookies (`token` / `refreshToken`) which
- * JavaScript cannot read, plus optional body-token fallbacks in
- * session/localStorage. When the frontend (Vercel) and API (Render) are on
- * different origins, the cookies are unreadable from JS, so on a *first paint*
+ * JavaScript cannot read. On a *first paint*
  * the app could not tell "logged in" from "anonymous" without waiting for
  * `GET /api/auth/me`. That wait produced the reported
  * loading → public homepage → dashboard flash.
@@ -78,26 +80,12 @@ export const hasStoredSessionHint = () => {
   }
 };
 
-/** True when a body-token fallback (SameSite=None blocked) is present. */
-export const hasStoredTokens = () => {
-  try {
-    return Boolean(
-      sessionStorage.getItem("trstprep_token") ||
-      localStorage.getItem("trstprep_token") ||
-      sessionStorage.getItem("trstprep_refresh_token") ||
-      localStorage.getItem("trstprep_refresh_token"),
-    );
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Should we send this visitor to /dashboard on first paint instead of the
  * public landing page? Uses only synchronously-readable evidence.
  */
 export const getInitialSessionHint = () =>
-  hasStoredSessionHint() || Boolean(getInitialUser()) || hasStoredTokens();
+  hasStoredSessionHint() || Boolean(getInitialUser());
 
 /**
  * Detects a "remember me" session so a successful `/me` revalidation does not
@@ -106,11 +94,7 @@ export const getInitialSessionHint = () =>
  */
 export const prefersPersistentStorage = () => {
   try {
-    return Boolean(
-      localStorage.getItem(USER_CACHE_KEY) ||
-      localStorage.getItem("trstprep_token") ||
-      localStorage.getItem("trstprep_refresh_token"),
-    );
+    return Boolean(localStorage.getItem(USER_CACHE_KEY));
   } catch {
     return false;
   }
@@ -160,47 +144,20 @@ export const saveUserCache = (frontendUser, rememberMe = false) => {
 };
 
 export const applyAuthSession = ({ csrfToken } = {}) => {
-  // httpOnly cookies are the primary auth mechanism (XSS protection).
-  // Body tokens are stored as a cross-origin fallback: when the frontend
-  // (Vercel) and backend (Render) are on different origins, cookies with
-  // SameSite=None may still be blocked by some browsers. The Bearer
-  // fallback in apiClient's request interceptor uses these stored tokens.
-  if (csrfToken) {
-    setCsrfToken(csrfToken);
-  }
-  try {
-    // Rely on httpOnly cookies set by the backend; never persist bearer/refresh tokens in Web Storage.
-    sessionStorage.removeItem("trstprep_token");
-    sessionStorage.removeItem("trstprep_auth_token");
-    sessionStorage.removeItem("trstprep_refresh_token");
-    localStorage.removeItem("trstprep_token");
-    localStorage.removeItem("trstprep_auth_token");
-    localStorage.removeItem("trstprep_refresh_token");
-  } catch {
-    // storage may throw in private mode
-  }
+  clearLegacyAuthStorage();
+  if (csrfToken) setCsrfToken(csrfToken);
 };
 
 // Backward-compatible alias for existing imports
 export const saveAuthTokens = applyAuthSession;
 
 export const clearAuthTokens = () => {
+  clearLegacyAuthStorage();
+  clearCsrfToken();
+  clearSessionHint();
   try {
-    sessionStorage.removeItem("trstprep_auth_token");
-    sessionStorage.removeItem("trstprep_token");
-    sessionStorage.removeItem("trstprep_refresh_token");
     sessionStorage.removeItem(USER_CACHE_KEY);
-    localStorage.removeItem("trstprep_token");
-    localStorage.removeItem("trstprep_auth_token");
-    localStorage.removeItem("trstprep_refresh_token");
     localStorage.removeItem(USER_CACHE_KEY);
-    clearCsrfToken();
-    // Also drop the session hint: every caller of clearAuthTokens() is an
-    // explicit end-of-session path (logout, refresh 401, /me 401, global
-    // `unauthorized`, socket session revocation). Without this the router would
-    // keep sending the just-logged-out visitor to /dashboard → /login instead
-    // of showing them the public landing page.
-    clearSessionHint();
     // Clear encrypted offline answer buffers and other sensitive localStorage
     try {
       Object.keys(localStorage).forEach((k) => {

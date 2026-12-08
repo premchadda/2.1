@@ -4,15 +4,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Pinned third-party actions (H29: supply-chain hardening).
-# Update the SHAs only after reviewing the upstream release.
-env:
-  ACTION_CHECKOUT: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-  ACTION_SETUP_NODE: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
-  ACTION_SETUP_PNPM: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-  ACTION_UPLOAD_ARTIFACT: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee7cdcfdb0d # v4.3.1
-  ACTION_CODEQL: github/codeql-action@f09c1c6e520d653f90ce1c7346b690dd5d4b9c28 # v3.27.4
-
 on:
   push:
     branches: [master, main, develop]
@@ -39,13 +30,22 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
 
-  # M54: Reduced redundant installs. test-backend/test-frontend/test-admin were
-  # three separate jobs, each running `pnpm install`. They are now a single job that
-  # installs once and runs all three test filters sequentially, cutting 3 full
-  # installs to 1. All install jobs use pnpm cache so ~/.local/share/pnpm/store is cached.
   test:
-    name: Test (Backend / Frontend / Admin)
+    name: Test (${{ matrix.app }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: Backend
+            workspace: trstprep-backend
+            args: --runInBand
+          - app: Frontend
+            workspace: trstprep-frontend
+            args: ''
+          - app: Admin
+            workspace: trstprep-admin
+            args: ''
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -53,16 +53,24 @@ jobs:
           run_install: false
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
-          node-version: '22'
+          # Jest's VM loader needs Node 24.9+ for the jsdom dependency chain.
+          node-version: '24'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter="${{ matrix.workspace }}" run test ${{ matrix.args }}
+
+  repository-checks:
+    name: Repository Structure Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '22'
       - name: Validate route mounts (composition root vs files on disk)
         run: node scripts/validate-routes.js
       - name: Check REPO_BRAIN freshness (staleness guard)
         run: node scripts/sync-repo-brain.mjs --check
-      - run: pnpm --filter=trstprep-backend run test -- --runInBand
-      - run: pnpm --filter=trstprep-frontend run test
-      - run: pnpm --filter=trstprep-admin run test
 
   # H28: Static Application Security Testing (SAST) with CodeQL
   sast-codeql:
@@ -77,12 +85,12 @@ jobs:
         language: [javascript-typescript]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: github/codeql-action/init@f09c1c6e520d653f90ce1c7346b690dd5d4b9c28 # v3.27.4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           queries: security-and-quality
-      - uses: github/codeql-action/autobuild@f09c1c6e520d653f90ce1c7346b690dd5d4b9c28 # v3.27.4
-      - uses: github/codeql-action/analyze@f09c1c6e520d653f90ce1c7346b690dd5d4b9c28 # v3.27.4
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
   # H28: Supplemental SAST with Semgrep (catches issues CodeQL may miss)
   sast-semgrep:
@@ -97,7 +105,7 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/src" -w /src semgrep/semgrep:1.102.0 \
             semgrep scan --config p/default --config p/owasp-top-ten --config p/javascript --config p/typescript --sarif --output=semgrep.sarif
-      - uses: github/codeql-action/upload-sarif@f09c1c6e520d653f90ce1c7346b690dd5d4b9c28 # v3.27.4
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always() && hashFiles('semgrep.sarif') != ''
         with:
           sarif_file: semgrep.sarif
@@ -107,9 +115,8 @@ jobs:
     uses: ./.github/workflows/data-guard.yml
 
   build:
-    name: Build All
+    name: Build Applications
     runs-on: ubuntu-latest
-    needs: [lint, test, sast-codeql, sast-semgrep, data-guard]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -120,77 +127,63 @@ jobs:
           node-version: '22'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+      - run: pnpm run build:all
 
       - name: Upload Frontend Artifact
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee7cdcfdb0d # v4.3.1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: frontend-build
           path: apps/frontend/dist/
+          if-no-files-found: error
           retention-days: 7
 
       - name: Upload Admin Panel Artifact
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee7cdcfdb0d # v4.3.1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: admin-build
           path: apps/admin-panel/dist/
+          if-no-files-found: error
           retention-days: 7
 
   docker-scan:
-    name: Docker Build & Scan
+    name: Docker Build & Scan (${{ matrix.app }})
     runs-on: ubuntu-latest
-    needs: [lint]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: backend
+            directory: backend
+          - app: admin
+            directory: admin-panel
+          - app: frontend
+            directory: frontend
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build Backend Image
-        run: docker build -f apps/backend/Dockerfile -t trstprep-backend .
-      - name: Build Admin Image
-        run: docker build -f apps/admin-panel/Dockerfile -t trstprep-admin .
-      - name: Build Frontend Image
-        run: docker build -f apps/frontend/Dockerfile -t trstprep-frontend .
-      - name: Scan Backend Image
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        with:
-          scan-type: 'image'
-          image-ref: 'trstprep-backend'
-          ignore-unfixed: true
-          format: 'table'
-          exit-code: '1'
-          severity: 'HIGH,CRITICAL'
-      - name: Scan Admin Image
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        with:
-          scan-type: 'image'
-          image-ref: 'trstprep-admin'
-          ignore-unfixed: true
-          format: 'table'
-          exit-code: '1'
-          severity: 'HIGH,CRITICAL'
-      - name: Scan Frontend Image
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        with:
-          scan-type: 'image'
-          image-ref: 'trstprep-frontend'
-          ignore-unfixed: true
-          format: 'table'
-          exit-code: '1'
-          severity: 'HIGH,CRITICAL'
+      - name: Build image
+        run: docker build -f "apps/${{ matrix.directory }}/Dockerfile" -t "trstprep-${{ matrix.app }}" .
+      - uses: ./.github/actions/setup-trivy
+      - name: Scan image
+        run: trivy image --ignore-unfixed --format table --exit-code 1 --severity HIGH,CRITICAL "trstprep-${{ matrix.app }}"
 
   test-migrations:
     name: Test Migrations
     runs-on: ubuntu-latest
-    needs: [lint]
+    env:
+      # Disposable service credential. This service is provisioned only for this job.
+      CI_POSTGRES_PASSWORD: ci-only-postgres
     services:
       postgres:
-        image: postgres:16.4
+        # Migration 000 needs vector and pg_cron; later policies use Supabase auth helpers.
+        # Use the matching Supabase Postgres 17 image instead of a vanilla PostgreSQL image.
+        image: supabase/postgres:17.6.1.063@sha256:178f0976b54a39237096bfa310c1a352dbc82fb1b08dda45cdb8acb5d40c1426
         env:
-          # FIX 2.18: Use trust auth for ephemeral CI containers (no hardcoded credentials)
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: test_db
+          POSTGRES_DB: postgres
+          POSTGRES_PASSWORD: ${{ env.CI_POSTGRES_PASSWORD }}
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -h localhost -U postgres -d postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -204,30 +197,101 @@ jobs:
           node-version: '22'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
+      - name: Restore schema-only checkpoint through migration 182
+        env:
+          TRSTPREP_DISPOSABLE_BOOTSTRAP: '1'
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          node scripts/install-bootstrap-baseline.mjs
       - name: Run migrations against test database
-        env:
-          DATABASE_URL: postgresql://postgres@localhost:5432/test_db
-        # NOTE: this used to point at apps/backend/src/infrastructure/database/
-        # run-migrations.js, which does not exist. scripts/run-migrations.mjs
-        # wraps migrationRunner.runMigrations() and exits non-zero on failure.
-        run: node scripts/run-migrations.mjs
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          node scripts/run-migrations.mjs
       - name: Run database schema & relationship integrity audit
-        env:
-          DATABASE_URL: postgresql://postgres@localhost:5432/test_db
-        run: node scripts/run-database-audit.js
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          node scripts/run-database-audit.js
 
-  # Manual-only k6 smoke probe (never blocks push/PR).
-  # Runs ONLY smoke.js (1 VU, 1 iter, thresholds OFF) via the k6 docker
-  # image so no install step is needed. Requires a reachable backend at
-  # TARGET_URL — point it at a disposable dev instance, never production.
+  # Real Express composition and an isolated PostgreSQL connection.
+  # No production URL, migrations, Redis, login, or load scenarios.
   k6-smoke:
-    name: k6 Smoke (manual only)
+    name: k6 Smoke (HTTP + PostgreSQL)
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:97697239e419c6963e969536e02dcd74dc85381ec69e4725bfefeb37e3927227
+        env:
+          POSTGRES_DB: trstprep_smoke
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -h localhost -U postgres -d trstprep_smoke"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Run k6 smoke probe
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Run bounded smoke on the actual health route
         env:
-          TARGET_URL: ${{ vars.K6_TARGET_URL }}
-        run: docker run --rm -v "${{ github.workspace }}/tests/load:/scripts" -w /scripts -e TARGET_URL="${TARGET_URL:-http://host.docker.internal:5001}" grafana/k6:0.55.0 run /scripts/smoke.js
+          NODE_ENV: test
+          PORT: '5001'
+          SMOKE_DB_NAME: trstprep_smoke
+        run: |
+          set -euo pipefail
+          export DATABASE_URL="postgresql://postgres@127.0.0.1:5432/${SMOKE_DB_NAME}?sslmode=disable"
+          export JWT_SECRET="Aa1!$(openssl rand -hex 32)"
+          export JWT_REFRESH_SECRET="Bb2@$(openssl rand -hex 32)"
+          # Import the production route composition without starting cron/queues.
+          node --input-type=module -e '
+            const { app } = await import("./apps/backend/src/app-port5001.js");
+            app.listen(Number(process.env.PORT), "127.0.0.1");
+          ' >"$RUNNER_TEMP/trstprep-k6-backend.log" 2>&1 &
+          backend_pid=$!
+          cleanup() {
+            code=$?
+            kill "$backend_pid" 2>/dev/null || true
+            if ((code != 0)); then cat "$RUNNER_TEMP/trstprep-k6-backend.log"; fi
+          }
+          trap cleanup EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:5001/api/health >/dev/null; then
+              break
+            fi
+            kill -0 "$backend_pid"
+            sleep 1
+          done
+          docker run --rm --network host \
+            --volume "${GITHUB_WORKSPACE}/tests/load:/scripts:ro" \
+            --env TARGET_URL=http://127.0.0.1:5001 --env K6_CI_HEALTH_ONLY=1 \
+            grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276 \
+            run /scripts/smoke.js
 
+  # Preserve the existing required-check name, but don't let a failure skip
+  # compilation or artifact generation. This is verification only.
+  verification-gate:
+    name: Build All
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: [build, lint, test, repository-checks, test-migrations, sast-codeql, sast-semgrep, data-guard, docker-scan, k6-smoke]
+    steps:
+      - name: Require every verification result
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          {
+            echo '### Required verification jobs'
+            jq -r 'to_entries[] | "- \(.key): **\(.value.result)**"' <<< "$JOB_RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$JOB_RESULTS"

@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -18,7 +18,6 @@ import api from "../../shared/lib/api";
 import { AnimatedHero, Breadcrumb } from "../../shared/components";
 import LazyImage from "../../shared/components/common/LazyImage";
 import SearchBox from "../../shared/components/common/SearchBox";
-import { getPublicStats } from "../../shared/lib/dataService";
 
 function formatPublishedDate(dateValue) {
   if (!dateValue) return "Recent";
@@ -34,31 +33,6 @@ function formatPublishedDate(dateValue) {
 export default function Blog() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
-  const [learnerCount, setLearnerCount] = useState(null);
-  const [learnersFetched, setLearnersFetched] = useState(false);
-  const [newsletterEmail, setNewsletterEmail] = useState("");
-  const [newsletterStatus, setNewsletterStatus] = useState(null); // null | "success" | "error"
-  const [newsletterMessage, setNewsletterMessage] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const fetchStats = async () => {
-      try {
-        const stats = await getPublicStats();
-        if (controller.signal.aborted) return;
-        const learners = Number(stats?.activeLearners) || 0;
-        setLearnerCount(learners);
-        setLearnersFetched(true);
-      } catch (error) {
-        if (error.name !== "AbortError")
-          logger.error("Failed to fetch stats:", error);
-        setLearnerCount(0);
-        setLearnersFetched(true);
-      }
-    };
-    fetchStats();
-    return () => controller.abort();
-  }, []);
 
   // CATEGORIES DEFINITION (Could also be fetched, but usually stable)
   const categories = [
@@ -74,7 +48,7 @@ export default function Blog() {
     data: blogs = [],
     isLoading,
     isError,
-    _error,
+    refetch,
   } = useQuery({
     queryKey: ["blogs", selectedCategory],
     queryFn: async () => {
@@ -142,21 +116,6 @@ export default function Blog() {
 
   const featuredPost = useMemo(() => filteredBlogs[0], [filteredBlogs]);
   const regularPosts = useMemo(() => filteredBlogs.slice(1), [filteredBlogs]);
-
-  const handleNewsletterSubmit = (e) => {
-    e.preventDefault();
-    const trimmed = newsletterEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setNewsletterStatus("error");
-      setNewsletterMessage("Please enter a valid email address.");
-      return;
-    }
-    setNewsletterStatus("success");
-    setNewsletterMessage(
-      `Subscribed ${trimmed}! Watch your inbox on Monday morning.`,
-    );
-    setNewsletterEmail("");
-  };
 
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950">
@@ -371,7 +330,7 @@ export default function Blog() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => refetch()}
                 className="min-h-[44px] bg-indigo-600 text-white px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all motion-reduce:transition-none shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 TRY AGAIN
@@ -383,14 +342,8 @@ export default function Blog() {
                 GO HOME
               </Link>
             </div>
-            <p className="mt-5 text-sm text-gray-500 dark:text-slate-400">
-              Admin: Add blog posts in{" "}
-              <code className="bg-gray-100 dark:bg-slate-800 px-2 py-1 rounded font-mono text-xs">
-                /admin/blogs
-              </code>
-            </p>
           </div>
-        ) : blogs.length === 0 ? (
+        ) : filteredBlogs.length === 0 ? (
           <div className="py-8 px-4 sm:px-6 text-center bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-gray-200 dark:border-slate-800 shadow-inner">
             <div className="w-16 h-16 bg-indigo-50 dark:bg-indigo-900/30 rounded-full flex items-center justify-center mx-auto mb-5">
               <BookOpen
@@ -399,23 +352,34 @@ export default function Blog() {
               />
             </div>
             <h3 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white mb-2">
-              No Articles Found
+              {searchQuery || selectedCategory !== "all"
+                ? "No Matching Articles"
+                : "No Articles Published Yet"}
             </h3>
             <p className="text-gray-600 dark:text-slate-400 font-medium max-w-sm mx-auto mb-6 text-sm sm:text-base">
               {searchQuery || selectedCategory !== "all"
                 ? "We couldn't find any articles matching your search or selected category."
                 : "No blog posts have been published yet. Check back soon!"}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory("all");
-                setSearchQuery("");
-              }}
-              className="min-h-[44px] bg-indigo-600 text-white px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all motion-reduce:transition-none shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            >
-              RESET FILTERS
-            </button>
+            {searchQuery || selectedCategory !== "all" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory("all");
+                  setSearchQuery("");
+                }}
+                className="min-h-[44px] bg-indigo-600 text-white px-6 py-2.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-colors"
+              >
+                Clear filters
+              </button>
+            ) : (
+              <Link
+                to="/study"
+                className="min-h-[44px] inline-flex items-center rounded-2xl bg-indigo-600 px-6 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Browse study resources
+              </Link>
+            )}
           </div>
         ) : (
           <div className="space-y-8 sm:space-y-10">
@@ -561,79 +525,6 @@ export default function Blog() {
               ))}
             </section>
           </div>
-        )}
-
-        {!isLoading && (
-          <section className="mt-8 sm:mt-10 relative overflow-hidden bg-gray-900 dark:bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 text-center text-white">
-            <div className="absolute top-0 right-0 w-48 h-48 sm:w-80 sm:h-80 bg-indigo-600/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
-            <div className="absolute bottom-0 left-0 w-48 h-48 sm:w-80 sm:h-80 bg-purple-600/10 rounded-full blur-3xl -ml-24 -mb-24 pointer-events-none" />
-
-            <div className="relative z-10 max-w-2xl mx-auto">
-              <span className="inline-block px-4 py-1.5 bg-indigo-500/20 border border-indigo-500/30 rounded-full text-[10px] font-black uppercase tracking-[0.2em] text-indigo-300 mb-4">
-                Weekly Intelligence Bulletin
-              </span>
-              <h2 className="text-xl sm:text-2xl lg:text-3xl font-black mb-3 leading-tight text-white">
-                Get the edge others are <br className="hidden md:block" />{" "}
-                missing out on.
-              </h2>
-              <p className="text-gray-300 dark:text-slate-300 text-sm sm:text-base font-medium mb-6">
-                {learnersFetched && learnerCount > 0 ? (
-                  <>
-                    Join{" "}
-                    <span className="font-mono tabular-nums font-bold text-white">
-                      {learnerCount.toLocaleString()}+
-                    </span>{" "}
-                    aspirants receiving curated exam strategies and notification
-                    alerts every Monday morning.
-                  </>
-                ) : (
-                  "Join aspirants receiving curated exam strategies and notification alerts every Monday morning."
-                )}
-              </p>
-
-              <form
-                onSubmit={handleNewsletterSubmit}
-                noValidate
-                className="flex flex-col sm:flex-row gap-2.5 max-w-lg mx-auto bg-white/5 p-2 rounded-2xl border border-white/10 focus-within:border-white/30 transition-all motion-reduce:transition-none"
-              >
-                <input
-                  aria-label="Email address for subscription"
-                  type="email"
-                  value={newsletterEmail}
-                  onChange={(e) => {
-                    setNewsletterEmail(e.target.value);
-                    if (newsletterStatus) {
-                      setNewsletterStatus(null);
-                      setNewsletterMessage("");
-                    }
-                  }}
-                  placeholder="you@example.com"
-                  className="flex-1 w-full min-h-[44px] px-4 py-2.5 bg-transparent border-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-xl text-sm font-semibold text-white placeholder-gray-400"
-                />
-                <button
-                  type="submit"
-                  className="min-h-[44px] px-6 py-2.5 bg-white dark:bg-indigo-600 text-gray-900 dark:text-white font-black rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-500 transition-all motion-reduce:transition-none shadow-lg text-xs uppercase shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                >
-                  Join the Grid
-                </button>
-              </form>
-              {newsletterMessage && (
-                <p
-                  role={newsletterStatus === "error" ? "alert" : "status"}
-                  className={`mt-3 text-xs font-semibold ${
-                    newsletterStatus === "error"
-                      ? "text-rose-300"
-                      : "text-emerald-300"
-                  }`}
-                >
-                  {newsletterMessage}
-                </p>
-              )}
-              <p className="mt-5 text-[10px] text-gray-400 dark:text-slate-400 font-black uppercase tracking-widest">
-                No spam. Only high-signal intelligence.
-              </p>
-            </div>
-          </section>
         )}
       </div>
     </div>

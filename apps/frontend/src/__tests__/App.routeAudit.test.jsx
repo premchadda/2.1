@@ -152,10 +152,17 @@ describe("Full route audit: every static route renders or redirects without cras
     async (route) => {
       const { container } = await renderRoute(route);
       expect(container).toBeTruthy();
-      // RouteErrorBoundary renders this text on chunk failure / render crash
+      // The intentional /error-500 page also uses this phrase in body text.
       expect(
-        screen.queryByText(/something went wrong/i),
+        screen.queryByRole("heading", {
+          name: /^(something went wrong|unable to load page)$/i,
+        }),
       ).not.toBeInTheDocument();
+      if (route === "/error-500") {
+        expect(
+          await screen.findByRole("heading", { name: "Server Error" }),
+        ).toBeInTheDocument();
+      }
     },
     30000,
   );

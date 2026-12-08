@@ -1,3 +1,12 @@
+import {
+  listActiveQuestionPlacements,
+  appendTestQuestionPlacements,
+  updateQuestionPlacementLinks,
+  syncTestPlacementStats,
+  testQuestionPlacementJoin,
+  testQuestionPlacementFilter,
+  testQuestionDisplayOrder,
+} from "../tests/questionPlacements.js";
 import { QuestionRepository } from "./question.repository.js";
 import { createSchema } from "../../middleware/validation/inputValidation.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
@@ -11,8 +20,9 @@ const createVersionForQuestion = async (
   snapshotType = "admin_edit",
   userId = null,
   changeSummary = null,
+  client = null,
 ) => {
-  await dbHelpers.insertOne("questionVersions", {
+  const values = {
     questionId,
     versionNumber,
     text: data.questionText || data.question_text || data.text || "",
@@ -38,7 +48,9 @@ const createVersionForQuestion = async (
     changeSummary,
     changedBy: userId,
     createdAt: new Date().toISOString(),
-  });
+  };
+  if (client) await dbHelpers.insertOne("questionVersions", values, client);
+  else await dbHelpers.insertOne("questionVersions", values);
 };
 
 export const questionSchema = createSchema()
@@ -75,6 +87,8 @@ export const questionSchema = createSchema()
 
 export const questionService = {
   async list(query = {}) {
+    if (query.testId ?? query.test_id)
+      return repo.findByTestId(query.testId ?? query.test_id);
     return repo.findActive(query);
   },
 
@@ -113,26 +127,39 @@ export const questionService = {
       isActive: true,
     };
 
-    const question = await repo.insert(payload);
-
-    if (question?.id) {
-      await createVersionForQuestion(
-        question.id,
-        payload,
-        1,
-        "admin_edit",
-        data.createdBy || null,
-        "Initial version",
-      );
-    }
-
-    if (payload.testId) {
-      await repo.executeRaw(
-        "INSERT INTO test_questions (test_id, question_id, order_index) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        [payload.testId, question.id, payload.questionNumber],
-      );
-      await syncTestStats(payload.testId);
-    }
+    const save = async (client = null) => {
+      if (payload.testId)
+        await client.query("SELECT id FROM tests WHERE id = $1 FOR UPDATE", [
+          payload.testId,
+        ]);
+      const question = client
+        ? await repo.insert(payload, client)
+        : await repo.insert(payload);
+      if (question?.id) {
+        await createVersionForQuestion(
+          question.id,
+          payload,
+          1,
+          "admin_edit",
+          data.createdBy || null,
+          "Initial version",
+          client,
+        );
+      }
+      if (payload.testId) {
+        await appendTestQuestionPlacements(
+          client,
+          payload.testId,
+          [question.id],
+          data.sectionId ?? data.section_id ?? null,
+        );
+        await syncTestPlacementStats(client, payload.testId);
+      }
+      return question;
+    };
+    const question = payload.testId
+      ? await dbHelpers.withTransaction(save)
+      : await save();
 
     if (data.tagIds) {
       await repo.updateTags(question.id, data.tagIds);
@@ -152,7 +179,32 @@ export const questionService = {
       }
     }
 
-    const updated = await repo.update(id, payload);
+    const hasPlacement =
+      Object.hasOwn(payload, "testId") || Object.hasOwn(payload, "test_id");
+    const updated = await dbHelpers.withTransaction(async (client) => {
+      const updated = await dbHelpers.updateById(
+        "questions",
+        id,
+        payload,
+        client,
+      );
+      if (!updated) return null;
+      const questionId = updated.id ?? updated._id;
+      const placements = await listActiveQuestionPlacements(client, questionId);
+      const affected = hasPlacement
+        ? await updateQuestionPlacementLinks(
+            client,
+            questionId,
+            placements,
+            updated.testId ?? updated.test_id ?? null,
+            data.placementSourceTestId ?? data.placement_source_test_id,
+          )
+        : placements.map(({ test_id }) => test_id);
+      for (const testId of affected)
+        await syncTestPlacementStats(client, testId);
+      return updated;
+    });
+    if (!updated) return null;
 
     const existingVersion = await dbHelpers.findOne("questionVersions", {
       questionId: id,
@@ -175,12 +227,6 @@ export const questionService = {
       "Edited",
     );
 
-    const junction = await repo.queryOneRaw(
-      "SELECT test_id FROM test_questions WHERE question_id = $1",
-      [id],
-    );
-    if (junction?.test_id) await syncTestStats(junction.test_id);
-
     if (data.tagIds) {
       await repo.updateTags(id, data.tagIds);
     }
@@ -192,13 +238,17 @@ export const questionService = {
     const existing = await repo.findById(id);
     if (!existing) return null;
 
-    const junction = await repo.queryOneRaw(
-      "SELECT test_id FROM test_questions WHERE question_id = $1",
-      [id],
-    );
-    const deleted = await repo.softDelete(id);
-    if (junction?.test_id) await syncTestStats(junction.test_id);
-    return deleted;
+    return dbHelpers.withTransaction(async (client) => {
+      const deleted = await dbHelpers.softDelete("questions", id, null, client);
+      if (!deleted) return null;
+      const placements = await listActiveQuestionPlacements(
+        client,
+        deleted.id ?? deleted._id,
+      );
+      for (const { test_id: testId } of placements)
+        await syncTestPlacementStats(client, testId);
+      return deleted;
+    });
   },
 
   async bulkUpload(questions, testId = null) {
@@ -217,38 +267,43 @@ export const questionService = {
   async reorder(questionId, fromPosition, toPosition) {
     const question = await repo.findById(questionId);
     if (!question) return null;
+    return dbHelpers.withTransaction(async (client) => {
+      const placements = await listActiveQuestionPlacements(
+        client,
+        question.id ?? question._id,
+      );
+      if (placements.length !== 1)
+        return { error: "A single test placement is required" };
+      const testId = placements[0].test_id;
+      await client.query("SELECT id FROM tests WHERE id = $1 FOR UPDATE", [
+        testId,
+      ]);
+      const { rows } = await client.query(
+        `SELECT q.id FROM questions q ${testQuestionPlacementJoin}
+         WHERE ${testQuestionPlacementFilter}
+         ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
+        [testId],
+      );
+      if (
+        !Number.isInteger(fromPosition) ||
+        !Number.isInteger(toPosition) ||
+        fromPosition < 0 ||
+        toPosition < 0 ||
+        toPosition >= rows.length ||
+        String(rows[fromPosition]?.id) !== String(question.id ?? question._id)
+      )
+        return { error: "Invalid question order" };
 
-    const junction = await repo.queryOneRaw(
-      "SELECT test_id FROM test_questions WHERE question_id = $1",
-      [questionId],
-    );
-    const testId = junction?.test_id;
-    if (!testId) return { error: "Question not linked to a test" };
-
-    const questions = await repo.queryRaw(
-      "SELECT q.* FROM questions q JOIN test_questions tq ON q.id = tq.question_id WHERE tq.test_id = $1 AND q.is_active = true ORDER BY q.question_number",
-      [testId],
-    );
-    questions.sort((a, b) => (a.questionNumber || 0) - (b.questionNumber || 0));
-
-    if (fromPosition < toPosition) {
-      for (let i = fromPosition; i < toPosition; i++) {
-        await repo.update(questions[i].id, { questionNumber: i + 1 });
-      }
-    } else {
-      for (let i = fromPosition; i > toPosition; i--) {
-        await repo.update(questions[i].id, { questionNumber: i + 1 });
-      }
-    }
-    await repo.update(questionId, { questionNumber: toPosition + 1 });
-    return true;
+      const ids = rows.map(({ id }) => id);
+      ids.splice(toPosition, 0, ids.splice(fromPosition, 1)[0]);
+      await client.query(
+        `UPDATE test_questions tq
+         SET order_index = ordered.position, question_number = ordered.position
+         FROM unnest($2::int[]) WITH ORDINALITY ordered(question_id, position)
+         WHERE tq.test_id = $1 AND tq.question_id = ordered.question_id`,
+        [testId, ids],
+      );
+      return true;
+    });
   },
 };
-
-async function syncTestStats(testId) {
-  if (!testId) return;
-  const { TestRepository } =
-    await import("../../modules/tests/test.repository.js");
-  const tr = new TestRepository();
-  await tr.syncStats(testId);
-}

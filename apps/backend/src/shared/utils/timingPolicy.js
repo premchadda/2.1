@@ -217,6 +217,28 @@ export const resolveTimingPolicy = (test = {}, sections = []) => {
 export const getTimingUnitKey = (unit) =>
   String(unit?.sectionId ?? unit?.name ?? "");
 
+const timestampMs = (value) => (value ? new Date(value).getTime() : NaN);
+const deadlineFromStartMs = (startedAt, seconds) =>
+  timestampMs(startedAt) + Number(seconds) * 1000;
+
+/** Contest time never extends the learner's own allotted attempt time. */
+export const computeContestAttemptDeadline = ({
+  startedAt,
+  durationSeconds,
+  contestEnd,
+}) => {
+  const deadlineMs = Math.min(
+    ...[
+      timestampMs(contestEnd),
+      Number(durationSeconds) > 0
+        ? deadlineFromStartMs(startedAt, durationSeconds)
+        : NaN,
+    ].filter(Number.isFinite),
+  );
+  const deadline = new Date(deadlineMs);
+  return Number.isFinite(deadline.getTime()) ? deadline : null;
+};
+
 /**
  * Server-side deadlines for every timing unit. Starts come from the
  * server-recorded sectionStarts map (attempt metadata); units without a
@@ -233,13 +255,8 @@ export const computeSectionDeadlines = (
   const nowMs = new Date(now).getTime();
   const units = Array.isArray(policy.units) ? policy.units : [];
   if (policy.mode === "overall" || !units.length) {
-    const startMs = attemptStartedAt
-      ? new Date(attemptStartedAt).getTime()
-      : NaN;
     const seconds = policy.durationSeconds || 0;
-    const deadlineMs = Number.isFinite(startMs)
-      ? startMs + seconds * 1000
-      : NaN;
+    const deadlineMs = deadlineFromStartMs(attemptStartedAt, seconds);
     return [
       {
         key: "overall",
@@ -262,10 +279,7 @@ export const computeSectionDeadlines = (
     const key = getTimingUnitKey(unit);
     const startedAt =
       sectionStarts?.[key] || sectionStarts?.[unit.name] || null;
-    const startMs = startedAt ? new Date(startedAt).getTime() : NaN;
-    const deadlineMs = Number.isFinite(startMs)
-      ? startMs + (unit.seconds || 0) * 1000
-      : NaN;
+    const deadlineMs = deadlineFromStartMs(startedAt, unit.seconds || 0);
     return {
       key,
       sectionId: unit.sectionId ?? null,

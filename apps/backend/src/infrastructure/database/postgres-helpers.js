@@ -640,6 +640,7 @@ class PostgresHelpers {
       "bio",
     ];
     for (const key in row) {
+      if (key === "phone_lookup") continue;
       // Preserve leading underscore on system flags like _orphaned, _deleted_series_id
       const camelKey = key.replace(/(?!^)_([a-z])/g, (g) => g[1].toUpperCase());
       let val = row[key];

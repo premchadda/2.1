@@ -1,10 +1,11 @@
-import nodemailer from "nodemailer";
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import verificationTemplate from "./templates/verification.js";
 import passwordResetTemplate from "./templates/password-reset.js";
 import welcomeTemplate from "./templates/welcome.js";
 import logger from "../logger/logger.js";
+import { createSmtpDelivery, getFrontendEmailUrl } from "./smtpDelivery.js";
 
 // ---------------------------------------------------------------------------
 // M9: The email queue previously lived only in memory, so any pending mail was
@@ -17,7 +18,6 @@ import logger from "../logger/logger.js";
 // ---------------------------------------------------------------------------
 
 const MAX_RETRIES = 3;
-import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..", "..", "..");
 const SPOOL_DIR =
@@ -26,15 +26,7 @@ const SPOOL_FILE = path.join(SPOOL_DIR, "queue.jsonl");
 
 const emailQueue = [];
 let processing = false;
-// Track the env signature the current transporter was built with so we can
-// detect config changes (M10).
-let _transporter = null;
-let _transporterEnvSig = null;
-
-const envSignature = () =>
-  ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"]
-    .map((k) => `${k}=${process.env[k] || ""}`)
-    .join("|");
+const { getTransporter, reset } = createSmtpDelivery({ pooled: true });
 
 const ensureSpool = () => {
   try {
@@ -109,49 +101,8 @@ const replaySpool = () => {
   }
 };
 
-const createTransporter = () => {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
-
-  if (SMTP_HOST && SMTP_USER && SMTP_PASS) {
-    return nodemailer.createTransport({
-      host: SMTP_HOST,
-      port: parseInt(SMTP_PORT) || 587,
-      secure: parseInt(SMTP_PORT) === 465,
-      auth: { user: SMTP_USER, pass: SMTP_PASS },
-      connectionTimeout: 10000,
-      greetingTimeout: 5000,
-      socketTimeout: 15000,
-      pool: true,
-      maxConnections: 5,
-      maxMessages: 100,
-    });
-  }
-
-  if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "SMTP credentials not configured. Cannot send email in production. Set SMTP_HOST, SMTP_USER, SMTP_PASS.",
-    );
-  }
-
-  // Development mode - log to console
-  return null;
-};
-
-function getTransporter() {
-  const sig = envSignature();
-  // M10: rebuild if env changed (or not yet built)
-  if (!_transporter || _transporterEnvSig !== sig) {
-    _transporter = createTransporter();
-    _transporterEnvSig = sig;
-  }
-  return _transporter;
-}
-
 // Allow explicit reset (e.g. after a config reload) so the next send rebuilds.
-export const resetTransporter = () => {
-  _transporter = null;
-  _transporterEnvSig = null;
-};
+export const resetTransporter = reset;
 
 async function processEmailQueue() {
   if (processing) return;
@@ -260,10 +211,7 @@ export const sendVerificationEmail = async (to, name, token) => {
     };
   }
   const safeName = escapeHtml(name);
-  const isHttps = process.env.ENFORCE_HTTPS === "true";
-  const frontendUrl =
-    process.env.FRONTEND_URL ||
-    `${isHttps ? "https" : "http"}://localhost:3000`;
+  const frontendUrl = getFrontendEmailUrl();
   const verificationLink = `${frontendUrl}/verify-email?token=${token}`;
 
   const mailOptions = {
@@ -287,10 +235,7 @@ export const sendVerificationEmail = async (to, name, token) => {
  */
 export const sendPasswordResetEmail = async (to, name, token) => {
   const safeName = escapeHtml(name);
-  const isHttps = process.env.ENFORCE_HTTPS === "true";
-  const frontendUrl =
-    process.env.FRONTEND_URL ||
-    `${isHttps ? "https" : "http"}://localhost:3000`;
+  const frontendUrl = getFrontendEmailUrl();
   const resetLink = `${frontendUrl}/reset-password?token=${token}`;
 
   const mailOptions = {
@@ -328,10 +273,7 @@ export const sendWelcomeEmail = async (to, name) => {
     };
   }
   const safeName = escapeHtml(name);
-  const isHttps = process.env.ENFORCE_HTTPS === "true";
-  const frontendUrl =
-    process.env.FRONTEND_URL ||
-    `${isHttps ? "https" : "http"}://localhost:3000`;
+  const frontendUrl = getFrontendEmailUrl();
   const dashboardLink = `${frontendUrl}/dashboard`;
 
   const mailOptions = {

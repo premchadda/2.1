@@ -1,3 +1,7 @@
+import {
+  proQuestionTestSql,
+  liveQuestionTestSql,
+} from "../../modules/tests/questionPlacements.js";
 import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { protect } from "../../middleware/auth.middleware.js";
@@ -125,17 +129,11 @@ const stripAnswerKeys = (row) => {
 const QUESTION_PRO_SQL = `(
   COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[]
   OR COALESCE(q.source_config->>'isPro', 'false') = 'true'
-  OR EXISTS (SELECT 1 FROM tests t_pro WHERE t_pro.id = q.test_id AND t_pro.is_pro = true)
+  OR ${proQuestionTestSql("q.id")}
   OR EXISTS (SELECT 1 FROM study_materials sm_pro WHERE sm_pro.id = q.study_material_id AND sm_pro.is_pro = true)
 )`;
 
-const QUESTION_LIVE_LOCK_SQL = `EXISTS (
-  SELECT 1 FROM tests t_live
-  WHERE t_live.id = q.test_id
-    AND COALESCE(t_live.is_deleted, false) = false
-    AND (t_live.is_live = true OR t_live.type IN ('live', 'live-tests') OR t_live.test_type IN ('live', 'live-tests'))
-    AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
-)`;
+const QUESTION_LIVE_LOCK_SQL = `${liveQuestionTestSql("q.id")}`;
 
 const checkQuestionBookmarkAccess = async (user, questionId) => {
   const numericId = parseNumericId(questionId);

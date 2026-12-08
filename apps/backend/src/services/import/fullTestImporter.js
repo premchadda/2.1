@@ -1,3 +1,4 @@
+import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { applyIdentityGucs } from "../../../config/database-replicas.js";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../../shared/utils/scoreAttempt.js";
 import {
   getQuestionCorrectOptionIds,
+  isUuidOptionId,
   reconcileQuestionOptionIds,
 } from "../../modules/questions/questionOptionIdentity.js";
 import {
@@ -34,20 +36,21 @@ export const buildImportedQuestionIdentity = (
   sourceConfig,
   correctOption,
 ) => {
-  const options = Array.isArray(q.options) ? q.options : [];
-  const optionsHi = q.optionsHi ?? q.options_hi ?? null;
+  const { options, optionsHi } = getImportQuestionContent(q);
+  const suppliedIds = q.optionIds ?? q.option_ids;
   const displayedLength = options.length
     ? options.length
     : Array.isArray(optionsHi)
       ? optionsHi.length
       : 0;
   const submitted =
-    Array.isArray(q.optionIds) &&
-    q.optionIds.length === displayedLength &&
+    Array.isArray(suppliedIds) &&
+    suppliedIds.length === displayedLength &&
     displayedLength > 0 &&
-    new Set(q.optionIds).size === q.optionIds.length &&
-    q.optionIds.every((id) => typeof id === "string" && id.length > 0)
-      ? q.optionIds
+    suppliedIds.every(isUuidOptionId) &&
+    new Set(suppliedIds.map((id) => id.toLowerCase())).size ===
+      suppliedIds.length
+      ? suppliedIds
       : null;
   const optionIds =
     submitted ??
@@ -909,6 +912,12 @@ const normalizeImportTest = (test) =>
       }
     : test;
 
+const parseImportPassageId = (value) => {
+  if (!["number", "string"].includes(typeof value)) return null;
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : null;
+};
+
 export function preflightFullTestImport(input) {
   const test = normalizeImportTest(input);
   const errors = [];
@@ -936,7 +945,11 @@ export function preflightFullTestImport(input) {
           add(pPath, "Expected a passage with text content");
         }
         const key = passage?.id ?? passage?.key;
-        if (key != null) passageKeys.add(String(key));
+        if (key != null) {
+          if (passageKeys.has(String(key)))
+            add(pPath, `Duplicate passage key "${key}"`);
+          passageKeys.add(String(key));
+        }
       }
     }
   }
@@ -948,6 +961,12 @@ export function preflightFullTestImport(input) {
       continue;
     }
 
+    if (
+      section.passageKey != null &&
+      !passageKeys.has(String(section.passageKey))
+    ) {
+      add(sectionPath, `Unknown passageKey "${section.passageKey}"`);
+    }
     for (const [index, q] of section.questions.entries()) {
       const path = `${sectionPath}.questions[${index}]`;
       if (!isRecord(q)) {
@@ -1005,12 +1024,15 @@ export function preflightFullTestImport(input) {
           "Expected at least two choices and a valid choice answer key",
         );
       }
-      if (
-        q.passageKey != null &&
-        passageKeys.size > 0 &&
-        !passageKeys.has(String(q.passageKey))
-      ) {
+      if (q.passageKey != null && !passageKeys.has(String(q.passageKey))) {
         add(path, `Unknown passageKey "${q.passageKey}"`);
+      }
+      if (
+        q.passageId != null &&
+        q.passageId !== "" &&
+        !parseImportPassageId(q.passageId)
+      ) {
+        add(path, "Expected a positive database passageId");
       }
       if (
         responseType === "numeric" &&
@@ -1102,6 +1124,40 @@ export async function importFullTest(input, config = {}) {
     client = await pool.connect();
     await client.query("BEGIN");
     await applyIdentityGucs(client);
+    const requestedPassages = (json.sections || []).flatMap((section, sIdx) =>
+      section.questions.flatMap((q, index) => {
+        const id = parseImportPassageId(q.passageId);
+        if (
+          !id ||
+          q.passageKey != null ||
+          (typeof q.passage === "string" && q.passage.trim())
+        )
+          return [];
+        return [{ id, path: `sections[${sIdx}].questions[${index}]` }];
+      }),
+    );
+    if (requestedPassages.length) {
+      const { rows } = await client.query(
+        "SELECT id FROM passages WHERE id = ANY($1::int[]) FOR KEY SHARE",
+        [[...new Set(requestedPassages.map(({ id }) => id))]],
+      );
+      const found = new Set(rows.map(({ id }) => Number(id)));
+      const errors = requestedPassages
+        .filter(({ id }) => !found.has(id))
+        .map(({ id, path }) => ({
+          path,
+          message: `${path}: Unknown passageId "${id}"`,
+        }));
+      if (errors.length) {
+        if (dryRun) {
+          await client.query("ROLLBACK");
+          return { ...result, errors };
+        }
+        const error = new Error(errors[0].message);
+        error.details = errors;
+        throw error;
+      }
+    }
     const questionMedia = await loadImportQuestionMedia(
       client,
       json.sections || [],
@@ -1431,7 +1487,9 @@ export async function importFullTest(input, config = {}) {
           json.negative_marking ??
           json.negativeMarks ??
           0,
+        passages: json.passages || [],
         sections: (json.sections || []).map((section, sIdx) => ({
+          passageKey: section.passageKey ?? null,
           name: section.name || "Untitled Section",
           subjectId: section.subjectId || null,
           description: section.description || null,
@@ -1472,13 +1530,23 @@ export async function importFullTest(input, config = {}) {
               q,
               qOptions.length ? qOptions : (qOptionsHi ?? []),
             );
+            const { optionIds, correctOptionIds } =
+              buildImportedQuestionIdentity(q, {}, qCorrect);
             return {
+              passageKey: q.passageKey ?? null,
+              passage: q.passage ?? null,
+              passageHi: q.passageHi ?? q.passage_hi ?? null,
+              passageTitle: q.passageTitle ?? null,
+              passageId: parseImportPassageId(q.passageId),
+              optionIds,
+              correctOptionIds,
               id: officialPaperId
                 ? getOfficialQuestionId(q)
                 : q.id || `q-${sIdx}-${qi}`,
               externalQuestionId: officialPaperId
                 ? getOfficialQuestionId(q)
                 : String(q.id || ""),
+              ...getReviewSpeedGuidance(q),
               sourceConfig: {
                 ...(q.source &&
                 typeof q.source === "object" &&
@@ -1580,9 +1648,11 @@ export async function importFullTest(input, config = {}) {
     const ensureImportedPassage = async (raw) => {
       const content = typeof raw?.content === "string" ? raw.content : null;
       if (!content) return null;
-      const hash = createHash("sha256").update(content).digest("hex");
-      if (passageContentToId.has(hash)) return passageContentToId.get(hash);
       const contentHi = raw.contentHi ?? raw.content_hi ?? null;
+      const hash = createHash("sha256")
+        .update(JSON.stringify([content, contentHi]))
+        .digest("hex");
+      if (passageContentToId.has(hash)) return passageContentToId.get(hash);
       let dbId;
       if (dryRun) {
         dbId = syntheticPassageId--;
@@ -1783,19 +1853,12 @@ export async function importFullTest(input, config = {}) {
               content: q.passage,
               contentHi: q.passageHi ?? q.passage_hi ?? null,
             });
-          } else if (q.passageId != null && q.passageId !== "") {
-            const existingPassageId = Number(q.passageId);
-            if (Number.isInteger(existingPassageId) && existingPassageId > 0) {
-              if (dryRun) {
-                passageDbId = existingPassageId;
-              } else {
-                const found = await client.query(
-                  "SELECT id FROM passages WHERE id = $1",
-                  [existingPassageId],
-                );
-                if (found.rows.length) passageDbId = existingPassageId;
-              }
-            }
+          } else {
+            passageDbId =
+              parseImportPassageId(q.passageId) ??
+              (section.passageKey != null
+                ? (passageKeyToId.get(String(section.passageKey)) ?? null)
+                : null);
           }
 
           const sourceConfig = {
@@ -1804,6 +1867,7 @@ export async function importFullTest(input, config = {}) {
             !Array.isArray(q.source)
               ? q.source
               : {}),
+            ...getReviewSpeedGuidance(q),
             ...(!isChoice || Array.isArray(correctOption)
               ? { correctAnswerValue: correctOption }
               : {}),
@@ -2433,6 +2497,14 @@ export function validateJsonSchema(json) {
     "explanation_text",
     "explanationText",
     "difficulty",
+    "speedTip",
+    "speed_tip",
+    "predictedWeight",
+    "predicted_weight",
+    "method",
+    "trap",
+    "targetSeconds",
+    "target_seconds",
     "estimatedTime",
     "estimated_time",
     "marks",

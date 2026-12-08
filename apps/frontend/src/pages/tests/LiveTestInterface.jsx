@@ -48,11 +48,14 @@ const normalizeLiveQuestionType = (question) => {
   if (["msq", "multi_correct", "multiple_correct"].includes(raw)) return "msq";
   if (["numeric", "numerical", "integer"].includes(raw)) return "numeric";
   if (["true_false", "true-false", "boolean"].includes(raw)) {
-    return "true-false";
+    return question?.options?.length ? "mcq" : "true-false";
   }
   if (["descriptive", "subjective"].includes(raw)) return "descriptive";
   return "mcq";
 };
+
+const hasAnswer = (value) =>
+  value != null && value !== "" && (!Array.isArray(value) || value.length > 0);
 
 const LiveTestInterface = () => {
   const { liveTestId } = useParams();
@@ -69,6 +72,8 @@ const LiveTestInterface = () => {
   const [loadError, setLoadError] = useState(null);
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [answers, setAnswers] = useState({});
+  const answersRef = useRef({});
+  const answerVersionsRef = useRef({});
   const [timeLeft, setTimeLeft] = useState(0);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -105,8 +110,9 @@ const LiveTestInterface = () => {
 
     try {
       const response = await api.post(`/api/live-tests/${liveTestId}/attempt`, {
-        answers,
-        timeSpent: (test.duration || 0) * 60 - timeLeft,
+        attemptId,
+        answers: answersRef.current,
+        answerVersions: answerVersionsRef.current,
       });
 
       setIsSubmitted(true);
@@ -135,7 +141,7 @@ const LiveTestInterface = () => {
       submittingRef.current = false;
       window._liveTestSubmitting = false;
     }
-  }, [test, isSubmitted, answers, liveTestId, navigate, queryClient, timeLeft]);
+  }, [test, isSubmitted, attemptId, liveTestId, navigate, queryClient]);
 
   useEffect(() => {
     return () => {
@@ -155,7 +161,7 @@ const LiveTestInterface = () => {
           }),
           api.post(
             `/api/live-tests/${liveTestId}/start`,
-            {},
+            { answerProtocol: 2 },
             { signal: controller.signal },
           ),
         ]);
@@ -174,53 +180,20 @@ const LiveTestInterface = () => {
             questions: resolvedQuestions,
           });
 
-          if (startData.answers && typeof startData.answers === "object") {
-            const restoredAnswers = {};
-            const restoredVisited = new Set([0]);
-            if (Array.isArray(startData.answers)) {
-              startData.answers.forEach((entry) => {
-                const idx =
-                  entry?.questionIndex !== undefined
-                    ? Number(entry.questionIndex)
-                    : resolvedQuestions.findIndex(
-                        (q) => String(q.id) === String(entry?.questionId),
-                      );
-                if (
-                  Number.isInteger(idx) &&
-                  idx >= 0 &&
-                  idx < resolvedQuestions.length
-                ) {
-                  const val = entry.selectedOption ?? entry.answer;
-                  if (val !== undefined && val !== null) {
-                    restoredAnswers[idx] = val;
-                    restoredVisited.add(idx);
-                  }
-                }
-              });
-            } else {
-              Object.entries(startData.answers).forEach(([key, val]) => {
-                if (val === undefined || val === null) return;
-                const idxById = resolvedQuestions.findIndex(
-                  (q) => String(q.id) === String(key),
-                );
-                const numericKey = /^\d+$/.test(key) ? Number(key) : -1;
-                const targetIdx =
-                  idxById >= 0
-                    ? idxById
-                    : numericKey >= 0 && numericKey < resolvedQuestions.length
-                      ? numericKey
-                      : -1;
-                if (targetIdx >= 0) {
-                  restoredAnswers[targetIdx] = val;
-                  restoredVisited.add(targetIdx);
-                }
-              });
-            }
-            if (Object.keys(restoredAnswers).length > 0) {
-              setAnswers(restoredAnswers);
-              setVisitedQuestions(restoredVisited);
-            }
-          }
+          const restoredAnswers = startData.answers ?? {};
+          answersRef.current = restoredAnswers;
+          answerVersionsRef.current = startData.answerVersions ?? {};
+          setAnswers(restoredAnswers);
+          setVisitedQuestions(
+            new Set([
+              0,
+              ...resolvedQuestions.flatMap((question, index) =>
+                hasAnswer(restoredAnswers[question.attemptQuestionId])
+                  ? [index]
+                  : [],
+              ),
+            ]),
+          );
 
           const durationSeconds =
             (startData.duration ?? liveTest.duration ?? 0) * 60;
@@ -528,7 +501,7 @@ const LiveTestInterface = () => {
             : (question.options?.en ?? []);
           if (opts.length && optionIndex < opts.length) {
             e.preventDefault();
-            handleAnswerChange(getOptionLabel(opts[optionIndex]));
+            handleAnswerChange(question.optionIds?.[optionIndex]);
           }
         }
       }
@@ -538,11 +511,13 @@ const LiveTestInterface = () => {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [loading, isSubmitted, test, currentQuestion, handleSubmit, confirm]);
 
-  const saveAnswerToServer = async (questionIndex, value) => {
+  const saveAnswerToServer = async (attemptQuestionId, value, sequence) => {
     try {
       await api.post(`/api/live-tests/${liveTestId}/save-answer`, {
-        questionIndex,
+        attemptId,
+        attemptQuestionId,
         answer: value,
+        sequence,
       });
     } catch (error) {
       const code = getErrorDetails(error)?.code;
@@ -559,12 +534,22 @@ const LiveTestInterface = () => {
   };
 
   const handleAnswerChange = (value) => {
-    setAnswers((previousAnswers) => ({
-      ...previousAnswers,
-      [currentQuestion]: value,
-    }));
-
-    saveAnswerToServer(currentQuestion, value);
+    const key = test?.questions[currentQuestion]?.attemptQuestionId;
+    if (!attemptId || !key || value === undefined || submittingRef.current)
+      return;
+    const answer = hasAnswer(value) ? value : null;
+    const sequence = Math.max(
+      Date.now(),
+      (answerVersionsRef.current[key] ?? 0) + 1,
+    );
+    const nextAnswers = { ...answersRef.current, [key]: answer };
+    answerVersionsRef.current = {
+      ...answerVersionsRef.current,
+      [key]: sequence,
+    };
+    answersRef.current = nextAnswers;
+    setAnswers(nextAnswers);
+    saveAnswerToServer(key, answer, sequence);
   };
 
   const handleMarkForReview = () => {
@@ -579,14 +564,7 @@ const LiveTestInterface = () => {
     });
   };
 
-  const handleClearResponse = () => {
-    setAnswers((previousAnswers) => {
-      const next = { ...previousAnswers };
-      delete next[currentQuestion];
-      return next;
-    });
-    saveAnswerToServer(currentQuestion, null);
-  };
+  const handleClearResponse = () => handleAnswerChange(null);
 
   const handleNext = () => {
     if (test && currentQuestion < test.questions.length - 1) {
@@ -769,6 +747,7 @@ const LiveTestInterface = () => {
 
   const question = test.questions[currentQuestion];
   const questionKind = normalizeLiveQuestionType(question);
+  const currentAnswer = answers[question.attemptQuestionId];
   const progress = ((currentQuestion + 1) / test.questions.length) * 100;
 
   return (
@@ -825,7 +804,9 @@ const LiveTestInterface = () => {
           <div className="test-questions-list">
             {test.questions.map((questionItem, index) => {
               const isMarked = markedForReview.has(index);
-              const isAnswered = !!answers[index];
+              const isAnswered = hasAnswer(
+                answers[questionItem.attemptQuestionId],
+              );
               const isVisited = visitedQuestions.has(index);
               const isActive = index === currentQuestion;
 
@@ -838,7 +819,7 @@ const LiveTestInterface = () => {
 
               return (
                 <button
-                  key={questionItem.id}
+                  key={questionItem.attemptQuestionId}
                   className={paletteClass}
                   onClick={() => setCurrentQuestion(index)}
                   title={`Question ${index + 1}${isMarked ? " (Marked for Review)" : isAnswered ? " (Answered)" : isVisited ? " (Visited)" : ""}`}
@@ -861,7 +842,8 @@ const LiveTestInterface = () => {
               ></div>
             </div>
             <p className="test-progress-text">
-              {Object.keys(answers).length} of {test.questions.length} answered
+              {Object.values(answers).filter(hasAnswer).length} of{" "}
+              {test.questions.length} answered
             </p>
           </div>
 
@@ -956,7 +938,9 @@ const LiveTestInterface = () => {
               <div className="test-options">
                 {question.options.map((option, index) => {
                   const optionText = getOptionLabel(option);
-                  const isSelected = answers[currentQuestion] === optionText;
+                  const optionId = question.optionIds?.[index];
+                  const isSelected =
+                    currentAnswer != null && currentAnswer === optionId;
                   return (
                     <label
                       key={option?.id ?? index}
@@ -965,11 +949,9 @@ const LiveTestInterface = () => {
                       <input
                         type="radio"
                         name="answer"
-                        value={optionText}
+                        value={optionId}
                         checked={isSelected}
-                        onChange={(event) =>
-                          handleAnswerChange(event.target.value)
-                        }
+                        onChange={() => handleAnswerChange(optionId)}
                         className="sr-only"
                       />
                       <span
@@ -993,12 +975,11 @@ const LiveTestInterface = () => {
             {questionKind === "msq" && (
               <div className="test-options">
                 {question.options.map((option, index) => {
-                  const currentSelections = Array.isArray(
-                    answers[currentQuestion],
-                  )
-                    ? answers[currentQuestion]
+                  const optionId = question.optionIds?.[index];
+                  const currentSelections = Array.isArray(currentAnswer)
+                    ? currentAnswer
                     : [];
-                  const isSelected = currentSelections.includes(index);
+                  const isSelected = currentSelections.includes(optionId);
                   return (
                     <label
                       key={index}
@@ -1009,8 +990,8 @@ const LiveTestInterface = () => {
                         checked={isSelected}
                         onChange={() => {
                           const updated = isSelected
-                            ? currentSelections.filter((i) => i !== index)
-                            : [...currentSelections, index];
+                            ? currentSelections.filter((id) => id !== optionId)
+                            : [...currentSelections, optionId];
                           handleAnswerChange(updated);
                         }}
                         className="sr-only"
@@ -1041,10 +1022,19 @@ const LiveTestInterface = () => {
                 type="number"
                 className="test-input-numeric"
                 placeholder="Enter your answer"
-                value={answers[currentQuestion] || ""}
-                onChange={(event) =>
-                  handleAnswerChange(parseFloat(event.target.value) || "")
-                }
+                value={currentAnswer ?? ""}
+                onChange={(event) => handleAnswerChange(event.target.value)}
+              />
+            )}
+
+            {questionKind === "descriptive" && (
+              <textarea
+                aria-label="Text answer input"
+                className="test-input-numeric"
+                maxLength={4000}
+                placeholder="Enter your answer"
+                value={currentAnswer ?? ""}
+                onChange={(event) => handleAnswerChange(event.target.value)}
               />
             )}
 
@@ -1061,10 +1051,10 @@ const LiveTestInterface = () => {
                     style={{
                       flex: 1,
                       padding: "1rem",
-                      border: `2px solid ${answers[currentQuestion] === val ? "#4f46e5" : "#e2e8f0"}`,
+                      border: `2px solid ${currentAnswer === val ? "#4f46e5" : "#e2e8f0"}`,
                       borderRadius: "0.5rem",
                       backgroundColor:
-                        answers[currentQuestion] === val ? "#eef2ff" : "white",
+                        currentAnswer === val ? "#eef2ff" : "white",
                       cursor: "pointer",
                       fontWeight: "bold",
                     }}

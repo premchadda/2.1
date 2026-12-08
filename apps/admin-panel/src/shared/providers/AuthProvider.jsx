@@ -177,39 +177,11 @@ export function AuthProvider({ children }) {
   const refreshToken = useCallback(async () => {
     try {
       return await withRefreshLock(async () => {
-        // CLIENT-02: read the refresh token only AFTER the cross-tab lock is
-        // held. A sibling admin tab may have rotated it while this tab waited;
-        // replaying the old token can make the server revoke the session.
-        let latestRefreshToken;
-        let rememberMe = false;
-        try {
-          latestRefreshToken =
-            sessionStorage.getItem("trstprep_refresh_token") ||
-            localStorage.getItem("trstprep_refresh_token") ||
-            undefined;
-          // Preserve the original persistence tier: localStorage entries imply
-          // a remembered session, so keep them there instead of demoting to
-          // sessionStorage on refresh.
-          rememberMe = Boolean(
-            localStorage.getItem("trstprep_token") ||
-            localStorage.getItem("trstprep_refresh_token"),
-          );
-        } catch {
-          // ignore storage access errors
-        }
-        const response = await authAPI.refreshToken(
-          latestRefreshToken ? { refreshToken: latestRefreshToken } : {},
-        );
-        const {
-          csrfToken: newCsrfToken,
-          token: newToken,
-          refreshToken: newRefreshToken,
-        } = response.data?.data || {};
+        // Refresh only via the cookie after acquiring the cross-tab lock.
+        const response = await authAPI.refreshToken();
         applyAuthSession({
-          csrfToken: newCsrfToken,
-          token: newToken,
-          refreshToken: newRefreshToken,
-          rememberMe,
+          csrfToken: response.data?.data?.csrfToken,
+          rememberMe: response.data?.data?.rememberMe,
         });
         // Let other admin tabs know a rotation happened so they never replay
         // the token they read before this point.
@@ -269,15 +241,11 @@ export function AuthProvider({ children }) {
       );
       const {
         user: userData,
-        token: accessToken,
-        refreshToken: newRefreshToken,
         csrfToken: newCsrfToken,
         sessionId: serverSessionId,
       } = response.data.data || {};
       if (serverSessionId) currentSessionIdRef.current = serverSessionId;
       applyAuthSession({
-        token: accessToken,
-        refreshToken: newRefreshToken,
         csrfToken: newCsrfToken,
         rememberMe,
       });
@@ -333,8 +301,6 @@ export function AuthProvider({ children }) {
         authSequenceRef.current += 1;
         clearQueryCache();
         applyAuthSession({
-          token: payload.token,
-          refreshToken: payload.refreshToken,
           csrfToken: payload.csrfToken,
           rememberMe: false,
         });

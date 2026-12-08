@@ -12,6 +12,8 @@
 import crypto from "crypto";
 
 const ALGO = "aes-256-gcm";
+const GCM_IV_BYTES = 12;
+const GCM_TAG_BYTES = 16;
 
 // Explicit, machine-readable configuration failure so callers and ops can tell
 // a missing encryption key apart from a decryption error.
@@ -56,8 +58,10 @@ export const encryptPii = (plaintext) => {
     // Dev-only obfuscation; not secure. Emits a header so it is obviously not ciphertext.
     return "dev:" + Buffer.from(value, "utf8").toString("base64");
   }
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv(ALGO, key, iv);
+  const iv = crypto.randomBytes(GCM_IV_BYTES);
+  const cipher = crypto.createCipheriv(ALGO, key, iv, {
+    authTagLength: GCM_TAG_BYTES,
+  });
   const enc = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   // Canonical format: iv::tag::ciphertext (base64, dual-colon delimiter)
@@ -107,8 +111,10 @@ export const decryptPii = (ciphertext) => {
           const iv = Buffer.from(ivPart, "base64");
           const tag = Buffer.from(tagPart, "base64");
           const data = Buffer.from(dataPart, "base64");
-          if (iv.length === 12 && tag.length === 16) {
-            const decipher = crypto.createDecipheriv(ALGO, key, iv);
+          if (iv.length === GCM_IV_BYTES && tag.length === GCM_TAG_BYTES) {
+            const decipher = crypto.createDecipheriv(ALGO, key, iv, {
+              authTagLength: GCM_TAG_BYTES,
+            });
             decipher.setAuthTag(tag);
             return Buffer.concat([
               decipher.update(data),
@@ -123,11 +129,15 @@ export const decryptPii = (ciphertext) => {
         try {
           const iv = Buffer.from(ivPart, "hex");
           const tag = Buffer.from(tagPart, "hex");
-          const decipher = crypto.createDecipheriv(ALGO, key, iv);
-          decipher.setAuthTag(tag);
-          let decrypted = decipher.update(dataPart, "hex", "utf8");
-          decrypted += decipher.final("utf8");
-          return decrypted;
+          if (iv.length === GCM_IV_BYTES && tag.length === GCM_TAG_BYTES) {
+            const decipher = crypto.createDecipheriv(ALGO, key, iv, {
+              authTagLength: GCM_TAG_BYTES,
+            });
+            decipher.setAuthTag(tag);
+            let decrypted = decipher.update(dataPart, "hex", "utf8");
+            decrypted += decipher.final("utf8");
+            return decrypted;
+          }
         } catch {
           // Fall through
         }
@@ -151,8 +161,10 @@ export const decryptPii = (ciphertext) => {
       try {
         const iv = Buffer.from(ivPart, "hex");
         const tag = Buffer.from(tagPart, "hex");
-        if (iv.length === 12 && tag.length === 16) {
-          const decipher = crypto.createDecipheriv(ALGO, key, iv);
+        if (iv.length === GCM_IV_BYTES && tag.length === GCM_TAG_BYTES) {
+          const decipher = crypto.createDecipheriv(ALGO, key, iv, {
+            authTagLength: GCM_TAG_BYTES,
+          });
           decipher.setAuthTag(tag);
           let decrypted = decipher.update(dataPart, "hex", "utf8");
           decrypted += decipher.final("utf8");
@@ -168,8 +180,10 @@ export const decryptPii = (ciphertext) => {
       const iv = Buffer.from(ivPart, "base64");
       const tag = Buffer.from(tagPart, "base64");
       const data = Buffer.from(dataPart, "base64");
-      if (iv.length === 12 && tag.length === 16) {
-        const decipher = crypto.createDecipheriv(ALGO, key, iv);
+      if (iv.length === GCM_IV_BYTES && tag.length === GCM_TAG_BYTES) {
+        const decipher = crypto.createDecipheriv(ALGO, key, iv, {
+          authTagLength: GCM_TAG_BYTES,
+        });
         decipher.setAuthTag(tag);
         return Buffer.concat([
           decipher.update(data),
@@ -213,3 +227,12 @@ export default {
   isPiiEncryptionEnabled,
   getKey,
 };
+
+// Matching on encrypted phone strings never works: the IV is random.
+// Keep a domain-separated HMAC which cannot be reversed without the PII key.
+export function getPhoneLookup(phone) {
+  return crypto
+    .createHmac("sha256", getKey())
+    .update(`trstprep:phone:v1:${String(phone).trim()}`, "utf8")
+    .digest("hex");
+}

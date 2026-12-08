@@ -1,3 +1,4 @@
+import { profileMediaFrom } from "../utils/profileMedia.js";
 // Frontend Type Definitions for Data Models
 import { getNormalizedEnrolledSeries } from "../lib/enrollment.js";
 import {
@@ -7,7 +8,6 @@ import {
 } from "../lib/htmlSanitizer.js";
 import { parseLanguageList } from "../lib/language.js";
 import { getAttemptQuestionType } from "../utils/attemptAnswers.js";
-import { getAssetUrl } from "../config/assets-config.js";
 
 /**
  * User data structure
@@ -149,27 +149,13 @@ export function mapUserToFrontend(backendUser) {
   // Handle both camelCase and snake_case for enrolledSeries (PostgreSQL returns snake_case)
   const enrolledSeries =
     backendUser.enrolledSeries || backendUser.enrolled_series || [];
-  const avatar =
-    backendUser.avatar ||
-    backendUser.avatar_url ||
-    backendUser.avatarUrl ||
-    null;
-  const banner =
-    backendUser.banner ||
-    backendUser.banner_url ||
-    backendUser.bannerUrl ||
-    null;
-
   return {
     id: backendUser.id || backendUser._id,
     name: backendUser.name,
     email: backendUser.email,
     mobile: backendUser.mobile,
     phone: backendUser.phone || backendUser.mobile,
-    // API responses store local profile assets as `/assets/...`. Resolve them
-    // once here so every consumer uses the backend origin when needed.
-    avatar: getAssetUrl(avatar),
-    banner: getAssetUrl(banner),
+    ...profileMediaFrom(backendUser),
     role: backendUser.role,
     isProUser,
     proPassExpiry,
@@ -643,6 +629,8 @@ export function mapQuestionToFrontend(backendQuestion) {
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,
     correct_option: resolvedCorrect,
+    targetSeconds:
+      backendQuestion.targetSeconds ?? backendQuestion.target_seconds ?? null,
     speedTip: backendQuestion.speedTip ?? backendQuestion.speed_tip ?? null,
     predictedWeight:
       backendQuestion.predictedWeight ??

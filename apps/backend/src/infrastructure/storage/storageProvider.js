@@ -300,13 +300,13 @@ const logLocalFallbackWarningIfNeeded = () => {
   }
 }
 
-export const storeUploadedAssetFile = async (file, { category = 'general', testId, testSeriesId, immutable = false } = {}) => {
+export const storeUploadedAssetFile = async (file, { category = 'general', testId, testSeriesId, immutable = false, requireRemote = false } = {}) => {
   const provider = normalizeProviderName()
   const scope = { testId, testSeriesId, immutable }
 
   // STORAGE_FAIL_CLOSED=true: throw on remote-provider failure instead of
   // silently falling back to ephemeral local disk (prevents data-loss surprises).
-  const failClosed = process.env.STORAGE_FAIL_CLOSED === 'true'
+  const failClosed = requireRemote || process.env.STORAGE_FAIL_CLOSED === 'true'
   // Try configured provider first
   if (provider === 's3') {
     try {
@@ -325,6 +325,8 @@ export const storeUploadedAssetFile = async (file, { category = 'general', testI
       logger.warn('Supabase upload failed, falling back to local:', error.message)
     }
   }
+
+  if (requireRemote) throw new Error('Remote upload storage is required')
 
   // Default to local storage — still build a test-scoped path so local
   // filesystem mirrors the S3/Supabase layout.

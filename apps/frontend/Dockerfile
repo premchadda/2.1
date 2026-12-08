@@ -31,7 +31,8 @@ COPY packages/shared-hooks packages/shared-hooks
 RUN pnpm --filter trstprep-frontend run build
 
 # Pin nginx to a specific minor + digest for reproducible builds
-FROM nginx:1.27.3-alpine
+FROM nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
+RUN apk upgrade --no-cache
 
 # nginx.conf is a full nginx.conf (with http{} wrapper), mount as /etc/nginx/nginx.conf
 COPY apps/frontend/nginx.conf /etc/nginx/nginx.conf

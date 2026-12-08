@@ -13,6 +13,10 @@ import {
 } from "./auth.service.js";
 import { getRefreshSecret } from "./refreshSecret.js";
 import {
+  bearerSessionFields,
+  readRefreshCredential,
+} from "./sessionTransport.js";
+import {
   ROLES,
   SESSION_IDLE_TIMEOUT_MS,
   ADMIN_IDLE_TIMEOUT_MS,
@@ -428,8 +432,7 @@ export const authController = {
             success: true,
             message: "Login successful",
             data: {
-              token,
-              refreshToken,
+              ...bearerSessionFields(req, token, refreshToken),
               user: userWithoutPassword,
               sessionId,
               csrfToken,
@@ -946,8 +949,7 @@ export const authController = {
         success: true,
         message: "Login successful",
         data: {
-          token,
-          refreshToken,
+          ...bearerSessionFields(req, token, refreshToken),
           user: userWithoutPassword,
           sessionId,
           csrfToken,
@@ -1049,20 +1051,10 @@ export const authController = {
   // POST /api/auth/refresh
   refreshToken: async (req, res, next) => {
     try {
-      const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
+      const refreshToken = readRefreshCredential(req);
 
-      if (!refreshToken) {
-        return res.status(401).json({
-          success: false,
-          message: "Refresh token not found",
-        });
-      }
-
-      // Verify refresh token
-      if (!process.env.JWT_REFRESH_SECRET) {
-        logger.error("CRITICAL: JWT_REFRESH_SECRET not set");
-      }
-      // Refresh token: HS256 is the only algorithm any signer uses.
+      // Verify every request with the same server-controlled key and
+      // algorithm. Missing or malformed inputs are rejected by the verifier.
       const decoded = jwt.verify(refreshToken, getRefreshSecret(), {
         algorithms: ["HS256"],
       });
@@ -1302,8 +1294,7 @@ export const authController = {
           success: true,
           message: "Token refreshed successfully",
           data: {
-            token,
-            refreshToken: newRefreshToken,
+            ...bearerSessionFields(req, token, newRefreshToken),
             csrfToken,
             rememberMe,
           },
@@ -1884,8 +1875,7 @@ export const authController = {
           message:
             "Password updated successfully. Other devices have been signed out.",
           data: {
-            token: newAccessToken,
-            refreshToken: newRefreshToken,
+            ...bearerSessionFields(req, newAccessToken, newRefreshToken),
             csrfToken: newCsrfToken,
             sessionId: changeSessionId,
           },
@@ -2767,8 +2757,7 @@ export const authController = {
           success: true,
           message: "Login successful",
           data: {
-            token: accessToken,
-            refreshToken,
+            ...bearerSessionFields(req, accessToken, refreshToken),
             user: userWithoutPassword,
             sessionId,
             csrfToken,

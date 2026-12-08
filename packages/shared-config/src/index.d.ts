@@ -2,6 +2,7 @@ export * from "./logger";
 export * from "./csrf-token-store";
 export {
   createApiClient,
+  isValidApiEndpoint,
   isCancel,
   DataError,
   NetworkError,
@@ -11,6 +12,14 @@ export {
   ForbiddenError,
   RateLimitError,
 } from "./apiClient";
+export {
+  attachCsrfToken,
+  clearMultipartContentType,
+  createRefreshQueue,
+  hasUnsafeApiUrlPrefix,
+  readResponseCsrfToken,
+} from "./apiTransport";
+export function clearLegacyAuthStorage(): void;
 // NOTE: the runtime surface of index.js (asset/thumbnail helpers, formatters,
 // ErrorBoundary.jsx, htmlSanitizer.js re-exports) is intentionally NOT fully
 // typed yet — write accurate declarations when TypeScript adoption begins.

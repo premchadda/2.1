@@ -275,6 +275,20 @@ const wrapClientForIdentity = (client) => {
 export const patchPoolConnect = (pool) => {
   const rawConnect = pool.connect.bind(pool);
   pool.connect = function (...args) {
+    const maxWaiting = parsePositiveInt(process.env.PG_MAX_WAITING, 100);
+    if (pool.waitingCount >= maxWaiting) {
+      const error = Object.assign(
+        new Error("Database busy. Please try again."),
+        {
+          statusCode: 503,
+          code: "DATABASE_BUSY",
+          isOperational: true,
+        },
+      );
+      if (typeof args[0] === "function")
+        return queueMicrotask(() => args[0](error));
+      return Promise.reject(error);
+    }
     if (typeof args[0] === "function") {
       const cb = args[0];
       return rawConnect((err, client, release) => {

@@ -441,17 +441,63 @@ describe("full test import passages and identity", () => {
     expect(errors.map(({ path }) => path)).toContain("passages[0]");
   });
 
-  it("flags dangling passageKey references", () => {
+  it.each([undefined, [], [{ id: "p1", content: "Shared text" }]])(
+    "flags dangling passage keys even when the catalog is absent or empty (%j)",
+    (passages) => {
+      const errors = preflightFullTestImport({
+        passages,
+        sections: [
+          {
+            passageKey: "missing-section",
+            questions: [{ ...validQuestion, passageKey: "missing" }],
+          },
+        ],
+      });
+      expect(errors.map(({ path }) => path)).toEqual([
+        "sections[0]",
+        "sections[0].questions[0]",
+      ]);
+    },
+  );
+
+  it("rejects ambiguous passage keys and invalid database passage IDs", () => {
     const errors = preflightFullTestImport({
-      passages: [{ id: "p1", content: "Shared text" }],
-      sections: [{ questions: [{ ...validQuestion, passageKey: "missing" }] }],
+      passages: [
+        { key: "p1", content: "Alpha" },
+        { id: "p1", content: "Beta" },
+      ],
+      sections: [
+        { passageKey: "p1", questions: [{ ...validQuestion, passageId: -1 }] },
+      ],
     });
-    expect(
-      errors.some(
-        ({ path, message }) =>
-          path === "sections[0].questions[0]" && message.includes("passageKey"),
-      ),
-    ).toBe(true);
+    expect(errors.map(({ path }) => path)).toEqual([
+      "passages[1]",
+      "sections[0].questions[0]",
+    ]);
+  });
+
+  it("checks database passage references before writing a test", async () => {
+    const client = await mockPool.connect();
+    client.query.mockReset().mockResolvedValue({ rows: [] });
+    const paper = {
+      sections: [{ questions: [{ ...validQuestion, passageId: 404 }] }],
+    };
+    await expect(
+      importFullTest(paper, { dryRun: true }),
+    ).resolves.toMatchObject({
+      errors: [
+        {
+          path: "sections[0].questions[0]",
+          message: expect.stringContaining('Unknown passageId "404"'),
+        },
+      ],
+    });
+    await expect(importFullTest(paper)).rejects.toThrow(
+      'Unknown passageId "404"',
+    );
+    expect(client.query.mock.calls.map(([sql]) => sql)).not.toContain(
+      expect.stringContaining("INSERT INTO"),
+    );
   });
 
   it("accepts inline passage text without top-level passages", () => {
@@ -487,14 +533,18 @@ describe("full test import passages and identity", () => {
   it("preserves valid supplied option ids and multi-answer keys", () => {
     const q = {
       options: ["A", "B", "C"],
-      optionIds: ["id-a", "id-b", "id-c"],
+      optionIds: [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+      ],
     };
     const { optionIds, correctOptionIds } = buildImportedQuestionIdentity(
       q,
       {},
       [0, 2],
     );
-    expect(optionIds).toEqual(["id-a", "id-b", "id-c"]);
-    expect(correctOptionIds).toEqual(["id-a", "id-c"]);
+    expect(optionIds).toEqual(q.optionIds);
+    expect(correctOptionIds).toEqual([q.optionIds[0], q.optionIds[2]]);
   });
 });

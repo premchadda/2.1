@@ -2,6 +2,8 @@ import axios from "axios";
 import { API_BASE_URL } from "./apiBase.js";
 import {
   createApiClient,
+  clearLegacyAuthStorage,
+  hasUnsafeApiUrlPrefix,
   DataError,
   NetworkError,
   ValidationError,
@@ -11,6 +13,7 @@ import {
 } from "@trstprep/shared-config";
 
 const apiUrl = (API_BASE_URL || "").replace(/\/api\/?$/, "");
+clearLegacyAuthStorage();
 
 // Tracks whether the user currently has an active session. The global 401
 // redirect should only fire when a real session expired — NOT when an
@@ -54,6 +57,7 @@ export const apiClient = createApiClient({
   refreshUrl: "/api/auth/refresh",
   authUrlMatch: "includes",
   captureCsrfOnError: true,
+  allowBearerRefresh: false,
   // Cookie-only refresh returns no bearer token: queued 401 replays must drop
   // the stale Authorization header and reuse the httpOnly cookie session
   // (same fix as the admin apiClient waiter replay).
@@ -64,9 +68,7 @@ export const apiClient = createApiClient({
     try {
       return Boolean(
         sessionStorage.getItem("trstprep_has_session") ||
-        localStorage.getItem("trstprep_has_session") ||
-        sessionStorage.getItem("trstprep_refresh_token") ||
-        localStorage.getItem("trstprep_refresh_token"),
+        localStorage.getItem("trstprep_has_session"),
       );
     } catch {
       return true;
@@ -203,8 +205,7 @@ export const fetchFromAPI = async (endpoint, options = {}) => {
   if (
     typeof endpoint !== "string" ||
     !endpoint.startsWith("/") ||
-    endpoint.startsWith("//") ||
-    endpoint.startsWith("/\\")
+    hasUnsafeApiUrlPrefix(endpoint)
   ) {
     throw new ValidationError(`Invalid API endpoint: ${endpoint}`, {
       endpoint,

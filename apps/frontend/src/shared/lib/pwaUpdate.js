@@ -17,6 +17,7 @@ const ACTIVE_TEST_PATTERNS = [
   /^\/test\/[^/]+/, // /test/:seriesId/:testId
   /^\/test-(result|review)\//, // /test-result/... and /test-review/...
   /^\/live-tests\/[^/]+/, // live test interface, review, leaderboard
+  /^\/live-test-results\/[^/]+/i,
   /^\/pyp\/[^/]+\/test/, // previous-year-paper attempt
   /^\/catalog-quiz\//, // catalog quiz attempt
   /^\/quizzes\/tests\/[^/]+/, // quiz instructions
@@ -25,11 +26,11 @@ const ACTIVE_TEST_PATTERNS = [
 
 /**
  * True when the current route is an in-progress test-like experience where an
- * automatic reload is unacceptable. The test interface can additionally set
+ * update reload is unacceptable. The test interface can additionally set
  * sessionStorage.trstprep_active_test = "true" for extra safety.
  */
 export function isActiveTestPath(pathname = "") {
-  if (ACTIVE_TEST_PATTERNS.some((pattern) => pattern.test(pathname))) {
+  if (ACTIVE_TEST_PATTERNS.some((pattern) => pattern.test(pathname.toLowerCase()))) {
     return true;
   }
   try {
@@ -39,10 +40,14 @@ export function isActiveTestPath(pathname = "") {
   }
 }
 
+export function isAuthUpdatePath(pathname = "") {
+  return /^\/(login|signup|verify-email|forgot-password|reset-password)(\/|$)/i.test(
+    pathname,
+  );
+}
+
 /**
- * True while the user is typing or a modal is open. The auto-update countdown
- * pauses then, so an update never reloads a half-filled form out from under
- * someone (the prompt stays available for a manual update).
+ * True while the user is typing or a modal is open.
  */
 export function isUserEditing() {
   if (typeof document === "undefined") return false;

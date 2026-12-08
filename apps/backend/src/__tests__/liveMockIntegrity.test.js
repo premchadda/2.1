@@ -6,7 +6,7 @@ jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
     pool: { connect: (...args) => mockConnect(...args) },
-    dbHelpers: {},
+    dbHelpers: { toCamel: (row) => row },
   }),
 );
 
@@ -14,15 +14,49 @@ const { default: liveMockService, anonymizeLiveLeaderboardRows } =
   await import("../modules/live/liveMock.service.js");
 
 const makeClient = (handler) => {
+  let snapshots = [];
+  let passages = [];
   const client = {
-    query: jest.fn((sql, params) => handler(sql, params)),
+    query: jest.fn((sql, params) => {
+      if (
+        /WITH inserted AS/.test(sql) &&
+        /INSERT INTO attempt_question_snapshots/.test(sql)
+      ) {
+        snapshots = JSON.parse(params[1]);
+        return { rows: [{ id: params[0] }] };
+      }
+      if (/INSERT INTO attempt_passage_snapshots/.test(sql)) {
+        passages = JSON.parse(params[1]);
+        return { rows: [] };
+      }
+      if (/FROM attempt_question_snapshots aqs/.test(sql) && snapshots.length) {
+        return { rows: snapshots };
+      }
+      if (/FROM attempt_passage_snapshots WHERE/.test(sql) && passages.length) {
+        return { rows: passages };
+      }
+      return handler(sql, params);
+    }),
     release: jest.fn(),
   };
   mockConnect.mockResolvedValueOnce(client);
   return client;
 };
 
-const session = { test_id: 5, duration: 60, end_time: null };
+const session = {
+  id: 8,
+  test_id: 5,
+  duration: 60,
+  end_time: null,
+  total_marks: 2,
+};
+const mockQuestion = {
+  id: 10,
+  options: ["A", "B", "C", "D"],
+  correct_option: "A",
+  marks: 2,
+  negative_marks: 0.5,
+};
 
 describe("live mock attempt integrity", () => {
   beforeEach(() => {
@@ -69,7 +103,7 @@ describe("live mock attempt integrity", () => {
     const result = await liveMockService.submitAttempt(7, 5, {});
     expect(result.alreadySubmitted).toBe(true);
     expect(result.score).toBe(12);
-    expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(client.query).toHaveBeenCalledWith("COMMIT");
   });
 
   it.each([
@@ -103,7 +137,7 @@ describe("live mock attempt integrity", () => {
       const result = await liveMockService.submitAttempt(7, 5, { 10: "A" });
       expect(result.alreadySubmitted).toBe(true);
       expect(result.score).toBe(7);
-      expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+      expect(client.query).toHaveBeenCalledWith("COMMIT");
       // No grading queries and no UPDATE ran.
       expect(
         client.query.mock.calls.some(([sql]) =>
@@ -131,7 +165,7 @@ describe("live mock attempt integrity", () => {
           ],
         };
       }
-      if (/FROM test_questions tq/.test(sql)) return { rows: [] };
+      if (/FROM test_questions tq/.test(sql)) return { rows: [mockQuestion] };
       if (/FROM tests WHERE id/.test(sql)) return { rows: [] };
       if (/UPDATE attempts SET/.test(sql)) {
         updateSql = sql;
@@ -183,7 +217,7 @@ describe("live mock attempt integrity", () => {
           ],
         };
       }
-      if (/UPDATE attempts SET/.test(sql)) {
+      if (/SET status = 'completed'/.test(sql)) {
         updateParams = params;
         return { rows: [] };
       }
@@ -337,7 +371,9 @@ describe("live mock attempt integrity", () => {
     expect(result.resultReleased).toBe(true);
     expect(result.questions).toHaveLength(1);
     expect(result.questions[0].correctOption).toBe("A");
-    expect(result.questions[0].userAnswer).toBe("A");
+    expect(result.questions[0].userAnswer).toBe(
+      result.questions[0].optionIds[0],
+    );
     expect(result.questions[0].isCorrect).toBe(true);
   });
 
@@ -392,6 +428,434 @@ describe("live mock attempt integrity", () => {
       "Learner #1",
       "Learner #2",
     ]);
+  });
+
+  it("pins a published revision before the first question payload and never returns its key", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const began = new Date().toISOString();
+    const revisionId = "c19f6616-be99-4db7-878c-277578b4d20f";
+    const client = makeClient((sql, params) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        return { rows: [{ id: 12, status: "not_started" }] };
+      }
+      if (/UPDATE attempts SET status = 'in_progress'/.test(sql)) {
+        return { rows: [{ id: 12, status: "in_progress", started_at: began }] };
+      }
+      if (/FROM test_revisions\s+WHERE test_id/.test(sql)) {
+        return { rows: [{ id: revisionId }] };
+      }
+      if (/FROM test_revisions WHERE id/.test(sql)) {
+        expect(params).toEqual([revisionId]);
+        return {
+          rows: [
+            {
+              id: revisionId,
+              version_number: 3,
+              snapshot: {
+                test: { duration: 15, total_marks: 4 },
+                placements: [
+                  {
+                    ...mockQuestion,
+                    question_id: 10,
+                    question_text: "Published wording",
+                    marks: 4,
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }
+      if (/FROM test_questions tq/.test(sql))
+        throw new Error("Must not read current placements");
+      return { rows: [] };
+    });
+
+    const response = await liveMockService.startAttempt(7, 5, {
+      answerProtocol: 2,
+    });
+    expect(response).toMatchObject({ attemptId: 12, duration: 15 });
+    expect(response.questions[0]).toMatchObject({
+      text: "Published wording",
+      marks: 4,
+      attemptQuestionId: "live:12:0",
+    });
+    expect(response.questions[0].correctOption).toBeUndefined();
+    const marker = client.query.mock.calls.find(([sql]) =>
+      sql.includes("test_revision_id = $3"),
+    )[1];
+    expect(marker[2]).toBe(revisionId);
+    expect(JSON.parse(marker[1]).questionSnapshotCount).toBe(1);
+    expect(client.query.mock.calls.at(-1)).toEqual(["COMMIT"]);
+  });
+
+  it("uses canonical junction placements for an unversioned, newly started live test", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const began = new Date().toISOString();
+    const client = makeClient((sql) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        return { rows: [{ id: 16, status: "not_started" }] };
+      }
+      if (/UPDATE attempts SET status = 'in_progress'/.test(sql)) {
+        return { rows: [{ id: 16, status: "in_progress", started_at: began }] };
+      }
+      if (/SELECT id, status FROM tests/.test(sql)) {
+        return { rows: [{ id: 5, status: "live" }] };
+      }
+      if (/FROM questions q/.test(sql)) {
+        return {
+          rows: [
+            { ...mockQuestion, question_text: "Canonical live placement" },
+          ],
+        };
+      }
+      if (/FROM test_questions tq/.test(sql))
+        throw new Error("Must not use legacy index ordering");
+      return { rows: [] };
+    });
+
+    const response = await liveMockService.startAttempt(7, 5, {
+      answerProtocol: 2,
+    });
+    expect(response.questions[0]).toMatchObject({
+      text: "Canonical live placement",
+      attemptQuestionId: "live:16:0",
+    });
+    const [query] = client.query.mock.calls.find(([sql]) =>
+      /FROM questions q/.test(sql),
+    );
+    expect(query).toContain("JOIN test_questions tq");
+    expect(query).toContain("NOT COALESCE(tq.is_deleted, false)");
+    expect(client.query.mock.calls.at(-1)).toEqual(["COMMIT"]);
+  });
+
+  it("locks saves, merges disjoint placements and ignores delayed older edits", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const attempt = {
+      id: 13,
+      status: "in_progress",
+      started_at: new Date().toISOString(),
+      answers: {},
+      metadata: { liveBlueprint: { duration: 60 }, liveAnswerVersions: {} },
+    };
+    const handler = (sql, params) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        expect(sql).toContain("FOR UPDATE");
+        return { rows: [structuredClone(attempt)] };
+      }
+      if (/FROM attempt_question_snapshots WHERE attempt_id/.test(sql)) {
+        expect(params[0]).toBe(13);
+        return {
+          rows: [
+            {
+              order_index: params[1],
+              question_type: "mcq",
+              options: ["A", "B"],
+              option_ids: ["id-a", "id-b"],
+            },
+          ],
+        };
+      }
+      if (/UPDATE attempts SET answers/.test(sql)) {
+        expect(sql).toContain("|| $1::jsonb");
+        Object.assign(attempt.answers, JSON.parse(params[0]));
+        Object.assign(
+          attempt.metadata.liveAnswerVersions,
+          JSON.parse(params[2]),
+        );
+      }
+      return { rows: [] };
+    };
+    const clients = [
+      makeClient(handler),
+      makeClient(handler),
+      makeClient(handler),
+      makeClient(handler),
+    ];
+    for (const [position, value, sequence] of [
+      [0, "id-a", 100],
+      [1, "id-b", 101],
+      [0, null, 105],
+    ]) {
+      await liveMockService.saveAnswer(7, 5, {
+        attemptId: 13,
+        attemptQuestionId: `live:13:${position}`,
+        answer: value,
+        sequence,
+      });
+    }
+    const stale = await liveMockService.saveAnswer(7, 5, {
+      attemptId: 13,
+      attemptQuestionId: "live:13:0",
+      answer: "id-a",
+      sequence: 102,
+    });
+    expect(stale.stale).toBe(true);
+    expect(attempt.answers).toEqual({ "live:13:0": null, "live:13:1": "id-b" });
+    expect(
+      clients.every((client) => client.query.mock.calls[0][0] === "BEGIN"),
+    ).toBe(true);
+    expect(
+      clients[3].query.mock.calls.some(([sql]) =>
+        sql.includes("UPDATE attempts SET answers"),
+      ),
+    ).toBe(false);
+    expect(mockConnect).toHaveBeenCalledTimes(4);
+  });
+
+  it("requires a string placement identifier and an existing attempt snapshot before writing", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const handler = (sql) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        return {
+          rows: [
+            {
+              id: 13,
+              status: "in_progress",
+              started_at: new Date().toISOString(),
+              metadata: {
+                liveBlueprint: { duration: 60 },
+                liveAnswerVersions: {},
+              },
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    };
+
+    for (const attemptQuestionId of [["live:13:0"], "live:13:50"]) {
+      const client = makeClient(handler);
+      await expect(
+        liveMockService.saveAnswer(7, 5, {
+          attemptId: 13,
+          attemptQuestionId,
+          answer: "id-a",
+          sequence: 102,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_ATTEMPT_ANSWER",
+        statusCode: 400,
+      });
+      expect(
+        client.query.mock.calls.some(([sql]) =>
+          sql.includes("UPDATE attempts SET answers"),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("scores exact placements and types, persists on-time final answers, and reviews frozen grades", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const shape = (question) => ({
+      question_id: question.id,
+      question_type: question.type,
+      text: question.text,
+      options: question.options ?? [],
+      marks: 2,
+      negative_marks: 0.5,
+      metadata: {
+        snapshotFormat: 2,
+        answerKey: question.correct,
+        optionIds: question.ids ?? [],
+        answerOptionIds: question.correctIds ?? [],
+      },
+    });
+    // Question database id 1 equals the next question's display index. Neither can address an answer.
+    const snapshots = [
+      shape({
+        id: 1,
+        type: "mcq",
+        text: "Original frozen Q1",
+        options: ["same", "same"],
+        ids: ["id-a", "id-b"],
+        correct: 1,
+        correctIds: ["id-b"],
+      }),
+      shape({
+        id: 2,
+        type: "msq",
+        options: ["X", "Y", "Z"],
+        ids: ["id-x", "id-y", "id-z"],
+        correct: [0, 2],
+        correctIds: ["id-x", "id-z"],
+      }),
+      shape({ id: 70, type: "numeric", correct: 0 }),
+      shape({ id: 71, type: "boolean", correct: false }),
+    ];
+    const attempt = {
+      id: 14,
+      test_id: 5,
+      status: "in_progress",
+      started_at: new Date().toISOString(),
+      answers: { "live:14:0": "id-a", "live:14:1": ["id-x", "id-z"] },
+      metadata: {
+        questionSnapshotCount: 4,
+        liveBlueprint: { duration: 60, totalMarks: 8 },
+        liveAnswerVersions: { "live:14:0": 1, "live:14:1": 9 },
+      },
+    };
+    const handler = (sql, params) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) return { rows: [attempt] };
+      if (/FROM attempt_question_snapshots aqs/.test(sql))
+        return { rows: snapshots };
+      if (/FROM test_questions tq/.test(sql))
+        throw new Error("Must not read mutable question bank");
+      if (/SET status = 'completed'/.test(sql)) {
+        [
+          attempt.score,
+          attempt.total_marks,
+          attempt.correct,
+          attempt.wrong,
+          attempt.unattempted,
+        ] = params;
+        attempt.answers = JSON.parse(params[7]);
+        attempt.question_results = JSON.parse(params[8]);
+      }
+      if (/SELECT\s+a\.\*/.test(sql)) return { rows: [attempt] };
+      return { rows: [] };
+    };
+    makeClient(handler);
+    const submitted = await liveMockService.submitAttempt(
+      7,
+      5,
+      {
+        "live:14:0": "id-b",
+        "live:14:1": ["id-y"],
+        "live:14:2": "0",
+        "live:14:3": false,
+      },
+      {
+        attemptId: 14,
+        answerVersions: {
+          "live:14:0": 2,
+          "live:14:1": 8,
+          "live:14:2": 3,
+          "live:14:3": 4,
+        },
+      },
+    );
+    expect(submitted).toMatchObject({
+      score: 8,
+      correct: 4,
+      wrong: 0,
+      totalMarks: 8,
+    });
+    expect(attempt.answers).toEqual({
+      "live:14:0": "id-b",
+      "live:14:1": ["id-x", "id-z"],
+      "live:14:2": "0",
+      "live:14:3": false,
+    });
+    makeClient(handler);
+    const result = await liveMockService.getResults(7, 5);
+    expect(result.questions[0]).toMatchObject({
+      text: "Original frozen Q1",
+      userAnswer: "id-b",
+      isCorrect: true,
+    });
+    expect(result.questions[3]).toMatchObject({
+      userAnswer: false,
+      answered: true,
+      isCorrect: true,
+    });
+  });
+
+  it("uses the earlier contest cutoff and ignores client answers received after it", async () => {
+    const startedAt = new Date(Date.now() - 15 * 60_000);
+    const cutoff = new Date(startedAt.getTime() + 5 * 60_000);
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    let stored;
+    makeClient((sql, params) => {
+      if (/FROM attempts WHERE user_id/.test(sql))
+        return {
+          rows: [
+            {
+              id: 15,
+              status: "in_progress",
+              started_at: startedAt,
+              answers: { "live:15:0": "id-x" },
+              metadata: {
+                questionSnapshotCount: 1,
+                liveBlueprint: { duration: 60, endTime: cutoff },
+              },
+            },
+          ],
+        };
+      if (/FROM attempt_question_snapshots aqs/.test(sql))
+        return {
+          rows: [
+            {
+              question_id: 1,
+              question_type: "mcq",
+              options: ["X", "Y"],
+              marks: 2,
+              negative_marks: 0.5,
+              metadata: {
+                snapshotFormat: 2,
+                answerKey: 0,
+                optionIds: ["id-x", "id-y"],
+                answerOptionIds: ["id-x"],
+              },
+            },
+          ],
+        };
+      if (/SET status = 'completed'/.test(sql)) stored = params;
+      return { rows: [] };
+    });
+    const result = await liveMockService.submitAttempt(
+      7,
+      5,
+      { "live:15:0": "id-y" },
+      {
+        attemptId: 15,
+        answerVersions: { "live:15:0": 100 },
+      },
+    );
+    expect(result.score).toBe(2);
+    expect(stored[6]).toBe(300);
+    expect(JSON.parse(stored[7])).toEqual({ "live:15:0": "id-x" });
+  });
+
+  it("locks a real matching session on the same connection and rejects a full contest", async () => {
+    const client = makeClient((sql) => {
+      if (/FROM live_tests lt/.test(sql))
+        return { rows: [{ ...session, max_participants: 1 }] };
+      if (sql.includes("live_registration_has_capacity"))
+        return { rows: [{ has_capacity: false }] };
+      if (/INSERT INTO attempts/.test(sql))
+        throw new Error("Full contest should not allocate a seat");
+      return { rows: [] };
+    });
+    await expect(
+      liveMockService.register(7, "mock-slug"),
+    ).rejects.toMatchObject({ code: "LIVE_TEST_FULL" });
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    const liveQuery = client.query.mock.calls.find(([sql]) =>
+      sql.includes("FROM live_tests lt"),
+    )[0];
+    expect(liveQuery).toContain("JOIN tests");
+    expect(
+      client.query.mock.calls.some(
+        ([sql, values]) =>
+          sql.includes("pg_advisory_xact_lock") && values[0] === session.id,
+      ),
+    ).toBe(true);
+    expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+  });
+
+  it("never falls through to a non-live test without a matching live session", async () => {
+    const client = makeClient(() => ({ rows: [] }));
+    await expect(
+      liveMockService.startAttempt(7, "ordinary-test"),
+    ).rejects.toMatchObject({
+      code: "LIVE_TEST_NOT_FOUND",
+      statusCode: 404,
+    });
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    expect(
+      client.query.mock.calls.some(([sql]) => sql.includes("FROM attempts")),
+    ).toBe(false);
   });
 
   describe("BE-04 canonical question parity & active solution stripping", () => {
@@ -485,6 +949,7 @@ describe("live mock attempt integrity", () => {
       const res = await liveMockService.startAttempt(7, 5);
       expect(res.attemptId).toBe(21);
       expect(res.answers).toEqual({ 0: "Opt A" });
+      expect(res.questions[0].attemptQuestionId).toBe("live:21:0");
       expect(res.serverTime).toBeDefined();
       expect(res.questions).toHaveLength(1);
 
@@ -567,6 +1032,12 @@ describe("live mock attempt integrity", () => {
                 is_completed: false,
                 started_at: originalStart.toISOString(),
                 answers: {},
+                metadata: {
+                  liveBlueprint: {
+                    duration: 60,
+                    endTime: contestEnd.toISOString(),
+                  },
+                },
               },
             ],
           };
@@ -679,12 +1150,12 @@ describe("live mock attempt integrity", () => {
         return { rows: [] };
       });
 
-      const expiredSave = await liveMockService.saveAnswer(7, 5, {
-        questionIndex: 0,
-        answer: "A",
-      });
-      expect(expiredSave.success).toBe(false);
-      expect(expiredSave.code).toBe("DEADLINE_PASSED");
+      await expect(
+        liveMockService.saveAnswer(7, 5, {
+          questionIndex: 0,
+          answer: "A",
+        }),
+      ).rejects.toMatchObject({ code: "DEADLINE_PASSED" });
 
       makeClient((sql) => {
         if (/FROM attempts\s+WHERE user_id/.test(sql)) {
@@ -702,12 +1173,12 @@ describe("live mock attempt integrity", () => {
         }
         return { rows: [] };
       });
-      const closedSave = await liveMockService.saveAnswer(7, 5, {
-        questionIndex: 0,
-        answer: "A",
-      });
-      expect(closedSave.success).toBe(false);
-      expect(closedSave.code).toBe("ATTEMPT_ALREADY_COMPLETED");
+      await expect(
+        liveMockService.saveAnswer(7, 5, {
+          questionIndex: 0,
+          answer: "A",
+        }),
+      ).rejects.toMatchObject({ code: "ATTEMPT_ALREADY_COMPLETED" });
     });
   });
 });

@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
-import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 
 const router = Router();
+
+const toText = (value) => (typeof value === "string" ? value.trim() : "");
 
 /**
  * @route   POST /api/contact
@@ -11,37 +12,41 @@ const router = Router();
  * @access  Public
  */
 router.post("/", async (req, res) => {
-  try {
-    const { name, email, phone, subject, message } = req.body;
-
-    if (!name || !email || !message) {
-      return res.status(400).json({
-        success: false,
-        message: "Name, email, and message are required",
-      });
-    }
-
-    try {
-      await dbHelpers.insertOne("activityLogs", {
-        userId: req.user?.id || null,
-        activityType: "contact_inquiry",
-        details: JSON.stringify({ name, email, phone, subject, message }),
-        ipAddress: getClientIp(req),
-        createdAt: new Date().toISOString(),
-      });
-    } catch {
-      // Non-blocking log
-    }
-
-    res.json({
-      success: true,
-      message:
-        "Thank you! Your inquiry has been received. Our team will get back to you shortly.",
+  const { name, email, phone, subject, message } = req.body || {};
+  const inquiry = {
+    name: toText(name),
+    email: toText(email),
+    phone: toText(phone),
+    subject: toText(subject),
+    message: toText(message),
+  };
+  if (!inquiry.name || !inquiry.email || !inquiry.message) {
+    return res.status(400).json({
+      success: false,
+      message: "Name, email, and message are required",
     });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+
+  try {
+    const saved = await dbHelpers.insertOne("activityLogs", {
+      userId: req.user?.id || null,
+      activityType: "contact_inquiry",
+      details: JSON.stringify(inquiry),
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    if (!saved) throw new Error("Inquiry was not persisted");
+    return res.json({
+      success: true,
+      message: "Thank you. Your inquiry was received.",
+    });
+  } catch {
+    // The inbox record is the submission, not optional telemetry. Do not
+    // acknowledge a message we did not save or expose its contents in logs.
+    return res.status(503).json({
+      success: false,
+      message: "We could not save your message. Please try again.",
+    });
   }
 });
 

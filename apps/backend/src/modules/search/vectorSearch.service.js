@@ -1,3 +1,8 @@
+import {
+  liveQuestionTestSql,
+  proQuestionTestSql,
+  visibleQuestionPlacementSql,
+} from "../tests/questionPlacements.js";
 /**
  * Vector Search Service
  *
@@ -309,22 +314,14 @@ const vectorSearchService = {
           1 - (qsi.embedding <=> $1::vector) as similarity
         FROM question_search_index qsi
         JOIN questions q ON q.id = qsi.question_id
-        LEFT JOIN tests t ON t.id = q.test_id
         WHERE qsi.question_id != $2
           AND qsi.embedding IS NOT NULL
           AND 1 - (qsi.embedding <=> $1::vector) >= $3
           AND q.is_active = true
           AND COALESCE(q.is_deleted, false) = false
-          AND (
-            q.test_id IS NULL
-            OR (
-              t.id IS NOT NULL
-              AND COALESCE(t.is_deleted, false) = false
-              AND COALESCE(t.is_active, true) = true
-              AND (t.status IS NULL OR LOWER(t.status) IN ('active', 'published'))
-              ${canAccessPro ? "" : "AND COALESCE(t.is_pro, false) = false"}
-            )
-          )
+          AND ${visibleQuestionPlacementSql("q.id")}
+            AND NOT ${liveQuestionTestSql("q.id")}
+            ${canAccessPro ? "" : `AND NOT ${proQuestionTestSql("q.id")}`}
         ORDER BY qsi.embedding <=> $1::vector
         LIMIT $4
       `,
@@ -380,23 +377,15 @@ const vectorSearchService = {
             1 - (qsi.embedding <=> $1::vector) as similarity
           FROM question_search_index qsi
           JOIN questions q ON q.id = qsi.question_id
-          LEFT JOIN tests tst ON tst.id = q.test_id
           LEFT JOIN subject_topics t ON t.id = q.topic_id
           LEFT JOIN subjects s ON s.id = t.subject_id
           WHERE qsi.embedding IS NOT NULL
             AND 1 - (qsi.embedding <=> $1::vector) >= $2
             AND q.is_active = true
             AND COALESCE(q.is_deleted, false) = false
-            AND (
-              q.test_id IS NULL
-              OR (
-                tst.id IS NOT NULL
-                AND COALESCE(tst.is_deleted, false) = false
-                AND COALESCE(tst.is_active, true) = true
-                AND (tst.status IS NULL OR LOWER(tst.status) IN ('active', 'published'))
-                ${canAccessPro ? "" : "AND COALESCE(tst.is_pro, false) = false"}
-              )
-            )
+            AND ${visibleQuestionPlacementSql("q.id")}
+            AND NOT ${liveQuestionTestSql("q.id")}
+            ${canAccessPro ? "" : `AND NOT ${proQuestionTestSql("q.id")}`}
         `;
         const params = [JSON.stringify(queryEmbedding.embedding), threshold];
         let paramIndex = 3;

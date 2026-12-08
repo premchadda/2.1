@@ -50,6 +50,12 @@ export default function Contact() {
     }
   };
 
+  const channels = [
+    { label: "Email", Icon: Mail, value: contactInfo.email },
+    { label: "Phone", Icon: Phone, value: contactInfo.phone },
+    { label: "Address", Icon: MapPin, value: contactInfo.address },
+  ].filter(({ value }) => typeof value === "string" && value.trim());
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
@@ -87,12 +93,14 @@ export default function Contact() {
             Message Sent!
           </h2>
           <p className="text-gray-600 dark:text-slate-400 mb-6">
-            Thank you for contacting us. We&apos;ll get back to you within 24
-            hours.
+            Thank you for contacting us. Your message was received.
           </p>
           <button
             type="button"
-            onClick={() => setSubmitted(false)}
+            onClick={() => {
+              setFormData({ name: "", email: "", subject: "", message: "" });
+              setSubmitted(false);
+            }}
             className="min-h-[40px] px-4 py-2 rounded-lg text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-medium transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             Send another message
@@ -162,57 +170,31 @@ export default function Contact() {
                   </div>
                 ))}
               </div>
-            ) : (
+            ) : channels.length > 0 ? (
               <div className="space-y-5">
-                <div className="flex items-start gap-4">
-                  <div className="w-11 h-11 bg-indigo-100 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <Mail
-                      className="w-5 h-5 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
+                {channels.map(({ label, Icon, value }) => (
+                  <div key={label} className="flex items-start gap-4">
+                    <div className="w-11 h-11 bg-indigo-100 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center flex-shrink-0">
+                      <Icon
+                        className="w-5 h-5 text-indigo-600 dark:text-indigo-400"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-medium text-gray-900 dark:text-white">
+                        {label}
+                      </h3>
+                      <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400 break-words">
+                        {value}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="font-medium text-gray-900 dark:text-white">
-                      Email
-                    </h3>
-                    <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400 break-words">
-                      {contactInfo.email || "Not available"}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-start gap-4">
-                  <div className="w-11 h-11 bg-indigo-100 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <Phone
-                      className="w-5 h-5 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-medium text-gray-900 dark:text-white">
-                      Phone
-                    </h3>
-                    <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400 font-mono tabular-nums break-words">
-                      {contactInfo.phone || "Not available"}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-start gap-4">
-                  <div className="w-11 h-11 bg-indigo-100 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <MapPin
-                      className="w-5 h-5 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-medium text-gray-900 dark:text-white">
-                      Address
-                    </h3>
-                    <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400 break-words">
-                      {contactInfo.address || "Not available"}
-                    </p>
-                  </div>
-                </div>
+                ))}
               </div>
+            ) : (
+              <p className="text-sm sm:text-base text-gray-600 dark:text-slate-400">
+                Use the contact form to send your question or report an issue.
+              </p>
             )}
           </div>
 

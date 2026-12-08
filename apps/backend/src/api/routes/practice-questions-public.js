@@ -1,3 +1,7 @@
+import {
+  proQuestionTestSql,
+  liveQuestionTestSql,
+} from "../../modules/tests/questionPlacements.js";
 import express from "express";
 import {
   pool,
@@ -34,12 +38,13 @@ router.get("/", optionalAuth, async (req, res) => {
       "is_active = true",
       "COALESCE(is_deleted, false) = false",
       "(tags @> ARRAY['practice']::text[] OR is_practice = true OR LOWER(COALESCE(category, '')) = 'practice')",
+      `NOT ${liveQuestionTestSql("questions.id")}`,
     ];
     if (!isProUser) {
       conditions.push(`(
         NOT (COALESCE(tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
         AND COALESCE(source_config->>'isPro', 'false') <> 'true'
-        AND NOT EXISTS (SELECT 1 FROM tests t_pro WHERE t_pro.id = questions.test_id AND t_pro.is_pro = true)
+        AND NOT ${proQuestionTestSql("questions.id")}
         AND NOT EXISTS (SELECT 1 FROM study_materials sm_pro WHERE sm_pro.id = questions.study_material_id AND sm_pro.is_pro = true)
       )`);
     }

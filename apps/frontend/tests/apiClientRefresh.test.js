@@ -33,7 +33,7 @@ function response(config, data = { success: true }) {
   };
 }
 
-function makeClient(adapter, onAuthFailure = vi.fn()) {
+function makeClient(adapter, onAuthFailure = vi.fn(), overrides = {}) {
   const client = createApiClient({
     // Explicit origin: an empty baseURL is the documented same-origin fallback
     // and logs a one-off warning, which is noise in a unit test.
@@ -46,6 +46,7 @@ function makeClient(adapter, onAuthFailure = vi.fn()) {
     refreshUrl: "/api/auth/refresh",
     authUrlMatch: "includes",
     onAuthFailure,
+    ...overrides,
   });
   client.defaults.adapter = adapter;
   return { client, onAuthFailure };
@@ -54,6 +55,7 @@ function makeClient(adapter, onAuthFailure = vi.fn()) {
 describe("createApiClient refresh handling", () => {
   afterEach(() => {
     clearCsrfToken();
+    localStorage.removeItem("trstprep_last_refresh_timestamp");
     vi.restoreAllMocks();
   });
 
@@ -88,6 +90,68 @@ describe("createApiClient refresh handling", () => {
     expect(refreshCalls).toBe(1);
     expect(getCsrfToken()).toBe("csrf-after-refresh");
     expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  test("drains all queued requests after a single cookie-only refresh", async () => {
+    const visits = new Map();
+    let refreshCalls = 0;
+    let resumeRefresh;
+    const refreshGate = new Promise((resolve) => {
+      resumeRefresh = resolve;
+    });
+    const { client } = makeClient(async (config) => {
+      if (config.url === "/api/auth/refresh") {
+        refreshCalls += 1;
+        await refreshGate;
+        return response(config);
+      }
+      const count = 1 + (visits.get(config.url) ?? 0);
+      visits.set(config.url, count);
+      if (count === 1) throw axiosError(config, 401);
+      expect(config.headers.Authorization).toBeUndefined();
+      return response(config);
+    });
+
+    const a = client.get("/api/fixture-a", {
+      headers: { Authorization: "Bearer stale-a" },
+    });
+    const b = client.get("/api/fixture-b", {
+      headers: { Authorization: "Bearer stale-b" },
+    });
+    await vi.waitFor(() => {
+      expect(visits.size).toBe(2);
+      expect(refreshCalls).toBe(1);
+    });
+    resumeRefresh();
+    await Promise.all([a, b]);
+    expect([...visits.values()]).toEqual([2, 2]);
+    expect(refreshCalls).toBe(1);
+  });
+
+  test("browser mode ignores legacy response bearer tokens but rotates CSRF", async () => {
+    let attempts = 0;
+    const { client } = makeClient(
+      async (config) => {
+        if (config.url === "/api/auth/refresh") {
+          return response(config, {
+            data: { token: "legacy-token", csrfToken: "rotated-csrf" },
+          });
+        }
+        if (++attempts === 1) throw axiosError(config, 401);
+        expect(config.headers.Authorization).toBeUndefined();
+        expect(config.headers["X-CSRF-Token"]).toBe("rotated-csrf");
+        return response(config);
+      },
+      vi.fn(),
+      { allowBearerRefresh: false },
+    );
+
+    await client.post(
+      "/api/protected",
+      {},
+      { headers: { Authorization: "Bearer previous" } },
+    );
+    expect(attempts).toBe(2);
   });
 
   test("does not repeatedly refresh when the retried request is still unauthorized", async () => {

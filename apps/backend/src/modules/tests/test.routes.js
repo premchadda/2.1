@@ -43,17 +43,18 @@ import {
   resolveTimingPolicy,
   validateServerSectionTimers,
 } from "../../shared/utils/timingPolicy.js";
+import { getTestRevisionById } from "./testRevisions.service.js";
 import {
-  ensureInitialRevision,
-  getTestRevisionById,
-} from "./testRevisions.service.js";
+  attemptRevisionMetadata,
+  persistAttemptSnapshot,
+  resolveAttemptStartRevision,
+} from "./attemptRevisionContext.js";
 import { isSourceSessionEvicted } from "../../services/core/sessionHandoffService.js";
 import {
   SECTION_TIME_TOLERANCE,
   fetchTestQuestions,
   fetchPinnedAttemptQuestions,
   areAttemptQuestionsPinned,
-  saveAttemptQuestionSnapshots,
   prepareAttemptQuestions,
   findAttemptByIdentifier,
   findSeriesByIdentifier,
@@ -333,7 +334,16 @@ router.get(
         return `$${params.length}`;
       };
 
-      if (isPypSlug(tag)) {
+      if (tag === "speed-drill") {
+        conditions.push(
+          "NOT COALESCE(is_deleted, false)",
+          "NOT COALESCE(is_live, false)",
+          "NOT COALESCE(is_coming_soon, false)",
+          "series_id IS NOT NULL AND duration > 0 AND total_questions > 0",
+          `EXISTS (SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
+            WHERE LOWER(tag_value) = 'speed-drill')`,
+        );
+      } else if (isPypSlug(tag)) {
         conditions.push("is_pyq = true");
       } else {
         switch (tag) {
@@ -1180,10 +1190,19 @@ router.post("/:testId/start", protect, async (req, res) => {
         // the attempt or loading questions/timing/sections so draft edits
         // cannot leak into the attempt, and published tests fail closed if
         // pinning fails.
-        pinnedRevision = await resolveActiveRevisionForStart(
+        pinnedRevision = await resolveAttemptStartRevision(
           startClient,
-          test,
+          getInternalId(test),
           req.user.id,
+          isPublishedTest
+            ? { required: true }
+            : {
+                onLegacyInitializationError: (error) =>
+                  logger.warn(
+                    `[tests.start] Non-published revision pinning skipped for test ${getInternalId(test)}:`,
+                    error?.message,
+                  ),
+              },
         );
         effectiveTest = buildEffectiveTestFromRevision(test, pinnedRevision);
 
@@ -1195,12 +1214,7 @@ router.post("/:testId/start", protect, async (req, res) => {
         );
         const attemptNumber = previousAttempts.length + 1;
         const nowIso = new Date().toISOString();
-        const initialMeta = pinnedRevision
-          ? {
-              testRevisionId: pinnedRevision.id,
-              testRevisionVersion: pinnedRevision.version_number,
-            }
-          : {};
+        const initialMeta = attemptRevisionMetadata(pinnedRevision);
 
         // Savepoint so a 23505 race on insert can be rolled back without
         // aborting the whole transaction (plain ROLLBACK would end it).
@@ -1296,31 +1310,14 @@ router.post("/:testId/start", protect, async (req, res) => {
           effectiveTest,
           attemptDbId,
         );
-        await saveAttemptQuestionSnapshots(
+        const snapshotMeta = await persistAttemptSnapshot(
           startClient,
           attemptDbId,
           questions,
-          {
-            jsonContent:
-              (effectiveTest.contentSource ?? effectiveTest.content_source) ===
-              "json-file",
-          },
+          effectiveTest,
+          pinnedRevision,
         );
-
-        // Keep in-memory attempt metadata/revision aligned with the DB writes so
-        // timing initialization below never overwrites testRevisionId or questionSnapshotCount.
-        attempt.metadata = {
-          ...parseAttemptMeta(attempt),
-          ...(pinnedRevision
-            ? {
-                testRevisionId: pinnedRevision.id,
-                testRevisionVersion: pinnedRevision.version_number,
-              }
-            : {}),
-          ...(questions.length > 0
-            ? { questionSnapshotCount: questions.length }
-            : {}),
-        };
+        attempt.metadata = { ...parseAttemptMeta(attempt), ...snapshotMeta };
         if (pinnedRevision) {
           attempt.testRevisionId = pinnedRevision.id;
           attempt.test_revision_id = pinnedRevision.id;
@@ -1516,69 +1513,6 @@ const getAttemptRevisionId = (attempt) => {
     meta.testRevisionId ??
     null
   );
-};
-
-const resolveActiveRevisionForStart = async (client, test, userId) => {
-  const testInternalId = getInternalId(test);
-  const isPublished = String(test?.status || "").toLowerCase() === "published";
-  let revisionSummary = null;
-
-  if (isPublished) {
-    // BE-02: Never silently swallow revision-pinning failures on published tests.
-    revisionSummary = await ensureInitialRevision(
-      client,
-      testInternalId,
-      userId,
-    );
-    if (!revisionSummary?.id) {
-      const err = new Error("Published test revision could not be pinned");
-      err.code = "REVISION_UNAVAILABLE";
-      err.status = 409;
-      throw err;
-    }
-  } else {
-    // Legacy/unpublished compatibility: use an existing published revision if
-    // present; otherwise keep live config without failing if pinning throws.
-    try {
-      await client.query("SAVEPOINT revision_pin");
-      revisionSummary = await ensureInitialRevision(
-        client,
-        testInternalId,
-        userId,
-      );
-      await client.query("RELEASE SAVEPOINT revision_pin");
-    } catch (pinErr) {
-      await client.query("ROLLBACK TO SAVEPOINT revision_pin").catch(() => {});
-      logger.warn(
-        `[tests.start] Non-published revision pinning skipped for test ${testInternalId}:`,
-        pinErr?.message,
-      );
-      revisionSummary = null;
-    }
-  }
-
-  if (!revisionSummary?.id) {
-    return null;
-  }
-
-  if (
-    revisionSummary.snapshot &&
-    typeof revisionSummary.snapshot === "object"
-  ) {
-    return revisionSummary;
-  }
-
-  const fullRevision = await getTestRevisionById(client, revisionSummary.id);
-  if (!fullRevision) {
-    if (isPublished) {
-      const err = new Error("Pinned test revision snapshot is unavailable");
-      err.code = "REVISION_UNAVAILABLE";
-      err.status = 409;
-      throw err;
-    }
-    return null;
-  }
-  return fullRevision;
 };
 
 // Server-authoritative timing: resolve the stored policy together with
@@ -2796,9 +2730,13 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
       const targetAttemptId = result?.id || existingAttempt?.id;
       if (targetAttemptId) {
-        await saveAttemptQuestionSnapshots(client, targetAttemptId, questions, {
-          jsonContent,
-        });
+        await persistAttemptSnapshot(
+          client,
+          targetAttemptId,
+          questions,
+          scoringTest,
+          timingCtx.revision,
+        );
       }
 
       // Persist to results table for analytics, public leaderboards, and
@@ -3129,7 +3067,7 @@ router.get(
           resolvedTestId || test._id || test.id || req.params.testId,
           attempt,
           test,
-          req.user?.category || "UR",
+          req.user?.category ?? null,
         ),
         fetchTestCommunityQuestionStats(
           resolvedTestId || test._id || test.id || req.params.testId,
@@ -3296,7 +3234,7 @@ router.get(
             numericTestId || test._id || test.id || req.params.testId,
             attempt,
             test,
-            req.user?.category || "UR",
+            req.user?.category ?? null,
           ),
           fetchTestCommunityQuestionStats(
             numericTestId || test._id || test.id || req.params.testId,

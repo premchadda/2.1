@@ -3,6 +3,7 @@ import {
   PWA_UPDATED_AT_KEY,
   consumeJustUpdated,
   isActiveTestPath,
+  isAuthUpdatePath,
   markUpdateApplied,
 } from "../shared/lib/pwaUpdate";
 
@@ -17,6 +18,7 @@ describe("isActiveTestPath", () => {
     "/test-result/12/34",
     "/test-review/12/34",
     "/live-tests/5",
+    "/live-test-results/5",
     "/live-tests/5/review",
     "/live-tests/5/leaderboard",
     "/pyp/3/test",
@@ -43,6 +45,13 @@ describe("isActiveTestPath", () => {
     sessionStorage.setItem("trstprep_active_test", "true");
     expect(isActiveTestPath("/dashboard")).toBe(true);
   });
+});
+
+describe("isAuthUpdatePath", () => {
+  it.each(["/login", "/signup", "/verify-email", "/forgot-password", "/RESET-PASSWORD/"])(
+    "defers updates on %s", (path) => expect(isAuthUpdatePath(path)).toBe(true),
+  );
+  it("allows an ordinary page", () => expect(isAuthUpdatePath("/dashboard")).toBe(false));
 });
 
 describe("update marker", () => {

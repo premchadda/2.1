@@ -155,7 +155,9 @@ describe("live test entitlement applies to every attempt entry point", () => {
     const start = await post("/3/start");
     expect(start.status).toBe(200);
     expect(liveService.register).toHaveBeenCalledWith(7, "3");
-    expect(liveService.startAttempt).toHaveBeenCalledWith(7, "3");
+    expect(liveService.startAttempt).toHaveBeenCalledWith(7, "3", {
+      answerProtocol: undefined,
+    });
   });
 
   it("fails closed when the underlying test row cannot be resolved", async () => {

@@ -1,10 +1,10 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, it, expect, jest } from "@jest/globals";
 import {
   diffStageConfigs,
-  isCategoryAvailableForStage,
   summarizeStageConfig,
   toIdList,
 } from "../modules/stages/stageConfig.utils.js";
+import { getStageOverview } from "../modules/stages/stageConfig.service.js";
 
 describe("stage configuration helpers", () => {
   it("normalizes every id-list representation", () => {
@@ -15,32 +15,48 @@ describe("stage configuration helpers", () => {
     expect(toIdList(null)).toEqual([]);
   });
 
-  it("treats missing scopes as legacy inheritance", () => {
-    expect(isCategoryAvailableForStage(null, [1], 1)).toBe(true);
-    expect(isCategoryAvailableForStage(undefined, [], 1)).toBe(true);
-    expect(isCategoryAvailableForStage({}, [], 1)).toBe(true);
-  });
+  it("reports placement-only categories and respects scoped parents and legacy stage membership", async () => {
+    const category = (id, extra) => ({ id, parent_id: null, ...extra });
+    const placement = (id, parentId, visible) => ({
+      id,
+      parent_id: parentId,
+      series_id: 7,
+      stage_id: 8,
+      is_visible: visible,
+    });
+    const db = {
+      query: jest.fn(async (sql) => {
+        if (sql.includes("SELECT * FROM stages")) return { rows: [{ id: 8 }] };
+        if (sql.includes("FROM test_series")) return { rows: [{ id: 7 }] };
+        if (sql.includes("FROM test_categories"))
+          return {
+            rows: [
+              category(10, { parent_id: 90, series_stage_scopes: [] }),
+              category(11, { series_ids: [7] }),
+              category(12, { series_ids: [7], stage_ids: [9] }),
+              category(13, { stage_ids: [8] }),
+              category(90, { is_active: false }),
+            ],
+          };
+        if (sql.includes("FROM series_stage_categories"))
+          return {
+            rows: [placement(10, null, true), placement(11, 10, false)],
+          };
+        return { rows: [] };
+      }),
+    };
 
-  it("treats an explicit empty scope list as available nowhere", () => {
-    expect(isCategoryAvailableForStage([], [1], 1)).toBe(false);
-  });
-
-  it("matches only the requested stage and series pair", () => {
-    const scopes = [
-      { seriesId: 1, stageId: 1 },
-      { seriesId: 2, stageId: 3 },
-    ];
-    expect(isCategoryAvailableForStage(scopes, [1], 1)).toBe(true);
-    expect(isCategoryAvailableForStage(scopes, [2], 3)).toBe(true);
-    expect(isCategoryAvailableForStage(scopes, [1], 3)).toBe(false);
-    expect(isCategoryAvailableForStage(scopes, [2], 1)).toBe(false);
-  });
-
-  it("accepts scopes stored as a JSON string", () => {
-    expect(
-      isCategoryAvailableForStage('[{"seriesId":1,"stageId":2}]', [1], 2),
-    ).toBe(true);
-    expect(isCategoryAvailableForStage("not-json", [1], 2)).toBe(true);
+    const { categories } = await getStageOverview(db, 8);
+    expect(categories).toEqual([
+      expect.objectContaining({
+        id: 10,
+        available_for_stage: true,
+        scoped_placements: [expect.objectContaining({ parent_id: null })],
+      }),
+      expect.objectContaining({ id: 11, available_for_stage: false }),
+      expect.objectContaining({ id: 12, available_for_stage: false }),
+      expect.objectContaining({ id: 13, available_for_stage: true }),
+    ]);
   });
 
   it("summarizes a configuration snapshot", () => {

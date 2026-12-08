@@ -138,11 +138,18 @@ describe("GET /api/practice-questions public payload", () => {
 
   it("filters Pro questions for free callers but not for Pro callers", async () => {
     await fetch(baseUrl);
-    expect(mockQuery.mock.calls[0][0]).toContain("t_pro.is_pro = true");
+    expect(mockQuery.mock.calls[0][0]).toContain(
+      "placement_test.is_pro IS TRUE",
+    );
+    expect(mockQuery.mock.calls[0][0]).toContain(
+      "restricted.question_id = questions.id",
+    );
 
     mockQuery.mockClear();
     authUser = { id: 3, role: "user", isProUser: true };
     await fetch(baseUrl);
-    expect(mockQuery.mock.calls[0][0]).not.toContain("t_pro.is_pro = true");
+    expect(mockQuery.mock.calls[0][0]).not.toContain(
+      "placement_test.is_pro IS TRUE",
+    );
   });
 });

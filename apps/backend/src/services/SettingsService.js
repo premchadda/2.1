@@ -590,10 +590,10 @@ async function getPublicSettings({ strict = false } = {}) {
 
   const publicSettings = {
     siteName: settings.siteName || "Trstprep",
-    contactEmail: settings.contactEmail || "support@trstprep.com",
-    contactPhone: settings.contactPhone || "+91 98765 43210",
+    contactEmail: String(settings.contactEmail || "").trim() || null,
+    contactPhone: String(settings.contactPhone || "").trim() || null,
     supportUrl: settings.supportUrl || "",
-    address: settings.address || "New Delhi, India",
+    address: String(settings.address || "").trim() || null,
     features: settings.features,
     maintenance,
     comingSoon,

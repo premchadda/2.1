@@ -4,6 +4,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { visualizer } from "rollup-plugin-visualizer";
 import path from "path";
 import { fileURLToPath } from "url";
+import { discoveryAssetsPlugin, resolveSiteOrigin } from "./scripts/generate-sitemap.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +110,7 @@ function suppressProxyErrors() {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
+  const siteOrigin = resolveSiteOrigin(env.VITE_SITE_URL);
   const backendUrl = env.VITE_BACKEND_URL || "http://localhost:5001";
   // Shared by the dev server and `vite preview` so the production bundle can
   // be exercised against the real API during browser audits.
@@ -145,24 +147,18 @@ export default defineConfig(({ mode }) => {
     // fallbacks, proxy errors) that are otherwise invisible in deployed browsers.
     // Do not re-add "console" here without routing those calls through a logger first.
     esbuild: mode === "production" ? { drop: ["debugger"] } : undefined,
+    define: { "import.meta.env.VITE_SITE_URL": JSON.stringify(siteOrigin) },
     plugins: [
+      discoveryAssetsPlugin(siteOrigin),
       suppressProxyErrors(),
       react(),
       ...(mode === "analyze"
         ? [visualizer({ open: true, filename: "stats.html", gzipSize: true })]
         : []),
       VitePWA({
-        // "prompt" (NOT "autoUpdate"): with autoUpdate the generated SW client calls
-        // window.location.reload() unconditionally on the `activated` event, which can
-        // fire mid-exam and destroy an in-progress attempt. It also never fires
-        // `onNeedRefresh`, leaving PwaUpdatePrompt.jsx's isInActiveTest deferral dead.
-        // "prompt" surfaces the update through the prompt component so the author's
-        // active-test guard can decide when it is safe to reload.
+        // Leave workers waiting until the learner explicitly asks to reload.
         registerType: "prompt",
-        // Registration is owned by src/shared/hooks/usePwaUpdate.js, which
-        // imports virtual:pwa-register/react to expose the update state to the
-        // UI. Letting the plugin inject registerSW.js as well would register
-        // the same worker twice.
+        // Native registration and update prompts are owned by usePwaUpdate.js.
         injectRegister: null,
         includeAssets: ["favicon.svg"],
         manifest: {
@@ -249,6 +245,8 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [
+            /^\/(?:\.well-known\/)?security\.txt(?:\?|$)/,
+            /^\/(?:robots\.txt|sitemap\.xml)(?:\?|$)/,
             /^\/api\//,
             /^\/socket\.io\//,
             /^\/uploads\//,
@@ -278,27 +276,11 @@ export default defineConfig(({ mode }) => {
                 },
               },
             },
-            // 2. CRITICAL: NetworkOnly for sensitive & transactional endpoints (auth, attempts, payments, telemetry, admin)
+            // API responses can vary by account/entitlement. Never reuse a
+            // response from the previous session in this browser's CacheStorage.
             {
-              urlPattern:
-                /\/api\/(auth|payments|telemetry|admin|test-attempts\/submit|test-attempts\/save-answer|test-attempts\/start).*/i,
+              urlPattern: /\/api(?:\/|$)/i,
               handler: "NetworkOnly",
-            },
-            // 3. User State & Dashboard (NetworkFirst with fast network timeout)
-            {
-              urlPattern:
-                /\/api\/(users\/profile|users\/dashboard|notifications|attempted-tests).*/i,
-              handler: "NetworkOnly",
-            },
-            // 4. Public Catalog & Study Material (StaleWhileRevalidate)
-            {
-              urlPattern:
-                /\/api\/(series|test-series|exams|exam-categories|test-categories|pyps\/categories|public-stats|settings\/public|subscriptions\/plans|subscription-plans|current-affairs|study|study-materials|testimonials|faqs|blogs|tests\/tag).*/i,
-              handler: "StaleWhileRevalidate",
-              options: {
-                cacheName: "api-public-catalog-v2",
-                expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 },
-              },
             },
           ],
         },

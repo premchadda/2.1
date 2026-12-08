@@ -368,12 +368,18 @@ function HeroSection({
             {[
               {
                 value:
-                  totalMockTestsCount > 0 ? `${totalMockTestsCount}+` : null,
+                  totalMockTestsCount == null
+                    ? null
+                    : String(totalMockTestsCount) +
+                      (totalMockTestsCount > 0 ? "+" : ""),
                 label: "Mock Tests",
               },
               {
                 value:
-                  totalCategoriesCount > 0 ? `${totalCategoriesCount}+` : null,
+                  totalCategoriesCount == null
+                    ? null
+                    : String(totalCategoriesCount) +
+                      (totalCategoriesCount > 0 ? "+" : ""),
                 label: "Exam Categories",
               },
               { value: "24×7", label: "Doubt Support" },
@@ -391,7 +397,7 @@ function HeroSection({
                         className="mx-auto block h-5 sm:h-6 w-10 sm:w-14 rounded bg-white/20 animate-pulse"
                       />
                     ) : (
-                      "0"
+                      "—"
                     )
                   ) : (
                     stat.value

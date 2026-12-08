@@ -7,6 +7,7 @@ import {
   appendTestQuestionPlacements,
   retireTestQuestionPlacements,
   syncTestPlacementStats,
+  activeQuestionPlacementSql,
   testQuestionPlacementFilter,
   testQuestionPlacementJoin,
 } from "../../modules/tests/questionPlacements.js";
@@ -371,8 +372,7 @@ router.post("/questions/bulk-reorder", async (req, res) => {
           ? await client.query(
               `SELECT q.id FROM questions q WHERE q.id = ANY($1::int[])
              AND q.is_active AND NOT COALESCE(q.is_deleted, false)
-             AND q.test_id IS NULL
-             AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id)`,
+             AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id AND ${activeQuestionPlacementSql()})`,
               [questionIds],
             )
           : await client.query(
@@ -392,13 +392,10 @@ router.post("/questions/bulk-reorder", async (req, res) => {
         );
       } else {
         await client.query(
-          `INSERT INTO test_questions (test_id, question_id, order_index, question_number, section_id, marks, negative_marks)
-           SELECT $1, q.id, ordering.position, ordering.position,
-                  CASE WHEN q.test_id = $1 THEN q.section_id END, q.marks, q.negative_marks
+          `UPDATE test_questions tq
+           SET order_index = ordering.position, question_number = ordering.position
            FROM unnest($2::int[], $3::int[]) AS ordering(id, position)
-           JOIN questions q ON q.id = ordering.id
-           ON CONFLICT (test_id, question_id) DO UPDATE
-           SET order_index = EXCLUDED.order_index, question_number = EXCLUDED.question_number`,
+           WHERE tq.test_id = $1 AND tq.question_id = ordering.id AND ${activeQuestionPlacementSql()}`,
           [
             targetTest,
             questionIds,

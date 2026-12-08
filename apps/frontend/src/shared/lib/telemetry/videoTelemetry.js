@@ -54,6 +54,7 @@ class VideoTelemetry {
       currentSecond: initialOffset,
       lastTimestamp: initialOffset,
       totalWatchSeconds: 0,
+      batchSequence: 0,
       segmentWatchSeconds: 0,
       playbackSpeed: 1,
       isPlaying: false,
@@ -278,18 +279,24 @@ class VideoTelemetry {
    * Flush batch of events to backend API
    */
   async flushEvents() {
-    if (this.batchQueue.length === 0 || !this.currentSession?.videoId) return;
-
-    const eventsToFlush = [...this.batchQueue];
+    const session = this.currentSession;
+    if (this.batchQueue.length === 0 || !session?.videoId) return;
+    // Guest progress is written to this browser only.
+    if (!session.userId) {
+      this.batchQueue = [];
+      return;
+    }
+    const eventsToFlush = this.batchQueue;
     this.batchQueue = [];
-    const videoId = this.currentSession.videoId;
 
     try {
-      await apiClient.post(`/api/videos/${videoId}/activity`, {
-        sessionId: this.currentSession.sessionId,
+      await apiClient.post(`/api/videos/${session.videoId}/activity`, {
+        sessionId: session.sessionId,
+        expectedUserId: session.userId,
+        batchSequence: ++session.batchSequence,
         events: eventsToFlush,
-        lastTimestamp: Math.round(this.currentSession.currentSecond || 0),
-        totalTimeSpent: Math.round(this.currentSession.totalWatchSeconds || 0),
+        lastTimestamp: Math.round(session.currentSecond || 0),
+        totalTimeSpent: Math.round(session.totalWatchSeconds || 0),
       });
     } catch (err) {
       // 5xx-only retry: requeue on server/network failures, drop 4xx
@@ -297,7 +304,7 @@ class VideoTelemetry {
       // grows the queue unboundedly.
       const status = getErrorStatus(err);
       const retryable = status == null || status >= 500;
-      if (retryable) {
+      if (retryable && this.currentSession === session) {
         // Put events back in queue if network/server failed
         this.batchQueue = [...eventsToFlush, ...this.batchQueue];
       }
@@ -320,6 +327,7 @@ class VideoTelemetry {
 
     // Final flush via sendBeacon or API
     if (
+      this.currentSession.userId &&
       this.batchQueue.length > 0 &&
       typeof navigator !== "undefined" &&
       navigator.sendBeacon
@@ -327,6 +335,8 @@ class VideoTelemetry {
       try {
         const payload = JSON.stringify({
           sessionId: this.currentSession.sessionId,
+          expectedUserId: this.currentSession.userId,
+          batchSequence: ++this.currentSession.batchSequence,
           events: this.batchQueue,
           lastTimestamp: Math.round(this.currentSession.currentSecond || 0),
           totalTimeSpent: Math.round(
@@ -343,6 +353,7 @@ class VideoTelemetry {
       this.flushEvents();
     }
 
+    this.batchQueue = [];
     this.currentSession = null;
   }
 }

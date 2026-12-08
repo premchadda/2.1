@@ -1,3 +1,8 @@
+import {
+  primaryQuestionTestSql,
+  proQuestionTestSql,
+  liveQuestionTestSql,
+} from "../../modules/tests/questionPlacements.js";
 /**
  * Practice Lab Routes — Phase 1
  * Full spec: docs/specifications/PRACTICE_LAB_PRD.md
@@ -90,27 +95,15 @@ const PRACTICE_ELIGIBILITY_SQL = `(
 const buildPracticeProFilter = (alias = "q") => `(
   NOT (COALESCE(${alias}.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
   AND COALESCE(${alias}.source_config->>'isPro', 'false') <> 'true'
-  AND NOT EXISTS (
-    SELECT 1 FROM tests t_pro
-    WHERE t_pro.id = ${alias}.test_id AND t_pro.is_pro = true
-  )
+  AND NOT ${proQuestionTestSql(`${alias}.id`)}
   AND NOT EXISTS (
     SELECT 1 FROM study_materials sm_pro
     WHERE sm_pro.id = ${alias}.study_material_id AND sm_pro.is_pro = true
   )
 )`;
 
-const LIVE_TEST_LOCK_SQL = (alias = "q") => `EXISTS (
-  SELECT 1 FROM tests t_live
-  WHERE t_live.id = ${alias}.test_id
-    AND COALESCE(t_live.is_deleted, false) = false
-    AND (
-      t_live.is_live = true
-      OR t_live.type IN ('live', 'live-tests')
-      OR t_live.test_type IN ('live', 'live-tests')
-    )
-    AND (t_live.end_time IS NULL OR t_live.end_time > NOW())
-)`;
+const LIVE_TEST_LOCK_SQL = (alias = "q") =>
+  `${liveQuestionTestSql(`${alias}.id`)}`;
 
 const PRACTICE_Q_WHERE = `
   (q.is_deleted = false OR q.is_deleted IS NULL)
@@ -499,14 +492,14 @@ async function pickPracticeQuestionIds({
 async function getSafeQuestion(questionId) {
   const r = await pool.query(
     `
-    SELECT q.id, q.test_id, q.question_text, q.options, q.explanation, q.subject, q.topic,
+    SELECT q.id, t.id AS test_id, q.question_text, q.options, q.explanation, q.subject, q.topic,
            q.difficulty, q.language, q.topic_id,
            q.subject_id,
            q.question_text_hi, q.options_hi, q.explanation_hi,
            q.source_config, q.tags, q.source,
            t.title AS test_title
     FROM questions q
-    LEFT JOIN tests t ON q.test_id = t.id
+    LEFT JOIN tests t ON t.id = ${primaryQuestionTestSql()}
     WHERE q.id = $1 AND (q.is_active = true OR q.is_active IS NULL)
   `,
     [questionId],
@@ -572,13 +565,13 @@ async function getSafeQuestions(questionIds = []) {
 
   const r = await pool.query(
     `
-    SELECT q.id, q.test_id, q.question_text, q.options, q.subject, q.topic,
+    SELECT q.id, t.id AS test_id, q.question_text, q.options, q.subject, q.topic,
            q.difficulty, q.language, q.topic_id, q.subject_id,
            q.question_text_hi, q.options_hi,
            q.source_config, q.tags, q.source,
            t.title AS test_title
     FROM questions q
-    LEFT JOIN tests t ON q.test_id = t.id
+    LEFT JOIN tests t ON t.id = ${primaryQuestionTestSql()}
     WHERE q.id = ANY($1::int[])
       AND (q.is_active = true OR q.is_active IS NULL)
     `,
@@ -3207,13 +3200,13 @@ router.get("/questions/:id", protect, async (req, res) => {
               (
                 COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[]
                 OR COALESCE(q.source_config->>'isPro', 'false') = 'true'
-                OR COALESCE(t.is_pro, false) = true
+                OR ${proQuestionTestSql("q.id")}
                 OR COALESCE(sm.is_pro, false) = true
               ) AS is_pro_question
        FROM questions q
-       LEFT JOIN tests t ON t.id = q.test_id
        LEFT JOIN study_materials sm ON sm.id = q.study_material_id
-       WHERE q.id = $1 AND q.is_practice = true AND q.is_active = true AND COALESCE(q.is_deleted, false) = false`,
+       WHERE q.id = $1 AND q.is_practice = true AND q.is_active = true AND COALESCE(q.is_deleted, false) = false
+         AND NOT ${liveQuestionTestSql("q.id")}`,
       [id],
     );
     if (!result.rows.length)

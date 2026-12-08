@@ -1134,6 +1134,7 @@ function TestResult() {
                     : q.correct_option,
               correctAnswer: q.correctAnswer,
               explanation: q.explanation,
+              targetSeconds: q.targetSeconds,
               speedTip: q.speedTip,
               predictedWeight: q.predictedWeight,
               method: q.method,

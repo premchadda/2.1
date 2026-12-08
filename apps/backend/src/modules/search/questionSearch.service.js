@@ -5,8 +5,8 @@ const questionSearchService = {
     return QuestionSearchIndex.find(query);
   },
 
-  async getById(id) {
-    return QuestionSearchIndex.findById(id);
+  async getById(id, access) {
+    return QuestionSearchIndex.findById(id, access);
   },
 
   async getByQuestionId(questionId) {

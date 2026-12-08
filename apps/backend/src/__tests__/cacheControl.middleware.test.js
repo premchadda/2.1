@@ -11,6 +11,8 @@ describe("CacheControl Middleware", () => {
     headers = {};
     mockReq = {
       path: "/",
+      method: "GET",
+      headers: {},
     };
     mockRes = {
       set: jest.fn((key, value) => {
@@ -41,7 +43,7 @@ describe("CacheControl Middleware", () => {
   });
 
   test("should set public cache and Vary header on static public endpoints", () => {
-    mockReq.path = "/api/test-series/ssc-cgl";
+    mockReq.path = "/api/public-stats";
     cacheControl(mockReq, mockRes, nextFunction);
 
     expect(headers["Cache-Control"]).toBe("public, max-age=300");
@@ -49,6 +51,29 @@ describe("CacheControl Middleware", () => {
       "Accept-Encoding, Cookie, Authorization, Origin",
     );
     expect(nextFunction).toHaveBeenCalled();
+  });
+
+  test.each([
+    "/api/test-series/ssc-cgl",
+    "/api/videos/1/progress",
+    "/api/study/videos/hierarchical",
+    "/api/exam-categories/private-view",
+  ])("never shares personalized or unknown nested API path %s", (path) => {
+    mockReq.path = path;
+    cacheControl(mockReq, mockRes, nextFunction);
+    expect(headers["Cache-Control"]).toMatch(/no-store.*private/);
+  });
+
+  test("credentials and write methods never receive the public cache policy", () => {
+    mockReq.path = "/api/public-stats";
+    mockReq.headers = { authorization: "Bearer fixture" };
+    cacheControl(mockReq, mockRes, nextFunction);
+    expect(headers["Cache-Control"]).toMatch(/no-store.*private/);
+
+    mockReq.headers = {};
+    mockReq.method = "POST";
+    cacheControl(mockReq, mockRes, nextFunction);
+    expect(headers["Cache-Control"]).toMatch(/no-store.*private/);
   });
 
   test("should fallback to strict no-store private on unlisted /api/ endpoints (SEC-EDGE-07)", () => {

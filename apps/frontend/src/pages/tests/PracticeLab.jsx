@@ -12,6 +12,7 @@ import { apiClient } from "../../shared/lib/apiClient";
 import { practiceAPI } from "../../shared/lib/practiceAPI";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import FundamentalsGym from "./components/FundamentalsGym";
+import SpeedDrillCatalog from "./components/SpeedDrillCatalog.jsx";
 import PracticeWorkspace from "./components/PracticeWorkspace";
 import PracticeSessionCanvas from "./components/PracticeSessionCanvas";
 import PracticeTopicTree from "./components/PracticeTopicTree";
@@ -599,6 +600,8 @@ export default function PracticeLab() {
           </div>
         </div>
       )}
+
+      {screen === "dashboard" && <SpeedDrillCatalog />}
 
       {/* Screen 1: Dashboard Hub */}
       {screen === "dashboard" && (
@@ -2680,8 +2683,8 @@ function PracticeHubDashboard({
               Smart Practice
             </h3>
             <p className="text-[11px] sm:text-xs text-slate-600 dark:text-gray-300 leading-relaxed mb-4 sm:mb-6">
-              AI-driven speed drills and weak-topic reinforcement calculated
-              from your past test performance.
+              Practice focused on weak topics identified in your past test
+              performance.
             </p>
           </div>
           <button className="relative z-10 w-full py-2 sm:py-2.5 px-2 bg-purple-50 dark:bg-purple-900/30 group-hover:bg-purple-600 text-purple-700 dark:text-purple-300 group-hover:text-white border border-purple-200/60 dark:border-purple-800/60 group-hover:border-purple-600 rounded-xl text-[11px] sm:text-xs font-black transition-all focus:outline-none focus:ring-2 focus:ring-purple-500">

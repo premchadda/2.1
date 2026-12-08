@@ -1,3 +1,4 @@
+import { activeQuestionPlacementSql } from "../tests/questionPlacements.js";
 import { BaseRepository } from "../../infrastructure/repository/base.repository.js";
 
 export class SectionRepository extends BaseRepository {
@@ -10,7 +11,7 @@ export class SectionRepository extends BaseRepository {
       `SELECT ts.*,
               (SELECT COUNT(*)::int FROM questions q
                JOIN test_questions tq ON q.id = tq.question_id
-               WHERE tq.section_id = ts.id AND q.is_active = true) as question_count
+               WHERE tq.section_id = ts.id AND tq.test_id = $1 AND q.is_active = true AND NOT COALESCE(q.is_deleted, false) AND ${activeQuestionPlacementSql()}) as question_count
        FROM test_sections ts
        WHERE (ts.test_id = $1 OR ts.test_id IS NULL)
          AND COALESCE(ts.is_active, true) AND NOT COALESCE(ts.is_deleted, false)

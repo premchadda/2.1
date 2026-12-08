@@ -19,7 +19,6 @@ import { toast } from "react-hot-toast";
 import { useConfirm } from "../../../shared/components/common/ConfirmModal";
 
 function ProfilePersonalTab({
-  user,
   personalInfo,
   calculateProfileCompletion,
   isEditing,
@@ -153,10 +152,11 @@ function ProfilePersonalTab({
               </label>
               <select
                 id="exam-reservation-category"
-                value={editForm.category || "UR"}
+                value={editForm.category ?? ""}
                 onChange={(e) => handleEditChange("category", e.target.value)}
                 className="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent font-medium"
               >
+                <option value="">Not selected</option>
                 <option value="UR">UR (General / Unreserved)</option>
                 <option value="OBC">OBC (Other Backward Classes)</option>
                 <option value="EWS">EWS (Economically Weaker Section)</option>
@@ -344,8 +344,7 @@ function ProfilePersonalTab({
                 },
                 {
                   label: "Category",
-                  val:
-                    user?.category || personalInfo.category || "UR (General)",
+                  val: personalInfo.category || "",
                   icon: Award,
                   bg: "from-amber-500 to-orange-600",
                 },

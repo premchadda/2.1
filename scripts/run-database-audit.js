@@ -27,14 +27,21 @@ if (!connectionString) {
   process.exit(1);
 }
 
-const sslConfig =
-  process.env.NODE_ENV === "production"
-    ? { rejectUnauthorized: true }
-    : { rejectUnauthorized: false };
-const pool = new pg.Pool({ connectionString, ssl: sslConfig });
+const sslConfig = (url) => {
+  const hostname = new URL(url).hostname;
+  return ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"].includes(
+    hostname,
+  )
+    ? false
+    : { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false" };
+};
+const pool = new pg.Pool({ connectionString, ssl: sslConfig(connectionString) });
 const readPool =
   readConnectionString !== connectionString
-    ? new pg.Pool({ connectionString: readConnectionString, ssl: sslConfig })
+    ? new pg.Pool({
+        connectionString: readConnectionString,
+        ssl: sslConfig(readConnectionString),
+      })
     : pool;
 
 async function runAudit() {

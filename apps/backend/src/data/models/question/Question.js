@@ -1,3 +1,9 @@
+import {
+  testQuestionPlacementJoin,
+  testQuestionPlacementFilter,
+  testQuestionDisplayOrder,
+  testQuestionNumber,
+} from "../../../modules/tests/questionPlacements.js";
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
 
 const pickVersionFields = (question) => ({
@@ -24,12 +30,13 @@ const createVersionRecord = async (
   snapshotType = "admin_edit",
   userId = null,
   changeSummary = null,
+  client = null,
 ) => {
   const fields = pickVersionFields(question);
   const optionIds = question.option_ids ?? question.optionIds;
   const answerOptionIds =
     question.correct_option_ids ?? question.correctOptionIds;
-  return dbHelpers.insertOne("questionVersions", {
+  const payload = {
     questionId,
     versionNumber,
     ...fields,
@@ -44,7 +51,10 @@ const createVersionRecord = async (
         : {}),
     },
     createdAt: new Date().toISOString(),
-  });
+  };
+  return client
+    ? dbHelpers.insertOne("questionVersions", payload, client)
+    : dbHelpers.insertOne("questionVersions", payload);
 };
 
 class Question {
@@ -93,13 +103,15 @@ class Question {
 
   static async findByTestId(testId) {
     return dbHelpers.queryRaw(
-      `SELECT q.* FROM questions q JOIN test_questions tq ON q.id = tq.question_id WHERE tq.test_id = $1 AND q.is_active = true ORDER BY q.question_number`,
+      `SELECT q.*, tq.test_id, tq.section_id, ${testQuestionNumber} AS question_number,
+              ${testQuestionDisplayOrder} AS order_index, COALESCE(tq.marks, q.marks) AS marks,
+              COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks FROM questions q ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter} ORDER BY ${testQuestionDisplayOrder} NULLS LAST, q.id`,
       [testId],
     );
   }
 
-  static async create(data) {
-    const question = await dbHelpers.insertOne(this.collection, {
+  static async create(data, client = null) {
+    const payload = {
       ...data,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -113,7 +125,10 @@ class Question {
       marks: data.marks || 1,
       negativeMarks: data.negativeMarks || 0,
       difficulty: data.difficulty || "medium",
-    });
+    };
+    const question = client
+      ? await dbHelpers.insertOne(this.collection, payload, client)
+      : await dbHelpers.insertOne(this.collection, payload);
 
     const questionId = question._id || question.id;
     if (questionId) {
@@ -124,6 +139,7 @@ class Question {
         "admin_edit",
         data.createdBy || null,
         "Initial version",
+        client,
       );
     }
 

@@ -1,3 +1,7 @@
+import {
+  testQuestionPlacementJoin,
+  testQuestionPlacementFilter,
+} from "../../modules/tests/questionPlacements.js";
 /**
  * Admin Import Routes
  *
@@ -243,7 +247,7 @@ router.post(
       if (testId) {
         try {
           const exRes = await pool.query(
-            `SELECT id, question_text FROM questions WHERE test_id = $1 LIMIT 500`,
+            `SELECT q.id, q.question_text FROM questions q ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter} LIMIT 500`,
             [testId],
           );
           existingQuestions = exRes.rows || [];
