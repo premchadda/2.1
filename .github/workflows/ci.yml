@@ -167,6 +167,9 @@ jobs:
   test-migrations:
     name: Test Migrations
     runs-on: ubuntu-latest
+    env:
+      # Disposable service credential. This service is provisioned only for this job.
+      CI_POSTGRES_PASSWORD: ci-only-postgres
     services:
       postgres:
         # Migration 000 needs vector and pg_cron; later policies use Supabase auth helpers.
@@ -174,7 +177,7 @@ jobs:
         image: supabase/postgres:17.6.1.063@sha256:178f0976b54a39237096bfa310c1a352dbc82fb1b08dda45cdb8acb5d40c1426
         env:
           POSTGRES_DB: postgres
-          POSTGRES_PASSWORD: ci-only-postgres
+          POSTGRES_PASSWORD: ${{ env.CI_POSTGRES_PASSWORD }}
         ports:
           - 5432:5432
         options: >-
@@ -193,16 +196,13 @@ jobs:
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - name: Run migrations against test database
-        env:
-          DATABASE_URL: postgresql://postgres:ci-only-postgres@localhost:5432/postgres
-        # NOTE: this used to point at apps/backend/src/infrastructure/database/
-        # run-migrations.js, which does not exist. scripts/run-migrations.mjs
-        # wraps migrationRunner.runMigrations() and exits non-zero on failure.
-        run: node scripts/run-migrations.mjs
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          node scripts/run-migrations.mjs
       - name: Run database schema & relationship integrity audit
-        env:
-          DATABASE_URL: postgresql://postgres:ci-only-postgres@localhost:5432/postgres
-        run: node scripts/run-database-audit.js
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          node scripts/run-database-audit.js
 
   # Manual-only k6 smoke probe (never blocks push/PR).
   # Runs ONLY smoke.js (1 VU, 1 iter, thresholds OFF) via the k6 docker
