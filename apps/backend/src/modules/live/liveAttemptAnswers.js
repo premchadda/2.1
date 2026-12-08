@@ -85,6 +85,7 @@ const resolveQuestionId = (questions, id) => {
 };
 
 export const answerPosition = (attemptId, key) => {
+  if (typeof key !== "string") return -1;
   const bits = /^live:(\d+):(0|[1-9]\d*)$/.exec(key);
   const position = bits ? Number(bits[2]) : -1;
   return bits && bits[1] === String(attemptId) && Number.isSafeInteger(position)
@@ -92,7 +93,7 @@ export const answerPosition = (attemptId, key) => {
     : -1;
 };
 
-/** Map legacy wire formats once; never try two meanings for the same numeric key. */
+/** Normalize wire formats into a Map keyed by canonical attempt placements. */
 export const normalizeLiveAnswers = (
   attemptId,
   questions,
@@ -110,7 +111,7 @@ export const normalizeLiveAnswers = (
   };
   if (!payload || typeof payload !== "object") {
     invalid();
-    return {};
+    return new Map();
   }
 
   const entries = Array.isArray(payload)
@@ -150,7 +151,7 @@ export const normalizeLiveAnswers = (
         });
       })();
 
-  const normalized = {};
+  const normalized = new Map();
   for (const [index, value, oldKey] of entries) {
     if (!Number.isInteger(index) || !questions[index] || value === undefined) {
       invalid();
@@ -161,7 +162,7 @@ export const normalizeLiveAnswers = (
       invalid();
       continue;
     }
-    normalized[attemptQuestionId(attemptId, index)] = answer;
+    normalized.set(attemptQuestionId(attemptId, index), answer);
   }
   return normalized;
 };

@@ -1,3 +1,4 @@
+import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -129,7 +130,11 @@ const profileUpdateSchema = createSchema()
   .field("category", {
     type: "string",
     required: false,
-    enum: ["UR", "OBC", "EWS", "SC", "ST", "General"],
+    maxLength: 20,
+    custom: (value) =>
+      !value.trim() ||
+      normalizeReservationCategory(value) !== null ||
+      "Choose a valid exam reservation category.",
   });
 
 /**
@@ -358,15 +363,8 @@ router.put(
 
       // Sanitize inputs (Issue #33)
       const sanitizedData = {};
-      if (category !== undefined) {
-        const cleanCategory = String(category).trim().toUpperCase();
-        sanitizedData.category = ["UR", "OBC", "EWS", "SC", "ST"].includes(
-          cleanCategory === "GENERAL" ? "UR" : cleanCategory,
-        )
-          ? cleanCategory === "GENERAL"
-            ? "UR"
-            : cleanCategory
-          : "UR";
+      if (Object.hasOwn(req.body, "category")) {
+        sanitizedData.category = normalizeReservationCategory(category);
       }
       if (name !== undefined)
         sanitizedData.name = String(name).trim().substring(0, 100);

@@ -13,12 +13,16 @@ first-party or same-site cookie routing for both REST and Socket.IO. The
 Render cookie must not specify an incompatible `COOKIE_DOMAIN` when served
 through Vercel; leave it host-only for the provided rewrites.
 
-A non-browser client that explicitly needs bearer credentials may send
-`X-Auth-Mode: bearer` to the auth endpoints and omit cookies and browser
-origin/fetch metadata. Refresh uses `{ "refreshToken": "…" }` in this mode.
-Without opt-in, use the cookie session. Browser app identifiers are always
-cookie-only. This header is not a credential and does not bypass login,
-session, or permission checks.
+JSON bearer transport is disabled by default. A trusted server-to-server
+or managed CLI integration may use it only after the backend operator provisions
+a strong secret in `TRSTPREP_NATIVE_AUTH_CLIENT_KEY` (at least 32 bytes).
+The integration must supply both `X-Auth-Mode: bearer` and the corresponding
+`X-Auth-Client-Key` header, without session cookies or browser origin/fetch
+metadata. Once authenticated, it may refresh by providing a JSON
+`refreshToken` field. The integration key authorizes the response format only;
+it never replaces user authentication, JWT validation, or session checks.
+Never put the key in a browser bundle or distributed app. Unprovisioned clients
+can use a cookie jar; browser clients are always cookie-only.
 
 Roll out the browser bundles and first-party rewrites before enforcing
 cookie-only responses on the backend. In staging, test admin and learner

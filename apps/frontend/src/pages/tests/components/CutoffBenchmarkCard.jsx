@@ -1,3 +1,4 @@
+import { savedReservationCategory } from "../../../shared/utils/reservationCategory.js";
 import { Link } from "react-router-dom";
 import { Award, CheckCircle, XCircle } from "lucide-react";
 
@@ -17,7 +18,11 @@ export default function CutoffBenchmarkCard({
     cutoffData?.categoryCutoff !== null &&
     cutoffData?.categoryCutoff !== undefined;
 
-  const userCat = cutoffData?.userCategory || "UR";
+  const userCat = savedReservationCategory(cutoffData?.userCategory);
+  const hasPersonalizedCutoff =
+    cutoffData?.hasCategoryCutoffs &&
+    Boolean(userCat) &&
+    Object.hasOwn(cutoffData?.cutoffs ?? {}, userCat);
   const maxScore =
     result?.maxScore ||
     result?.totalMarks ||
@@ -53,15 +58,17 @@ export default function CutoffBenchmarkCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50">
-              Category: {userCat}
-            </span>
+            {userCat && (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/50">
+                Category: {userCat}
+              </span>
+            )}
             <Link
               to="/dashboard?tab=personal"
               className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded px-1"
               title="Change reservation category in profile"
             >
-              Change
+              {userCat ? "Change" : "Select category"}
             </Link>
           </div>
         </div>
@@ -98,10 +105,10 @@ export default function CutoffBenchmarkCard({
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white leading-tight break-words">
                   {hasSingleCutoff
                     ? cutoffData?.isCleared
-                      ? cutoffData?.hasCategoryCutoffs
+                      ? hasPersonalizedCutoff
                         ? `Cleared ${userCat} Cutoff!`
                         : "Cleared Official Cutoff!"
-                      : cutoffData?.hasCategoryCutoffs
+                      : hasPersonalizedCutoff
                         ? `Missed ${userCat} Cutoff`
                         : "Missed Official Cutoff"
                     : "Cutoff Not Specified"}
@@ -138,7 +145,7 @@ export default function CutoffBenchmarkCard({
               </div>
             </div>
 
-            {result?.categoryRank ? (
+            {userCat && result?.categoryRank ? (
               <div className="inline-flex items-center gap-1.5 self-start bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-[11px] font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
                 <Award className="w-3.5 h-3.5 text-sky-500" />
                 <span>

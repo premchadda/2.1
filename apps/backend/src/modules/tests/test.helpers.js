@@ -1,3 +1,4 @@
+import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
@@ -1490,7 +1491,7 @@ export const getRankAndPercentile = async (
   testId,
   attempt,
   testMeta = {},
-  userCategory = "UR",
+  userCategory = null,
 ) => {
   // Score 0 is valid (e.g. all wrong or zero). Only skip when attempt or score is missing/NaN.
   if (
@@ -1530,7 +1531,7 @@ export const getRankAndPercentile = async (
                   NULLIF(to_jsonb(a)->>'wrong', '')::int,
                   NULLIF(to_jsonb(a)->>'wrong_answers', '')::int
                 ) AS wrong_count,
-                COALESCE(u.category, 'UR') as user_category
+                u.category AS user_category
          FROM attempts a
          LEFT JOIN users u ON u.id = a.user_id
          WHERE a.test_id = $1 AND (a.is_completed = true OR a.status IN ('completed', 'submitted', 'Completed', 'Submitted'))
@@ -1543,7 +1544,7 @@ export const getRankAndPercentile = async (
         userId: row.user_id,
         testId: row.test_id,
         test_id: row.test_id,
-        category: row.user_category || "UR",
+        category: normalizeReservationCategory(row.user_category),
         score: Number(row.score || 0),
         timeSpent: row.time_spent,
         accuracy:
@@ -1612,9 +1613,7 @@ export const getRankAndPercentile = async (
   // Include the current attempt in the calculation without double-counting the user
   const currentUserId = attempt?.userId || attempt?.user_id;
   const attemptKey = String(currentUserId || attempt?._id || attempt?.id);
-  const normalizedUserCategory = String(
-    userCategory || attempt?.category || "UR",
-  ).toUpperCase();
+  const normalizedUserCategory = normalizeReservationCategory(userCategory);
   userBestMap.set(attemptKey, {
     ...attempt,
     category: normalizedUserCategory,
@@ -1664,11 +1663,16 @@ export const getRankAndPercentile = async (
   }
 
   // Category-wise ranking
-  const sameCategoryAttempts = bestAttempts.filter(
-    (a) => String(a.category || "UR").toUpperCase() === normalizedUserCategory,
-  );
-  const categoryParticipants = Math.max(1, sameCategoryAttempts.length);
-  let categoryRank = 1;
+  const sameCategoryAttempts = normalizedUserCategory
+    ? bestAttempts.filter(
+        (a) =>
+          normalizeReservationCategory(a.category) === normalizedUserCategory,
+      )
+    : [];
+  const categoryParticipants = normalizedUserCategory
+    ? sameCategoryAttempts.length
+    : null;
+  let categoryRank = normalizedUserCategory ? 1 : null;
   for (const other of sameCategoryAttempts) {
     if (idsMatch(other._id || other.id, attempt._id || attempt.id)) continue;
     const otherScore = Number(other.score ?? 0);
@@ -1803,15 +1807,14 @@ export const getRankAndPercentile = async (
     cutoffs = {};
     for (const [cat, val] of Object.entries(configuredCatCutoffs)) {
       if (val !== null && val !== undefined && !isNaN(Number(val))) {
-        cutoffs[cat] = Number(val);
+        cutoffs[normalizeReservationCategory(cat) ?? cat] = Number(val);
       }
     }
-    if (cutoffs[normalizedUserCategory] !== undefined) {
+    if (
+      normalizedUserCategory &&
+      cutoffs[normalizedUserCategory] !== undefined
+    ) {
       targetCategoryCutoff = cutoffs[normalizedUserCategory];
-    } else if (cutoffs.UR !== undefined) {
-      targetCategoryCutoff = cutoffs.UR;
-    } else if (baseCutoff !== null) {
-      targetCategoryCutoff = baseCutoff;
     }
   } else if (baseCutoff !== null) {
     cutoffs = { [normalizedUserCategory || "Cutoff"]: baseCutoff };
@@ -1820,7 +1823,7 @@ export const getRankAndPercentile = async (
 
   const userScore = Number(attempt.score ?? 0);
   const isCutoffCleared =
-    targetCategoryCutoff !== null ? userScore >= targetCategoryCutoff : true;
+    targetCategoryCutoff !== null ? userScore >= targetCategoryCutoff : null;
   const cutoffMargin =
     targetCategoryCutoff !== null
       ? Number((userScore - targetCategoryCutoff).toFixed(2))

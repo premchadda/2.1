@@ -548,6 +548,7 @@ describe("live mock attempt integrity", () => {
         return {
           rows: [
             {
+              order_index: params[1],
               question_type: "mcq",
               options: ["A", "B"],
               option_ids: ["id-a", "id-b"],
@@ -600,6 +601,48 @@ describe("live mock attempt integrity", () => {
       ),
     ).toBe(false);
     expect(mockConnect).toHaveBeenCalledTimes(4);
+  });
+
+  it("requires a string placement identifier and an existing attempt snapshot before writing", async () => {
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+    const handler = (sql) => {
+      if (/FROM attempts WHERE user_id/.test(sql)) {
+        return {
+          rows: [
+            {
+              id: 13,
+              status: "in_progress",
+              started_at: new Date().toISOString(),
+              metadata: {
+                liveBlueprint: { duration: 60 },
+                liveAnswerVersions: {},
+              },
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    };
+
+    for (const attemptQuestionId of [["live:13:0"], "live:13:50"]) {
+      const client = makeClient(handler);
+      await expect(
+        liveMockService.saveAnswer(7, 5, {
+          attemptId: 13,
+          attemptQuestionId,
+          answer: "id-a",
+          sequence: 102,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_ATTEMPT_ANSWER",
+        statusCode: 400,
+      });
+      expect(
+        client.query.mock.calls.some(([sql]) =>
+          sql.includes("UPDATE attempts SET answers"),
+        ),
+      ).toBe(false);
+    }
   });
 
   it("scores exact placements and types, persists on-time final answers, and reviews frozen grades", async () => {

@@ -356,6 +356,7 @@ const withoutLiveSessionSecrets = ({
 }) => session;
 
 const getAttemptMeta = (attempt) => record(attempt?.metadata);
+const answerVersionMap = (raw) => new Map(Object.entries(record(raw)));
 const getLiveBlueprint = (attempt) =>
   getAttemptMeta(attempt).liveBlueprint ?? null;
 const getAttemptStartedAt = (attempt) => {
@@ -631,7 +632,7 @@ const persistedAnswers = (attempt, questions) =>
 const legacyPlayerAnswers = (attemptId, questions, canonical) =>
   Object.fromEntries(
     questions.flatMap((question, index) => {
-      const answer = canonical[attemptQuestionId(attemptId, index)];
+      const answer = canonical.get(attemptQuestionId(attemptId, index));
       if (answer == null) return [];
       const optionIds = getQuestionOptionIds(question);
       if (Array.isArray(answer))
@@ -901,7 +902,7 @@ const liveMockService = {
         const canonicalAnswers = persistedAnswers(attempt, questions);
         const answers =
           answerProtocol === 2
-            ? canonicalAnswers
+            ? Object.fromEntries(canonicalAnswers)
             : legacyPlayerAnswers(attempt.id, questions, canonicalAnswers);
         return {
           attemptId: attempt.id,
@@ -957,12 +958,13 @@ const liveMockService = {
           throw liveError("Live test deadline has passed", "DEADLINE_PASSED");
         }
 
-        const versions = record(getAttemptMeta(attempt).liveAnswerVersions);
-        let answers;
-        const changedVersions = {};
+        const versions = answerVersionMap(
+          getAttemptMeta(attempt).liveAnswerVersions,
+        );
+        const answers = new Map();
+        const changedVersions = new Map();
         if (data.attemptQuestionId != null) {
-          const key = data.attemptQuestionId;
-          const position = answerPosition(attempt.id, key);
+          const position = answerPosition(attempt.id, data.attemptQuestionId);
           if (
             !isAnswerVersion(data.sequence) ||
             data.attemptId == null ||
@@ -974,23 +976,33 @@ const liveMockService = {
               400,
             );
           }
-          if (Number(versions[key] ?? 0) >= data.sequence) {
+          const { rows } = await client.query(
+            `SELECT order_index, question_type, options, metadata->'optionIds' AS option_ids
+           FROM attempt_question_snapshots WHERE attempt_id = $1 AND order_index = $2`,
+            [attempt.id, position],
+          );
+          const snapshot = rows[0];
+          if (!snapshot) {
+            throw liveError(
+              "An answer does not match this attempt question",
+              "INVALID_ATTEMPT_ANSWER",
+              400,
+            );
+          }
+
+          // The request may only select a snapshot; it never supplies a write key.
+          const key = attemptQuestionId(attempt.id, snapshot.order_index);
+          if (Number(versions.get(key) ?? 0) >= data.sequence) {
             return {
               success: true,
               stale: true,
               message: "Newer answer already saved",
             };
           }
-
-          const { rows } = await client.query(
-            `SELECT question_type, options, metadata->'optionIds' AS option_ids
-           FROM attempt_question_snapshots WHERE attempt_id = $1 AND order_index = $2`,
-            [attempt.id, position],
-          );
           const value = getAnswer(data);
           const normalized =
-            rows[0] && value !== undefined
-              ? normalizeLiveAnswer(rows[0], value)
+            value !== undefined
+              ? normalizeLiveAnswer(snapshot, value)
               : undefined;
           if (normalized === undefined) {
             throw liveError(
@@ -999,23 +1011,31 @@ const liveMockService = {
               400,
             );
           }
-          answers = { [key]: normalized };
-          changedVersions[key] = data.sequence;
+          answers.set(key, normalized);
+          changedVersions.set(key, data.sequence);
         } else {
           // Rolling deployment compatibility: old players have no placement
           // ids or sequence. They may not overwrite a versioned answer.
           const questions = await getAttemptQuestions(client, session, attempt);
-          answers = normalizeLiveAnswers(
+          const normalized = normalizeLiveAnswers(
             attempt.id,
             questions,
             data.answers ?? [data],
             { legacy: true },
           );
-          for (const key of Object.keys(answers)) {
-            if (versions[key] != null) delete answers[key];
-          }
           // Canonicalize previously persisted legacy keys once before merging.
-          answers = { ...persistedAnswers(attempt, questions), ...answers };
+          for (const [placement, answer] of persistedAnswers(
+            attempt,
+            questions,
+          )) {
+            answers.set(placement, answer);
+          }
+          for (const [index] of questions.entries()) {
+            const placement = attemptQuestionId(attempt.id, index);
+            if (normalized.has(placement) && versions.get(placement) == null) {
+              answers.set(placement, normalized.get(placement));
+            }
+          }
         }
         await client.query(
           `UPDATE attempts SET answers = COALESCE(
@@ -1025,9 +1045,9 @@ const liveMockService = {
             jsonb_build_object('liveAnswerVersions', COALESCE(metadata->'liveAnswerVersions', '{}'::jsonb) || $3::jsonb),
           last_activity = NOW(), updated_at = NOW() WHERE id = $2`,
           [
-            JSON.stringify(answers),
+            JSON.stringify(Object.fromEntries(answers)),
             attempt.id,
-            JSON.stringify(changedVersions),
+            JSON.stringify(Object.fromEntries(changedVersions)),
           ],
         );
         return { success: true, message: "Answer saved" };
@@ -1132,25 +1152,29 @@ const liveMockService = {
         const late = deadline && now >= deadline;
         const questions = await getAttemptQuestions(client, session, attempt);
         const effectiveAnswers = persistedAnswers(attempt, questions);
-        const savedVersions = record(
+        const savedVersions = answerVersionMap(
           getAttemptMeta(attempt).liveAnswerVersions,
         );
         if (!late) {
           const versioned = attemptId != null;
-          const submittedVersions = record(answerVersions);
+          const submittedVersions = answerVersionMap(answerVersions);
           const normalized = normalizeLiveAnswers(
             attempt.id,
             questions,
             answers,
             { legacy: !versioned },
           );
-          for (const [key, answer] of Object.entries(normalized)) {
-            const sequence = submittedVersions[key];
-            const storedSequence = Number(savedVersions[key] ?? 0);
+          for (const [index] of questions.entries()) {
+            const key = attemptQuestionId(attempt.id, index);
+            if (!normalized.has(key)) continue;
+            const answer = normalized.get(key);
+            const sequence = submittedVersions.get(key);
+            const storedSequence = Number(savedVersions.get(key) ?? 0);
             if (
               versioned &&
               !isAnswerVersion(sequence) &&
-              JSON.stringify(effectiveAnswers[key]) !== JSON.stringify(answer)
+              JSON.stringify(effectiveAnswers.get(key)) !==
+                JSON.stringify(answer)
             ) {
               throw liveError(
                 "A changed answer is missing its version",
@@ -1164,7 +1188,7 @@ const liveMockService = {
                 sequence > storedSequence) ||
               (!versioned && !storedSequence)
             ) {
-              effectiveAnswers[key] = answer;
+              effectiveAnswers.set(key, answer);
             }
           }
         }
@@ -1176,7 +1200,7 @@ const liveMockService = {
         let calculatedTotalMarks = 0;
         const questionResults = questions.map((question, index) => {
           const key = attemptQuestionId(attempt.id, index);
-          const answer = effectiveAnswers[key] ?? null;
+          const answer = effectiveAnswers.get(key) ?? null;
           const scored = scoreLiveResponse(question, answer);
           score += scored.delta;
           correct += scored.correct;
@@ -1221,7 +1245,7 @@ const liveMockService = {
             skipped,
             attempt.id,
             timeSpent,
-            JSON.stringify(effectiveAnswers),
+            JSON.stringify(Object.fromEntries(effectiveAnswers)),
             JSON.stringify(questionResults),
             questions.length,
           ],
@@ -1337,7 +1361,7 @@ const liveMockService = {
               : null;
           const userAnswer = savedGrade
             ? savedGrade.userAnswer
-            : (answers[key] ?? null);
+            : (answers.get(key) ?? null);
           const scored = savedGrade ?? scoreLiveResponse(question, userAnswer);
           return {
             ...serializeLiveQuestion(question, index, {

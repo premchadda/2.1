@@ -1,5 +1,6 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 import jwt from "jsonwebtoken";
+import { randomBytes } from "node:crypto";
 
 // Regression tests for:
 //   #30  Google OAuth login must honour the account 2FA (TOTP) gate.
@@ -12,6 +13,12 @@ process.env.JWT_SECRET = "test-jwt-secret";
 process.env.JWT_2FA_SECRET = "test-2fa-secret";
 process.env.JWT_REFRESH_SECRET = "test-refresh-secret";
 process.env.GOOGLE_CLIENT_ID = "test-google-client-id";
+const nativeClientKey = randomBytes(32).toString("hex");
+process.env.TRSTPREP_NATIVE_AUTH_CLIENT_KEY = nativeClientKey;
+const nativeAuthHeaders = {
+  "x-auth-mode": "bearer",
+  "x-auth-client-key": nativeClientKey,
+};
 
 // ── mutable mock state ───────────────────────────────────────────────────────
 const mockPoolQuery = jest.fn();
@@ -264,7 +271,7 @@ describe("Google OAuth login (#30)", () => {
 
   it("returns cookies and CSRF, not session credentials, to browsers", async () => {
     const { res } = await runGoogleLogin(undefined, {
-      "x-auth-mode": "bearer",
+      ...nativeAuthHeaders,
       "sec-fetch-mode": "cors",
       "x-client-app": "student-web",
     });
@@ -285,9 +292,7 @@ describe("Google OAuth login (#30)", () => {
   });
 
   it("keeps JSON credentials for explicitly opted-in non-browser API clients", async () => {
-    const { res } = await runGoogleLogin(undefined, {
-      "x-auth-mode": "bearer",
-    });
+    const { res } = await runGoogleLogin(undefined, nativeAuthHeaders);
     expect(res.statusCode).toBe(200);
     expect(res.body.data).toMatchObject({
       token: "access-token",
@@ -332,7 +337,7 @@ describe("Refresh token session binding (#50)", () => {
           }
         : {
             ...makeReq({ refreshToken }),
-            headers: { "x-auth-mode": "bearer" },
+            headers: nativeAuthHeaders,
           };
       const res = makeRes();
       const next = jest.fn();
@@ -353,6 +358,16 @@ describe("Refresh token session binding (#50)", () => {
     },
   );
 
+  it("rejects a refresh request without a credential", async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await authController.refreshToken(makeReq(), res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
+    expect(mockDbFindById).not.toHaveBeenCalled();
+    expect(mockGenerateToken).not.toHaveBeenCalled();
+  });
+
   it("rejects a sessionless refresh token before any user/session lookup", async () => {
     const refreshToken = jwt.sign(
       { id: 7, role: "user", refreshTokenVersion: 0 },
@@ -362,7 +377,7 @@ describe("Refresh token session binding (#50)", () => {
     const req = {
       body: { refreshToken },
       cookies: {},
-      headers: { "x-auth-mode": "bearer" },
+      headers: nativeAuthHeaders,
     };
     const res = makeRes();
 

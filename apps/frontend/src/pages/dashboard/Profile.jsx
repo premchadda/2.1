@@ -1,3 +1,4 @@
+import { savedReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -44,6 +45,7 @@ function Profile({ initialTab = "personal" }) {
   const proPass = useProPass();
   const fileInputRef = useRef(null);
   const bannerFileInputRef = useRef(null);
+  const profileOwnerRef = useRef(null);
 
   const getInitialActiveTab = () => {
     const urlTab = searchParams.get("tab");
@@ -295,52 +297,66 @@ function Profile({ initialTab = "personal" }) {
       return;
     }
     const initialSource = user;
-    setPersonalInfo({
-      fullName: initialSource.name || "",
-      email: initialSource.email || "",
-      phone: initialSource.phone || initialSource.mobile || "",
-      dateOfBirth:
-        initialSource.dateOfBirth || initialSource.date_of_birth || "",
-      location: initialSource.location || "",
-      education: initialSource.education || "",
-      bio: initialSource.bio || "",
-      category: initialSource.category || "UR",
+    const owner = String(
+      user.id ?? user._id ?? user.publicId ?? user.email ?? "",
+    );
+    const isSameProfile = profileOwnerRef.current === owner;
+    profileOwnerRef.current = owner;
+    const toPersonalInfo = (source, category) => ({
+      fullName: source.name || "",
+      email: source.email || "",
+      phone: source.phone || source.mobile || "",
+      dateOfBirth: source.dateOfBirth || source.date_of_birth || "",
+      location: source.location || "",
+      education: source.education || "",
+      bio: source.bio || "",
+      category,
     });
-    syncFromUser(initialSource);
+
+    // The profile response, not a possibly cached auth payload, owns the
+    // category. Never show a stale choice while refreshing another profile.
+    if (!isSameProfile) {
+      setPersonalInfo(toPersonalInfo(initialSource, ""));
+      syncFromUser({ ...initialSource, category: null });
+    }
 
     const controller = new AbortController();
+    userAPI
+      .getProfile({ signal: controller.signal })
+      .then((response) => {
+        const freshProfile = response?.data?.data;
+        if (!freshProfile || controller.signal.aborted) return;
+        setPersonalInfo(
+          toPersonalInfo(
+            freshProfile,
+            savedReservationCategory(freshProfile.category),
+          ),
+        );
+        syncFromUser(freshProfile);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          logger.error(
+            "Failed to fetch saved profile:",
+            error?.message ?? error,
+          );
+      });
     const fetchUserData = async () => {
       try {
         const [
-          profileResponse,
           analyticsResponse,
           examsResponse,
           enrolledSeriesResponse,
           attemptsResponse,
           streakResponse,
         ] = await Promise.all([
-          userAPI.getProfile().catch(() => ({ data: { data: null } })),
           getUserAnalytics().catch(() => ({})),
           getExams().catch(() => []),
           userAPI.getEnrolledSeries().catch(() => ({ data: { data: [] } })),
           userAPI.getAttempts().catch(() => ({ data: { data: [] } })),
           getUserStreak().catch(() => null),
         ]);
-        const freshProfile = profileResponse?.data?.data;
-        if (freshProfile) {
-          setPersonalInfo({
-            fullName: freshProfile.name || "",
-            email: freshProfile.email || "",
-            phone: freshProfile.phone || freshProfile.mobile || "",
-            dateOfBirth:
-              freshProfile.dateOfBirth || freshProfile.date_of_birth || "",
-            location: freshProfile.location || "",
-            education: freshProfile.education || "",
-            bio: freshProfile.bio || "",
-            category: freshProfile.category || "UR",
-          });
-          syncFromUser(freshProfile);
-        }
+        if (controller.signal.aborted) return;
         const data = analyticsResponse || {};
         const attemptRowsData = attemptsResponse?.data?.data || [];
         setAttemptRows(attemptRowsData);
@@ -731,7 +747,6 @@ function Profile({ initialTab = "personal" }) {
         <div className="space-y-6">
           {activeTab === "personal" && (
             <ProfilePersonalTab
-              user={user}
               personalInfo={personalInfo}
               calculateProfileCompletion={calculateProfileCompletion}
               isEditing={isEditing}

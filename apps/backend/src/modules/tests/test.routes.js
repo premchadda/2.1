@@ -3067,7 +3067,7 @@ router.get(
           resolvedTestId || test._id || test.id || req.params.testId,
           attempt,
           test,
-          req.user?.category || "UR",
+          req.user?.category ?? null,
         ),
         fetchTestCommunityQuestionStats(
           resolvedTestId || test._id || test.id || req.params.testId,
@@ -3234,7 +3234,7 @@ router.get(
             numericTestId || test._id || test.id || req.params.testId,
             attempt,
             test,
-            req.user?.category || "UR",
+            req.user?.category ?? null,
           ),
           fetchTestCommunityQuestionStats(
             numericTestId || test._id || test.id || req.params.testId,

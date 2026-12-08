@@ -1,3 +1,4 @@
+import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import express from "express";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
@@ -485,7 +486,10 @@ router.get("/exam-readiness", async (req, res) => {
   try {
     const examSlug =
       req.query.exam || req.query.examSlug || req.query.examType || "default";
-    const category = req.query.category || "ur";
+    const category = normalizeReservationCategory(
+      req.query.category ?? req.user?.category,
+    );
+    if (!category) return res.json({ success: true, data: null });
     const result = await calculateExamReadiness(req.user.id, {
       examSlug,
       category,

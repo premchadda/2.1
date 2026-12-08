@@ -132,24 +132,23 @@ Tracked in `cleanup_legacy_tables.sql`:
 - The `RbacManager` admin UI uses `user.role` (VARCHAR), not the `user_roles`
   table — tracked separately.
 
-## Fresh PostgreSQL installations
+## Fresh PostgreSQL and migration CI
 
-The historical chain is an upgrade chain, not a complete blank-database
-bootstrap. Migration 001 references the application table `public.users`
-before any versioned migration creates it. A stock Supabase installation
-provides `auth.users`, which is a different table. Migration 108 contains
-some core definitions but is not a complete earlier baseline: moving it
-first still leaves prerequisites for sessions, curriculum tables, and
-legacy index migrations missing.
+The historical 000–182 files are an upgrade chain, not a reproducible
+from-zero chain: 001 already expects the application `public.users`, which
+is different from Supabase's `auth.users`. Do not prepend a late repair file
+or mark the history as applied on a blank schema.
 
-Do not mark migrations as applied or strip constraints just to pass a
-blank-database check. A new install needs a reviewed, schema-only application
-baseline with a matching list of migrations already represented by that
-baseline. The full replay CI job remains a release gate until such a baseline
-is checked in and independently validated. No production data or credentials
-belong in a bootstrap fixture.
+GitHub Actions restores the [schema-only checkpoint](./bootstrap/) through
+182 into a fresh **disposable** Supabase PostgreSQL service. It verifies
+checksums for the schema sections and every historical file, records precisely
+those migrations after the checkpoint has loaded, applies 183 and later
+using the normal runner, and runs the database audit. Nothing in the
+checkpoint contains table records, auth credentials, deployed URLs, or storage
+objects. It is a schema baseline, not a production-data backup or content seed.
 
-When running the upgrade chain against a provisioned environment, use the
-normal `scripts/run-migrations.mjs` runner. It sends each statement in a
-concurrent-index migration separately, because PostgreSQL treats a
+For an existing deployment, continue to run `scripts/run-migrations.mjs`
+against the already-provisioned environment as usual. The baseline installer
+rejects remote targets and an existing application schema. The regular runner
+sends concurrent-index statements separately, because PostgreSQL treats a
 multi-statement request as a transaction even without an explicit `BEGIN`.

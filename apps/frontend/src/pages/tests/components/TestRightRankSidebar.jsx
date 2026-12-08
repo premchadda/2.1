@@ -1,3 +1,4 @@
+import { savedReservationCategory } from "../../../shared/utils/reservationCategory.js";
 import { useMemo, useState } from "react";
 import {
   Trophy,
@@ -93,11 +94,13 @@ export default function TestRightRankSidebar({
           </div>
         </div>
 
-        {result?.categoryRank ? (
+        {result?.categoryRank &&
+        savedReservationCategory(result?.cutoffData?.userCategory) ? (
           <div className="mt-2.5 pt-2.5 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-300 tabular-nums">
             <span className="inline-flex items-center gap-1 font-semibold">
               <Award className="w-3.5 h-3.5 text-sky-400" />
-              {result?.cutoffData?.userCategory || "UR"} Category
+              {savedReservationCategory(result?.cutoffData?.userCategory)}{" "}
+              Category
             </span>
             <span className="font-extrabold text-white">
               Cat. Rank #{result.categoryRank}

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { toast } from "react-hot-toast";
+import { savedReservationCategory } from "../../../shared/utils/reservationCategory.js";
 import { userAPI } from "../../../shared/lib/dataService";
 
 export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
@@ -18,9 +19,11 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
   const [saving, setSaving] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const editTimerRef = useRef(null);
+  const savedCategory = useRef("");
 
   const syncFromUser = useCallback((source) => {
     if (!source) return;
+    savedCategory.current = savedReservationCategory(source.category);
     setEditForm({
       name: source.name || "",
       phone: source.phone || source.mobile || "",
@@ -28,7 +31,7 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
       location: source.location || "",
       education: source.education || "",
       bio: source.bio || "",
-      category: source.category || "UR",
+      category: savedReservationCategory(source.category),
     });
   }, []);
 
@@ -59,6 +62,7 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
     try {
       setSaving(true);
       setEditSuccess(false);
+      const requestedCategory = savedReservationCategory(editForm.category);
       const response = await userAPI.updateProfile({
         name: editForm.name.trim(),
         mobile: editForm.phone?.trim() || "",
@@ -66,9 +70,17 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
         location: editForm.location?.trim() || "",
         education: editForm.education?.trim() || "",
         bio: editForm.bio?.trim() || "",
-        category: editForm.category || "UR",
+        ...(requestedCategory !== savedCategory.current
+          ? { category: requestedCategory || null }
+          : {}),
       });
       if (response.data?.success) {
+        const persisted = response.data.data;
+        const category =
+          persisted && Object.hasOwn(persisted, "category")
+            ? savedReservationCategory(persisted.category)
+            : requestedCategory;
+        savedCategory.current = category;
         if (setPersonalInfo) {
           setPersonalInfo({
             fullName: editForm.name,
@@ -78,7 +90,7 @@ export function useProfileForm({ user, refreshUser, setPersonalInfo }) {
             location: editForm.location,
             education: editForm.education,
             bio: editForm.bio,
-            category: editForm.category || "UR",
+            category,
           });
         }
         if (refreshUser) await refreshUser();

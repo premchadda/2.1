@@ -1,7 +1,7 @@
 import { apiClient, ValidationError } from './apiClient.js'
 
 export const userAPI = {
-  getProfile: () => apiClient.get('/api/users/profile'),
+  getProfile: (config) => apiClient.get('/api/users/profile', config),
   updateProfile: (data) => {
     if (!data || Object.keys(data).length === 0) {
       throw new ValidationError('Profile data is required')

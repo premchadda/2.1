@@ -554,6 +554,66 @@ describe("test.helpers result performance helpers", () => {
     });
   });
 
+  it("does not place an unset learner or unclassified cohort member in UR", async () => {
+    const participants = [
+      {
+        id: 1,
+        user_id: 10,
+        test_id: 42,
+        score: 180,
+        time_spent: 100,
+        user_category: null,
+      },
+      {
+        id: 2,
+        user_id: 11,
+        test_id: 42,
+        score: 145,
+        time_spent: 120,
+        user_category: "UR",
+      },
+      {
+        id: 3,
+        user_id: 13,
+        test_id: 42,
+        score: 130,
+        time_spent: 80,
+        user_category: "OBC",
+      },
+    ];
+    mockPoolQuery.mockResolvedValue({ rows: participants });
+    const attempt = {
+      id: 4,
+      userId: 99,
+      score: 160,
+      timeSpent: 90,
+      category: "UR",
+    };
+    const meta = { category_cutoffs: { UR: 165, obc: 150 }, totalMarks: 200 };
+    const none = await getRankAndPercentile(42, attempt, meta, null);
+    expect(none.rank).toBe(2);
+    expect(none.cutoffData).toMatchObject({
+      userCategory: null,
+      categoryCutoff: null,
+      categoryRank: null,
+      categoryParticipants: null,
+    });
+    const ur = await getRankAndPercentile(42, attempt, meta, "UR");
+    expect(ur.cutoffData).toMatchObject({
+      userCategory: "UR",
+      categoryCutoff: 165,
+      categoryRank: 1,
+      categoryParticipants: 2,
+    });
+    const obc = await getRankAndPercentile(42, attempt, meta, " obc ");
+    expect(obc.cutoffData).toMatchObject({
+      userCategory: "OBC",
+      categoryCutoff: 150,
+      categoryRank: 1,
+      categoryParticipants: 2,
+    });
+  });
+
   it("computes rank & percentile with index-friendly status predicate and bypasses cohort cache in test env", async () => {
     mockPoolQuery
       .mockResolvedValueOnce({

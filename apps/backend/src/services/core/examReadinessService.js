@@ -1,3 +1,4 @@
+import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { normalCDF, getExamPrior } from "./rankPredictionService.js";
 import { getUserPerformanceAnalytics } from "./analyticsService.js";
 
@@ -70,8 +71,10 @@ export const getExamCutoffSpec = (examSlug = "default") => {
  * Calculates candidate readiness score, predicted cutoff percentile, and high-ROI review actions.
  */
 export const calculateExamReadiness = async (userId, options = {}) => {
-  const { examSlug = "default", category = "ur" } = options;
-  const cleanCategory = String(category).toLowerCase().trim();
+  const { examSlug = "default", category } = options;
+  const savedCategory = normalizeReservationCategory(category);
+  if (!savedCategory) return null;
+  const cleanCategory = savedCategory.toLowerCase();
 
   // 1. Fetch or Inject Candidate Performance History
   let performance = options.performance || options.performanceData || null;
@@ -115,8 +118,8 @@ export const calculateExamReadiness = async (userId, options = {}) => {
   const cutoffSpec = getExamCutoffSpec(examSlug);
   const examPrior = getExamPrior(examSlug);
   const totalMarks = cutoffSpec.tier1TotalMarks;
-  const targetCutoff =
-    cutoffSpec.cutoffs[cleanCategory] || cutoffSpec.cutoffs.ur;
+  const targetCutoff = cutoffSpec.cutoffs[cleanCategory];
+  if (targetCutoff == null) return null;
   const safeScore = cutoffSpec.safeScore;
 
   // 3. Project Raw Candidate Score

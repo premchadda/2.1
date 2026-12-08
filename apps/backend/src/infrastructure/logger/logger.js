@@ -80,6 +80,8 @@ const pinoInstance = pino({
     "*.secret",
     "*.apiKey",
     "req.headers.authorization",
+    'req.headers["x-auth-client-key"]',
+    'headers["x-auth-client-key"]',
     "req.headers.cookie",
   ],
   // In production, use JSON transport; in dev, pretty-print

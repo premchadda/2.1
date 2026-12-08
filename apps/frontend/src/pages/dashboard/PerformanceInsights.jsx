@@ -293,7 +293,11 @@ function PerformanceInsights() {
 
         {/* Candidate Exam Readiness & Cutoff Predictor (Wave 19) */}
         <ScrollReveal>
-          <ExamReadinessGauge className="mb-5 sm:mb-6" />
+          <ExamReadinessGauge
+            className="mb-5 sm:mb-6"
+            category={user?.category}
+            userId={user?.id ?? user?._id}
+          />
         </ScrollReveal>
 
         {(errorPerf || errorWeak || errorRecs) && (
