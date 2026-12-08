@@ -9,6 +9,7 @@
  * - Results publication
  */
 
+import { computeContestAttemptDeadline } from "../../shared/utils/timingPolicy.js";
 import { createHash } from "node:crypto";
 import {
   getQuestionType,
@@ -17,10 +18,10 @@ import {
 import {
   extractQuestionsFromRevisionSnapshot,
   fetchPinnedAttemptQuestions,
+  fetchQuestionsByTestId,
   fetchTestQuestions,
   getCorrectOption,
   getQuestionText,
-  saveAttemptQuestionSnapshots,
   sanitizeOptions,
   sanitizeQuestionForAttempt,
 } from "../tests/test.helpers.js";
@@ -35,9 +36,10 @@ import {
   normalizeAttemptStatus,
 } from "../attempts/attemptGuards.js";
 import {
-  ensureInitialRevision,
-  getTestRevisionById,
-} from "../tests/testRevisions.service.js";
+  AttemptRevisionUnavailable,
+  persistAttemptSnapshot,
+  resolveAttemptStartRevision,
+} from "../tests/attemptRevisionContext.js";
 import {
   answerPosition,
   attemptQuestionId,
@@ -316,22 +318,6 @@ const serializeLiveQuestion = (row, index, { stripSolutions = true } = {}) => {
   };
 };
 
-const computeAttemptDeadline = (session, attemptStartedAt) => {
-  const contestEnd = session?.end_time ? new Date(session.end_time) : null;
-  const durationMs = Number(session?.duration || 0) * 60 * 1000;
-  const attemptDeadline =
-    durationMs > 0 &&
-    attemptStartedAt instanceof Date &&
-    !Number.isNaN(attemptStartedAt.getTime())
-      ? new Date(attemptStartedAt.getTime() + durationMs)
-      : null;
-  const candidates = [contestEnd, attemptDeadline].filter(
-    (value) => value instanceof Date && !Number.isNaN(value.getTime()),
-  );
-  if (candidates.length === 0) return null;
-  return new Date(Math.min(...candidates.map((value) => value.getTime())));
-};
-
 const withLiveClient = async (run, { transaction = false } = {}) => {
   const { pool } =
     await import("../../infrastructure/database/postgres-helpers.js");
@@ -378,12 +364,12 @@ const getAttemptStartedAt = (attempt) => {
 };
 const getDeadline = (session, attempt) => {
   const blueprint = getLiveBlueprint(attempt);
-  return computeAttemptDeadline(
-    blueprint
-      ? { end_time: blueprint.endTime, duration: blueprint.duration }
-      : session,
-    getAttemptStartedAt(attempt),
-  );
+  return computeContestAttemptDeadline({
+    startedAt: getAttemptStartedAt(attempt),
+    durationSeconds:
+      Number(blueprint ? blueprint.duration : session?.duration) * 60,
+    contestEnd: blueprint ? blueprint.endTime : session?.end_time,
+  });
 };
 
 const getLegacyLiveQuestions = async (client, testId) => {
@@ -506,21 +492,30 @@ const freezeQuestions = async (
 ) => {
   // Previously started attempts can only preserve the layout currently
   // available to them; never bolt a newer published revision onto that old layout.
-  const summary = legacy
-    ? null
-    : await ensureInitialRevision(client, session.test_id, userId);
-  const revision = summary
-    ? await getTestRevisionById(client, summary.id)
-    : null;
-  if (summary && !revision) {
-    throw liveError(
-      "The live test revision is unavailable",
-      "LIVE_REVISION_UNAVAILABLE",
-    );
+  let revision = null;
+  if (!legacy) {
+    try {
+      revision = await resolveAttemptStartRevision(
+        client,
+        session.test_id,
+        userId,
+      );
+    } catch (error) {
+      if (error instanceof AttemptRevisionUnavailable) {
+        throw liveError(
+          "The live test revision is unavailable",
+          "LIVE_REVISION_UNAVAILABLE",
+        );
+      }
+      throw error;
+    }
   }
   const testConfig = revision?.snapshot?.test ?? session;
   const jsonContent =
     (testConfig.content_source ?? testConfig.contentSource) === "json-file";
+  // A legacy, already-started live attempt may have index-addressed answers
+  // in the old delivery order. Only a new attempt can use canonical placement
+  // order without changing which question an old answer refers to.
   const questions =
     jsonContent && !revision?.snapshot?.placements?.length
       ? await fetchTestQuestions(
@@ -530,7 +525,9 @@ const freezeQuestions = async (
         )
       : revision
         ? extractQuestionsFromRevisionSnapshot(revision)
-        : await getLegacyLiveQuestions(client, session.test_id);
+        : legacy
+          ? await getLegacyLiveQuestions(client, session.test_id)
+          : await fetchQuestionsByTestId(session.test_id, client);
 
   if (!questions.length) {
     throw liveError(
@@ -568,9 +565,18 @@ const freezeQuestions = async (
       negative_marks: negative,
     };
   });
-  await saveAttemptQuestionSnapshots(client, attempt.id, prepared, {
-    jsonContent,
-  });
+  const snapshotMeta = await persistAttemptSnapshot(
+    client,
+    attempt.id,
+    prepared,
+    testConfig,
+    revision,
+  );
+  const pinnedMeta = {
+    ...snapshotMeta,
+    liveSessionId: session.id,
+    liveBlueprint: blueprint,
+  };
   await client.query(
     `UPDATE attempts
      SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb,
@@ -578,17 +584,7 @@ const freezeQuestions = async (
      WHERE id = $1`,
     [
       attempt.id,
-      JSON.stringify({
-        liveSessionId: session.id,
-        liveBlueprint: blueprint,
-        questionSnapshotCount: prepared.length,
-        ...(revision
-          ? {
-              testRevisionId: revision.id,
-              testRevisionVersion: revision.version_number,
-            }
-          : {}),
-      }),
+      JSON.stringify(pinnedMeta),
       revision?.id ?? null,
       deadline,
       duration,
@@ -597,11 +593,7 @@ const freezeQuestions = async (
   return {
     ...attempt,
     expires_at: deadline,
-    metadata: {
-      ...getAttemptMeta(attempt),
-      liveBlueprint: blueprint,
-      questionSnapshotCount: prepared.length,
-    },
+    metadata: { ...getAttemptMeta(attempt), ...pinnedMeta },
   };
 };
 

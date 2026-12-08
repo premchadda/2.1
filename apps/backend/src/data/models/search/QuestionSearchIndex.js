@@ -1,3 +1,7 @@
+import {
+  liveQuestionTestSql,
+  proQuestionTestSql,
+} from "../../../modules/tests/questionPlacements.js";
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
 
 const searchColumns = `qsi.id, qsi.question_id, qsi.difficulty,
@@ -6,7 +10,7 @@ const searchColumns = `qsi.id, qsi.question_id, qsi.difficulty,
   q.question_text`;
 
 // Discoverable learner content must also be available in the practice
-// catalog. Respect both legacy ownership and canonical test placements.
+// catalog. Authorization follows canonical placement history.
 const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
   AND q.is_active = true
   AND q.is_deleted IS NOT TRUE
@@ -16,36 +20,14 @@ const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
       : `
     AND (q.is_practice IS TRUE OR q.tags @> ARRAY['practice']::text[]
          OR LOWER(COALESCE(q.category, '')) = 'practice')
-    AND NOT EXISTS (
-      SELECT 1 FROM tests t
-      WHERE (t.id = q.test_id OR EXISTS (
-        SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id AND tq.test_id = t.id
-      ))
-      AND t.is_deleted IS NOT TRUE
-      AND (t.is_live IS TRUE OR t.type IN ('live', 'live-tests')
-           OR t.test_type IN ('live', 'live-tests'))
-      AND (t.end_time IS NULL OR t.end_time > NOW())
-    )
+    AND NOT ${liveQuestionTestSql("q.id")}
     ${
       canAccessPro === true
         ? ""
         : `
       AND NOT (COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
       AND LOWER(COALESCE(q.source_config->>'isPro', 'false')) <> 'true'
-      AND NOT EXISTS (
-        SELECT 1 FROM tests t
-        WHERE (t.id = q.test_id OR EXISTS (
-          SELECT 1 FROM test_questions tq WHERE tq.question_id = q.id AND tq.test_id = t.id
-        ))
-        AND (
-          t.is_pro IS TRUE OR to_jsonb(t)->>'is_pro_pass' = 'true' OR
-          LOWER(COALESCE(to_jsonb(t)->>'access_type', '')) = 'pro' OR
-          LOWER(COALESCE(t.type, '')) = 'pro' OR
-          LOWER(COALESCE(t.test_type, '')) = 'pro' OR
-          CASE WHEN (to_jsonb(t)->>'price') ~ '^[0-9]+([.][0-9]+)?$'
-               THEN (to_jsonb(t)->>'price')::numeric > 0 ELSE false END
-        )
-      )
+      AND NOT ${proQuestionTestSql("q.id")}
       AND NOT EXISTS (
         SELECT 1 FROM study_materials sm
         WHERE sm.id = q.study_material_id AND sm.is_pro IS TRUE
