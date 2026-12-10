@@ -142,3 +142,52 @@ describe("public study detail subject visibility (#89)", () => {
     expect(body.data.id).toBe(5);
   });
 });
+
+it("lists canonical subjects once without dropping chapters from a legacy GK collection", async () => {
+  mockFind.mockImplementation(
+    async (collection) =>
+      ({
+        subjects: [
+          {
+            id: 4,
+            name: "History",
+            slug: "history",
+            subject_group: "General Knowledge",
+          },
+          {
+            id: 8,
+            name: "Physics",
+            slug: "physics",
+            subject_group: "General Science",
+          },
+          { id: 169, name: "General Awareness", slug: "general-awareness" },
+          { id: 173, name: "Logical Reasoning", slug: "logical-reasoning" },
+          { id: 177, name: "General Knowledge", slug: "gk" },
+        ],
+        studyMaterials: [
+          { id: 4, subject_id: 177, title: "General Knowledge", slug: "gk" },
+        ],
+      })[collection] || [],
+  );
+  mockPoolQuery.mockImplementation(async (sql) => ({
+    rows: sql.includes("FROM subject_chapters")
+      ? [
+          { id: 101, subject_id: 4, study_material_id: 4 },
+          { id: 102, subject_id: 8, study_material_id: 4 },
+        ]
+      : [],
+  }));
+  const response = await fetch(base);
+  expect(response.status).toBe(200);
+  const { data } = await response.json();
+  expect(
+    data.map(({ title, subjectGroup, chapters }) => [
+      title,
+      subjectGroup,
+      chapters,
+    ]),
+  ).toEqual([
+    ["History", "General Knowledge", 1],
+    ["Physics", "General Science", 1],
+  ]);
+});
