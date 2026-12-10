@@ -1,6 +1,7 @@
 import { describe, it, expect } from "@jest/globals";
 import {
   SECTION_SOURCE_RANK,
+  buildOwnedSections,
   buildScopedSections,
 } from "../shared/utils/sectionScope.js";
 
@@ -86,4 +87,15 @@ describe("sectionScope.buildScopedSections", () => {
     expect(buildScopedSections("nope")).toEqual([]);
     expect(buildScopedSections([null, undefined])).toEqual([]);
   });
+});
+
+it("keeps both saved section IDs even when the picker deduplicates their names", () => {
+  const rows = [
+    ranked(10, "English", "test", 1),
+    ranked(11, "English", "test", 2, { parent_id: 6 }),
+    ranked(11, "English", "test", 3, { parent_id: 6 }),
+    ranked(12, "English", "default", 4),
+  ];
+  expect(buildScopedSections(rows).map((r) => r.id)).toEqual([10]);
+  expect(buildOwnedSections(rows).map((r) => r.id)).toEqual([10, 11]);
 });

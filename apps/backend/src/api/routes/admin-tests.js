@@ -235,12 +235,12 @@ const syncTestSections = async (
   if (unlinkMissing) {
     if (sectionIds.length === 0) {
       await client.query(
-        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1",
+        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1 AND is_active IS NOT FALSE AND is_deleted IS NOT TRUE",
         [targetTestId],
       );
     } else {
       await client.query(
-        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1 AND NOT (id = ANY($2::int[]))",
+        "UPDATE test_sections SET test_id = NULL, updated_at = NOW() WHERE test_id = $1 AND is_active IS NOT FALSE AND is_deleted IS NOT TRUE AND NOT (id = ANY($2::int[]))",
         [targetTestId, sectionIds],
       );
     }

@@ -67,11 +67,6 @@ import {
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import ExamHierarchyFilters from "./components/ExamHierarchyFilters";
 
-// Revived helpers (were missing after dedup - P0 fix)
-const parseIdList = (value) =>
-  coerceArray(value)
-    .map((v) => String(v).trim())
-    .filter(Boolean);
 const normalizeTest = (t) => ({
   id: getTestId(t),
   title: t?.title || t?.name || "",
@@ -95,6 +90,7 @@ const toIsoOrNull = (val) => {
   return Number.isNaN(d.getTime()) ? String(val).trim() : d.toISOString();
 };
 import TestFormModal from "./components/TestFormModal";
+import { sectionChangesForSave } from "./components/testSectionChanges.js";
 import { isStageInSeriesScope } from "./components/seriesStageScope.js";
 import TestRevisionsDrawer from "./components/TestRevisionsDrawer";
 import {
@@ -775,7 +771,6 @@ function TestsManager() {
   const [seriesList, setSeriesList] = useState([]);
   const [stages, setStages] = useState([]);
   const [testCategories, setTestCategories] = useState([]);
-  const [sections, setSections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showFullTestImport, setShowFullTestImport] = useState(false);
@@ -840,7 +835,7 @@ function TestsManager() {
     SECTION_PRESETS[0]?.id || "",
   );
   const [scopedSections, setScopedSections] = useState([]);
-  const [_scopedSectionsLoading, setScopedSectionsLoading] = useState(false);
+  const [scopedSectionsLoading, setScopedSectionsLoading] = useState(false);
   const [selectedTestIds, setSelectedTestIds] = useState([]);
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [subcatCompactView, setSubcatCompactView] = useState(false);
@@ -870,7 +865,7 @@ function TestsManager() {
     try {
       setLoading(true);
       setErrors({});
-      const [testsRes, seriesRes, stagesRes, catsRes, sectionsRes] =
+      const [testsRes, seriesRes, stagesRes, catsRes] =
         await Promise.allSettled([
           adminAPI.apiClient.get("/admin/tests", {
             ...(signal ? { signal } : {}),
@@ -882,9 +877,6 @@ function TestsManager() {
             ...(signal ? { signal } : {}),
           }),
           adminAPI.apiClient.get("/admin/test-categories", {
-            ...(signal ? { signal } : {}),
-          }),
-          adminAPI.apiClient.get("/admin/sections", {
             ...(signal ? { signal } : {}),
           }),
         ]);
@@ -927,12 +919,6 @@ function TestsManager() {
         newErrors.categories = "Failed to load categories";
       }
 
-      if (sectionsRes.status === "fulfilled" && sectionsRes.value.data?.data) {
-        setSections(sectionsRes.value.data.data);
-      } else if (!isCanceled(sectionsRes)) {
-        newErrors.sections = "Failed to load sections";
-      }
-
       if (!signal?.aborted && Object.keys(newErrors).length > 0) {
         setErrors(newErrors);
         const errorCount = Object.keys(newErrors).length;
@@ -956,7 +942,11 @@ function TestsManager() {
   }, []);
 
   const loadScopedSections = useCallback(
-    async (testIdOverride = editingId, seriesOverride = selectedSeries) => {
+    async (
+      testIdOverride = editingId,
+      seriesOverride = selectedSeries,
+      isCurrent = () => true,
+    ) => {
       const seriesId = seriesOverride ? getSeriesId(seriesOverride) : null;
       const params = {};
       if (testIdOverride) params.testId = testIdOverride;
@@ -965,7 +955,34 @@ function TestsManager() {
       if (activeExamId) params.examId = activeExamId;
       const res = await adminAPI.getSectionsForTest(params);
       const rows = res?.data?.data || [];
-      setScopedSections(rows.map(normalizeSectionForForm));
+      const owned = res?.data?.ownedSections;
+      if (testIdOverride && !Array.isArray(owned)) {
+        throw new Error("Could not verify saved section links");
+      }
+      if (!isCurrent()) return;
+      setScopedSections(
+        [
+          ...new Map(
+            [...(owned || []), ...rows].map((row) => [String(row.id), row]),
+          ).values(),
+        ].map(normalizeSectionForForm),
+      );
+      if (testIdOverride) {
+        setFormData((previous) => ({
+          ...previous,
+          sectionIds: previous.sectionsEdited
+            ? previous.sectionIds
+            : owned.map((row) => row.id).join(", "),
+          sectionsLoaded: true,
+        }));
+        setEditingRelationshipSummary(
+          (previous) =>
+            previous && {
+              ...previous,
+              sections: owned.map((row) => row.name).join(", ") || "Not linked",
+            },
+        );
+      }
     },
     [editingId, selectedSeries, activeStageId, activeExamId],
   );
@@ -976,10 +993,13 @@ function TestsManager() {
     if (!showForm) return;
     let cancelled = false;
     setScopedSectionsLoading(true);
-    loadScopedSections()
+    loadScopedSections(undefined, undefined, () => !cancelled)
       .catch((err) => {
         logger.error("Failed to load scoped sections:", err);
-        if (!cancelled) setScopedSections([]);
+        if (!cancelled) {
+          setScopedSections([]);
+          setFormData((previous) => ({ ...previous, sectionsLoaded: false }));
+        }
       })
       .finally(() => {
         if (!cancelled) setScopedSectionsLoading(false);
@@ -1966,19 +1986,7 @@ function TestsManager() {
         if (linked.length) parts.push(`${linked.length} linked`);
         if (skipped.length) parts.push(`${skipped.length} already linked`);
         toast.success(`Scheme applied: ${parts.join(", ")}`);
-        const [sectionsRes] = await Promise.all([
-          adminAPI.getSections(),
-          loadScopedSections(testId),
-        ]);
-        if (sectionsRes.data?.data) setSections(sectionsRes.data.data);
-        const allSectionIds = [...created, ...linked].map((s) => s.id);
-        if (allSectionIds.length > 0) {
-          const currentIds = parseIdList(formData.sectionIds).map(Number);
-          const merged = [...new Set([...currentIds, ...allSectionIds])].filter(
-            Boolean,
-          );
-          setFormData((prev) => ({ ...prev, sectionIds: merged.join(", ") }));
-        }
+        await loadScopedSections(testId);
       }
     } catch (error) {
       logger.error("Preset error:", error);
@@ -2105,10 +2113,9 @@ function TestsManager() {
       stageIds: Array.isArray(test.stage_ids || test.stageIds)
         ? (test.stage_ids || test.stageIds).join(", ")
         : "",
-      sectionIds: sections
-        .filter((s) => String(s.test_id) === String(getTestId(test)))
-        .map((s) => s.id)
-        .join(", "),
+      sectionIds: "",
+      sectionsLoaded: false,
+      sectionsEdited: false,
     });
 
     const categoryLabels = getCategoryRelationshipLabels(
@@ -2138,11 +2145,7 @@ function TestsManager() {
         "Not linked",
       testCategory: categoryLabels.testCategory,
       testSubcategory: resolvedSubCategoryLabel,
-      sections:
-        sections
-          .filter((s) => String(s.test_id) === String(getTestId(test)))
-          .map((s) => s.name)
-          .join(", ") || "Not linked",
+      sections: "Loading saved sections…",
     });
     setEditingId(getTestId(test));
     setShowForm(true);
@@ -2322,13 +2325,7 @@ function TestsManager() {
         isPro: Boolean(data.isPro),
         isComingSoon: Boolean(data.isComingSoon),
         isLive: Boolean(data.isLive),
-        sectionIds: [
-          ...new Set(
-            parseIdList(data.sectionIds)
-              .map((id) => parseInt(id, 10))
-              .filter((id) => !Number.isNaN(id)),
-          ),
-        ],
+        ...sectionChangesForSave(data, editingId),
 
         ...(isoScheduledAt ? { scheduledAt: isoScheduledAt } : {}),
         ...(data.isLive || editingId ? { scheduledEnd: isoScheduledEnd } : {}),
@@ -4454,6 +4451,7 @@ function TestsManager() {
         saving={saving}
         relationshipSummary={editingRelationshipSummary}
         availableSections={scopedSections}
+        sectionsLoading={scopedSectionsLoading}
         allSubCategories={modalSubCategories}
         flatTestCategories={flatTestCategories}
         selectedPresetId={selectedPresetId}

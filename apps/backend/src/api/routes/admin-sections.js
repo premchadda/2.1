@@ -7,7 +7,10 @@ import {
   dbHelpers,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { buildScopedSections } from "../../shared/utils/sectionScope.js";
+import {
+  buildOwnedSections,
+  buildScopedSections,
+} from "../../shared/utils/sectionScope.js";
 import {
   buildSectionTree,
   createsSectionCycle,
@@ -605,7 +608,13 @@ router.get("/for-test", protect, admin, async (req, res) => {
       return rows[0]?.id || null;
     };
 
-    if (testId) testId = await resolveId("tests", testId);
+    if (testId) {
+      testId = await resolveId("tests", testId);
+      if (!testId)
+        return res
+          .status(404)
+          .json({ success: false, message: "Test not found" });
+    }
     if (testSeriesId)
       testSeriesId = await resolveId("test_series", testSeriesId);
     if (stageId) stageId = await resolveId("stages", stageId);
@@ -660,6 +669,7 @@ router.get("/for-test", protect, admin, async (req, res) => {
            LEFT JOIN section_aliases sa
              ON LOWER(sa.alias_name) = LOWER(s.name)
             AND COALESCE(sa.is_active, true) = true
+           WHERE COALESCE(s.is_active, true) AND NOT COALESCE(s.is_deleted, false)
        )
        SELECT k.*,
               ROW_NUMBER() OVER (
@@ -671,7 +681,8 @@ router.get("/for-test", protect, admin, async (req, res) => {
 
     const scoped = buildScopedSections(ranked);
 
-    res.json({ success: true, data: scoped });
+    const ownedSections = buildOwnedSections(ranked);
+    res.json({ success: true, data: scoped, ownedSections });
   } catch (error) {
     logger.error("[Sections] for-test error:", error);
     res.status(500).json({ success: false, message: "Internal server error" });

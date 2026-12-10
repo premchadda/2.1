@@ -498,6 +498,7 @@ export default function TestFormModal({
   saving,
   relationshipSummary,
   availableSections,
+  sectionsLoading = false,
   allSubCategories = [],
   flatTestCategories = [],
   selectedPresetId,
@@ -935,14 +936,30 @@ export default function TestFormModal({
                   </div>
 
                   <div className="sm:col-span-2">
-                    <CompactSectionPicker
-                      availableSections={availableSections}
-                      value={formData.sectionIds}
-                      onChange={(newSectionIds) =>
-                        setFormData({ ...formData, sectionIds: newSectionIds })
-                      }
-                      contextLabel={contextLabel}
-                    />
+                    {sectionsLoading ||
+                    (editingId && !formData.sectionsLoaded) ? (
+                      <p
+                        role="status"
+                        className="text-sm text-gray-600 dark:text-gray-300"
+                      >
+                        {sectionsLoading
+                          ? "Loading saved sections…"
+                          : "Could not verify saved sections. Reopen the form to retry. Other edits will leave section links unchanged."}
+                      </p>
+                    ) : (
+                      <CompactSectionPicker
+                        availableSections={availableSections}
+                        value={formData.sectionIds}
+                        onChange={(newSectionIds) =>
+                          setFormData((previous) => ({
+                            ...previous,
+                            sectionIds: newSectionIds,
+                            sectionsEdited: true,
+                          }))
+                        }
+                        contextLabel={contextLabel}
+                      />
+                    )}
 
                     {editingId && (
                       <div className="mt-3 p-3 bg-gray-50 dark:bg-gray-900/40 rounded-xl border border-gray-200 dark:border-gray-700">
@@ -974,7 +991,17 @@ export default function TestFormModal({
                           <button
                             type="button"
                             onClick={applySectionPreset}
-                            disabled={saving}
+                            disabled={
+                              saving ||
+                              sectionsLoading ||
+                              !formData.sectionsLoaded ||
+                              formData.sectionsEdited
+                            }
+                            title={
+                              formData.sectionsEdited
+                                ? "Save section changes before applying a preset"
+                                : undefined
+                            }
                             className="px-3.5 py-2 sm:py-1.5 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded-lg text-xs sm:text-sm hover:bg-gray-800 dark:hover:bg-white disabled:opacity-50 transition-colors w-full sm:w-auto text-center font-medium shrink-0"
                           >
                             Apply to Test

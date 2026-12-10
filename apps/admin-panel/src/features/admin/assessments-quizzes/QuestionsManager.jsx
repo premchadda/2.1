@@ -694,8 +694,6 @@ function QuestionsManager() {
   const taxonomiesLoadedRef = useRef(false);
   useEffect(() => {
     if ((!showForm && !selectedTest) || taxonomiesLoadedRef.current) return;
-    taxonomiesLoadedRef.current = true;
-
     const loadTaxonomies = async () => {
       try {
         const [subjectsRes, chaptersRes, topicsRes, passagesRes, sectionsRes] =
@@ -716,6 +714,18 @@ function QuestionsManager() {
             return payload.data;
           return [];
         };
+
+        taxonomiesLoadedRef.current = [
+          subjectsRes,
+          chaptersRes,
+          topicsRes,
+          passagesRes,
+          sectionsRes,
+        ].every(
+          (result) =>
+            Array.isArray(extractArray(result)) &&
+            result.value?.data?.success !== false,
+        );
 
         const subjectsData = extractArray(subjectsRes);
         if (subjectsData !== null) setSubjects(subjectsData);

@@ -140,6 +140,34 @@ export default function QuestionForm({
     ? String(matchedSubject._id || matchedSubject.id)
     : rawSubjectVal;
 
+  // Saved taxonomy IDs are authoritative. Legacy display labels must not
+  // override selected values or be used as the parent key for child options.
+  const chapterOptions = chapters.filter(
+    (c) => String(c.subjectId ?? c.subject_id ?? "") === selectedSubjectValue,
+  );
+  const resolveValue = (options, id, label) => {
+    const key = String(id ?? label ?? "");
+    const match = options.find((row) =>
+      (id != null
+        ? [row.id, row._id, row.public_id]
+        : [row.id, row._id, row.slug, row.title, row.name]
+      ).some((ref) => ref != null && String(ref) === key),
+    );
+    return { value: match ? String(match.id ?? match._id) : key, match };
+  };
+  const selectedChapter = resolveValue(
+    chapterOptions,
+    formData.chapterId,
+    formData.chapter,
+  );
+  const topicOptions = topics.filter(
+    (t) => String(t.chapterId ?? t.chapter_id ?? "") === selectedChapter.value,
+  );
+  const selectedTopic = resolveValue(
+    topicOptions,
+    formData.topicId,
+    formData.topic,
+  );
   const sectionOptions = sections.filter((section) => {
     if (!formData.testId) return true;
     return (
@@ -524,7 +552,7 @@ export default function QuestionForm({
                     </label>
                     <select
                       id="chapter"
-                      value={formData.chapter || formData.chapterId || ""}
+                      value={selectedChapter.value}
                       onChange={(e) => {
                         const val = e.target.value;
                         setFormData({
@@ -544,19 +572,17 @@ export default function QuestionForm({
                       disabled={!selectedSubjectValue}
                     >
                       <option value="">Select Chapter</option>
-                      {chapters
-                        // FIX BUG-012: Filter chapters by subject_id instead of studyMaterialId
-                        .filter(
-                          (c) =>
-                            String(
-                              c.subjectId || c.subject_id || c.studyMaterialId,
-                            ) === String(selectedSubjectValue),
-                        )
-                        .map((c) => (
-                          <option key={c._id || c.id} value={c._id || c.id}>
-                            {c.title || c.name}
-                          </option>
-                        ))}
+                      {selectedChapter.value && !selectedChapter.match && (
+                        <option value={selectedChapter.value}>
+                          Saved: {formData.chapter || selectedChapter.value}{" "}
+                          (not in current choices)
+                        </option>
+                      )}
+                      {chapterOptions.map((c) => (
+                        <option key={c.id ?? c._id} value={c.id ?? c._id}>
+                          {c.title || c.name}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -569,7 +595,7 @@ export default function QuestionForm({
                     </label>
                     <select
                       id="topic"
-                      value={formData.topic || formData.topicId || ""}
+                      value={selectedTopic.value}
                       onChange={(e) => {
                         const val = e.target.value;
                         setFormData({
@@ -584,24 +610,27 @@ export default function QuestionForm({
                         });
                       }}
                       className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                      disabled={!formData.chapter}
+                      disabled={!selectedChapter.value}
                     >
                       <option value="">Select Topic</option>
-                      {topics
-                        .filter(
-                          (t) =>
-                            String(t.chapterId ?? t.chapter_id) ===
-                            String(formData.chapter || formData.chapterId),
-                        )
-                        .map((t) => (
-                          <option key={t._id || t.id} value={t._id || t.id}>
-                            {t.name}
-                          </option>
-                        ))}
+                      {selectedTopic.value && !selectedTopic.match && (
+                        <option value={selectedTopic.value}>
+                          Saved: {formData.topic || selectedTopic.value} (not in
+                          current choices)
+                        </option>
+                      )}
+                      {topicOptions.map((t) => (
+                        <option key={t.id ?? t._id} value={t.id ?? t._id}>
+                          {t.name || t.title}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <SubtopicSelect
-                    topicId={formData.topicId || formData.topic}
+                    topicId={
+                      formData.topicId ??
+                      (selectedTopic.match ? selectedTopic.value : null)
+                    }
                     value={formData.subtopicId}
                     onChange={(subtopicId) =>
                       setFormData({ ...formData, subtopicId })

@@ -70,7 +70,7 @@ export async function readQuestionRelationships(db, question) {
   ] = await Promise.all([
     db.query(
       `SELECT COALESCE(q.subject_id, CASE WHEN q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' THEN q.subject::text::int END) AS subject_id,
-              s.name AS subject_title, q.chapter_id, c.name AS chapter_title,
+              s.name AS subject_title, q.chapter_id, c.title AS chapter_title,
               q.topic_id, t.name AS topic_title, q.subtopic_id, st.name AS subtopic_title
        FROM questions q
        LEFT JOIN subjects s ON s.id = COALESCE(q.subject_id, CASE WHEN q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' THEN q.subject::text::int END)
@@ -82,7 +82,7 @@ export async function readQuestionRelationships(db, question) {
     ),
     db.query(
       `WITH links AS (
-         SELECT test_id FROM test_questions WHERE question_id = $1
+         SELECT DISTINCT test_id FROM test_questions WHERE question_id = $1
 
        )
        SELECT link.test_id AS "testId", t.title AS "testTitle",
