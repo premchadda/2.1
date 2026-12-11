@@ -51,4 +51,17 @@ export const buildScopedSections = (rankedRows = []) => {
     );
 };
 
-export default { SECTION_SOURCE_RANK, buildScopedSections };
+// A test edit must preserve every stored section identity, even if names
+// repeat under different components. Do not apply the picker’s name dedupe.
+export const buildOwnedSections = (rankedRows = []) =>
+  buildScopedSections(
+    [
+      ...new Map(
+        rankedRows
+          .filter((row) => row?.source === "test")
+          .map((row) => [row.id, row]),
+      ).values(),
+    ].map((row) => ({ ...row, rn: 1 })),
+  );
+
+export default { SECTION_SOURCE_RANK, buildScopedSections, buildOwnedSections };

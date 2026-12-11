@@ -14,9 +14,16 @@ it("reports stored provenance, placement visibility, asset integrity, and anonym
   const db = {
     query: jest.fn(async (sql) => {
       if (sql.includes("LEFT JOIN subject_subtopics")) {
+        expect(sql).toContain("c.title AS chapter_title");
         return {
           rows: [
-            { subject_id: 2, subject_title: "Reasoning", subtopic_id: 31 },
+            {
+              subject_id: 2,
+              subject_title: "Reasoning",
+              chapter_id: 10,
+              chapter_title: "Series",
+              subtopic_id: 31,
+            },
           ],
         };
       }
@@ -108,6 +115,7 @@ it("reports stored provenance, placement visibility, asset integrity, and anonym
     },
     classification: {
       subject: { id: 2, title: "Reasoning" },
+      chapter: { id: 10, title: "Series" },
       subtopic: { id: 31, title: null },
     },
     placements: [
