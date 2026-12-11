@@ -31,6 +31,7 @@
  * - topicTests (linked via studyMaterialId)
  */
 import express from "express";
+import { studyListingSources } from "../../shared/utils/curriculum-subjects.js";
 import { findEntityByIdentifier } from "../../shared/utils/identifier-utils.js";
 import {
   dbHelpers,
@@ -312,7 +313,8 @@ router.get(
 
       const matchedStudyMaterialIds = new Set();
 
-      const materialsWithCounts = subjects.map((subject) => {
+      const listing = studyListingSources(subjects, studyMaterials);
+      const materialsWithCounts = listing.subjects.map((subject) => {
         const subjectId = subject.id ?? subject._id;
         const matchingSms = studyMaterials.filter((sm) =>
           studyMaterialMatchesSubject(sm, subject, subjectId),
@@ -456,8 +458,8 @@ router.get(
         };
       });
 
-      // Surface standalone study_materials not already paired with a subject
-      for (const sm of studyMaterials) {
+      // Keep standalone materials, but not legacy aliases of curriculum groups.
+      for (const sm of listing.materials) {
         if (sm.isDeleted || sm.is_deleted) continue;
         const smId = sm.id ?? sm._id;
         if (smId == null || matchedStudyMaterialIds.has(String(smId))) continue;

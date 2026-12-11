@@ -1,3 +1,4 @@
+import { resolveImportedSubject } from "../../shared/utils/curriculum-subjects.js";
 import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
 import { applyIdentityGucs } from "../../../config/database-replicas.js";
@@ -597,29 +598,25 @@ async function isProTestSeries(client, seriesId) {
   }
 }
 
-const SUBJECT_ALIASES = {
-  mathematics: "quantitative-aptitude",
-  math: "quantitative-aptitude",
-  maths: "quantitative-aptitude",
-  quant: "quantitative-aptitude",
-  reasoning: "logical-reasoning",
-  "general-intelligence": "logical-reasoning",
-  "general-intelligence-and-reasoning": "logical-reasoning",
-  "general-studies": "general-awareness",
-  "general-knowledge": "general-awareness",
-  gk: "general-awareness",
-  gs: "general-awareness",
-  english: "english-language",
-  "english-comprehension": "english-language",
-};
-
-async function resolveSubjectId(client, slug, strict = false) {
-  if (!slug) return null;
-  const normalized = String(slug).toLowerCase().trim().replace(/_/g, "-");
-  const resolved = SUBJECT_ALIASES[normalized] || normalized;
-  return strict
-    ? findSlug(client, "subjects", resolved)
-    : upsertSlug(client, "subjects", resolved);
+async function resolveSubjectId(
+  client,
+  input,
+  strict,
+  { section = false } = {},
+) {
+  return resolveImportedSubject(input, {
+    strict,
+    section,
+    find: (slug) => findSlug(client, "subjects", slug),
+    create: (slug) => upsertSlug(client, "subjects", slug),
+    findById: async (id) => {
+      const { rows } = await client.query(
+        "SELECT id, slug, name FROM subjects WHERE id = $1",
+        [id],
+      );
+      return rows[0];
+    },
+  });
 }
 
 async function resolveChapterId(client, slug, subjectId, strict = false) {
@@ -1700,8 +1697,15 @@ export async function importFullTest(input, config = {}) {
     for (let sIdx = 0; sIdx < sections.length; sIdx++) {
       const section = sections[sIdx];
       const subjectId = section.subjectId
-        ? await resolveSubjectId(client, section.subjectId, strict)
+        ? await resolveSubjectId(client, section.subjectId, strict, {
+            section: true,
+          })
         : null;
+      if (section.subjectId && subjectId == null) {
+        result.warnings.push(
+          `Section "${section.name || section.id || sIdx + 1}" kept its label without creating a curriculum subject. Map its questions individually where needed.`,
+        );
+      }
 
       const sectionRow = {
         name: section.name || "Untitled Section",
