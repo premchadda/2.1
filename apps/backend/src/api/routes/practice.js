@@ -33,6 +33,7 @@ import {
  */
 
 import express from "express";
+import { isCurriculumSubject } from "../../shared/utils/curriculum-subjects.js";
 import {
   pool,
   dbHelpers,
@@ -772,7 +773,14 @@ router.get(
       const chaptersBySubject = {};
       const topicsByChapter = {};
       for (const row of curriculum.rows) {
-        if (!topicMap[row.topic_id]) continue;
+        if (
+          !topicMap[row.topic_id] ||
+          !isCurriculumSubject({
+            slug: row.subject_slug,
+            title: row.subject_title,
+          })
+        )
+          continue;
         if (!subjectsById[row.subject_id]) {
           subjectsById[row.subject_id] = {
             id: row.subject_id,
@@ -915,7 +923,7 @@ router.get(
       const subjectsRes = [];
       for (const row of catalogRes.rows) {
         if (row.row_type === "subject") {
-          subjectsRes.push(row);
+          if (isCurriculumSubject(row)) subjectsRes.push(row);
           continue;
         }
         const c = row;
