@@ -304,31 +304,19 @@ export function createMembershipMatcher({ index, node }) {
 
 // Keep this display behavior local to the dedicated CGL Tier II series. The
 // shared taxonomy ID and slug are still used for all membership and links.
-export const isCglTierTwoPypSeries = (series) =>
-  series?.slug === "ssc-cgl-2026-tier-2";
+const isYearFolderKey = (key) => /^(?:19|20)\d{2}$/.test(key ?? "");
 
-export function labelCglTierTwoPypCategories(categories, series) {
-  if (!isCglTierTwoPypSeries(series)) return categories;
-  const root = categories.find((category) => category.slug === "pyps");
-  if (!root) return categories;
-  const rootId = String(getCategoryId(root));
-  return categories.map((category) => {
-    if (String(category.parentId ?? category.parent_id) !== rootId)
-      return category;
-    if (category.slug === "year-based")
-      return { ...category, name: "Full Paper PYPs" };
-    if (category.slug === "sectional")
-      return { ...category, name: "Sectional PYPs" };
-    return category;
-  });
-}
+// The legacy slug is a stable route key, not a displayed category name.
+// Explicit year children also allow newly configured full-paper folders.
+export const isFullPaperPypCategory = (node) =>
+  Boolean(node && (node.key === "year-based" ||
+    node.children?.some((child) => !child.isSynthetic && isYearFolderKey(child.key))));
 
-export const canFilterCglPypYear = (series, path) =>
-  isCglTierTwoPypSeries(series) &&
-  path[0] === "pyps" &&
-  ["module-pyps", "sectional"].includes(path[1]);
+export const canFilterPypYear = (root, branch) =>
+  root?.key === "pyps" && Boolean(branch) &&
+  !branch.isSynthetic && !isFullPaperPypCategory(branch);
 
-export function getCglPypRecruitmentYear(test) {
+export function getPypRecruitmentYear(test) {
   // This explicit year is separate from the generic year and sitting date.
   // Don't infer a recruitment cycle from the title or the generic year field.
   if (
@@ -341,8 +329,8 @@ export function getCglPypRecruitmentYear(test) {
   return /^(?:19|20)\d{2}$/.test(year) ? year : null;
 }
 
-export function getCglPypYears(tests) {
-  return [...new Set(tests.map(getCglPypRecruitmentYear).filter(Boolean))].sort(
+export function getPypYears(tests) {
+  return [...new Set(tests.map(getPypRecruitmentYear).filter(Boolean))].sort(
     (a, b) => Number(b) - Number(a),
   );
 }

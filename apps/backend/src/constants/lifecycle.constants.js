@@ -117,3 +117,5 @@ export function isValidAttemptTransition(fromState, toState) {
   if (!allowed) return false;
   return allowed.includes(toState);
 }
+
+export const FREE_TEST_ATTEMPT_LIMIT = 3;

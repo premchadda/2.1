@@ -28,14 +28,15 @@ import MathRenderer from "../../../shared/components/MathRenderer";
 import DifficultyBadge from "../../../shared/components/common/DifficultyBadge";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
 import { getLocalizedField } from "../../../shared/lib/language";
-import { formatPyqSourceLabel } from "../../../shared/lib/questionUtils.js";
+import {
+  formatPyqSourceLabel,
+  getRecordedMarking,
+  getRecordedQuestionScore,
+} from "../../../shared/lib/questionUtils.js";
 import {
   getEstimatedReadingSeconds,
   formatReadingTime,
 } from "@trstprep/shared-config";
-
-const DEFAULT_MARKS_PER_QUESTION = 2;
-const DEFAULT_NEGATIVE_MARKS = 0.5;
 
 const normalizeOptionIndex = (val) => {
   if (val === undefined || val === null || val === "") return null;
@@ -243,93 +244,48 @@ export default function QuestionViewer({
             />
           )}
 
-          {/* Attempt status & marks badge */}
-          {reviewMode && (!isReattemptActive || hasReattemptedCurrentQ) ? (
-            (() => {
-              const { isSkipped, isCorrect } = resolveReviewAttemptStatus(
-                currentQ,
-                currentQuestion,
-                answers,
-                resolveCorrectIndex,
-              );
-
-              if (isSkipped) {
+          {reviewMode && (!isReattemptActive || hasReattemptedCurrentQ)
+            ? (() => {
+                const { isSkipped, isCorrect } = resolveReviewAttemptStatus(
+                  currentQ,
+                  currentQuestion,
+                  answers,
+                  resolveCorrectIndex,
+                );
+                const earned = getRecordedQuestionScore(currentQ, test, {
+                  skipped: isSkipped,
+                  correct: isCorrect,
+                });
                 return (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 text-[10px] sm:text-[11px] font-bold shrink-0">
-                    Skipped
+                  <span
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] font-bold shrink-0 ${isSkipped ? "text-gray-500" : isCorrect ? "text-emerald-600" : "text-rose-600"}`}
+                  >
+                    {isSkipped
+                      ? "Skipped"
+                      : earned === null
+                        ? isCorrect
+                          ? "Correct"
+                          : "Incorrect"
+                        : `${earned >= 0 ? "+" : ""}${earned.toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 2 })}`}
                   </span>
                 );
-              }
-
-              const positiveMarks = Number(
-                currentQ?.marks ??
-                  currentQ?.positiveMarks ??
-                  currentQ?.positive_marks ??
-                  test?.marksPerQuestion ??
-                  DEFAULT_MARKS_PER_QUESTION,
-              );
-              const negativeMarks = Number(
-                currentQ?.negative_marks ??
-                  currentQ?.negativeMarks ??
-                  test?.negativeMarking ??
-                  test?.negativeMarks ??
-                  DEFAULT_NEGATIVE_MARKS,
-              );
-
-              if (isCorrect) {
-                const posStr =
-                  positiveMarks % 1 === 0
-                    ? positiveMarks.toFixed(1)
-                    : Number(positiveMarks.toFixed(2));
-                return (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 text-[10px] sm:text-[11px] font-bold shrink-0">
-                    +{posStr}
+              })()
+            : (() => {
+                const { positive, negative } = getRecordedMarking(
+                  currentQ,
+                  test,
+                );
+                return negative !== null && negative > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
+                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                    -{negative.toFixed(2)} for wrong
+                  </span>
+                ) : positive === null ? null : (
+                  <span className="text-gray-500 dark:text-gray-400 text-[11px] font-medium shrink-0">
+                    +{positive.toFixed(1)} Marks
                   </span>
                 );
-              }
-
-              const negStr =
-                negativeMarks > 0
-                  ? negativeMarks % 1 === 0 || (negativeMarks * 10) % 1 === 0
-                    ? negativeMarks.toFixed(1)
-                    : Number(negativeMarks.toFixed(2))
-                  : "0.0";
-              return (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 text-[10px] sm:text-[11px] font-bold shrink-0">
-                  -{negStr}
-                </span>
-              );
-            })()
-          ) : Number(
-              currentQ?.negative_marks ??
-                currentQ?.negativeMarks ??
-                test?.negativeMarking ??
-                test?.negativeMarks ??
-                DEFAULT_NEGATIVE_MARKS,
-            ) > 0 ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
-              <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>
-                -
-                {Number(
-                  currentQ?.negative_marks ??
-                    currentQ?.negativeMarks ??
-                    test?.negativeMarking ??
-                    test?.negativeMarks ??
-                    DEFAULT_NEGATIVE_MARKS,
-                ).toFixed(2)}{" "}
-                for wrong
-              </span>
-            </span>
-          ) : (
-            <span className="text-gray-500 dark:text-gray-400 text-[11px] font-medium shrink-0">
-              +
-              {(test?.marksPerQuestion || DEFAULT_MARKS_PER_QUESTION).toFixed(
-                1,
-              )}{" "}
-              Marks
-            </span>
-          )}
+              })()}
 
           {/* Estimated Reading Time - hidden in review mode */}
           {!reviewMode && currentQ && (

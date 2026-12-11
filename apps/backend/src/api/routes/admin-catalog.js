@@ -1169,40 +1169,17 @@ Do not include markdown codeblocks or other commentary.`;
           throw aiErr;
         }
         logger.warn(
-          `[AI] Question generation error: ${aiErr.message}. Falling back to structured generator.`,
+          `[AI] Question generation error: ${aiErr.message}. No template questions will be saved.`,
         );
       }
     }
 
-    let isTemplateFallback = false;
-    if (!generatedQuestions || generatedQuestions.length === 0) {
-      isTemplateFallback = true;
-      for (let i = 1; i <= questionCount; i++) {
-        const sampleOptions = [
-          `Fundamental principle of ${top} (Concept ${i})`,
-          `Secondary application of ${sub}`,
-          `Alternative formulation of ${top}`,
-          `Theoretical boundary of ${sub}`,
-        ];
-        generatedQuestions.push({
-          questionText: `Which of the following best characterizes ${top} in the context of ${sub}? (Question ${i})`,
-          question_text: `Which of the following best characterizes ${top} in the context of ${sub}? (Question ${i})`,
-          options: sampleOptions,
-          correctAnswer: sampleOptions[0],
-          correct_answer: sampleOptions[0],
-          explanation: `In ${sub}, understanding ${top} is essential because ${sampleOptions[0].toLowerCase()} forms the basis of standard problem solving.`,
-          difficulty: diff,
-          subject: sub,
-          topic: top,
-          is_practice: Boolean(isPractice),
-          status: "active",
-          // Template fallback rows are quarantined: inactive until reviewed
-          generated_by: "template_fallback",
-          generatedBy: "template_fallback",
-          is_active: false,
-          isActive: false,
-        });
-      }
+    if (!generatedQuestions.length) {
+      return res.status(503).json({
+        success: false,
+        message:
+          "Question generation is unavailable. No template questions were saved.",
+      });
     }
 
     // Persist: only real DB rows are returned as usable questions — a
@@ -1242,8 +1219,7 @@ Do not include markdown codeblocks or other commentary.`;
       success: results.length > 0,
       count: results.length,
       data: results,
-      isTemplateFallback,
-      generatedBy: isTemplateFallback ? "template_fallback" : "ai",
+      generatedBy: "ai",
       ...(failed.length > 0 ? { failedCount: failed.length, failed } : {}),
     });
   }),

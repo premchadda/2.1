@@ -282,52 +282,21 @@ function HeroSection({
                       <div className="text-purple-300 text-xs font-medium truncate">
                         {popularSeries[0]?.title
                           ? `${popularSeries[0].title}`
-                          : "SSC CGL Tier-1 — Full Mock"}
+                          : "Explore test series"}
                       </div>
                     </div>
                     <div className="ml-auto bg-green-500/20 text-green-300 text-[10px] font-bold px-2.5 py-1 rounded-full border border-green-400/30">
-                      Live preview
-                    </div>
-                  </div>
-
-                  <div className="mb-3">
-                    <div className="flex justify-between text-xs text-purple-200 mb-1.5">
-                      <span>Question 18 of 25</span>
-                      <span className="text-white font-bold">02:14 left</span>
-                    </div>
-                    <div className="h-2 bg-white/10 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-brand-start to-brand-end rounded-full"
-                        style={{
-                          width: "72%",
-                          animation: "progressShine 2.5s ease-in-out infinite",
-                          backgroundSize: "200% 100%",
-                        }}
-                      />
+                      Dashboard preview
                     </div>
                   </div>
 
                   <div className="mt-4 space-y-2.5">
-                    {(studyMaterials.length > 0
-                      ? studyMaterials.slice(0, 3)
-                      : [
-                          {
-                            title: "Quantitative Aptitude",
-                            topics: 8,
-                            chapters: 3,
-                          },
-                          {
-                            title: "English Language",
-                            topics: 7,
-                            chapters: 2,
-                          },
-                          {
-                            title: "General Intelligence",
-                            topics: 10,
-                            chapters: 4,
-                          },
-                        ]
-                    ).map((s, i) => {
+                    {studyMaterials.length === 0 && (
+                      <div className="text-xs text-purple-200">
+                        Explore the Study Materials catalog.
+                      </div>
+                    )}
+                    {studyMaterials.slice(0, 3).map((s, i) => {
                       const emoji = getSubjectEmoji(s);
                       const bgs = [
                         "bg-red-500/10",
@@ -345,7 +314,9 @@ function HeroSection({
                               {s.title || s.name}
                             </div>
                             <div className="text-purple-300/80 text-[10px]">
-                              {s.chapters || 0} ch • {s.topics || 0} topics
+                              {s.chapters != null && `${s.chapters} chapters`}
+                              {s.chapters != null && s.topics != null && " • "}
+                              {s.topics != null && `${s.topics} topics`}
                             </div>
                           </div>
                           <div className="text-xs font-bold text-green-300">

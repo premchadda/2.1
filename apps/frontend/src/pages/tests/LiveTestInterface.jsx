@@ -1,3 +1,4 @@
+import { getRecordedMarking } from "../../shared/lib/questionUtils.js";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Helmet } from "react-helmet-async";
@@ -22,9 +23,6 @@ import {
 } from "@trstprep/shared-config";
 import { AlertTriangle, BookOpen } from "lucide-react";
 import "./TestInterface.css";
-
-const DEFAULT_MARKS_PER_QUESTION = 2;
-const DEFAULT_NEGATIVE_MARKS = 0.5;
 
 const getOptionLabel = (option) => {
   if (option === null || option === undefined) return "";
@@ -746,6 +744,7 @@ const LiveTestInterface = () => {
   }
 
   const question = test.questions[currentQuestion];
+  const { positive, negative } = getRecordedMarking(question, test);
   const questionKind = normalizeLiveQuestionType(question);
   const currentAnswer = answers[question.attemptQuestionId];
   const progress = ((currentQuestion + 1) / test.questions.length) * 100;
@@ -871,36 +870,16 @@ const LiveTestInterface = () => {
                 Q.{currentQuestion + 1}
               </span>
 
-              {Number(
-                question?.negative_marks ??
-                  question?.negativeMarks ??
-                  test?.negativeMarking ??
-                  test?.negativeMarks ??
-                  DEFAULT_NEGATIVE_MARKS,
-              ) > 0 ? (
+              {negative !== null && negative > 0 ? (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-800/80 text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
                   <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-                  <span>
-                    -
-                    {Number(
-                      question?.negative_marks ??
-                        question?.negativeMarks ??
-                        test?.negativeMarking ??
-                        test?.negativeMarks ??
-                        DEFAULT_NEGATIVE_MARKS,
-                    ).toFixed(2)}{" "}
-                    for wrong
-                  </span>
+                  <span>-{negative.toFixed(2)} for wrong</span>
                 </span>
-              ) : (
+              ) : positive !== null ? (
                 <span className="text-slate-400 text-[11px] font-medium shrink-0">
-                  +
-                  {(
-                    test?.marksPerQuestion || DEFAULT_MARKS_PER_QUESTION
-                  ).toFixed(1)}{" "}
-                  Marks
+                  +{positive.toFixed(1)} Marks
                 </span>
-              )}
+              ) : null}
 
               {question && (
                 <span

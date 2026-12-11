@@ -1061,98 +1061,42 @@ router.get(
         "created_at",
       ];
 
-      // Run scalar attempt list (without multi-MB JSONB answers blobs) AND subject/topic aggregations in ONE parallel wave
-      const [attemptsOutcome, subjectOutcome, topicOutcome] =
-        await Promise.allSettled([
-          getUserAttempts(req.user.id, dbHelpers, {
-            columns: ANALYTICS_ATTEMPT_COLUMNS,
-          }),
-          dbHelpers.pool.query(
-            `
-        SELECT 
-          s.name as name,
-          COUNT(*)::int as attempted,
-          SUM(CASE 
-            WHEN (
-              CASE 
-                WHEN jsonb_typeof(t.qa->'selectedOption') = 'number' THEN (t.qa->>'selectedOption')::int
-                WHEN jsonb_typeof(t.qa->'selectedOption') = 'object' AND jsonb_typeof(t.qa->'selectedOption'->'selectedOption') = 'number' THEN (t.qa->'selectedOption'->>'selectedOption')::int
-                WHEN t.qa->>'selectedOption' ~ '^-?[0-9]+$' THEN (t.qa->>'selectedOption')::int
-                ELSE NULL 
-              END
-            ) = q.correct_option THEN 1 
-            ELSE 0 
-          END)::int as correct
-        FROM (
-          SELECT id, jsonb_array_elements(CASE WHEN jsonb_typeof(answers)='array' THEN answers ELSE '[]'::jsonb END) as qa
-          FROM attempts 
-          WHERE user_id = $1 AND (status IN ('completed', 'submitted', 'finish', 'finished') OR is_completed = true)
-        ) t
-        JOIN questions q ON (
-          CASE 
-            WHEN jsonb_typeof(t.qa->'questionId') = 'number' THEN (t.qa->>'questionId')::int
-            WHEN t.qa->>'questionId' ~ '^[0-9]+$' THEN (t.qa->>'questionId')::int
-            ELSE NULL 
-          END
-        ) = q.id
-        JOIN subjects s ON (
-          s.id = q.subject_id
-          OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
-          OR (q.subject IS NOT NULL AND NOT (q.subject::text ~ '^[0-9]+$') AND LOWER(s.name) = LOWER(q.subject::text))
-        )
-        GROUP BY s.name
-      `,
-            [req.user.id],
-          ),
-          dbHelpers.pool.query(
-            `
-        SELECT 
-          COALESCE(tp.name, 'Uncategorized') as topic_name,
-          COALESCE(s.name, 'General') as subject_name,
-          COUNT(*)::int as attempted,
-          SUM(CASE 
-            WHEN (
-              CASE 
-                WHEN jsonb_typeof(t.qa->'selectedOption') = 'number' THEN (t.qa->>'selectedOption')::int
-                WHEN jsonb_typeof(t.qa->'selectedOption') = 'object' AND jsonb_typeof(t.qa->'selectedOption'->'selectedOption') = 'number' THEN (t.qa->'selectedOption'->>'selectedOption')::int
-                WHEN t.qa->>'selectedOption' ~ '^-?[0-9]+$' THEN (t.qa->>'selectedOption')::int
-                ELSE NULL 
-              END
-            ) = q.correct_option THEN 1 
-            ELSE 0 
-          END)::int as correct,
-          AVG(CASE 
-            WHEN LOWER(q.difficulty::text) IN ('easy', '1') THEN 1 
-            WHEN LOWER(q.difficulty::text) IN ('medium', '2') THEN 2 
-            WHEN LOWER(q.difficulty::text) IN ('hard', '3') THEN 3 
-            ELSE 2 
-          END) as avg_difficulty_numeric
-        FROM (
-          SELECT id, jsonb_array_elements(CASE WHEN jsonb_typeof(answers)='array' THEN answers ELSE '[]'::jsonb END) as qa
-          FROM attempts 
-          WHERE user_id = $1 AND (status IN ('completed', 'submitted', 'finish', 'finished') OR is_completed = true)
-        ) t
-        JOIN questions q ON (
-          CASE 
-            WHEN jsonb_typeof(t.qa->'questionId') = 'number' THEN (t.qa->>'questionId')::int
-            WHEN t.qa->>'questionId' ~ '^[0-9]+$' THEN (t.qa->>'questionId')::int
-            ELSE NULL 
-          END
-        ) = q.id
-        LEFT JOIN subject_topics tp ON tp.id = q.topic_id
-        LEFT JOIN subjects s ON (
-          s.id = q.subject_id
-          OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
-          OR (q.subject IS NOT NULL AND NOT (q.subject::text ~ '^[0-9]+$') AND LOWER(s.name) = LOWER(q.subject::text))
-        )
-        GROUP BY tp.name, s.name
-        HAVING COUNT(*) > 0
-        ORDER BY attempted DESC
-        LIMIT 20
-      `,
-            [req.user.id],
-          ),
-        ]);
+      // Summarize the stored grading once instead of re-evaluating each
+      // answer twice against the current question-bank answer key.
+      const [attemptsOutcome, gradedOutcome] = await Promise.allSettled([
+        getUserAttempts(req.user.id, dbHelpers, {
+          columns: [...ANALYTICS_ATTEMPT_COLUMNS, "is_deleted"],
+        }),
+        dbHelpers.pool.query(
+          `WITH graded AS (
+             SELECT q.subject_id, q.topic_id, lower(q.difficulty::text) AS difficulty,
+                    answer.is_correct, answer.is_unattempted,
+                    COALESCE(NULLIF(answer.time_spent_seconds, 0), NULLIF(answer.time_spent, 0)) AS seconds
+               FROM attempts a
+               JOIN attempt_answers answer ON answer.attempt_id = a.id
+               JOIN questions q ON q.id = answer.question_id
+              WHERE a.user_id = $1 AND a.is_deleted IS NOT TRUE
+                AND (a.is_completed OR lower(a.status) IN ('completed', 'submitted'))
+                AND COALESCE(lower(a.status), '') NOT IN ('abandoned', 'expired', 'revoked', 'in_progress')
+                AND (answer.is_unattempted IS TRUE OR answer.is_correct IS NOT NULL)
+           ), counts AS (
+             SELECT CASE WHEN GROUPING(difficulty) = 0 THEN 'difficulty'
+                         WHEN GROUPING(topic_id) = 0 THEN 'topic' ELSE 'subject' END AS level,
+                    subject_id, topic_id, difficulty,
+                    count(*) FILTER (WHERE is_unattempted IS NOT TRUE AND is_correct IS TRUE)::int AS correct,
+                    count(*) FILTER (WHERE is_unattempted IS NOT TRUE AND is_correct IS FALSE)::int AS wrong,
+                    count(*) FILTER (WHERE is_unattempted IS TRUE)::int AS skipped,
+                    avg(seconds) FILTER (WHERE is_unattempted IS NOT TRUE AND seconds > 0) AS avg_seconds
+               FROM graded GROUP BY GROUPING SETS ((subject_id), (subject_id, topic_id), (difficulty))
+           )
+           SELECT c.*, s.name AS subject_name, t.name AS topic_name
+             FROM counts c
+             LEFT JOIN subjects s ON s.id = c.subject_id
+             LEFT JOIN subject_topics t ON t.id = c.topic_id
+            ORDER BY correct + wrong DESC, subject_id, topic_id`,
+          [req.user.id],
+        ),
+      ]);
 
       if (attemptsOutcome.status === "rejected") {
         throw attemptsOutcome.reason;
@@ -1171,15 +1115,15 @@ router.get(
       );
 
       // Filter out completed/submitted ones for performance calculation
-      const results = allAttempts.filter((a) => {
-        const st = String(a.status || "").toLowerCase();
+      const results = allAttempts.filter((attempt) => {
+        const status = String(attempt.status ?? "").toLowerCase();
         return (
-          isCompletedAttempt(a) ||
-          st === "completed" ||
-          st === "submitted" ||
-          st === "finish" ||
-          st === "finished" ||
-          a.score !== undefined
+          attempt.isDeleted !== true &&
+          attempt.is_deleted !== true &&
+          !["abandoned", "expired", "revoked", "in_progress"].includes(
+            status,
+          ) &&
+          isCompletedAttempt(attempt)
         );
       });
 
@@ -1192,46 +1136,56 @@ router.get(
       let totalScore = 0;
       let totalTimeSpent = 0;
 
-      let subjectWise = [];
-      let topicWise = [];
-
-      if (subjectOutcome.status === "fulfilled") {
-        const subjectStatsRow = subjectOutcome.value?.rows || [];
-        subjectWise = subjectStatsRow.map((s) => ({
-          name: s.name,
-          accuracy:
-            s.attempted > 0 ? Math.round((s.correct / s.attempted) * 100) : 0,
-          attempted: s.attempted,
-          icon: getSubjectIcon(s.name),
-        }));
-      } else {
+      const graded =
+        gradedOutcome.status === "fulfilled" ? gradedOutcome.value.rows : [];
+      if (gradedOutcome.status === "rejected") {
         logger.warn(
-          "[Analytics] Subject stats extraction fallback:",
-          subjectOutcome.reason?.message,
+          "[Analytics] Stored grading summary unavailable:",
+          gradedOutcome.reason?.message,
         );
       }
-
-      if (topicOutcome.status === "fulfilled") {
-        topicWise = (topicOutcome.value?.rows || []).map((t) => ({
-          topicName: t.topic_name,
-          subjectName: t.subject_name,
-          attempted: t.attempted,
-          correct: t.correct,
+      const summarize = (row) => {
+        const attempted = row.correct + row.wrong;
+        return {
+          attempted,
+          correct: row.correct,
+          wrong: row.wrong,
+          skipped: row.skipped,
           accuracy:
-            t.attempted > 0 ? Math.round((t.correct / t.attempted) * 100) : 0,
-          difficulty: !t.avg_difficulty_numeric
-            ? "medium"
-            : t.avg_difficulty_numeric < 1.5
-              ? "easy"
-              : t.avg_difficulty_numeric < 2.5
-                ? "medium"
-                : "hard",
+            attempted > 0 ? Math.round((row.correct / attempted) * 100) : null,
+          avgTimePerQuestion:
+            row.avg_seconds == null
+              ? null
+              : Math.round(Number(row.avg_seconds)),
+        };
+      };
+      const subjectWise = graded
+        .filter((row) => row.level === "subject" && row.subject_id != null)
+        .map((row) => ({
+          subjectId: row.subject_id,
+          name: row.subject_name,
+          icon: getSubjectIcon(row.subject_name),
+          ...summarize(row),
         }));
-      } else {
-        logger.warn(
-          "[Analytics] Topic stats extraction fallback:",
-          topicOutcome.reason?.message,
-        );
+      const topicWise = graded
+        .filter((row) => row.level === "topic" && row.topic_id != null)
+        .slice(0, 20)
+        .map((row) => ({
+          topicId: row.topic_id,
+          topicName: row.topic_name,
+          subjectName: row.subject_name,
+          ...summarize(row),
+        }));
+      const difficultyBreakdown = {};
+      for (const row of graded) {
+        if (
+          row.level !== "difficulty" ||
+          !["easy", "medium", "hard"].includes(row.difficulty)
+        )
+          continue;
+        const stats = summarize(row);
+        difficultyBreakdown[row.difficulty] = stats.attempted;
+        difficultyBreakdown[`${row.difficulty}Acc`] = stats.accuracy;
       }
 
       const recentTests = [];
@@ -1252,12 +1206,8 @@ router.get(
           Number(result.totalQuestions ?? result.total_questions) || c + w + s;
         const sc = parseFloat(result.score) || 0;
         const t =
-          Number(
-            result.time_spent ??
-              result.timeSpent ??
-              result.timeTaken ??
-              result.duration,
-          ) || 0;
+          Number(result.time_spent ?? result.timeSpent ?? result.timeTaken) ||
+          0;
 
         totalQuestions += q;
         totalCorrect += c;
@@ -1324,15 +1274,6 @@ router.get(
         totalTests > 0
           ? await analyticsService.calculateUserRank(req.user.id, avgScore)
           : 0;
-      const totalUsersResult = await dbHelpers.pool.query(
-        "SELECT COUNT(*)::int as count FROM users",
-      );
-      const totalUsers = Number(totalUsersResult.rows[0]?.count) || 0;
-      const percentile =
-        totalTests > 0
-          ? Math.round(((totalUsers - rank) / totalUsers) * 100)
-          : 0;
-
       const streak = await analyticsService.getStudyStreak(req.user.id);
 
       const analytics = {
@@ -1345,11 +1286,7 @@ router.get(
         avgAccuracy,
         avgScore,
         rank: rank > 0 ? rank : null,
-        totalUsers,
-        percentile:
-          totalTests > 0 && rank > 0 && totalUsers > 0
-            ? Math.max(0, Math.min(100, percentile))
-            : null,
+        percentile: null,
         timePerQuestion:
           totalQuestions > 0
             ? Math.round(totalTimeSpent / totalQuestions)
@@ -1361,8 +1298,11 @@ router.get(
         recentTests,
         subjectWise,
         topicWise,
+        difficultyBreakdown: Object.keys(difficultyBreakdown).length
+          ? difficultyBreakdown
+          : null,
         weakTopics: topicWise
-          .filter((t) => t.accuracy < 50)
+          .filter((t) => t.accuracy != null && t.accuracy < 50)
           .slice(0, 5)
           .map((t) => t.topicName),
         strongTopics: topicWise

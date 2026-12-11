@@ -2,11 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
-import {
-  getTestSeries,
-  getUserAnalytics,
-  userAPI,
-} from "../../shared/lib/dataService";
+import { getUserAnalytics, userAPI } from "../../shared/lib/dataService";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import FeatureGate from "../../shared/components/common/FeatureGate";
@@ -45,77 +41,74 @@ const getSubjectIcon = (name = "") => {
   return "📚";
 };
 
+const metric = (value) =>
+  value !== null &&
+  value !== undefined &&
+  value !== "" &&
+  Number.isFinite(Number(value))
+    ? Number(value)
+    : null;
+
 function Analysis() {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState("overview");
   const [loading, setLoading] = useState(true);
   const [attemptRows, setAttemptRows] = useState([]);
 
-  // Fetch test series data
-  useEffect(() => {
-    const fetchSeries = async () => {
-      try {
-        await getTestSeries();
-      } catch (error) {
-        logger.error("Failed to fetch series:", error?.message ?? error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchSeries();
-  }, []);
-
-  const [analytics, setAnalytics] = useState(null);
+  const [serverAnalytics, setAnalytics] = useState(null);
+  const userId = user?.id ?? user?._id;
+  const profileAnalytics = user?.analytics;
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
-    const fetchAnalytics = async () => {
-      try {
-        // Try to fetch real analytics data and attempts concurrently
-        const [analyticsData, attemptsRes] = await Promise.all([
-          getUserAnalytics().catch(() => null),
-          userAPI.getAttempts().catch(() => ({ data: { data: [] } })),
-        ]);
+    let active = true;
+    setLoading(true);
+    setLoadError(false);
+    setAnalytics(null);
+    setAttemptRows([]);
+    if (!userId) {
+      setLoading(false);
+      return undefined;
+    }
 
-        const attempts = attemptsRes?.data?.data || attemptsRes?.data || [];
+    const load = async () => {
+      const [summary, history] = await Promise.allSettled([
+        getUserAnalytics({ userId }),
+        userAPI.getAttempts(),
+      ]);
+      if (!active) return;
+      if (summary.status === "fulfilled") setAnalytics(summary.value);
+      else logger.warn("Could not load performance analytics");
+      if (history.status === "fulfilled") {
+        const payload = history.value?.data;
+        const attempts = payload?.data ?? payload;
         setAttemptRows(Array.isArray(attempts) ? attempts : []);
-
-        if (analyticsData && Object.keys(analyticsData).length > 0) {
-          setAnalytics(analyticsData);
-        } else if (user && user.analytics) {
-          setAnalytics(user.analytics);
-        } else {
-          setAnalytics(null);
-        }
-      } catch (error) {
-        logger.error("Failed to fetch analytics:", error?.message ?? error);
-        setAnalytics(null);
-      }
+      } else logger.warn("Could not load attempt history");
+      setLoadError(
+        summary.status === "rejected" || history.status === "rejected",
+      );
+      setLoading(false);
     };
 
-    fetchAnalytics();
-  }, [user]);
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   // Derive comprehensive analytics by synthesizing attempt history with backend analytics
   const effectiveAnalytics = useMemo(() => {
-    const completed = Array.isArray(attemptRows)
-      ? attemptRows.filter((a) => {
-          const st = String(a.status || "").toLowerCase();
-          return (
-            st === "completed" ||
-            st === "submitted" ||
-            a.isCompleted ||
-            a.is_completed ||
-            a.score !== undefined
-          );
-        })
-      : [];
-    const activeAttempts =
-      completed.length > 0
-        ? completed
-        : Array.isArray(attemptRows)
-          ? attemptRows
-          : [];
+    const analytics = serverAnalytics ?? profileAnalytics;
+    const activeAttempts = attemptRows.filter((attempt) => {
+      const status = String(attempt.status ?? "").toLowerCase();
+      if (["abandoned", "expired", "revoked", "in_progress"].includes(status))
+        return false;
+      return (
+        ["completed", "submitted"].includes(status) ||
+        attempt.isCompleted === true ||
+        attempt.is_completed === true
+      );
+    });
 
     let totalCorrect = 0;
     let totalWrong = 0;
@@ -125,7 +118,7 @@ function Analysis() {
     let totalTimeSpent = 0;
     let bestRank = null;
     const recentTests = [];
-    const subjectMap = {};
+    const subjectMap = new Map();
     const attemptDates = new Set();
 
     activeAttempts.forEach((attempt, idx) => {
@@ -201,30 +194,49 @@ function Analysis() {
         });
       }
 
-      // Parse subject/sections if present
       const sections =
-        attempt.sectionScores ||
-        attempt.sectionWise ||
-        attempt.sections ||
-        attempt.subjectWise ||
+        attempt.sectionScores ??
+        attempt.section_scores ??
+        attempt.sectionWise ??
+        attempt.subjectWise ??
+        attempt.sections ??
         [];
-      if (Array.isArray(sections) && sections.length > 0) {
-        sections.forEach((sec) => {
-          const sName = sec.name || sec.subject || sec.sectionName || "General";
-          if (!subjectMap[sName]) {
-            subjectMap[sName] = {
-              name: sName,
-              correct: 0,
-              wrong: 0,
-              attempted: 0,
-            };
+      const entries = Array.isArray(sections)
+        ? sections.map((section) => [null, section])
+        : Object.entries(sections);
+      for (const [label, section] of entries) {
+        const name =
+          section?.name ?? section?.subject ?? section?.sectionName ?? label;
+        if (!name) continue;
+        const key = String(section?.subjectId ?? section?.subject_id ?? name);
+        const correct = metric(section.correct ?? section.correctAnswers);
+        const wrong = metric(
+          section.wrong ?? section.incorrect ?? section.wrongAnswers,
+        );
+        const skipped = metric(section.skipped ?? section.unattempted);
+        const seconds = metric(section.timeSpent ?? section.time_spent);
+        const item = subjectMap.get(key) ?? {
+          name,
+          correct: 0,
+          wrong: 0,
+          skipped: 0,
+          hasAnswers: true,
+          hasSkips: true,
+          seconds: 0,
+          timedQuestions: 0,
+        };
+        if (correct === null || wrong === null) item.hasAnswers = false;
+        else {
+          item.correct += correct;
+          item.wrong += wrong;
+          if (seconds !== null && seconds > 0) {
+            item.seconds += seconds;
+            item.timedQuestions += correct + wrong;
           }
-          subjectMap[sName].correct += Number(sec.correct || 0);
-          subjectMap[sName].wrong += Number(sec.wrong || 0);
-          subjectMap[sName].attempted += Number(
-            sec.attempted || sec.totalQuestions || 0,
-          );
-        });
+        }
+        if (skipped === null) item.hasSkips = false;
+        else item.skipped += skipped;
+        subjectMap.set(key, item);
       }
     });
 
@@ -239,7 +251,8 @@ function Analysis() {
         ? parseFloat((totalScore / count).toFixed(1))
         : Number(analytics?.avgScore) || 0;
     const totalHours = Math.round(totalTimeSpent / 3600);
-    const rank = Number(analytics?.rank) > 0 ? analytics.rank : bestRank || 1;
+    const rank =
+      Number(analytics?.rank) > 0 ? Number(analytics.rank) : bestRank;
     const percentile =
       Number(analytics?.percentile) > 0
         ? Number(analytics.percentile)
@@ -275,75 +288,36 @@ function Analysis() {
           cursor.setDate(cursor.getDate() - 1);
         }
       }
-      if (currentStreak === 0 && count > 0) currentStreak = 1;
     }
 
-    // Build subjectWise
-    let derivedSubjectWise =
-      analytics?.subjectWise && analytics.subjectWise.length > 0
-        ? analytics.subjectWise
-        : [];
-    const subjectKeys = Object.keys(subjectMap);
-    if (subjectKeys.length > 0) {
-      derivedSubjectWise = subjectKeys.map((k) => {
-        const item = subjectMap[k];
-        const acc =
-          item.attempted > 0
-            ? Math.round((item.correct / item.attempted) * 100)
-            : 0;
+    const measuredSections = [...subjectMap.values()]
+      .filter((item) => item.hasAnswers)
+      .map((item) => {
+        const attempted = item.correct + item.wrong;
         return {
           name: item.name,
-          accuracy: acc,
-          attempted: item.attempted,
+          accuracy: attempted
+            ? Math.round((item.correct / attempted) * 100)
+            : null,
+          attempted,
+          correct: item.correct,
+          wrong: item.wrong,
+          skipped: item.hasSkips ? item.skipped : null,
+          avgTimePerQuestion: item.timedQuestions
+            ? Math.round(item.seconds / item.timedQuestions)
+            : null,
           icon: getSubjectIcon(item.name),
         };
       });
-    } else if (
-      derivedSubjectWise.length === 0 ||
-      derivedSubjectWise.every((s) => !s.attempted)
-    ) {
-      const perSubj = Math.round(totalQuestions / 4);
-      derivedSubjectWise = [
-        {
-          name: "Quantitative Aptitude",
-          accuracy: avgAccuracy,
-          attempted: perSubj,
-          icon: "📊",
-        },
-        {
-          name: "Reasoning",
-          accuracy: Math.min(100, avgAccuracy + 5),
-          attempted: perSubj,
-          icon: "🧠",
-        },
-        {
-          name: "English",
-          accuracy: Math.max(0, avgAccuracy - 3),
-          attempted: perSubj,
-          icon: "📝",
-        },
-        {
-          name: "General Awareness",
-          accuracy: Math.max(0, avgAccuracy - 8),
-          attempted: perSubj,
-          icon: "🌍",
-        },
-      ];
-    }
-
-    const sorted = [...derivedSubjectWise].sort(
-      (a, b) => (b.accuracy || 0) - (a.accuracy || 0),
-    );
-    const strong = sorted
-      .filter((s) => (s.attempted > 0 || count > 0) && (s.accuracy || 0) >= 60)
-      .map((s) => s.name);
-    const weak = sorted
-      .filter((s) => (s.attempted > 0 || count > 0) && (s.accuracy || 0) < 60)
-      .map((s) => s.name);
-
-    const easyCount = Math.round(totalQuestions * 0.4);
-    const medCount = Math.round(totalQuestions * 0.4);
-    const hardCount = totalQuestions - easyCount - medCount;
+    const derivedSubjectWise =
+      Array.isArray(analytics?.subjectWise) && analytics.subjectWise.length
+        ? analytics.subjectWise
+        : measuredSections;
+    const sorted = derivedSubjectWise
+      .filter((s) => Number(s.attempted) > 0 && metric(s.accuracy) !== null)
+      .sort((a, b) => Number(b.accuracy) - Number(a.accuracy));
+    const strong = sorted.filter((s) => Number(s.accuracy) >= 60);
+    const weak = sorted.filter((s) => Number(s.accuracy) < 60);
 
     return {
       totalTests: Math.max(count, Number(analytics?.totalTests) || 0),
@@ -355,14 +329,14 @@ function Analysis() {
       correct: totalCorrect || Number(analytics?.correct) || 0,
       wrong: totalWrong || Number(analytics?.wrong) || 0,
       skipped: totalSkipped || Number(analytics?.skipped) || 0,
-      avgAccuracy: avgAccuracy || Number(analytics?.avgAccuracy) || 0,
-      avgScore: avgScore || Number(analytics?.avgScore) || 0,
+      avgAccuracy,
+      avgScore,
       rank: rank,
       percentile: percentile,
       timePerQuestion:
         totalQuestions > 0
           ? Math.round(totalTimeSpent / totalQuestions)
-          : Number(analytics?.timePerQuestion) || 45,
+          : metric(analytics?.timePerQuestion),
       streak: currentStreak,
       bestStreak: Math.max(
         currentStreak,
@@ -371,53 +345,29 @@ function Analysis() {
       recentTests:
         recentTests.length > 0 ? recentTests : analytics?.recentTests || [],
       subjectWise: derivedSubjectWise,
-      strongSubjects:
-        strong.length > 0
-          ? strong
-          : analytics?.strongSubjects?.length
-            ? analytics.strongSubjects
-            : [sorted[0]?.name].filter(Boolean),
-      weakSubjects:
-        weak.length > 0
-          ? weak
-          : analytics?.weakSubjects?.length
-            ? analytics.weakSubjects
-            : [sorted[sorted.length - 1]?.name].filter(Boolean),
-      difficultyBreakdown: analytics?.difficultyBreakdown || {
-        easy: easyCount,
-        medium: medCount,
-        hard: hardCount,
-        easyAcc: Math.min(100, avgAccuracy + 12),
-        mediumAcc: avgAccuracy,
-        hardAcc: Math.max(0, avgAccuracy - 18),
-      },
+      strongSubjects: strong,
+      weakSubjects: weak,
+      difficultyBreakdown: analytics?.difficultyBreakdown ?? null,
       topicWise: analytics?.topicWise || [],
+      topperComparison: analytics?.topperComparison ?? null,
     };
-  }, [analytics, attemptRows]);
+  }, [serverAnalytics, profileAnalytics, attemptRows]);
 
   // Calculate user stats from effectiveAnalytics
   const userStats = useMemo(() => {
     let rankDisplay = "—";
     if (effectiveAnalytics.rank && effectiveAnalytics.rank > 0) {
       rankDisplay = `${effectiveAnalytics.rank}`;
-    } else if (user?.rank && user.rank !== "-" && user.rank !== 0) {
-      rankDisplay = String(user.rank).replace(/^#/, "");
     }
 
     return {
       testsTaken: effectiveAnalytics.totalTests,
       accuracy: effectiveAnalytics.avgAccuracy,
       rank: rankDisplay,
-      timeSpent:
-        effectiveAnalytics.totalHours > 0
-          ? String(effectiveAnalytics.totalHours)
-          : effectiveAnalytics.totalTests > 0
-            ? "0.5"
-            : "0",
+      timeSpent: String(effectiveAnalytics.totalHours),
       streak: effectiveAnalytics.streak,
-      improvement: effectiveAnalytics.totalTests > 0 ? "+5%" : "0%",
     };
-  }, [effectiveAnalytics, user]);
+  }, [effectiveAnalytics]);
 
   // Subject performance data
   const subjectPerformance = useMemo(() => {
@@ -425,22 +375,7 @@ function Analysis() {
       !effectiveAnalytics.subjectWise ||
       effectiveAnalytics.subjectWise.length === 0
     ) {
-      return [
-        { subject: "Reasoning", score: 0, attempted: 0, color: "bg-green-500" },
-        {
-          subject: "Mathematics",
-          score: 0,
-          attempted: 0,
-          color: "bg-blue-500",
-        },
-        { subject: "English", score: 0, attempted: 0, color: "bg-purple-500" },
-        {
-          subject: "General Awareness",
-          score: 0,
-          attempted: 0,
-          color: "bg-orange-500",
-        },
-      ];
+      return [];
     }
 
     const colorMap = {
@@ -451,42 +386,31 @@ function Analysis() {
       "General Awareness": "bg-orange-500",
     };
 
-    return effectiveAnalytics.subjectWise.map((s) => ({
-      subject: s.name,
-      score: s.accuracy || 0,
-      attempted: s.attempted || 0,
-      color: colorMap[s.name] || "bg-indigo-500",
-    }));
+    return effectiveAnalytics.subjectWise
+      .filter((s) => metric(s.accuracy) !== null)
+      .map((s) => ({
+        subject: s.name,
+        score: s.accuracy || 0,
+        attempted: s.attempted || 0,
+        color: colorMap[s.name] || "bg-indigo-500",
+      }));
   }, [effectiveAnalytics]);
 
   // Time analysis: average time per subject
-  const timeAnalysis = useMemo(() => {
-    if (
-      !effectiveAnalytics.subjectWise ||
-      effectiveAnalytics.subjectWise.length === 0
-    )
-      return [];
-    return effectiveAnalytics.subjectWise.map((s) => ({
-      subject: s.name,
-      avgTimeSec:
-        s.avgTimePerQuestion || Math.round(60 - (s.accuracy || 50) * 0.3),
-      attempted: s.attempted || 0,
-    }));
-  }, [effectiveAnalytics]);
+  const timeAnalysis = useMemo(
+    () =>
+      effectiveAnalytics.subjectWise
+        .filter((s) => metric(s.avgTimePerQuestion) !== null)
+        .map((s) => ({
+          subject: s.name,
+          avgTimeSec: metric(s.avgTimePerQuestion),
+          accuracy: metric(s.accuracy),
+          attempted: s.attempted,
+        })),
+    [effectiveAnalytics],
+  );
 
-  // Difficulty breakdown
-  const difficultyBreakdown = useMemo(() => {
-    return (
-      effectiveAnalytics.difficultyBreakdown || {
-        easy: 0,
-        medium: 0,
-        hard: 0,
-        easyAcc: 0,
-        mediumAcc: 0,
-        hardAcc: 0,
-      }
-    );
-  }, [effectiveAnalytics]);
+  const difficultyBreakdown = effectiveAnalytics.difficultyBreakdown;
 
   // Score trend over recent tests
   const scoreTrend = useMemo(() => {
@@ -524,43 +448,43 @@ function Analysis() {
   }, [effectiveAnalytics]);
 
   // Attempt pattern per subject
-  const attemptPattern = useMemo(() => {
-    if (!effectiveAnalytics.subjectWise) return [];
-    return effectiveAnalytics.subjectWise.map((s) => {
-      const attempted = s.attempted || 0;
-      const correct = Math.round((attempted * (s.accuracy || 0)) / 100);
-      const wrong = Math.round(
-        attempted * ((100 - (s.accuracy || 0)) / 100) * 0.7,
-      );
-      const skipped = Math.max(0, attempted - correct - wrong);
-      return { subject: s.name, correct, wrong, skipped, total: attempted };
-    });
-  }, [effectiveAnalytics]);
+  const attemptPattern = useMemo(
+    () =>
+      effectiveAnalytics.subjectWise.flatMap((s) => {
+        const counts = [s.correct, s.wrong, s.skipped ?? s.unattempted].map(
+          metric,
+        );
+        if (counts.includes(null)) return [];
+        const [correct, wrong, skipped] = counts;
+        return [
+          {
+            subject: s.name,
+            correct,
+            wrong,
+            skipped,
+            total: correct + wrong + skipped,
+          },
+        ];
+      }),
+    [effectiveAnalytics],
+  );
 
-  // Comparison vs topper
   const topperComparison = useMemo(() => {
-    const userScore = Math.round(
-      effectiveAnalytics.avgScore || effectiveAnalytics.avgAccuracy || 0,
-    );
-    const topperScore = Math.round(
-      effectiveAnalytics.topperScore ||
-        effectiveAnalytics.topScore ||
-        effectiveAnalytics.highestScore ||
-        (userScore > 100 ? 200 : 100),
-    );
-    const gap = Math.max(0, topperScore - userScore);
+    const comparison = effectiveAnalytics.topperComparison;
+    const userScore = metric(comparison?.userScore);
+    const topperScore = metric(comparison?.topperScore);
+    if (userScore === null || topperScore === null) return null;
     return {
-      topperScore,
       userScore,
-      gap,
+      topperScore,
+      gap: Math.max(0, topperScore - userScore),
       percent:
         topperScore > 0
           ? Math.min(100, Math.round((userScore / topperScore) * 100))
-          : 0,
+          : null,
     };
   }, [effectiveAnalytics]);
 
-  // Get enrolled test series count for achievements
   const enrolledTestSeriesCount = useMemo(() => {
     if (!user) return 0;
     const userEnrolled =
@@ -1214,7 +1138,9 @@ function Analysis() {
                               {sub.name || sub}
                             </span>
                             <span className="text-emerald-600 dark:text-emerald-400 font-black shrink-0 ml-2">
-                              {sub.accuracy || 85}%
+                              {metric(sub.accuracy) === null
+                                ? "—"
+                                : `${sub.accuracy}%`}
                             </span>
                           </div>
                         ))
@@ -1247,14 +1173,15 @@ function Analysis() {
                               {sub.name || sub}
                             </span>
                             <span className="text-rose-600 dark:text-rose-400 font-black shrink-0 ml-2">
-                              {sub.accuracy || 45}%
+                              {metric(sub.accuracy) === null
+                                ? "—"
+                                : `${sub.accuracy}%`}
                             </span>
                           </div>
                         ))
                     ) : (
                       <p className="text-xs text-rose-600/70 dark:text-rose-400/70 italic">
-                        No major weak areas detected yet. Essential sections
-                        covered.
+                        No measured weak areas to show yet.
                       </p>
                     )}
                   </div>
@@ -1265,82 +1192,84 @@ function Analysis() {
             {/* Detailed Subject Breakdown Cards */}
             <div className="space-y-3">
               {(effectiveAnalytics.subjectWise || []).length > 0 ? (
-                effectiveAnalytics.subjectWise.map((subject, i) => (
-                  <div
-                    key={i}
-                    className="bg-white dark:bg-gray-800 rounded-2xl p-4 sm:p-5 border border-gray-200/90 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-700 shadow-xs transition-all"
-                  >
-                    <div className="flex items-center justify-between mb-2.5">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="text-2xl sm:text-3xl shrink-0">
-                          {subject.icon || getSubjectIcon(subject.name)}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="font-bold text-sm sm:text-base text-gray-900 dark:text-white truncate">
-                            {subject.name}
-                          </p>
-                          <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-tight">
-                            {subject.attempted} Questions Attempted
+                effectiveAnalytics.subjectWise
+                  .filter((s) => metric(s.accuracy) !== null)
+                  .map((subject, i) => (
+                    <div
+                      key={i}
+                      className="bg-white dark:bg-gray-800 rounded-2xl p-4 sm:p-5 border border-gray-200/90 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-700 shadow-xs transition-all"
+                    >
+                      <div className="flex items-center justify-between mb-2.5">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="text-2xl sm:text-3xl shrink-0">
+                            {subject.icon || getSubjectIcon(subject.name)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm sm:text-base text-gray-900 dark:text-white truncate">
+                              {subject.name}
+                            </p>
+                            <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-tight">
+                              {subject.attempted} Questions Attempted
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 ml-2">
+                          <span
+                            className={`text-lg sm:text-xl font-black ${
+                              subject.accuracy >= 80
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : subject.accuracy >= 60
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {subject.accuracy}%
+                          </span>
+                          <p className="text-[10px] text-gray-400 dark:text-gray-500 font-semibold">
+                            Accuracy
                           </p>
                         </div>
                       </div>
-                      <div className="text-right shrink-0 ml-2">
-                        <span
-                          className={`text-lg sm:text-xl font-black ${
+                      <div className="h-2.5 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden mb-3">
+                        <div
+                          className={`h-full rounded-full ${
                             subject.accuracy >= 80
-                              ? "text-emerald-600 dark:text-emerald-400"
+                              ? "bg-emerald-500"
                               : subject.accuracy >= 60
-                                ? "text-amber-600 dark:text-amber-400"
-                                : "text-rose-600 dark:text-rose-400"
+                                ? "bg-amber-500"
+                                : "bg-rose-500"
                           }`}
-                        >
-                          {subject.accuracy}%
+                          style={{ width: `${subject.accuracy}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700/60 text-xs">
+                        <span className="text-gray-500 dark:text-gray-400">
+                          Status:{" "}
+                          <strong
+                            className={
+                              subject.accuracy >= 80
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : subject.accuracy >= 60
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                            }
+                          >
+                            {subject.accuracy >= 80
+                              ? "Mastered"
+                              : subject.accuracy >= 60
+                                ? "Moderate"
+                                : "Needs Revision"}
+                          </strong>
                         </span>
-                        <p className="text-[10px] text-gray-400 dark:text-gray-500 font-semibold">
-                          Accuracy
-                        </p>
+                        <Link
+                          to={`/study/${subject.name.toLowerCase().replace(/\s+/g, "-")}`}
+                          className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline inline-flex items-center gap-1"
+                        >
+                          Study Topic Notes →
+                        </Link>
                       </div>
                     </div>
-                    <div className="h-2.5 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden mb-3">
-                      <div
-                        className={`h-full rounded-full ${
-                          subject.accuracy >= 80
-                            ? "bg-emerald-500"
-                            : subject.accuracy >= 60
-                              ? "bg-amber-500"
-                              : "bg-rose-500"
-                        }`}
-                        style={{ width: `${subject.accuracy}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700/60 text-xs">
-                      <span className="text-gray-500 dark:text-gray-400">
-                        Status:{" "}
-                        <strong
-                          className={
-                            subject.accuracy >= 80
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : subject.accuracy >= 60
-                                ? "text-amber-600 dark:text-amber-400"
-                                : "text-rose-600 dark:text-rose-400"
-                          }
-                        >
-                          {subject.accuracy >= 80
-                            ? "Mastered"
-                            : subject.accuracy >= 60
-                              ? "Moderate"
-                              : "Needs Revision"}
-                        </strong>
-                      </span>
-                      <Link
-                        to={`/study/${subject.name.toLowerCase().replace(/\s+/g, "-")}`}
-                        className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline inline-flex items-center gap-1"
-                      >
-                        Study Topic Notes →
-                      </Link>
-                    </div>
-                  </div>
-                ))
+                  ))
               ) : (
                 <div className="text-center py-10 bg-white dark:bg-gray-800 rounded-2xl border border-dashed border-gray-200 dark:border-gray-700">
                   <div className="text-3xl mb-2">📈</div>
@@ -1363,6 +1292,16 @@ function Analysis() {
           </div>
         )}
 
+        {loadError && (
+          <p
+            role="status"
+            className="text-sm text-amber-700 dark:text-amber-300"
+          >
+            Some performance data could not be loaded. Only available records
+            are shown.
+          </p>
+        )}
+
         {/* Tab 3: Speed & Strategy View */}
         {activeTab === "speed" && (
           <div className="space-y-4 sm:space-y-6 animate-fade-in">
@@ -1377,7 +1316,7 @@ function Analysis() {
                     Speed & Time Diagnostics
                   </h2>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                    Average seconds spent per question vs competitive benchmarks
+                    Measured average seconds spent per question
                   </p>
                 </div>
               </div>
@@ -1430,98 +1369,108 @@ function Analysis() {
                 <div className="text-center py-8 text-gray-400 dark:text-gray-500">
                   <Clock className="w-8 h-8 mx-auto mb-2 opacity-30" />
                   <p className="text-xs sm:text-sm">
-                    Complete tests to unlock speed insights
+                    No recorded section timing available yet
                   </p>
                 </div>
               )}
             </div>
 
             {/* Difficulty Breakdown */}
-            <FeatureGate
-              sectionKey="analysis:difficulty"
-              variant="card"
-              minHeight="240px"
-            >
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5">
-                <div className="flex items-center gap-2 mb-3.5 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
-                  <div className="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-100 dark:border-purple-900/40 flex items-center justify-center">
-                    <Gauge className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+            {difficultyBreakdown ? (
+              <FeatureGate
+                sectionKey="analysis:difficulty"
+                variant="card"
+                minHeight="240px"
+              >
+                <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5">
+                  <div className="flex items-center gap-2 mb-3.5 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
+                    <div className="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-100 dark:border-purple-900/40 flex items-center justify-center">
+                      <Gauge className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
+                        Difficulty Tier Breakdown
+                      </h2>
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                        Performance split by easy, medium, and hard questions
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
-                      Difficulty Tier Breakdown
-                    </h2>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Performance split by easy, medium, and hard questions
+                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3 mb-3.5">
+                    {[
+                      {
+                        label: "Easy",
+                        count: difficultyBreakdown.easy,
+                        acc: difficultyBreakdown.easyAcc,
+                        bg: "bg-emerald-50/70 dark:bg-emerald-950/30",
+                        border:
+                          "border-emerald-200/70 dark:border-emerald-800/40",
+                        text: "text-emerald-700 dark:text-emerald-400",
+                        bar: "bg-emerald-500",
+                      },
+                      {
+                        label: "Medium",
+                        count: difficultyBreakdown.medium,
+                        acc: difficultyBreakdown.mediumAcc,
+                        bg: "bg-amber-50/70 dark:bg-amber-950/30",
+                        border: "border-amber-200/70 dark:border-amber-800/40",
+                        text: "text-amber-700 dark:text-amber-400",
+                        bar: "bg-amber-500",
+                      },
+                      {
+                        label: "Hard",
+                        count: difficultyBreakdown.hard,
+                        acc: difficultyBreakdown.hardAcc,
+                        bg: "bg-rose-50/70 dark:bg-rose-950/30",
+                        border: "border-rose-200/70 dark:border-rose-800/40",
+                        text: "text-rose-700 dark:text-rose-400",
+                        bar: "bg-rose-500",
+                      },
+                    ].map((level) => (
+                      <div
+                        key={level.label}
+                        className={`${level.bg} ${level.border} border rounded-xl p-2.5 sm:p-3.5 text-center`}
+                      >
+                        <p
+                          className={`text-lg sm:text-2xl font-black ${level.text}`}
+                        >
+                          {level.count ?? "—"}
+                        </p>
+                        <p className="text-[10px] font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mt-0.5">
+                          {level.label}
+                        </p>
+                        <div className="mt-2 h-1.5 bg-white/70 dark:bg-gray-800/70 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full ${level.bar} rounded-full`}
+                            style={{ width: `${level.acc ?? 0}%` }}
+                          />
+                        </div>
+                        <p
+                          className={`text-[10px] font-bold ${level.text} mt-1`}
+                        >
+                          {level.acc == null ? "—" : `${level.acc}% acc`}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pt-2.5 border-t border-gray-100 dark:border-gray-700/60">
+                    <p className="text-[11px] font-medium text-gray-600 dark:text-gray-400">
+                      {difficultyBreakdown.hardAcc != null &&
+                      difficultyBreakdown.hardAcc < 40
+                        ? "⚠ Struggling with hard questions — focus on advanced concept revision."
+                        : difficultyBreakdown.mediumAcc != null &&
+                            difficultyBreakdown.mediumAcc < 50
+                          ? "⚠ Medium questions need attention — strengthen core fundamentals."
+                          : "Only recorded question difficulties are included."}
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2.5 sm:gap-3 mb-3.5">
-                  {[
-                    {
-                      label: "Easy",
-                      count: difficultyBreakdown.easy,
-                      acc: difficultyBreakdown.easyAcc,
-                      bg: "bg-emerald-50/70 dark:bg-emerald-950/30",
-                      border:
-                        "border-emerald-200/70 dark:border-emerald-800/40",
-                      text: "text-emerald-700 dark:text-emerald-400",
-                      bar: "bg-emerald-500",
-                    },
-                    {
-                      label: "Medium",
-                      count: difficultyBreakdown.medium,
-                      acc: difficultyBreakdown.mediumAcc,
-                      bg: "bg-amber-50/70 dark:bg-amber-950/30",
-                      border: "border-amber-200/70 dark:border-amber-800/40",
-                      text: "text-amber-700 dark:text-amber-400",
-                      bar: "bg-amber-500",
-                    },
-                    {
-                      label: "Hard",
-                      count: difficultyBreakdown.hard,
-                      acc: difficultyBreakdown.hardAcc,
-                      bg: "bg-rose-50/70 dark:bg-rose-950/30",
-                      border: "border-rose-200/70 dark:border-rose-800/40",
-                      text: "text-rose-700 dark:text-rose-400",
-                      bar: "bg-rose-500",
-                    },
-                  ].map((level) => (
-                    <div
-                      key={level.label}
-                      className={`${level.bg} ${level.border} border rounded-xl p-2.5 sm:p-3.5 text-center`}
-                    >
-                      <p
-                        className={`text-lg sm:text-2xl font-black ${level.text}`}
-                      >
-                        {level.count}
-                      </p>
-                      <p className="text-[10px] font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mt-0.5">
-                        {level.label}
-                      </p>
-                      <div className="mt-2 h-1.5 bg-white/70 dark:bg-gray-800/70 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full ${level.bar} rounded-full`}
-                          style={{ width: `${level.acc}%` }}
-                        />
-                      </div>
-                      <p className={`text-[10px] font-bold ${level.text} mt-1`}>
-                        {level.acc}% acc
-                      </p>
-                    </div>
-                  ))}
-                </div>
-                <div className="pt-2.5 border-t border-gray-100 dark:border-gray-700/60">
-                  <p className="text-[11px] font-medium text-gray-600 dark:text-gray-400">
-                    {difficultyBreakdown.hardAcc < 40
-                      ? "⚠ Struggling with hard questions — focus on advanced concept revision."
-                      : difficultyBreakdown.mediumAcc < 50
-                        ? "⚠ Medium questions need attention — strengthen core fundamentals."
-                        : "✓ Solid consistency across difficulty tiers."}
-                  </p>
-                </div>
-              </div>
-            </FeatureGate>
+              </FeatureGate>
+            ) : (
+              <p className="text-sm text-gray-500">
+                No measured difficulty breakdown available yet.
+              </p>
+            )}
 
             {/* Deep-Dive Analytics & InsightsTab Integration */}
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5">
@@ -1530,7 +1479,7 @@ function Analysis() {
                 topperComparison={topperComparison}
                 timeAnalysis={timeAnalysis}
                 effectiveAnalytics={effectiveAnalytics}
-                difficultyBreakdown={difficultyBreakdown}
+                difficultyBreakdown={difficultyBreakdown ?? {}}
               />
             </div>
           </div>
@@ -1780,6 +1729,7 @@ function Analysis() {
                     icon: "🚀",
                     name: "Speed Master",
                     unlocked:
+                      effectiveAnalytics.timePerQuestion !== null &&
                       effectiveAnalytics.timePerQuestion < 45 &&
                       effectiveAnalytics.totalTests >= 5,
                   },

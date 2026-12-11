@@ -51,6 +51,8 @@ const { getAttemptedTestsPayload } =
 const { getEnrolledSeriesIds } =
   await import("../services/EnrollmentService.js");
 
+const { toPublicTestDTO } = await import("../modules/tests/test.helpers.js");
+
 const invokeFinalHandler = async (router, method, path, reqOverrides = {}) => {
   const layer = router.stack.find(
     (entry) =>
@@ -147,23 +149,36 @@ describe("Backend hot-path response-time optimizations", () => {
     expect(sqlLog[2].sql).toContain("INNER JOIN test_series ts");
   });
 
-  it("series GET /:slug avoids series_id::text casts and reuses cached static metadata", async () => {
+  it("coalesces cold series metadata requests and reports actual published catalog counts", async () => {
     const sqlLog = [];
-    mockDbHelpers.findOne.mockResolvedValue({
+    const series = {
       id: 33,
       slug: "ssc-cgl-2026-tier-2",
       title: "SSC CGL 2026 Tier 2",
       category: "cat-1",
       examId: "exam-1",
       isActive: true,
-    });
+      totalTests: 999,
+      freeTests: 999,
+      users: "125k",
+      sections: [{ name: "Stale section", freeTestCount: 999 }],
+    };
+    mockDbHelpers.findOne.mockResolvedValue(series);
+    mockDbHelpers.find.mockResolvedValue([series, { ...series, id: 55 }]);
     mockPoolQuery.mockImplementation(async (sql, params) => {
       sqlLog.push({ sql, params });
       if (/FROM tests/i.test(sql)) {
-        return { rows: [{ actual_count: "12", free_count: "2" }] };
+        return {
+          rows: [
+            { series_id: 33, category: "PYPs", is_pyq: true, pyq_year: 2022, test_count: 8, free_count: 2 },
+            { series_id: 33, category: "PYPs", is_pyq: true, pyq_year: 2025, test_count: 4, free_count: 0 },
+            { series_id: 33, is_live: true, test_count: 7, free_count: 7 },
+            { series_id: 33, test_type: "quiz", test_count: 3, free_count: 3 },
+          ],
+        };
       }
       if (/FROM enrollments/i.test(sql)) {
-        return { rows: [{ count: "45" }] };
+        return { rows: [{ series_id: 33, count: 45 }] };
       }
       if (/FROM stages/i.test(sql)) {
         return { rows: [{ id: 1, name: "Tier 2" }] };
@@ -177,23 +192,99 @@ describe("Backend hot-path response-time optimizations", () => {
       return { rows: [] };
     });
 
-    const first = await invokeFinalHandler(seriesRouter, "GET", "/:slug", {
-      params: { slug: "ssc-cgl-2026-tier-2" },
-    });
+    const requests = Array.from({ length: 12 }, () =>
+      invokeFinalHandler(seriesRouter, "GET", "/:slug", {
+        params: { slug: series.slug },
+      }),
+    );
+    const [first, ...rest] = await Promise.all(requests);
     expect(first.statusCode).toBe(200);
-    expect(first.body.data.totalTests).toBe(12);
-    expect(first.body.data.categoryName).toBe("SSC");
-    expect(first.body.data.examName).toBe("SSC CGL");
-    expect(sqlLog.every((q) => !q.sql.includes("series_id::text"))).toBe(true);
-
-    // Second request uses 60s cached static metadata (no exam_categories/exams/stages queries)
-    sqlLog.length = 0;
-    const second = await invokeFinalHandler(seriesRouter, "GET", "/:slug", {
-      params: { slug: "ssc-cgl-2026-tier-2" },
+    expect(rest.every((res) => res.statusCode === 200)).toBe(true);
+    expect(first.body.data).toMatchObject({
+      totalTests: 12,
+      freeTests: 2,
+      enrollmentCount: 45,
+      categoryName: "SSC",
+      examName: "SSC CGL",
+      testCounts: {
+        "Previous Year Papers (2022 - 2025)": 12,
+        "Live Tests": 7,
+        "Speed & Topic Quizzes": 3,
+      },
     });
-    expect(second.statusCode).toBe(200);
-    expect(sqlLog.some((q) => /FROM exam_categories/i.test(q.sql))).toBe(false);
-    expect(sqlLog.some((q) => /FROM exams/i.test(q.sql))).toBe(false);
+    const metadataQueries = sqlLog.filter((q) =>
+      /FROM (stages|exams|exam_categories)/i.test(q.sql),
+    );
+    expect(metadataQueries).toHaveLength(3);
+    expect(sqlLog.every((q) => !q.sql.includes("series_id::text"))).toBe(true);
+    expect(sqlLog.find((q) => /FROM tests/i.test(q.sql)).sql).toContain(
+      "GROUP BY series_id, category",
+    );
+    expect(sqlLog.find((q) => /FROM enrollments/i.test(q.sql)).sql).toContain(
+      "WHERE is_active = true",
+    );
+
+    sqlLog.length = 0;
+    const list = await invokeFinalHandler(seriesRouter, "GET", "/");
+    expect(list.statusCode).toBe(200);
+    expect(list.body.data).toEqual([
+      expect.objectContaining({ id: 33, totalTests: 12, freeTests: 2, enrollmentCount: 45 }),
+      expect.objectContaining({ id: 55, totalTests: 0, freeTests: 0, enrollmentCount: 0, testCounts: {} }),
+    ]);
+    expect(sqlLog).toHaveLength(2);
+  });
+
+  it("does not publish legacy counters as actual counts when the catalog database query fails", async () => {
+    mockDbHelpers.find.mockResolvedValue([{ id: 33, totalTests: 999 }]);
+    mockPoolQuery.mockRejectedValue(new Error("Catalog lookup failed"));
+    const { statusCode, body } = await invokeFinalHandler(seriesRouter, "GET", "/");
+    expect(statusCode).toBe(500);
+    expect(body.success).toBe(false);
+    expect(body.data).toBeUndefined();
+  });
+
+  it("keeps absent assessment metadata unknown and reports saved zero and numeric penalties", () => {
+    expect(toPublicTestDTO({ id: 1 })).toMatchObject({
+      rating: null,
+      duration: null,
+      marks: null,
+      totalMarks: null,
+      marksPerQuestion: null,
+      passingMarks: null,
+      negativeMarks: null,
+      negativeMarking: null,
+      timingPolicy: null,
+    });
+    expect(toPublicTestDTO({
+      id: 2,
+      duration: 15,
+      total_marks: 0,
+      marks_per_question: "0",
+      passing_marks: 0,
+      negative_marking: "0",
+      rating: 0,
+      is_pyq: true,
+      pyq_year: 2025,
+    })).toMatchObject({
+      duration: 15,
+      totalMarks: 0,
+      marksPerQuestion: 0,
+      passingMarks: 0,
+      negativeMarks: 0,
+      negativeMarking: false,
+      rating: 0,
+      isPyq: true,
+      pyqYear: 2025,
+      timingPolicy: { durationSeconds: 900 },
+    });
+    expect(toPublicTestDTO({ negative_marking: "0.33" })).toMatchObject({
+      negativeMarking: true,
+      negativeMarks: 0.33,
+    });
+    expect(toPublicTestDTO({ negative_marking: true })).toMatchObject({
+      negativeMarking: true,
+      negativeMarks: null,
+    });
   });
 
   it("getAttemptedTestsPayload uses single 1-RTT JOIN query when Postgres pool is available", async () => {

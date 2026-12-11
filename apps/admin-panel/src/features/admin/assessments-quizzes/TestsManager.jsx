@@ -101,7 +101,9 @@ import {
 const FullTestImportModal = lazy(
   () => import("./components/FullTestImportModal"),
 );
-import SECTION_PRESETS from "../../../shared/config/sectionPresets.js";
+import SECTION_PRESETS, {
+  buildSectionPresetPayload,
+} from "../../../shared/config/sectionPresets.js";
 import { EmptyState } from "../../../shared/components/ui/EmptyState.jsx";
 import Pagination from "../../../shared/components/common/Pagination.jsx";
 
@@ -1977,7 +1979,7 @@ function TestsManager() {
       setSaving(true);
       const res = await adminAPI.applySectionPreset({
         testId,
-        sections: preset.sections,
+        sections: buildSectionPresetPayload(preset),
       });
       if (res.data?.success) {
         const { linked, created, skipped } = res.data.data;

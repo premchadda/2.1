@@ -235,3 +235,115 @@ export function formatPyqSourceLabel(question, sourceConfig, source) {
 
   return parts.length ? parts.join(" ") : null;
 }
+
+export function readRecordedNumber(...values) {
+  for (const value of values) {
+    if (typeof value !== "number" && typeof value !== "string") continue;
+    if (typeof value === "string" && !value.trim()) continue;
+    const number = Number(value);
+    if (Number.isFinite(number)) return number;
+  }
+  return null;
+}
+
+export function getRecordedMarking(question, test) {
+  return {
+    positive: readRecordedNumber(
+      question?.marks,
+      question?.positiveMarks,
+      question?.positive_marks,
+      test?.marksPerQuestion,
+      test?.marks_per_question,
+      test?.positiveMarks,
+      test?.positive_marks,
+    ),
+    negative: readRecordedNumber(
+      question?.negativeMarks,
+      question?.negative_marks,
+      test?.negativeMarking,
+      test?.negative_marking,
+      test?.negativeMarks,
+      test?.negative_marks,
+    ),
+  };
+}
+
+export function getRecordedMaxScore(test) {
+  const saved = readRecordedNumber(
+    test?.maxScore,
+    test?.totalMarks,
+    test?.total_marks,
+  );
+  if (saved !== null) return saved;
+  const count = readRecordedNumber(test?.totalQuestions, test?.total_questions);
+  const { positive } = getRecordedMarking(null, test);
+  return count === null || positive === null ? null : count * positive;
+}
+
+export function getRecordedQuestionScore(question, test, { skipped, correct }) {
+  if (skipped) return 0;
+  const saved = readRecordedNumber(
+    question?.marksObtained,
+    question?.marks_obtained,
+    question?.earnedMarks,
+    question?.earned_marks,
+  );
+  if (saved !== null) return saved;
+  const { positive, negative } = getRecordedMarking(question, test);
+  return correct ? positive : negative === null ? null : -Math.abs(negative);
+}
+
+export function getRecordedInstructionSections(test, count, sectional) {
+  const duration = readRecordedNumber(test?.duration);
+  if (Array.isArray(test?.sections) && test.sections.length) {
+    return test.sections.map((section) => {
+      const sec = readRecordedNumber(
+        section.timeLimit,
+        section.time_limit,
+        section.durationSeconds,
+      );
+      return {
+        name: section.name || section.section_name || "Unnamed section",
+        questionCount: readRecordedNumber(
+          section.questionCount,
+          section.question_count,
+          section.totalQuestions,
+          section.total_questions,
+        ),
+        totalMarks: readRecordedNumber(section.totalMarks, section.total_marks),
+        timeLimit: sectional
+          ? sec !== null
+            ? sec / 60
+            : readRecordedNumber(
+                section.durationMinutes,
+                section.duration_minutes,
+                section.duration,
+              )
+          : null,
+      };
+    });
+  }
+  const raw = test?.testSections;
+  const names = (
+    Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : []
+  )
+    .filter((name) => typeof name === "string" && name.trim())
+    .map((name) => name.trim());
+  if (names.length)
+    return names.map((name) => ({
+      name,
+      questionCount: null,
+      totalMarks: null,
+      timeLimit: null,
+    }));
+  return sectional
+    ? []
+    : [
+        {
+          name: "Full Test",
+          questionCount: count,
+          totalMarks: getRecordedMaxScore(test),
+          timeLimit: duration,
+        },
+      ];
+}

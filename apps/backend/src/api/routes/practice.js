@@ -2258,7 +2258,7 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
       if (Number.isInteger(topicId) && topicId > 0) {
         engineJobs.push(
           nodeEngineService
-            .recordAttempt(userId, topicId, isCorrect, timeSpent || 45)
+            .recordAttempt(userId, topicId, isCorrect, safeTimeTakenSec)
             .catch((e) => logger.warn("[Practice NodeEngine]", e.message)),
           adaptiveDifficultyService
             .updatePerformance(userId, topicId, isCorrect, timeSpent)

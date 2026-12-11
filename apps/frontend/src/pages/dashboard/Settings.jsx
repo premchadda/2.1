@@ -882,12 +882,11 @@ export default function Settings() {
                   <Crown className="w-4 h-4" /> Trstprep Pro
                 </div>
                 <p className="text-xs text-slate-300 mb-3 leading-relaxed">
-                  Unlock all{" "}
+                  Unlock{" "}
                   {platformStats.mockTests > 0
-                    ? `${platformStats.mockTests.toLocaleString()}+`
-                    : "500+"}{" "}
-                  mock tests, previous year papers, and instant AI doubt
-                  solving.
+                    ? `${platformStats.mockTests.toLocaleString()} mock tests`
+                    : "available mock tests"}
+                  , previous year papers, and instant AI doubt solving.
                 </p>
                 <Link
                   to="/pass"
@@ -2046,7 +2045,9 @@ export default function Settings() {
                         All-Access Pass
                       </div>
                       <div className="text-sm sm:text-base font-bold text-white">
-                        500+ Mocks & PYPs
+                        {platformStats.mockTests > 0
+                          ? `${platformStats.mockTests.toLocaleString()} Mock Tests`
+                          : "Mock Tests & PYPs"}
                       </div>
                     </div>
                   </div>
@@ -2081,7 +2082,9 @@ export default function Settings() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     {[
-                      `${platformStats.mockTests > 0 ? `${platformStats.mockTests.toLocaleString()}+` : "500+"} Full-Length & Sectional Mock Tests`,
+                      platformStats.mockTests > 0
+                        ? `${platformStats.mockTests.toLocaleString()} Full-Length & Sectional Mock Tests`
+                        : "Full-Length & Sectional Mock Tests",
                       "Official Previous Year Papers (PYPs) with Shift Solutions",
                       "Real-Time National Rank & Percentile Prediction",
                       "Unlimited Re-Attempt Mode in Practice Lab",

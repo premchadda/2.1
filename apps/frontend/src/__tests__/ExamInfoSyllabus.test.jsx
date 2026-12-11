@@ -59,10 +59,18 @@ describe("ExamInfo Syllabus tab", () => {
         examId: "ssc-cgl",
         title: "SSC CGL",
         categoryId: 1,
-        syllabus:
-          "Quantitative Aptitude: arithmetic and advanced maths\nGeneral Awareness: static and current affairs",
+        syllabus: "Unscoped syllabus to ignore",
       },
     ]);
+    getExamYearlyData.mockResolvedValue({
+      data: { data: { 2026: {
+        syllabus: "Quantitative Aptitude: arithmetic and advanced maths\nGeneral Awareness: static and current affairs",
+      } } },
+    });
+    api.get.mockResolvedValue({ data: { data: {
+      id: 1, examId: "ssc-cgl", categoryId: 1, title: "SSC CGL",
+
+    } } });
 
     renderExam();
     await openSyllabusTab(user);
@@ -77,7 +85,7 @@ describe("ExamInfo Syllabus tab", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("falls back to the curated tier table when the database syllabus is empty", async () => {
+  it("does not invent a syllabus when the database syllabus is empty", async () => {
     const user = userEvent.setup();
     getExams.mockReset().mockResolvedValue([
       {
@@ -92,10 +100,8 @@ describe("ExamInfo Syllabus tab", () => {
     renderExam();
     await openSyllabusTab(user);
 
-    expect(await screen.findByText("Tier-I Syllabus")).toBeInTheDocument();
-    expect(
-      screen.getByText("General Intelligence & Reasoning"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/syllabus has not been published yet/i)).toBeInTheDocument();
+    expect(screen.queryByText("Tier-I Syllabus")).not.toBeInTheDocument();
   });
 
   it("shows an explicit empty state when no syllabus source has content", async () => {

@@ -1,4 +1,10 @@
 import {
+  getRecordedMarking,
+  getRecordedMaxScore,
+  getRecordedQuestionScore,
+  readRecordedNumber,
+} from "../../shared/lib/questionUtils.js";
+import {
   isAttemptAnswerBlank,
   matchesTypedAnswer,
 } from "../../shared/utils/attemptAnswers.js";
@@ -129,50 +135,9 @@ const buildSubjectBreakdown = (result) => {
   if (!result?.questions) return {};
   const breakdown = {};
 
-  const defaultMarks = Number(
-    result.positiveMarks ??
-      result.positive_marks ??
-      result.marksPerQuestion ??
-      result.marks_per_question ??
-      2,
-  );
-  const defaultNeg = Number(
-    result.negativeMarks ??
-      result.negative_marks ??
-      (defaultMarks > 0
-        ? defaultMarks === 2
-          ? 0.5
-          : defaultMarks === 1
-            ? 0.33
-            : Number((defaultMarks * 0.25).toFixed(2))
-        : 0.5),
-  );
-
   result.questions.forEach((q) => {
     const section = q.section || q.subject || "General";
-
-    const qMarks = Number(
-      q.marks && !isNaN(q.marks) && Number(q.marks) > 0
-        ? q.marks
-        : defaultMarks,
-    );
-    const qNeg = Number(
-      q.negativeMarks !== undefined &&
-        q.negativeMarks !== null &&
-        !isNaN(q.negativeMarks) &&
-        Number(q.negativeMarks) >= 0
-        ? q.negativeMarks
-        : defaultNeg !== undefined &&
-            defaultNeg !== null &&
-            !isNaN(defaultNeg) &&
-            Number(defaultNeg) >= 0
-          ? defaultNeg
-          : qMarks === 2
-            ? 0.5
-            : qMarks === 1
-              ? 0.33
-              : Number((qMarks * 0.25).toFixed(2)),
-    );
+    const { positive: qMarks, negative: qNeg } = getRecordedMarking(q, result);
 
     if (!breakdown[section]) {
       breakdown[section] = {
@@ -188,20 +153,12 @@ const buildSubjectBreakdown = (result) => {
       };
     }
     breakdown[section].total++;
-    breakdown[section].maxScore += qMarks;
+    addRecordedValue(breakdown[section], "maxScore", qMarks);
 
     const qTime = Number(q.timeTaken || q.timeSpent || 0);
     breakdown[section].timeSpent += qTime;
 
-    if (isSkippedQuestion(q)) {
-      breakdown[section].unattempted++;
-    } else if (isCorrectQuestion(q)) {
-      breakdown[section].correct++;
-      breakdown[section].score += qMarks;
-    } else {
-      breakdown[section].wrong++;
-      breakdown[section].score -= qNeg;
-    }
+    addRecordedQuestion(breakdown[section], q, result);
   });
 
   // If per-question times sum to 0, check sectionTimers/sectionTimings or overall timeSpent
@@ -212,22 +169,6 @@ const buildSubjectBreakdown = (result) => {
     }
   });
 
-  const totalCalculatedTime = Object.values(breakdown).reduce(
-    (s, b) => s + b.timeSpent,
-    0,
-  );
-  const overallTotalTime = Number(result.timeSpent || result.timeTaken || 0);
-  if (
-    totalCalculatedTime === 0 &&
-    overallTotalTime > 0 &&
-    result.questions.length > 0
-  ) {
-    Object.keys(breakdown).forEach((sec) => {
-      const ratio = breakdown[sec].total / result.questions.length;
-      breakdown[sec].timeSpent = Math.round(overallTotalTime * ratio);
-    });
-  }
-
   return breakdown;
 };
 
@@ -236,24 +177,21 @@ const buildSubjectBreakdown = (result) => {
  * section path (e.g. "Paper-I / Part A / English" contributes to all three
  * nodes), so results can be read at paper, part and section level alike.
  */
-const resultMarkDefaults = (result) => {
-  const defaultMarks = Number(
-    result.positiveMarks ??
-      result.positive_marks ??
-      result.marksPerQuestion ??
-      result.marks_per_question ??
-      2,
+const addRecordedValue = (row, key, value) => {
+  row[key] = row[key] === null || value === null ? null : row[key] + value;
+};
+
+const addRecordedQuestion = (row, question, test) => {
+  const skipped = isSkippedQuestion(question);
+  const correct = !skipped && isCorrectQuestion(question);
+  if (skipped) row.unattempted++;
+  else if (correct) row.correct++;
+  else row.wrong++;
+  addRecordedValue(
+    row,
+    "score",
+    getRecordedQuestionScore(question, test, { skipped, correct }),
   );
-  const defaultNeg = Number(
-    result.negativeMarks ??
-      result.negative_marks ??
-      (defaultMarks === 2
-        ? 0.5
-        : defaultMarks === 1
-          ? 0.33
-          : defaultMarks * 0.25),
-  );
-  return { defaultMarks, defaultNeg };
 };
 
 const questionSubjectLabel = (q) => {
@@ -265,7 +203,6 @@ const questionSubjectLabel = (q) => {
 
 export const buildSectionPathRollup = (result) => {
   if (!result?.questions) return [];
-  const { defaultMarks, defaultNeg } = resultMarkDefaults(result);
   const rows = new Map();
   const ensure = (pathKey, label, depth) => {
     if (!rows.has(pathKey)) {
@@ -292,24 +229,14 @@ export const buildSectionPathRollup = (result) => {
       .map((s) => s.trim())
       .filter(Boolean);
     const parts = segments.length ? segments : ["General"];
-    const qMarks = Number(q.marks) > 0 ? Number(q.marks) : defaultMarks;
-    const qNeg = Number.isFinite(Number(q.negativeMarks ?? q.negative_marks))
-      ? Number(q.negativeMarks ?? q.negative_marks)
-      : defaultNeg;
+    const { positive: qMarks } = getRecordedMarking(q, result);
     const qTime = Number(q.timeTaken || q.timeSpent || 0);
     for (let i = 0; i < parts.length; i++) {
       const row = ensure(parts.slice(0, i + 1).join(" / "), parts[i], i);
       row.total++;
-      row.maxScore += qMarks;
+      addRecordedValue(row, "maxScore", qMarks);
       row.timeSpent += qTime;
-      if (isSkippedQuestion(q)) row.unattempted++;
-      else if (isCorrectQuestion(q)) {
-        row.correct++;
-        row.score += qMarks;
-      } else {
-        row.wrong++;
-        row.score -= qNeg;
-      }
+      addRecordedQuestion(row, q, result);
     }
   });
   return [...rows.values()];
@@ -322,7 +249,6 @@ export const buildSectionPathRollup = (result) => {
  */
 export const buildSectionSubjectRollup = (result) => {
   if (!result?.questions) return [];
-  const { defaultMarks, defaultNeg } = resultMarkDefaults(result);
   const rows = new Map();
   const ensure = (pathKey, label, depth, subject) => {
     const key = pathKey + "::" + subject;
@@ -352,10 +278,7 @@ export const buildSectionSubjectRollup = (result) => {
       .filter(Boolean);
     const parts = segments.length ? segments : ["General"];
     const subject = questionSubjectLabel(q);
-    const qMarks = Number(q.marks) > 0 ? Number(q.marks) : defaultMarks;
-    const qNeg = Number.isFinite(Number(q.negativeMarks ?? q.negative_marks))
-      ? Number(q.negativeMarks ?? q.negative_marks)
-      : defaultNeg;
+    const { positive: qMarks } = getRecordedMarking(q, result);
     const qTime = Number(q.timeTaken || q.timeSpent || 0);
     for (let i = 0; i < parts.length; i++) {
       const row = ensure(
@@ -365,16 +288,9 @@ export const buildSectionSubjectRollup = (result) => {
         subject,
       );
       row.total++;
-      row.maxScore += qMarks;
+      addRecordedValue(row, "maxScore", qMarks);
       row.timeSpent += qTime;
-      if (isSkippedQuestion(q)) row.unattempted++;
-      else if (isCorrectQuestion(q)) {
-        row.correct++;
-        row.score += qMarks;
-      } else {
-        row.wrong++;
-        row.score -= qNeg;
-      }
+      addRecordedQuestion(row, q, result);
     }
   });
   return [...rows.values()];
@@ -477,13 +393,8 @@ function TestResult() {
 
   useEffect(() => {
     if (result) {
-      const maxScore =
-        result.maxScore ||
-        result.totalMarks ||
-        (result.totalQuestions || 0) *
-          (result.marksPerQuestion || result.positiveMarks || 2);
-      const pct =
-        result.totalQuestions > 0 ? (result.score / maxScore) * 100 : 0;
+      const maxScore = getRecordedMaxScore(result);
+      const pct = maxScore > 0 ? (result.score / maxScore) * 100 : 0;
       const attemptKey =
         attemptIdFromState ||
         `${testId}-${result.score}-${result.totalQuestions}`;
@@ -571,37 +482,8 @@ function TestResult() {
                 ansFromList?.selectedOption ??
                 ansFromList?.userAnswer;
 
-              const rawMarks = Number(
-                q.marks && !isNaN(q.marks) && Number(q.marks) > 0
-                  ? q.marks
-                  : mapped.marks &&
-                      !isNaN(mapped.marks) &&
-                      Number(mapped.marks) > 0
-                    ? mapped.marks
-                    : (resultData.marksPerQuestion ??
-                      resultData.positiveMarks ??
-                      2),
-              );
-
-              const rawNegativeMarks = Number(
-                q.negativeMarks !== undefined &&
-                  q.negativeMarks !== null &&
-                  !isNaN(q.negativeMarks) &&
-                  Number(q.negativeMarks) >= 0
-                  ? q.negativeMarks
-                  : resultData.negativeMarks !== undefined &&
-                      resultData.negativeMarks !== null &&
-                      !isNaN(resultData.negativeMarks) &&
-                      Number(resultData.negativeMarks) >= 0
-                    ? resultData.negativeMarks
-                    : rawMarks > 0
-                      ? rawMarks === 2
-                        ? 0.5
-                        : rawMarks === 1
-                          ? 0.33
-                          : Number((rawMarks * 0.25).toFixed(2))
-                      : 0.5,
-              );
+              const { positive: rawMarks, negative: rawNegativeMarks } =
+                getRecordedMarking(q, resultData);
 
               return {
                 ...mapped,
@@ -623,6 +505,11 @@ function TestResult() {
                 timeSpent: Number(rawTime || 0),
                 marks: rawMarks,
                 negativeMarks: rawNegativeMarks,
+                marksObtained: readRecordedNumber(
+                  q.marksObtained,
+                  q.marks_obtained,
+                  ansFromList?.marksObtained,
+                ),
               };
             });
 
@@ -636,34 +523,21 @@ function TestResult() {
               originalIndex: idx + 1,
             }));
 
-            // Recompute the score from evaluated questions when the backend
-            // score is missing OR clamped to 0. A backend 0 is treated the
-            // same as missing ONLY when answers exist to recompute from
-            // (hasEvaluatedQuestions); otherwise a genuine 0 is trusted.
-            let computedScore = 0;
-            let hasEvaluatedQuestions = false;
-            resultData.questions.forEach((q) => {
-              if (!isSkippedQuestion(q)) {
-                hasEvaluatedQuestions = true;
-                const isCorr = isCorrectQuestion(q);
-                if (isCorr) {
-                  computedScore += Number(q.marks ?? 2);
-                } else {
-                  computedScore -= Number(
-                    q.negativeMarks !== undefined ? q.negativeMarks : 0.5,
-                  );
-                }
-              }
-            });
             if (
-              hasEvaluatedQuestions &&
-              (resultData.score === undefined ||
-                resultData.score === null ||
-                Number.isNaN(Number(resultData.score)) ||
-                (resultData.questionsPinned !== true &&
-                  Number(resultData.score) === 0))
+              readRecordedNumber(resultData.score) === null &&
+              resultData.questions.length
             ) {
-              resultData.score = Number(computedScore.toFixed(2));
+              const saved = resultData.questions.map((q) =>
+                getRecordedQuestionScore(q, resultData, {
+                  skipped: isSkippedQuestion(q),
+                  correct: isCorrectQuestion(q),
+                }),
+              );
+              if (saved.every((value) => value !== null)) {
+                resultData.score = Number(
+                  saved.reduce((total, value) => total + value, 0).toFixed(2),
+                );
+              }
             }
           }
           setResult(resultData);
@@ -694,21 +568,9 @@ function TestResult() {
     const fetchLeaderboard = async () => {
       try {
         setLeaderboardLoading(true);
-        let res = null;
-        if (testId) {
-          try {
-            res = await apiClient.get(`/api/leaderboards?testId=${testId}`);
-          } catch {
-            // Try series fallback
-          }
-        }
-        if (!res?.data?.data?.length && !res?.data?.length && seriesId) {
-          try {
-            res = await apiClient.get(`/api/leaderboards?seriesId=${seriesId}`);
-          } catch {
-            // Non-fatal fallback
-          }
-        }
+        const res = testId
+          ? await apiClient.get("/api/leaderboards", { params: { testId } })
+          : null;
         if (!isMounted) return;
         setLeaderboardEntries(
           normalizeLeaderboardPayload(res, result, isProUser),
@@ -848,26 +710,11 @@ function TestResult() {
           unattempted: data.unattempted,
           total: data.total,
           score: data.score,
-          maxScore:
-            data.maxScore ||
-            data.total *
-              (data.positiveMarks ||
-                result?.marksPerQuestion ||
-                result?.positiveMarks ||
-                2),
+          maxScore: data.maxScore,
           timeSpent: data.timeSpent,
           avgSpeed: avgSecSpeed,
-          positiveMarks:
-            data.positiveMarks ||
-            result?.marksPerQuestion ||
-            result?.positiveMarks ||
-            2,
-          negativeMarks:
-            data.negativeMarks !== undefined
-              ? data.negativeMarks
-              : result?.negativeMarks !== undefined
-                ? result?.negativeMarks
-                : 0.5,
+          positiveMarks: data.positiveMarks,
+          negativeMarks: data.negativeMarks,
         };
       }),
     [subjectBreakdown, result],
@@ -1156,11 +1003,7 @@ function TestResult() {
     });
   };
 
-  const maxScore =
-    result.maxScore ||
-    result.totalMarks ||
-    (result.totalQuestions || 0) *
-      (result.marksPerQuestion || result.positiveMarks || 2);
+  const maxScore = getRecordedMaxScore(result);
   const scorePct = maxScore > 0 ? ((result.score || 0) / maxScore) * 100 : 0;
   const getBadge = (pct) => {
     if (pct >= 85)
@@ -1220,7 +1063,7 @@ function TestResult() {
 
   // Section Scorecard data with high-precision analytics
   const formatScoreValue = (val) => {
-    if (val === undefined || val === null || isNaN(val)) return "0";
+    if (val === undefined || val === null || isNaN(val)) return "—";
     const num = Number(val);
     return Number.isInteger(num) ? num.toString() : num.toFixed(1);
   };
@@ -1466,15 +1309,10 @@ function TestResult() {
                           }`}
                           style={{ fontFamily: "'JetBrains Mono', monospace" }}
                         >
-                          {formatScoreValue(result.score || 0)}
+                          {formatScoreValue(result.score)}
                         </span>
                         <span className="text-[9px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-0.5">
-                          /{" "}
-                          {maxScore ||
-                            totalQuestions *
-                              (result.marksPerQuestion ||
-                                result.positiveMarks ||
-                                2)}
+                          / {maxScore ?? "—"}
                         </span>
                       </div>
                     </div>
@@ -1718,14 +1556,7 @@ function TestResult() {
               />
 
               {/* ── Section 4: Rank Predictor ── */}
-              <RankPredictorCard
-                result={result}
-                maxScore={
-                  maxScore ||
-                  totalQuestions *
-                    (result.marksPerQuestion || result.positiveMarks || 2)
-                }
-              />
+              <RankPredictorCard result={result} maxScore={maxScore} />
 
               {/* ── Section 5: Compare with Topper & Cohort Avg ── */}
               <TopperComparisonSection
@@ -1737,11 +1568,7 @@ function TestResult() {
                 wrongCount={wrongCount}
                 overallAccuracy={overallAccuracy}
                 totalQuestions={totalQuestions}
-                maxScore={
-                  maxScore ||
-                  totalQuestions *
-                    (result.marksPerQuestion || result.positiveMarks || 2)
-                }
+                maxScore={maxScore}
                 formatScoreValue={formatScoreValue}
                 formatTime={formatDuration}
               />
@@ -1759,11 +1586,7 @@ function TestResult() {
                   correctCount={correctCount}
                   wrongCount={wrongCount}
                   skippedCount={skippedCount}
-                  maxScore={
-                    maxScore ||
-                    totalQuestions *
-                      (result.marksPerQuestion || result.positiveMarks || 2)
-                  }
+                  maxScore={maxScore}
                   formatScoreValue={formatScoreValue}
                 />
               </div>
@@ -1839,11 +1662,7 @@ function TestResult() {
               result={result}
               leaderboardEntries={leaderboardEntries}
               leaderboardLoading={leaderboardLoading}
-              maxScore={
-                maxScore ||
-                totalQuestions *
-                  (result.marksPerQuestion || result.positiveMarks || 2)
-              }
+              maxScore={maxScore}
               formatScoreValue={formatScoreValue}
             />
 
@@ -1855,11 +1674,7 @@ function TestResult() {
               correctCount={correctCount}
               wrongCount={wrongCount}
               skippedCount={skippedCount}
-              maxScore={
-                maxScore ||
-                totalQuestions *
-                  (result.marksPerQuestion || result.positiveMarks || 2)
-              }
+              maxScore={maxScore}
               formatScoreValue={formatScoreValue}
             />
           </aside>

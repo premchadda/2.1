@@ -7,7 +7,7 @@ export class NodeEngineService {
   }
 
   // 1. Calculate student mastery score (0.0 to 1.0)
-  calculateMastery(correct, total, timeSpentSeconds = 60) {
+  calculateMastery(correct, total, timeSpentSeconds = null) {
     if (!total || total <= 0) return 0.0;
     const accuracy = correct / total;
     // Speed factor only penalizes slowness (fast answers gain nothing above
@@ -224,7 +224,7 @@ export class NodeEngineService {
   }
 
   // 8. Record user attempt & dynamically update Node Engine AI state
-  async recordAttempt(userId, nodeId, isCorrect, timeSpentSeconds = 45) {
+  async recordAttempt(userId, nodeId, isCorrect, timeSpentSeconds = null) {
     // nodeId MUST be a positive integer id of a `nodes` row (the learning
     // graph). Callers historically passed topic ids, question ids, or even
     // topic-name strings — each creates garbage user_node_skill rows keyed

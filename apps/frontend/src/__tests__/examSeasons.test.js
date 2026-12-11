@@ -44,6 +44,6 @@ describe("Exam Season years", () => {
       cutoff: { UR: 120 },
     });
     expect(years[2029]).not.toHaveProperty("applicationStart");
-    expect(years[2022]).toEqual({ vacancy: 17 });
+    expect(years[2022]).toEqual({ vacancy: 17, year: "2022" });
   });
 });

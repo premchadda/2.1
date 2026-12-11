@@ -106,46 +106,17 @@ export function createQuizDuel(initiator, opponent, options = {}) {
   }
 
   const duelId = `duel_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const subject = options.subject || "Quantitative Aptitude";
-  const defaultQuestions = options.questions || [
-    {
-      id: 1,
-      text: "What is 15% of 240?",
-      options: ["32", "36", "40", "42"],
-      correctOption: 1,
-    },
-    {
-      id: 2,
-      text: "If a car travels at 60 km/h for 2.5 hours, what distance does it cover?",
-      options: ["120 km", "140 km", "150 km", "160 km"],
-      correctOption: 2,
-    },
-    {
-      id: 3,
-      text: "Solve: 12 * 8 - 24 / 4",
-      options: ["90", "92", "94", "96"],
-      correctOption: 0,
-    },
-    {
-      id: 4,
-      text: "What is the sum of angles of a quadrilateral?",
-      options: ["180°", "270°", "360°", "540°"],
-      correctOption: 2,
-    },
-    {
-      id: 5,
-      text: "If x + 5 = 12, what is the value of 2x - 3?",
-      options: ["10", "11", "12", "14"],
-      correctOption: 1,
-    },
-  ];
+  const { subject, questions } = options;
+  if (!subject || !Array.isArray(questions) || questions.length === 0) {
+    throw new Error("A subject and published questions are required");
+  }
 
   const duel = {
     duelId,
     subject,
     status: "active",
-    totalQuestions: defaultQuestions.length,
-    questions: defaultQuestions,
+    totalQuestions: questions.length,
+    questions,
     startedAt: new Date().toISOString(),
     participants: {
       [String(initiator.id)]: {

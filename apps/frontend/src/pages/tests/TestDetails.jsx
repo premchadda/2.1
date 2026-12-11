@@ -39,8 +39,6 @@ import {
   getUserAnalytics,
   userAPI,
 } from "../../shared/lib/dataService";
-import { seriesAPI } from "../../shared/lib/seriesAPI.js";
-import { mapTestSeriesToFrontend } from "../../shared/types/index.js";
 import api from "../../shared/lib/api";
 import { toast } from "react-hot-toast";
 
@@ -59,11 +57,11 @@ import {
 } from "../../shared/utils/testClassification";
 import {
   buildCategoryTree,
-  canFilterCglPypYear,
-  getCglPypRecruitmentYear,
-  getCglPypYears,
+  canFilterPypYear,
+  getPypRecruitmentYear,
+  getPypYears,
   getSeriesCategoryLevels,
-  labelCglTierTwoPypCategories,
+  isFullPaperPypCategory,
   createMembershipMatcher,
   MAX_CATEGORY_DEPTH,
   resolveSelectedNode,
@@ -138,6 +136,8 @@ function TestDetails() {
   const [tests, setTests] = useState([]);
   const [suggestedSeries, setSuggestedSeries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [catalogLoadError, setCatalogLoadError] = useState(false);
+  const [loadRevision, setLoadRevision] = useState(0);
   const [animateKey, setAnimateKey] = useState(0);
   const [categoryCounts, setCategoryCounts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -619,12 +619,12 @@ function TestDetails() {
   const categoryTreeState = useMemo(() => {
     if (!allTestCategories.length) return { roots: [], index: null };
     return buildCategoryTree({
-      categories: labelCglTierTwoPypCategories(allTestCategories, series),
+      categories: allTestCategories,
       tests: stageFilteredTests,
       isLiveItem: (t) => !checkIsPermanentTest(t),
       isFreeTest: (t) => getTestAccessType(t) === "FREE",
     });
-  }, [stageFilteredTests, allTestCategories, series]);
+  }, [stageFilteredTests, allTestCategories]);
 
   // Roots keyed by slug for the existing lookup/tab APIs.
   const computedCategories = useMemo(() => {
@@ -640,8 +640,10 @@ function TestDetails() {
     () => getSeriesCategoryLevels(computedCategories, categoryPath),
     [computedCategories, categoryPath],
   );
+  const selectedRoot = computedCategories[categoryPath[0]];
+  const selectedBranch = selectedRoot?.children?.find((child) => child.key === categoryPath[1]);
   const isFullPaperPypBranch =
-    categoryPath[0] === "pyps" && categoryPath[1] === "year-based";
+    selectedRoot?.key === "pyps" && isFullPaperPypCategory(selectedBranch);
 
   // The deepest node selected in the category navigation, resolved against the
   // tree that produced the tab counts — so the filtered list and the counts
@@ -671,9 +673,9 @@ function TestDetails() {
     () => stageFilteredTests.filter(testBelongsToActiveCategory),
     [stageFilteredTests, testBelongsToActiveCategory],
   );
-  const showPypYears = canFilterCglPypYear(series, categoryPath);
+  const showPypYears = canFilterPypYear(selectedRoot, selectedBranch);
   const pypYears = useMemo(
-    () => (showPypYears ? getCglPypYears(categoryTests) : []),
+    () => (showPypYears ? getPypYears(categoryTests) : []),
     [categoryTests, showPypYears],
   );
   const activePypYear = pypYears.includes(selectedPypYear)
@@ -684,7 +686,7 @@ function TestDetails() {
       activePypYear === "all"
         ? categoryTests
         : categoryTests.filter(
-            (test) => getCglPypRecruitmentYear(test) === activePypYear,
+            (test) => getPypRecruitmentYear(test) === activePypYear,
           ),
     [categoryTests, activePypYear],
   );
@@ -945,30 +947,58 @@ function TestDetails() {
     setCategoryCounts(counts);
   }, [computedCategories]);
 
-  // Fetch series, tests, and metadata from API
+  // Only the series, its tests and their category tree are required for the
+  // main catalog. Sidebar requests can finish separately.
   useEffect(() => {
     const controller = new AbortController();
-    const fetchMetadata = async () => {
-      try {
-        const [catsData, examsData, testCatsData, stagesRes] =
-          await Promise.all([
-            getExamCategories(),
-            getExams(),
-            getTestCategories(),
-            api.get("/api/stages").catch(() => null),
-          ]);
-        setCategories(catsData);
-        setExams(examsData);
-        if (testCatsData) {
-          setAllTestCategories(testCatsData);
+    const current = () => !controller.signal.aborted;
+    setLoading(true);
+    setCatalogLoadError(false);
+    setSuggestedSeries([]);
+    setRankings([]);
+    setRankingsLoading(true);
+    setUserStats(null);
+
+    const loadOptional = (request, apply, description) =>
+      request.then((data) => {
+        if (current()) apply(data);
+      }).catch((error) => {
+        if (current()) logger.error(`Failed to fetch ${description}:`, error);
+      });
+
+    void loadOptional(getExamCategories(), setCategories, "exam categories");
+    void loadOptional(getExams(), setExams, "exams");
+    void loadOptional(
+      api.get("/api/stages", { signal: controller.signal }),
+      (response) => {
+        const stages = response?.data?.data;
+        if (Array.isArray(stages)) setDirectStages(stages);
+      },
+      "stages",
+    );
+    if (user) {
+      void loadOptional(getUserAnalytics({ userId: user.id }), (analytics) => {
+        if (analytics && Object.keys(analytics).length) {
+          setUserStats(analytics.summary || analytics);
         }
-        if (stagesRes?.data?.data && Array.isArray(stagesRes.data.data)) {
-          setDirectStages(stagesRes.data.data);
-        }
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        logger.error("Failed to fetch metadata:", err);
+      }, "user analytics");
+    }
+
+    const categoriesReady = getTestCategories().then(
+      (data) => ({ data }),
+      (error) => ({ error }),
+    );
+    const loadRankings = (seriesId) => {
+      if (!seriesId) {
+        setRankingsLoading(false);
+        return;
       }
+      void loadOptional(getTopPerformers(5, seriesId), (response) => {
+        const rows = response.data?.data || response.data || response || [];
+        setRankings(Array.isArray(rows) ? rows : []);
+      }, "rankings").finally(() => {
+        if (current()) setRankingsLoading(false);
+      });
     };
 
     const fetchData = async () => {
@@ -1037,125 +1067,91 @@ function TestDetails() {
             : lookupId;
         } else {
           seriesData = await getTestSeriesById(lookupId);
-          if (!seriesData) {
-            try {
-              const res = await seriesAPI.getById(lookupId);
-              const raw = res.data?.data || res.data;
-              if (raw) seriesData = mapTestSeriesToFrontend(raw);
-            } catch {
-              // Not found
-            }
-          }
         }
 
-        if (allSeries.length === 0) {
-          allSeries = await getTestSeries();
-        }
-
+        if (!current()) return;
         setSeries(seriesData);
-
-        if (seriesData) {
-          const sid = seriesData._id || seriesData.id || lookupId;
-          const testsData = await getTestsBySeriesId(sid);
-
-          // De-duplicate tests by ID to avoid double-counting in UI
-          const uniqueTests = [];
-          const seenIds = new Set();
-          if (Array.isArray(testsData)) {
-            testsData.forEach((test) => {
-              const tid = String(
-                test.id ?? test._id ?? test.public_id ?? test.slug ?? "",
-              );
-              if (!tid) return;
-              if (!seenIds.has(tid)) {
-                seenIds.add(tid);
-                uniqueTests.push(test);
-              }
-            });
-          }
-
-          setTests(uniqueTests);
+        if (!seriesData) {
+          setTests([]);
+          setRankingsLoading(false);
+          return;
         }
 
-        // Fetch suggested series (sorted by admin order, respecting pinning)
-        const targetSid = seriesData?._id || seriesData?.id || lookupId;
-        const related = allSeries
-          .filter(
-            (s) =>
-              s._id !== targetSid && s.id !== targetSid && s.slug !== targetSid,
-          )
-          .filter(
-            (s) => seriesData?.category && s.category === seriesData.category,
-          )
-          .sort((a, b) => {
-            // Pinned items always first
-            if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-            // Sort by admin order
-            return (a.order || 0) - (b.order || 0);
-          })
-          .slice(0, 5);
+        const sid = seriesData._id || seriesData.id || lookupId;
+        loadRankings(sid);
 
-        if (related.length < 5) {
-          const popular = allSeries
+        const catalog = Promise.all([getTestsBySeriesId(sid), categoriesReady]);
+        const relatedRequest = allSeries.length ? Promise.resolve(allSeries) : getTestSeries();
+        void loadOptional(relatedRequest, (relatedSeries) => {
+          // Fetch suggested series (sorted by admin order, respecting pinning)
+          const targetSid = seriesData?._id || seriesData?.id || lookupId;
+          const related = relatedSeries
             .filter(
               (s) =>
-                s._id !== seriesId &&
-                s.id !== seriesId &&
-                !related.find((r) => r._id === s._id),
+                s._id !== targetSid && s.id !== targetSid && s.slug !== targetSid,
+            )
+            .filter(
+              (s) => seriesData?.category && s.category === seriesData.category,
             )
             .sort((a, b) => {
               // Pinned items always first
               if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-              // Sort by admin order first
-              const orderDiff = (a.order || 0) - (b.order || 0);
-              if (orderDiff !== 0) return orderDiff;
-              // If same order, sort by popularity
-              return (b.users || 0) - (a.users || 0);
+              // Sort by admin order
+              return (a.order || 0) - (b.order || 0);
             })
-            .slice(0, 5 - related.length);
-          related.push(...popular);
-        }
+            .slice(0, 5);
 
-        setSuggestedSeries(related);
+          if (related.length < 5) {
+            const popular = relatedSeries
+              .filter(
+                (s) =>
+                  s._id !== seriesId &&
+                  s.id !== seriesId &&
+                  !related.find((r) => r._id === s._id),
+              )
+              .sort((a, b) => {
+                // Pinned items always first
+                if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+                // Sort by admin order first
+                const orderDiff = (a.order || 0) - (b.order || 0);
+                if (orderDiff !== 0) return orderDiff;
+                // If same order, sort by popularity
+                return (b.users || 0) - (a.users || 0);
+              })
+              .slice(0, 5 - related.length);
+            related.push(...popular);
+          }
 
-        // Fetch Rankings for this specific series
-        try {
-          setRankingsLoading(true);
-          const sid = seriesData?._id || seriesData?.id;
-          const rankingsResp = await getTopPerformers(5, sid);
-          const rankingList =
-            rankingsResp.data?.data || rankingsResp.data || rankingsResp || [];
-          setRankings(Array.isArray(rankingList) ? rankingList : []);
-        } catch (rankErr) {
-          logger.error("Failed to fetch rankings:", rankErr);
-          setRankings([]);
-        } finally {
-          setRankingsLoading(false);
-        }
+          setSuggestedSeries(related);
+        }, "suggested series");
 
-        // Fetch User Analytics if logged in
-        if (user) {
-          try {
-            const analytics = await getUserAnalytics();
-            if (analytics && Object.keys(analytics).length) {
-              setUserStats(analytics.summary || analytics);
-            }
-          } catch (analyticsErr) {
-            logger.error("Failed to fetch user analytics:", analyticsErr);
+        const [testsData, categoryResult] = await catalog;
+        if (!current()) return;
+        if (categoryResult.error) throw categoryResult.error;
+        setAllTestCategories(categoryResult.data ?? []);
+
+        const uniqueTests = [];
+        const seenIds = new Set();
+        for (const test of Array.isArray(testsData) ? testsData : []) {
+          const id = String(test.id ?? test._id ?? test.public_id ?? test.slug ?? "");
+          if (id && !seenIds.has(id)) {
+            seenIds.add(id);
+            uniqueTests.push(test);
           }
         }
+        setTests(uniqueTests);
       } catch (error) {
-        if (controller.signal.aborted) return;
-        logger.error("Failed to fetch series:", error);
+        if (!current()) return;
+        logger.error("Failed to fetch series catalog:", error);
+        setCatalogLoadError(true);
       } finally {
-        setLoading(false);
+        if (current()) setLoading(false);
       }
     };
 
-    fetchMetadata();
-    fetchData();
+    void fetchData();
     return () => controller.abort();
-  }, [seriesId, examSlug, location.pathname, user?.id]);
+  }, [seriesId, examSlug, location.pathname, user?.id, loadRevision]);
 
   // Normalize canonical /test-series/:id URLs to the pretty exam-scoped form
   // /:examSlug/test-series/:seriesSlug when the viewer is enrolled.
@@ -1164,7 +1160,7 @@ function TestDetails() {
   // /my URL can resolve to the wrong series. Series-specific URLs are
   // unambiguous. /my URLs are left alone.
   useEffect(() => {
-    if (!series || loading) return;
+    if (!series || loading || catalogLoadError) return;
     if (location.pathname.endsWith("/my")) return;
     const enrolledSeries = user?.enrolledSeries || [];
     const isEnrolled = isSeriesEnrolled(enrolledSeries, series);
@@ -1186,7 +1182,7 @@ function TestDetails() {
         navigate(expectedPath, { replace: true });
       }
     }
-  }, [series, user, location.pathname, navigate, loading]);
+  }, [series, user, location.pathname, navigate, loading, catalogLoadError]);
 
   // Get dynamic labels for category and exam
   const _categoryLabel = useMemo(() => {
@@ -1378,6 +1374,24 @@ function TestDetails() {
               </div>
             </div>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (catalogLoadError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div className="text-center" role="alert">
+          <h1 className="text-2xl font-bold mb-3">Couldn’t load this test series</h1>
+          <p className="mb-4">The catalog didn’t load. Try again.</p>
+          <button
+            type="button"
+            className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white"
+            onClick={() => setLoadRevision((revision) => revision + 1)}
+          >
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -2060,7 +2074,7 @@ function TestDetails() {
                       >
                         {option.label}
                         {(option.count > 0 ||
-                          (level.parent.key === "year-based" &&
+                          (isFullPaperPypCategory(level.parent) &&
                             !option.isSynthetic)) && (
                           <span
                             className={`ml-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-black ${

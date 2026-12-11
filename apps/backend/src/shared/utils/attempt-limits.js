@@ -2,6 +2,8 @@
  * Logic for checking attempt limits based on user pass type
  */
 
+import { FREE_TEST_ATTEMPT_LIMIT } from "../../constants/lifecycle.constants.js";
+
 export const PASS_TYPES = {
   FREE: "free",
   TEST_SERIES: "test_series",
@@ -12,7 +14,7 @@ export const PASS_TYPES = {
 
 export const LIMITS = {
   [PASS_TYPES.FREE]: {
-    total_attempts: 3,
+    total_attempts: FREE_TEST_ATTEMPT_LIMIT,
     mock_tests: "limited",
     chapter_tests: "limited",
     pyq_papers: "limited",
@@ -85,11 +87,10 @@ export function checkAttemptLimit(user, attempts, test) {
       );
     });
 
-    if (validAttempts.length >= 3) {
+    if (validAttempts.length >= FREE_TEST_ATTEMPT_LIMIT) {
       return {
         hasReached: true,
-        message:
-          "You have reached the free limit of 3 completed test attempts. Upgrade to a Test Series or Pro Pass for unlimited access.",
+        message: `You have reached the free limit of ${FREE_TEST_ATTEMPT_LIMIT} completed test attempts. Upgrade to a Test Series or Pro Pass for unlimited access.`,
       };
     }
   }

@@ -314,102 +314,12 @@ router.get("/:id/details", async (req, res) => {
 // @route   POST /api/stages/initialize
 // @desc    Initialize default stages for common exam patterns
 // @access  Admin
-router.post("/initialize", ...adminMutation, async (req, res) => {
-  try {
-    // Check if stages already exist
-    const existingStages = await Stage.findActive();
-    if (existingStages.length > 0) {
-      return res.status(400).json({
-        success: false,
-        message: `Stages already exist (${existingStages.length} found). Delete them first or create manually.`,
-      });
-    }
-
-    // Default stages for common exam patterns
-    const defaultStages = [
-      {
-        name: "Tier 1 (Pre)",
-        slug: "tier-1-pre",
-        description: "Staff Selection Commission - Preliminary Examination",
-        icon: "📋",
-        order: 1,
-        examIds: [1, 2, 3, 4, 5, 6, 7, 8],
-        isActive: true,
-      },
-      {
-        name: "Tier 2 (Mains)",
-        slug: "tier-2-mains",
-        description: "Staff Selection Commission - Mains Examination",
-        icon: "📝",
-        order: 2,
-        examIds: [1, 2, 3, 4, 5, 6, 7, 8],
-        isActive: true,
-      },
-      {
-        name: "CBT 1",
-        slug: "cbt-1",
-        description: "Railway - Computer Based Test 1",
-        icon: "💻",
-        order: 3,
-        examIds: [21, 22, 23, 24, 25],
-        isActive: true,
-      },
-      {
-        name: "CBT 2",
-        slug: "cbt-2",
-        description: "Railway - Computer Based Test 2",
-        icon: "🖥️",
-        order: 4,
-        examIds: [21, 22, 23, 24, 25],
-        isActive: true,
-      },
-      {
-        name: "Prelims",
-        slug: "prelims",
-        description: "Preliminary Examination",
-        icon: "📄",
-        order: 5,
-        examIds: [],
-        isActive: true,
-      },
-      {
-        name: "Mains",
-        slug: "mains",
-        description: "Main Examination",
-        icon: "📑",
-        order: 6,
-        examIds: [],
-        isActive: true,
-      },
-      {
-        name: "Interview",
-        slug: "interview",
-        description: "Personality Test / Interview",
-        icon: "🎯",
-        order: 7,
-        examIds: [],
-        isActive: true,
-      },
-    ];
-
-    const createdStages = [];
-    for (const stageData of defaultStages) {
-      const stage = await Stage.create(stageData);
-      createdStages.push(stage);
-    }
-
-    await invalidateStageCaches();
-    res.status(201).json({
-      success: true,
-      message: `Created ${createdStages.length} default stages`,
-      data: createdStages,
-    });
-  } catch (error) {
-    logger.error("Failed to initialize stages:", error);
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
+router.post("/initialize", ...adminMutation, (_req, res) => {
+  res.status(410).json({
+    success: false,
+    message:
+      "Create stages in Admin and link them to the relevant exam or recruitment cycle. Default stage assignments are no longer seeded.",
+  });
 });
 
 // @route   POST /api/stages

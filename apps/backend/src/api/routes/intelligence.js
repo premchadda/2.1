@@ -24,7 +24,7 @@ import {
 import { generateSocraticHint } from "../../services/core/socraticHintService.js";
 import {
   calculateExamReadiness,
-  HISTORICAL_EXAM_CUTOFFS,
+  listExamReadinessBenchmarks,
 } from "../../services/core/examReadinessService.js";
 
 const router = express.Router();
@@ -99,10 +99,7 @@ router.get("/recommendations", async (req, res) => {
 router.get("/rank-prediction", async (req, res) => {
   try {
     const testId = req.query.testId;
-    const score = Number(req.query.score || 0);
-    const totalStudents = req.query.totalStudents
-      ? Number(req.query.totalStudents)
-      : null;
+    const score = req.query.score;
 
     if (!testId) {
       return res
@@ -113,7 +110,6 @@ router.get("/rank-prediction", async (req, res) => {
     const data = await rankPredictionService.predictRankForScore({
       testId,
       score,
-      totalStudents,
     });
     res.json({ success: true, data });
   } catch (error) {
@@ -392,9 +388,7 @@ router.get("/study-roadmap", async (req, res) => {
 
 router.post("/time-machine", async (req, res) => {
   try {
-    const roadmap =
-      req.body?.roadmap ||
-      (await generatePersonalizedRoadmap(req.user.id, req.body));
+    const roadmap = await generatePersonalizedRoadmap(req.user.id, req.body);
     const simulation = simulateMilestoneTimeMachine(roadmap, req.body);
     res.json({ success: true, data: simulation });
   } catch (error) {
@@ -464,34 +458,26 @@ router.post("/questions/:id/socratic-hint", async (req, res) => {
   }
 });
 
-// Readiness exam-benchmark catalog (Wave 18). Derived from the same
-// HISTORICAL_EXAM_CUTOFFS that calculateExamReadiness uses so the frontend
-// readiness picker always reflects the live, supported benchmarks instead of
-// a hardcoded duplicate.
-router.get("/exam-readiness/priors", async (req, res) => {
-  const priors = Object.entries(HISTORICAL_EXAM_CUTOFFS)
-    .filter(([slug]) => slug !== "default")
-    .map(([slug, spec]) => ({
-      slug,
-      label: spec.examTitle,
-      tier1TotalMarks: spec.tier1TotalMarks,
-      safeScore: spec.safeScore,
-      categories: Object.keys(spec.cutoffs).map((c) => c.toUpperCase()),
-    }));
-  res.json({ success: true, data: priors });
+router.get("/exam-readiness/priors", async (_req, res) => {
+  try {
+    const data = await listExamReadinessBenchmarks();
+    res.json({ success: true, data });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
 });
 
 // Candidate Exam Readiness & Cutoff Percentile Predictor (Wave 18)
 router.get("/exam-readiness", async (req, res) => {
   try {
-    const examSlug =
-      req.query.exam || req.query.examSlug || req.query.examType || "default";
     const category = normalizeReservationCategory(
       req.query.category ?? req.user?.category,
     );
     if (!category) return res.json({ success: true, data: null });
     const result = await calculateExamReadiness(req.user.id, {
-      examSlug,
+      benchmarkId: req.query.benchmarkId,
       category,
     });
     res.json({ success: true, data: result });

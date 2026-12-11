@@ -1,81 +1,83 @@
-import {
+import { jest } from "@jest/globals";
+
+const query = jest.fn();
+jest.unstable_mockModule(
+  "../infrastructure/database/postgres-helpers.js",
+  () => ({
+    pool: { query },
+  }),
+);
+const {
   calculateExamCountdown,
   generatePersonalizedRoadmap,
   simulateMilestoneTimeMachine,
-} from "../services/core/studyRoadmapService.js";
+} = await import("../services/core/studyRoadmapService.js");
 
-describe("Candidate Personalized Study Roadmaps & Milestone Time Machine (Wave 17)", () => {
-  it("should calculate exam countdown and urgency accurately", () => {
-    // 60 days ahead
-    const futureDate = new Date(Date.now() + 60 * 86400000)
-      .toISOString()
-      .slice(0, 10);
-    const result = calculateExamCountdown(futureDate);
+beforeEach(() => query.mockReset());
 
-    expect(result.daysRemaining).toBe(60);
-    expect(result.isUrgent).toBe(false);
-
-    // 15 days ahead (urgent)
-    const urgentDate = new Date(Date.now() + 15 * 86400000)
-      .toISOString()
-      .slice(0, 10);
-    const urgentResult = calculateExamCountdown(urgentDate);
-
-    expect(urgentResult.daysRemaining).toBe(15);
-    expect(urgentResult.isUrgent).toBe(true);
+test("does not invent a target date or assume a season from missing inputs", async () => {
+  expect(calculateExamCountdown()).toEqual({
+    targetExamDate: null,
+    daysRemaining: null,
+    isUrgent: false,
   });
-
-  it("should generate personalized roadmap with syllabus breakdown and milestones", async () => {
-    const roadmap = await generatePersonalizedRoadmap("user-404", {
-      examName: "SSC CGL Tier-1 2026",
-      targetDate: new Date(Date.now() + 90 * 86400000)
-        .toISOString()
-        .slice(0, 10),
-      baseAccuracy: 68.0,
-    });
-
-    expect(roadmap.userId).toBe("user-404");
-    expect(roadmap.targetExam).toBe("SSC CGL Tier-1 2026");
-    expect(roadmap.daysRemaining).toBe(90);
-    expect(roadmap.totalEstimatedHours).toBeGreaterThan(150);
-    expect(roadmap.totalCompletedHours).toBeGreaterThan(0);
-    expect(roadmap.remainingHours).toBe(
-      roadmap.totalEstimatedHours - roadmap.totalCompletedHours,
-    );
-    expect(roadmap.subjects.length).toBe(4);
-    expect(roadmap.milestones).toHaveLength(4);
-
-    const m1 = roadmap.milestones[0];
-    expect(m1.id).toBe("m1");
-    expect(m1.title).toContain("Foundation");
-    expect(m1.targetDate).toBeDefined();
+  expect(await generatePersonalizedRoadmap(1)).toMatchObject({
+    status: "choose-season-and-stage",
+    subjects: [],
+    milestones: [],
   });
+  expect(query).not.toHaveBeenCalled();
+});
 
-  it("should simulate milestone time machine across 30, 45, 60, and 90 min/day scenarios", async () => {
-    const roadmap = await generatePersonalizedRoadmap("user-404", {
-      daysRemaining: 75,
-      baseAccuracy: 70.0,
-    });
-
-    const simulation = simulateMilestoneTimeMachine(roadmap);
-
-    expect(simulation.scenarios).toHaveLength(4);
-    const [sc30, sc45, sc60, sc90] = simulation.scenarios;
-
-    expect(sc30.dailyMinutes).toBe(30);
-    expect(sc45.dailyMinutes).toBe(45);
-    expect(sc60.dailyMinutes).toBe(60);
-    expect(sc90.dailyMinutes).toBe(90);
-
-    // More daily study minutes should yield earlier syllabus finish days and higher readiness
-    expect(sc90.projectedCompletionDays).toBeLessThan(
-      sc30.projectedCompletionDays,
-    );
-    expect(sc90.projectedAccuracy).toBeGreaterThan(sc30.projectedAccuracy);
-    expect(sc90.readinessScore).toBeGreaterThanOrEqual(sc30.readinessScore);
-
-    expect(simulation.recommendedPlan).toBeDefined();
-    expect(simulation.recommendedPlan.dailyMinutes).toBeGreaterThanOrEqual(30);
-    expect(simulation.recommendedPlan.readinessScore).toBeGreaterThan(0);
+test("shows only scoped syllabus from storage without fabricated learner progress", async () => {
+  query.mockResolvedValue({
+    rows: [
+      {
+        title: "Saved season",
+        stage_name: "Paper 1",
+        exam_date: null,
+        subject: "Computer Knowledge",
+        topics: ["Binary"],
+      },
+    ],
   });
+  const data = await generatePersonalizedRoadmap(9, {
+    seasonId: 12,
+    stageId: 3,
+    baseAccuracy: 92,
+  });
+  expect(query.mock.calls[0][1]).toEqual([12, 3]);
+  expect(data).toMatchObject({
+    status: "syllabus-available",
+    targetExam: "Saved season · Paper 1",
+    targetExamDate: null,
+    totalCompletedHours: null,
+    baseAccuracy: null,
+    subjects: [{ subject: "Computer Knowledge", topics: ["Binary"] }],
+  });
+});
+
+test("planning math uses explicit values and does not overwrite zero remaining hours", () => {
+  const result = simulateMilestoneTimeMachine(
+    { daysRemaining: 1 },
+    {
+      remainingHours: 0,
+      dailyMinutes: ["30", 60, null, -1],
+    },
+  );
+  expect(result.scenarios).toEqual([
+    {
+      dailyMinutes: 30,
+      projectedCompletionDays: 0,
+      isFinishedBeforeExam: true,
+    },
+    {
+      dailyMinutes: 60,
+      projectedCompletionDays: 0,
+      isFinishedBeforeExam: true,
+    },
+  ]);
+  expect(
+    simulateMilestoneTimeMachine({}, { dailyMinutes: [30] }).scenarios,
+  ).toEqual([]);
 });

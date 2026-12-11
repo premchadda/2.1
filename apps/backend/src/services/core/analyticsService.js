@@ -665,7 +665,7 @@ export const getUserPerformanceAnalytics = async (
     speedPerQuestion: Number(speedPerQuestion.toFixed(2)),
     totalQuestions,
     totalAttempted,
-    rank: rank || 1,
+    rank: rank ?? null,
     subjectWise,
     topicMasteryRadar,
     efficiencyMatrix,
@@ -680,7 +680,7 @@ export const getUserPerformanceAnalytics = async (
       speedPerQuestion: Number(speedPerQuestion.toFixed(2)),
       totalQuestions,
       totalAttempted,
-      rank: rank || 1,
+      rank: rank ?? null,
       paceCategory,
     },
     trends: performanceTrend,
@@ -809,6 +809,8 @@ export const calculateUserRank = async (userId, _userAvgScore) => {
         SELECT user_id as uid, AVG(score::numeric) as avg_score
         FROM attempts
         WHERE (is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted')
+          AND is_deleted IS NOT TRUE
+          AND score IS NOT NULL
           AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
         GROUP BY user_id
       ),
@@ -825,13 +827,10 @@ export const calculateUserRank = async (userId, _userAvgScore) => {
       return parseInt(result.rows[0].rank);
     }
 
-    const countResult = await pool.query(
-      `SELECT COUNT(DISTINCT user_id) as total FROM attempts`,
-    );
-    return parseInt(countResult.rows[0].total) + 1;
+    return null;
   } catch (error) {
     logger.error("Error calculating rank:", error);
-    return 0;
+    return null;
   }
 };
 

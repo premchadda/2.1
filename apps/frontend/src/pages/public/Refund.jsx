@@ -9,12 +9,12 @@ export default function Refund() {
         <title>Refund Policy | Trstprep</title>
         <meta
           name="description"
-          content="Trstprep refund policy - 7-day money-back guarantee and refund terms."
+          content="Read Trstprep’s refund, eligibility, and cancellation terms."
         />
         <meta property="og:title" content="Refund Policy | Trstprep" />
         <meta
           property="og:description"
-          content="Trstprep refund policy - 7-day money-back guarantee and refund terms."
+          content="Read Trstprep’s refund, eligibility, and cancellation terms."
         />
         <meta property="og:type" content="website" />
         <meta property="og:image" content="/og-image.png" />

@@ -1,4 +1,8 @@
 import {
+  getRecordedMarking,
+  readRecordedNumber,
+} from "../../shared/lib/questionUtils.js";
+import {
   isAttemptAnswerBlank,
   serializeAttemptAnswers,
 } from "../../shared/utils/attemptAnswers.js";
@@ -28,9 +32,6 @@ import {
 import { AlertTriangle, BookOpen } from "lucide-react";
 import "./TestInterface.css";
 
-const DEFAULT_MARKS_PER_QUESTION = 2;
-const DEFAULT_NEGATIVE_MARKS = 0.5;
-
 const PYPTest = () => {
   const { pypId } = useParams();
   const navigate = useNavigate();
@@ -44,6 +45,7 @@ const PYPTest = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attemptId, setAttemptId] = useState(null);
+  const clockRef = useRef(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,16 +80,37 @@ const PYPTest = () => {
         if (!frozenQuestions.length) {
           throw new Error("No questions found for this attempt");
         }
+        const now = Date.now();
+        const serverTime = Date.parse(attemptData.serverTime);
+        const serverEnd = Date.parse(attemptData.serverEndTime);
+        const serverStart = Date.parse(
+          attemptData.serverStartTime ?? attemptData.startTime,
+        );
+        const duration = readRecordedNumber(
+          attemptData.duration,
+          testData.duration,
+        );
+        const elapsed =
+          Number.isFinite(serverTime) && Number.isFinite(serverStart)
+            ? Math.max(0, (serverTime - serverStart) / 1000)
+            : Math.max(0, readRecordedNumber(attemptData.timeSpent) ?? 0);
+        const remaining = Number.isFinite(serverEnd)
+          ? (serverEnd - (Number.isFinite(serverTime) ? serverTime : now)) /
+            1000
+          : duration > 0
+            ? duration * 60 - elapsed
+            : null;
+        if (remaining === null)
+          throw new Error("No published test time limit is available");
+        clockRef.current = {
+          receivedAt: now,
+          deadline: now + Math.max(0, remaining) * 1000,
+          elapsed,
+        };
+        setTimeLeft(Math.max(0, Math.ceil(remaining)));
         setTest(testData);
         setQuestions(frozenQuestions);
         setAttemptId(attemptData.attemptId);
-
-        const duration = (testData.duration || 180) * 60;
-        const endTime = Date.parse(attemptData.serverEndTime);
-        const remaining = Number.isFinite(endTime)
-          ? Math.ceil((endTime - Date.now()) / 1000)
-          : duration - (Number(attemptData.timeSpent) || 0);
-        setTimeLeft(Math.max(0, remaining));
 
         const restoredAnswers = {};
         for (const answer of attemptData.answers ?? []) {
@@ -186,14 +209,13 @@ const PYPTest = () => {
     if (!test || isSubmitted) return;
 
     const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 0) {
-          // Call via ref to avoid stale closure
-          handleSubmitRef.current?.();
-          return 0;
-        }
-        return prev - 1;
-      });
+      if (!clockRef.current) return;
+      const remaining = Math.max(
+        0,
+        Math.ceil((clockRef.current.deadline - Date.now()) / 1000),
+      );
+      setTimeLeft(remaining);
+      if (remaining === 0) handleSubmitRef.current?.();
     }, 1000);
 
     return () => clearInterval(timer);
@@ -247,7 +269,19 @@ const PYPTest = () => {
         `/api/tests/${actualTestId}/submit`,
         {
           attemptId,
-          timeSpent: (test?.duration || 180) * 60 - timeLeft,
+          ...(clockRef.current
+            ? {
+                timeSpent: Math.round(
+                  clockRef.current.elapsed +
+                    Math.max(
+                      0,
+                      (Math.min(Date.now(), clockRef.current.deadline) -
+                        clockRef.current.receivedAt) /
+                        1000,
+                    ),
+                ),
+              }
+            : {}),
           answers: submittedAnswers,
         },
       );
@@ -406,6 +440,7 @@ const PYPTest = () => {
   }
 
   const question = questions[currentQuestion];
+  const { positive, negative } = getRecordedMarking(question, test);
   const progress = ((currentQuestion + 1) / questions.length) * 100;
 
   // Resolve question text (may be an object with language keys like { en: "...", hi: "..." })
@@ -505,36 +540,16 @@ const PYPTest = () => {
                 Q.{currentQuestion + 1}
               </span>
 
-              {Number(
-                question?.negative_marks ??
-                  question?.negativeMarks ??
-                  test?.negativeMarking ??
-                  test?.negativeMarks ??
-                  DEFAULT_NEGATIVE_MARKS,
-              ) > 0 ? (
+              {negative !== null && negative > 0 ? (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-800/80 text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
                   <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-                  <span>
-                    -
-                    {Number(
-                      question?.negative_marks ??
-                        question?.negativeMarks ??
-                        test?.negativeMarking ??
-                        test?.negativeMarks ??
-                        DEFAULT_NEGATIVE_MARKS,
-                    ).toFixed(2)}{" "}
-                    for wrong
-                  </span>
+                  <span>-{negative.toFixed(2)} for wrong</span>
                 </span>
-              ) : (
+              ) : positive !== null ? (
                 <span className="text-slate-400 text-[11px] font-medium shrink-0">
-                  +
-                  {(
-                    test?.marksPerQuestion || DEFAULT_MARKS_PER_QUESTION
-                  ).toFixed(1)}{" "}
-                  Marks
+                  +{positive.toFixed(1)} Marks
                 </span>
-              )}
+              ) : null}
 
               {question && (
                 <span

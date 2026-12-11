@@ -1,7 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import TestDetails from "../pages/tests/TestDetails";
+import { mapTestToFrontend } from "../shared/types/index.js";
 import Contact from "../pages/public/Contact";
 import StudyMaterial from "../pages/study/StudyMaterial";
 import {
@@ -14,6 +17,17 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const catalog = vi.hoisted(() => ({
   getStudyMaterials: vi.fn(),
   getUserAnalytics: vi.fn(),
+  getExamCategories: vi.fn(async () => []),
+  getExams: vi.fn(async () => []),
+  getTestCategories: vi.fn(async () => []),
+  getTestSeries: vi.fn(),
+  getTestSeriesById: vi.fn(),
+  getTestsBySeriesId: vi.fn(),
+  getTopPerformers: vi.fn(),
+  userAPI: {
+    getAttempts: vi.fn(async () => []),
+    getIncompleteAttempts: vi.fn(async () => []),
+  },
 }));
 vi.mock("../shared/lib/api", () => ({ default: api }));
 vi.mock("../shared/lib/dataService", () => catalog);
@@ -22,7 +36,28 @@ vi.mock("../shared/providers/AuthContext", () => ({
 }));
 vi.mock("../shared/components", () => ({
   AnimatedHero: ({ children }) => <div>{children}</div>,
+  TestCard: ({ test }) => <span>{test.title}</span>,
 }));
+
+vi.mock("../shared/hooks/useStages", () => ({
+  useStages: () => ({ stages: [] }),
+}));
+vi.mock("../pages/tests/components/TestDetailsSidebar", () => ({
+  default: () => null,
+}));
+
+const renderSeries = () =>
+  render(
+    <HelmetProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={["/test-series/test-series"]}>
+          <Routes>
+            <Route path="/test-series/:seriesId" element={<TestDetails />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </HelmetProvider>,
+  );
 
 const renderPage = (component) =>
   render(
@@ -130,6 +165,68 @@ describe("published catalog presentation", () => {
         /no videos, notes, or tests have been published here yet/i,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("renders the series without waiting for auxiliary catalog, rankings or analytics", async () => {
+    const pending = new Promise(() => {});
+    api.get.mockRejectedValue(new Error("Stages unavailable"));
+    catalog.getExamCategories.mockRejectedValueOnce(new Error("Exam categories unavailable"));
+    catalog.getTestSeries.mockReturnValue(pending);
+    catalog.getTopPerformers.mockReturnValue(pending);
+    catalog.getUserAnalytics.mockReturnValue(pending);
+    catalog.getTestSeriesById.mockResolvedValue({
+      id: "test-series",
+      _id: 17,
+      slug: "test-series",
+      title: "Published series",
+      category: "ssc",
+      totalTests: 1,
+    });
+    catalog.getTestCategories.mockResolvedValue([
+      { id: 12, name: "Mock Tests", slug: "mock-tests", isActive: true },
+    ]);
+    catalog.getTestsBySeriesId.mockResolvedValue([
+      { id: 42, title: "Actual published test", testCategoryId: 12, type: "Free", status: "published" },
+    ]);
+
+    renderSeries();
+    expect(await screen.findByRole("heading", { name: "Published series" })).toBeInTheDocument();
+    expect(await screen.findByText("Actual published test")).toBeInTheDocument();
+    expect(catalog.getTestsBySeriesId).toHaveBeenCalledWith(17);
+  });
+
+  it("separates unavailable test data from an empty or missing series, and retries", async () => {
+    api.get.mockResolvedValue({ data: { data: [] } });
+    catalog.getTestSeries.mockResolvedValue([]);
+    catalog.getTopPerformers.mockResolvedValue([]);
+    catalog.getUserAnalytics.mockResolvedValue(null);
+    catalog.getTestSeriesById.mockResolvedValue({
+      id: "test-series",
+      _id: 17,
+      slug: "test-series",
+      title: "Published series",
+      category: "ssc",
+      totalTests: 0,
+    });
+    catalog.getTestsBySeriesId.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce([]);
+
+    renderSeries();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load this test series");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Published series" })).toBeInTheDocument();
+    expect(catalog.getTestsBySeriesId).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not replace absent assessment metrics or real zeroes with defaults", () => {
+    expect(mapTestToFrontend({ id: 1 })).toMatchObject({
+      duration: null, totalMarks: null, marksPerQuestion: null, negativeMarks: null,
+    });
+    expect(mapTestToFrontend({ id: 1, marksPerQuestion: "0", negative_marking: "0", total_marks: 0 })).toMatchObject({
+      totalMarks: 0, marksPerQuestion: 0, negativeMarking: false, negativeMarks: 0,
+    });
+    expect(mapTestToFrontend({ id: 1, negative_marking: true })).toMatchObject({
+      negativeMarking: true, negativeMarks: null,
+    });
   });
 
   it("does not count stale aggregates or unopenable PDF stubs, but keeps locked and usable PDFs", () => {

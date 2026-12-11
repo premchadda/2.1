@@ -6,6 +6,10 @@ import {
   flattenCategories as _flattenCategories,
 } from "../../../../shared/utils/questionHelpers.js";
 import {
+  QUESTION_CATEGORY_ALIASES,
+  getQuestionCategoryId,
+} from "../../../../shared/config/questionCategories.js";
+import {
   getCategoryPath,
   getTestCategoryRecord,
 } from "../../../../shared/utils/categoryHelpers.js";
@@ -53,38 +57,6 @@ export const QUESTION_CATEGORIES = [
   },
 ];
 
-// Mapping from question category IDs (tab IDs) to real test category names from DB
-// DB uses: "Mock Tests", "PYPs", "Practice" as category values in tests table
-export const QUESTION_CAT_TO_TEST_CAT_MAP = {
-  "mock-tests": "Mock Tests",
-  pyp: "PYPs",
-  practice: "Practice",
-};
-// Reverse map: DB test category value -> question category ID
-export const TEST_CAT_TO_QUESTION_CAT = Object.fromEntries(
-  Object.entries(QUESTION_CAT_TO_TEST_CAT_MAP).map(([k, v]) => [v, k]),
-);
-
-export const QUESTION_CATEGORY_ALIASES = {
-  "mock-tests": ["mock-tests", "mock", "mock test", "mock tests", "Mock Tests"],
-  pyp: [
-    "pyp",
-    "pyps",
-    "previous-year",
-    "previous year",
-    "previous year papers",
-    "Previous Year Papers",
-    "PYPs",
-  ],
-  practice: [
-    "practice",
-    "quiz",
-    "practice-quiz",
-    "practice & quiz",
-    "Practice",
-  ],
-};
-
 // Re-export canonical helpers (single source of truth via shared/utils)
 export { normalizeKey, getEntityId, idsEqual, coerceArray, flattenCategories };
 
@@ -101,8 +73,6 @@ export const getTestCategoryValues = (item = {}) =>
     item.test_category,
     item.subCategory,
     item.sub_category,
-    item.year,
-    item.pyq_year,
     ...coerceArray(item.category_path_ids),
     ...coerceArray(item.category_path_names),
     ...coerceArray(item.test_category_ids || item.testCategoryIds),
@@ -276,135 +246,74 @@ export const stageMatchesExam = (stage, examRefs) => {
   return valueMatchesRefs(stageExamIds, examRefs);
 };
 
-export const buildTestCategoryRefs = (activeCategory, flatCategories = []) => {
-  const refs = new Set();
-  const aliases = QUESTION_CATEGORY_ALIASES[activeCategory] || [activeCategory];
-  aliases.forEach((value) => {
-    refs.add(String(value));
-    refs.add(normalizeKey(value));
-  });
-  const mappedName = QUESTION_CAT_TO_TEST_CAT_MAP[activeCategory];
-  if (mappedName) {
-    refs.add(mappedName);
-    refs.add(normalizeKey(mappedName));
-  }
+const MEMBERSHIP_IDS = Symbol("membership ids");
 
-  const seedCategories = flatCategories.filter((cat) =>
-    [cat.id, cat._id, cat.slug, cat.name, cat.label, cat.categoryId]
-      .filter(Boolean)
-      .some(
-        (value) => refs.has(String(value)) || refs.has(normalizeKey(value)),
-      ),
-  );
-
-  const childrenByParent = new Map();
-  flatCategories.forEach((cat) => {
-    const parentId = cat.parentId || cat.parent_id || "";
-    const key = String(parentId || "");
-    if (!childrenByParent.has(key)) childrenByParent.set(key, []);
-    childrenByParent.get(key).push(cat);
-  });
-
-  const addCategory = (cat) => {
-    [cat.id, cat._id, cat.slug, cat.name, cat.label, cat.categoryId]
-      .filter(Boolean)
-      .forEach((value) => {
-        refs.add(String(value));
-        refs.add(normalizeKey(value));
-      });
-  };
-
-  const queue = [...seedCategories];
-  let qHead = 0;
-  const seen = new Set();
-  while (qHead < queue.length) {
-    const cat = queue[qHead++];
-    const id = String(
-      getEntityId(cat) || cat.categoryId || cat.slug || cat.name || "",
-    );
-    if (seen.has(id)) continue;
-    seen.add(id);
-    addCategory(cat);
-    (childrenByParent.get(String(getEntityId(cat) || "")) || []).forEach(
-      (child) => queue.push(child),
-    );
-  }
-
+const createCategoryRefs = (legacy = []) => {
+  const refs = new Set(legacy.flatMap((value) => [String(value), normalizeKey(value)]));
+  refs[MEMBERSHIP_IDS] = new Set();
   return refs;
 };
 
-export const buildCategorySelectionRefs = (categoryId, flatCategories = []) => {
-  const refs = new Set();
-  if (!categoryId) return refs;
-
-  const seed = flatCategories.find((cat) =>
-    [cat.id, cat._id, cat.slug, cat.name, cat.label, cat.categoryId]
-      .filter(Boolean)
-      .some((value) => idsEqual(value, categoryId)),
+export const getAssessmentCategoryRoot = (kind, flatCategories = []) => {
+  const roots = flatCategories.filter((cat) =>
+    !(cat.parentId ?? cat.parent_id) &&
+    cat.isActive !== false && cat.is_active !== false,
   );
+  return roots.find((cat) => getQuestionCategoryId(cat.slug) === kind) ??
+    roots.find((cat) => !cat.slug && getQuestionCategoryId(cat.name ?? cat.label) === kind) ??
+    null;
+};
 
-  [
-    categoryId,
-    seed?.id,
-    seed?._id,
-    seed?.slug,
-    seed?.name,
-    seed?.label,
-    seed?.categoryId,
-  ]
-    .filter(Boolean)
-    .forEach((value) => {
+const addCategoryBranch = (refs, seed, flatCategories) => {
+  const queue = seed ? [seed] : [];
+  const byParent = new Map();
+  for (const row of flatCategories) {
+    const key = String(row.parentId ?? row.parent_id ?? "");
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(row);
+  }
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const category = queue[cursor];
+    const id = getEntityId(category);
+    if (id == null || refs[MEMBERSHIP_IDS].has(String(id))) continue;
+    refs[MEMBERSHIP_IDS].add(String(id));
+    for (const value of [id, category.slug, category.name, category.label, category.categoryId]) {
+      if (value == null || value === "") continue;
       refs.add(String(value));
       refs.add(normalizeKey(value));
-    });
-
-  if (!seed) return refs;
-
-  const childrenByParent = new Map();
-  flatCategories.forEach((cat) => {
-    const parentId = cat.parentId || cat.parent_id || "";
-    const key = String(parentId || "");
-    if (!childrenByParent.has(key)) childrenByParent.set(key, []);
-    childrenByParent.get(key).push(cat);
-  });
-
-  const queue = [
-    ...(childrenByParent.get(String(getEntityId(seed) || "")) || []),
-  ];
-  let qHead2 = 0;
-  const seen = new Set([
-    String(
-      getEntityId(seed) ||
-        seed.categoryId ||
-        seed.slug ||
-        seed.name ||
-        categoryId,
-    ),
-  ]);
-
-  while (qHead2 < queue.length) {
-    const cat = queue[qHead2++];
-    const id = String(
-      getEntityId(cat) || cat.categoryId || cat.slug || cat.name || "",
-    );
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    [cat.id, cat._id, cat.slug, cat.name, cat.label, cat.categoryId]
-      .filter(Boolean)
-      .forEach((value) => {
-        refs.add(String(value));
-        refs.add(normalizeKey(value));
-      });
-    (childrenByParent.get(String(getEntityId(cat) || "")) || []).forEach(
-      (child) => queue.push(child),
-    );
+    }
+    queue.push(...(byParent.get(String(id)) ?? []));
   }
-
   return refs;
 };
 
-export const recordMatchesTestCategory = (record, refs) =>
-  valueMatchesRefs(getTestCategoryValues(record), refs);
+export const buildTestCategoryRefs = (kind, flatCategories = []) =>
+  addCategoryBranch(
+    createCategoryRefs(QUESTION_CATEGORY_ALIASES[kind] ?? [kind]),
+    getAssessmentCategoryRoot(kind, flatCategories),
+    flatCategories,
+  );
+
+export const buildCategorySelectionRefs = (selectionId, flatCategories = []) => {
+  if (selectionId == null || selectionId === "") return createCategoryRefs();
+  const seed = flatCategories.find((cat) => idsEqual(getEntityId(cat), selectionId)) ??
+    flatCategories.find((cat) => idsEqual(cat.slug, selectionId));
+  const refs = addCategoryBranch(createCategoryRefs([selectionId]), seed, flatCategories);
+  if (!seed) refs[MEMBERSHIP_IDS].add(String(selectionId));
+  return refs;
+};
+
+export const getCanonicalTestCategoryId = (record) =>
+  record?.testCategoryId ?? record?.test_category_id ?? null;
+
+export const recordMatchesTestCategory = (record, refs) => {
+  const savedId = getCanonicalTestCategoryId(record);
+  if (savedId != null && savedId !== "") {
+    return refs[MEMBERSHIP_IDS]?.has(String(savedId)) ?? false;
+  }
+  return valueMatchesRefs(getTestCategoryValues(record), refs);
+};
+
 export const categoryLinksSeries = (category, seriesId) =>
   coerceArray(
     category?.testSeriesId ??

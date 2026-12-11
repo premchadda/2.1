@@ -1511,7 +1511,8 @@ export const getRankAndPercentile = async (
 
   // Targeted SQL query instead of loading ALL completed attempts into memory.
   // Fetch only the attempts for THIS test, sorted by score DESC, time_spent ASC.
-  const cohortKey = String(testId);
+  const revisionId = attempt.testRevisionId ?? attempt.test_revision_id ?? null;
+  const cohortKey = JSON.stringify([String(testId), revisionId]);
   let testAttempts = getBoundedCache(cohortRankCache, cohortKey);
 
   if (!testAttempts) {
@@ -1535,8 +1536,11 @@ export const getRankAndPercentile = async (
          FROM attempts a
          LEFT JOIN users u ON u.id = a.user_id
          WHERE a.test_id = $1 AND (a.is_completed = true OR a.status IN ('completed', 'submitted', 'Completed', 'Submitted'))
+           AND a.is_deleted IS NOT TRUE AND a.score IS NOT NULL
+           AND COALESCE(lower(a.status), '') NOT IN ('abandoned', 'expired', 'revoked')
+           AND a.test_revision_id IS NOT DISTINCT FROM $2::uuid
          ORDER BY COALESCE(a.score, 0)::numeric DESC, COALESCE(a.time_spent, a.total_time_spent, 999999) ASC`,
-        [testId],
+        [testId, revisionId],
       );
       testAttempts = rows.map((row) => ({
         id: row.id,
@@ -1577,6 +1581,13 @@ export const getRankAndPercentile = async (
             ["completed", "submitted"].includes(
               String(a.status).toLowerCase(),
             )) &&
+          a.isDeleted !== true &&
+          a.is_deleted !== true &&
+          a.score != null &&
+          !["abandoned", "expired", "revoked"].includes(
+            String(a.status).toLowerCase(),
+          ) &&
+          (a.testRevisionId ?? a.test_revision_id ?? null) === revisionId &&
           (idsMatch(a.testId, testId) || idsMatch(a.test_id, testId)),
       );
     }
@@ -1690,30 +1701,17 @@ export const getRankAndPercentile = async (
     }
   }
 
-  const liveScores = bestAttempts.map((a) => Number(a.score || 0));
-  const totalMarks = Number(
-    testMeta?.totalMarks ||
-      testMeta?.total_marks ||
-      attempt?.totalMarks ||
-      attempt?.total_marks ||
-      (testMeta?.totalQuestions
-        ? Number(testMeta.totalQuestions) *
-          Number(testMeta?.marksPerQuestion || 2)
-        : 200),
+  const liveScores = bestAttempts.map((a) => a.score);
+  const percentile = rankPredictionService.calculateCohortPercentile(
+    attempt.score,
+    liveScores,
   );
-  const examCategory =
-    testMeta?.category ||
-    testMeta?.seriesSlug ||
-    testMeta?.examType ||
-    "default";
-
-  const calibrated = rankPredictionService.calculateCalibratedPercentile({
-    score: Number(attempt.score || 0),
-    totalMarks,
-    liveCohortScores: liveScores,
-    examCategory,
-  });
-  const examPrior = rankPredictionService.getExamPrior(examCategory);
+  const totalMarks = Number(
+    attempt.totalMarks ??
+      attempt.total_marks ??
+      testMeta.totalMarks ??
+      testMeta.total_marks,
+  );
 
   const normalizeEntryMetric = (entry) => {
     const rawCorr =
@@ -1845,20 +1843,17 @@ export const getRankAndPercentile = async (
   return {
     rank,
     totalParticipants: Math.max(1, totalParticipants),
-    percentile: calibrated.percentile,
+    percentile,
     predictedRank: null, // Only show real user rank, never synthetic AIR
-    isCalibrated: calibrated.isCalibrated,
+    isCalibrated: percentile !== null,
     cutoffData,
     comparisonStats,
     rankPredictor: {
-      predictedAllIndiaRank: calibrated.predictedAllIndiaRank ?? null,
-      parametricPercentile: calibrated.parametricPercentile ?? null,
-      empiricalPercentile: calibrated.empiricalPercentile ?? null,
-      cohortSize: calibrated.cohortSize ?? totalParticipants,
-      nationalApplicants: examPrior?.nationalApplicants ?? 1500000,
-      meanRatio: examPrior?.meanRatio ?? 0.52,
-      stdRatio: examPrior?.stdRatio ?? 0.15,
-      totalMarks,
+      predictedAllIndiaRank: null,
+      empiricalPercentile: percentile,
+      cohortSize: totalParticipants,
+      totalMarks:
+        Number.isFinite(totalMarks) && totalMarks > 0 ? totalMarks : null,
     },
   };
 };
@@ -2088,9 +2083,35 @@ export const buildResultPayload = (
  * Sanitize a test object into a clean public DTO, dropping internal
  * moderation, reviewer notes, soft-delete, proctoring internals, and content storage paths.
  */
+function publicNumericValue(value) {
+  if (
+    typeof value !== "number" &&
+    !(typeof value === "string" && value.trim() !== "")
+  ) {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
 export function toPublicTestDTO(test) {
   if (!test) return null;
   const internalId = test.id ?? test._id;
+  const duration = publicNumericValue(test.duration);
+  const totalMarks = publicNumericValue(
+    test.totalMarks ?? test.total_marks ?? test.marks,
+  );
+  const rawNegativeMarking = test.negativeMarking ?? test.negative_marking;
+  const negativeMarks =
+    publicNumericValue(test.negativeMarks ?? test.negative_marks) ??
+    publicNumericValue(rawNegativeMarking) ??
+    (rawNegativeMarking === false ? 0 : null);
+  const negativeMarking =
+    typeof rawNegativeMarking === "boolean"
+      ? rawNegativeMarking
+      : negativeMarks === null
+        ? null
+        : negativeMarks !== 0;
   return {
     id: internalId,
     _id: test._id ?? test.id,
@@ -2173,10 +2194,9 @@ export function toPublicTestDTO(test) {
     ),
     price: Number(test.price) || 0,
     difficulty: test.difficulty || "Medium",
-    duration: Number(test.duration) || 60,
-    marks: Number(test.marks || test.totalMarks || test.total_marks) || 100,
-    totalMarks:
-      Number(test.totalMarks || test.total_marks || test.marks) || 100,
+    duration,
+    marks: totalMarks,
+    totalMarks,
     totalQuestions:
       Number(
         test.totalQuestions ||
@@ -2184,14 +2204,14 @@ export function toPublicTestDTO(test) {
           test.questionsCount ||
           (Array.isArray(test.questions) ? test.questions.length : 0),
       ) || 0,
-    passingMarks: Number(test.passingMarks ?? test.passing_marks ?? 0),
-    negativeMarks: Number(test.negativeMarks ?? test.negative_marks ?? 0),
-    marksPerQuestion: Number(
-      test.marksPerQuestion ?? test.marks_per_question ?? 2,
+    passingMarks: publicNumericValue(test.passingMarks ?? test.passing_marks),
+    negativeMarks,
+    marksPerQuestion: publicNumericValue(
+      test.marksPerQuestion ?? test.marks_per_question,
     ),
-    negativeMarking: test.negativeMarking ?? test.negative_marking ?? true,
+    negativeMarking,
     tags: Array.isArray(test.tags) ? test.tags : [],
-    rating: Number(test.rating) || 4.8,
+    rating: publicNumericValue(test.rating),
     totalAttempts: Number(test.totalAttempts || test.total_attempts) || 0,
     languages: Array.isArray(test.languages)
       ? test.languages
@@ -2227,16 +2247,21 @@ export function toPublicTestDTO(test) {
     isActive: test.isActive ?? test.is_active ?? true,
     is_active: test.is_active ?? test.isActive ?? true,
     year: test.year || null,
-    pyqYear: test.pyqYear || test.pyq_year || null,
+    pyqYear: test.pyqYear ?? test.pyq_year ?? null,
+    isPyq: Boolean(test.isPyq ?? test.is_pyq),
+    is_pyq: Boolean(test.is_pyq ?? test.isPyq),
     image: test.image || null,
     thumbnail: test.thumbnail || null,
     icon: test.icon || null,
     banner: test.banner || null,
     sections: Array.isArray(test.sections) ? test.sections : [],
-    timingPolicy: resolveTimingPolicy(
-      test,
-      Array.isArray(test.sections) ? test.sections : [],
-    ),
+    timingPolicy:
+      duration > 0
+        ? resolveTimingPolicy(
+            test,
+            Array.isArray(test.sections) ? test.sections : [],
+          )
+        : null,
     createdAt: test.createdAt || test.created_at || null,
     updatedAt: test.updatedAt || test.updated_at || null,
   };

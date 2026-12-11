@@ -100,3 +100,19 @@ export function checkFeatureAccess(feature, passType = "free") {
   const access = FEATURE_MATRIX[feature]?.[mappedPass];
   return access === undefined ? false : access;
 }
+
+/** Percent below the published original price. Don't round up offer claims. */
+export function getPlanSavingsPercent(plan) {
+  if (plan?.price == null || plan.price === "" || plan.originalPrice == null)
+    return null;
+  const price = Number(plan.price);
+  const originalPrice = Number(plan.originalPrice);
+  if (
+    !Number.isFinite(price) ||
+    !Number.isFinite(originalPrice) ||
+    price < 0 ||
+    originalPrice <= price
+  )
+    return null;
+  return Math.floor(((originalPrice - price) / originalPrice) * 100) || null;
+}

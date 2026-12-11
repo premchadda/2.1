@@ -16,11 +16,11 @@ import { mapTestToFrontend } from "../shared/types/index.js";
 import {
   buildCategoryIndex,
   buildCategoryTree,
-  canFilterCglPypYear,
-  getCglPypRecruitmentYear,
-  getCglPypYears,
+  canFilterPypYear,
+  getPypRecruitmentYear,
+  getPypYears,
   getSeriesCategoryLevels,
-  labelCglTierTwoPypCategories,
+  isFullPaperPypCategory,
   collectSubtreeIds,
   createMembershipMatcher,
   getAncestorChain,
@@ -440,27 +440,31 @@ describe("recursive taxonomies", () => {
   });
 });
 
-describe("CGL Tier II PYP browsing", () => {
-  const series = { slug: "ssc-cgl-2026-tier-2" };
-
-  it("shows year filters only in the requested CGL branches", () => {
-    expect(canFilterCglPypYear(series, ["pyps", "module-pyps", "computer"])).toBe(true);
-    expect(canFilterCglPypYear(series, ["pyps", "sectional", "english"])).toBe(true);
-    expect(canFilterCglPypYear(series, ["pyps", "year-based"])).toBe(false);
-    expect(canFilterCglPypYear(series, ["mock-tests", "sectional"])).toBe(false);
-    expect(canFilterCglPypYear({ slug: "rrb-ntpc-2026" }, ["pyps", "sectional"])).toBe(false);
+describe("PYP browsing", () => {
+  it("uses the selected catalog branch rather than an exam or cycle slug", () => {
+    const pyp = { key: "pyps" };
+    const mock = { key: "mock-tests" };
+    const fullPaper = { key: "year-based" };
+    const module = { key: "module-pyps" };
+    const sectional = { key: "custom-section", label: "New label" };
+    expect(canFilterPypYear(pyp, module)).toBe(true);
+    expect(canFilterPypYear(pyp, sectional)).toBe(true);
+    expect(canFilterPypYear(pyp, fullPaper)).toBe(false);
+    expect(canFilterPypYear(mock, sectional)).toBe(false);
+    expect(canFilterPypYear(pyp, undefined)).toBe(false);
+    const configuredYears = { key: "paper-archive", children: [{ key: "2027" }] };
+    expect(isFullPaperPypCategory(configuredYears)).toBe(true);
+    expect(canFilterPypYear(pyp, configuredYears)).toBe(false);
   });
 
-  it("changes only the local display label, not membership keys", () => {
-    const labeled = labelCglTierTwoPypCategories(categories, series);
-    expect(labeled.find((category) => category.id === 7)).toEqual({
-      id: 7,
-      slug: "year-based",
-      name: "Full Paper PYPs",
-      parentId: 6,
+  it("preserves admin-defined labels", () => {
+    const { roots } = buildCategoryTree({
+      categories: categories.map((category) =>
+        category.id === 7 ? { ...category, name: "Official Paper Archive" } : category),
+      tests: [],
     });
-    expect(categories.find((category) => category.id === 7).name).toBe("Year Based");
-    expect(labelCglTierTwoPypCategories(categories, { slug: "rrb-ntpc-2026" })).toBe(categories);
+    expect(roots.find((r) => r.key === "pyps").children.find((c) => c.key === "year-based").label)
+      .toBe("Official Paper Archive");
   });
 
   it("uses the explicit recruitment year, never a generic year or date in a title", () => {
@@ -478,10 +482,10 @@ describe("CGL Tier II PYP browsing", () => {
       is_pyq: true,
       status: "published",
     });
-    expect(getCglPypRecruitmentYear(sitting)).toBe("2025");
-    expect(getCglPypRecruitmentYear(unknown)).toBeNull();
+    expect(getPypRecruitmentYear(sitting)).toBe("2025");
+    expect(getPypRecruitmentYear(unknown)).toBeNull();
     expect(
-      getCglPypYears([
+      getPypYears([
         sitting,
         sitting,
         { ...sitting, recruitmentYear: 2024 },

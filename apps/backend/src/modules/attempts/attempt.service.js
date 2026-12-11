@@ -407,7 +407,7 @@ export const attemptService = {
         if (Number.isInteger(topicId) && topicId > 0) {
           jobs.push(
             nodeEngineService
-              .recordAttempt(userId, topicId, a.isCorrect, t || 45)
+              .recordAttempt(userId, topicId, a.isCorrect, t > 0 ? t : null)
               .catch((e) =>
                 logger.warn(
                   `[attempt.service] NodeEngine bridge non-fatal: ${e.message}`,
