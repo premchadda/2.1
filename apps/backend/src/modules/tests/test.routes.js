@@ -625,63 +625,38 @@ router.get("/:testId", optionalAuth, async (req, res) => {
     if (!sections || !Array.isArray(sections) || sections.length === 0) {
       try {
         const secResult = await dbHelpers.pool.query(
-          `SELECT id, name, duration, time_limit, display_order FROM test_sections WHERE test_id = $1 ORDER BY display_order, id`,
+          `WITH placements AS (
+               SELECT COALESCE(tq.section_id, q.section_id) AS section_id,
+                      COALESCE(tq.marks, q.marks) AS marks
+                 FROM test_questions tq JOIN questions q ON q.id = tq.question_id
+                WHERE tq.test_id = $1 AND COALESCE(tq.is_active, true)
+                  AND NOT COALESCE(tq.is_deleted, false)
+                  AND COALESCE(q.is_active, true) AND NOT COALESCE(q.is_deleted, false)
+             ), assigned AS (
+               SELECT section_id, marks FROM placements
+               UNION ALL
+               SELECT q.section_id, q.marks FROM questions q
+                WHERE q.test_id = $1 AND COALESCE(q.is_active, true)
+                  AND NOT COALESCE(q.is_deleted, false) AND NOT EXISTS (SELECT 1 FROM placements)
+             ), totals AS (
+               SELECT section_id, COUNT(*)::int AS question_count,
+                      CASE WHEN COUNT(*) = COUNT(marks) THEN SUM(marks) END AS total_marks
+                 FROM assigned WHERE section_id IS NOT NULL GROUP BY section_id
+             )
+             SELECT s.name, s.duration, s.time_limit, s.display_order,
+                    t.question_count, t.total_marks
+               FROM test_sections s LEFT JOIN totals t ON t.section_id = s.id
+              WHERE s.test_id = $1 ORDER BY s.display_order, s.id`,
           [internalTestId],
         );
-        if (secResult.rows && secResult.rows.length > 0) {
-          const marksPerQ = Number(
-            test.marksPerQuestion || test.marks_per_question || 2,
-          );
-          sections = secResult.rows.map((s) => ({
-            name: s.name,
-            questionCount: Math.round(
-              (test.totalQuestions || test.total_questions || 100) /
-                secResult.rows.length,
-            ),
-            totalMarks:
-              Math.round(
-                (test.totalQuestions || test.total_questions || 100) /
-                  secResult.rows.length,
-              ) * marksPerQ,
-            duration: Number(s.duration || 0),
-            timeLimit: s.time_limit ? Number(s.time_limit) : null,
-            displayOrder: s.display_order ?? 0,
-          }));
-        } else {
-          const rawSecStr = test.testSections || test.test_sections;
-          if (rawSecStr) {
-            const names =
-              typeof rawSecStr === "string"
-                ? rawSecStr
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                : Array.isArray(rawSecStr)
-                  ? rawSecStr
-                  : [];
-            if (names.length > 0) {
-              const totalQ = Number(
-                test.totalQuestions || test.total_questions || 100,
-              );
-              const marksPerQ = Number(
-                test.marksPerQuestion || test.marks_per_question || 2,
-              );
-              const qPerSec = Math.floor(totalQ / names.length);
-              sections = names.map((name, i) => {
-                const count =
-                  i === names.length - 1
-                    ? totalQ - qPerSec * (names.length - 1)
-                    : qPerSec;
-                return {
-                  name,
-                  questionCount: count,
-                  totalMarks: count * marksPerQ,
-                  timeLimit: null,
-                };
-              });
-            }
-          }
-        }
+        sections = secResult.rows.map((s) => ({
+          name: s.name,
+          questionCount: s.question_count ?? null,
+          totalMarks: s.total_marks === null ? null : Number(s.total_marks),
+          duration: s.duration ?? null,
+          timeLimit: s.time_limit ?? null,
+          displayOrder: s.display_order ?? 0,
+        }));
       } catch (secErr) {
         logger.warn("Could not enrich sections:", secErr.message);
       }

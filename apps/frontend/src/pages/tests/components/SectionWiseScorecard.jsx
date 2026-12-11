@@ -1,3 +1,4 @@
+import { getRecordedMaxScore } from "../../../shared/lib/questionUtils.js";
 import { Layers, Clock } from "lucide-react";
 
 export default function SectionWiseScorecard({
@@ -29,10 +30,11 @@ export default function SectionWiseScorecard({
       : result?.timeSpent || result?.timeTaken || 0;
 
   const overallMaxScore =
-    result?.maxScore ||
-    result?.totalMarks ||
-    subjectAccuracies.reduce((sum, s) => sum + (Number(s.maxScore) || 0), 0) ||
-    totalQuestions * (result?.marksPerQuestion || result?.positiveMarks || 2);
+    getRecordedMaxScore(result) ??
+    (subjectAccuracies.length &&
+    subjectAccuracies.every((entry) => entry.maxScore != null)
+      ? subjectAccuracies.reduce((sum, entry) => sum + entry.maxScore, 0)
+      : null);
 
   return (
     <section
@@ -87,7 +89,7 @@ export default function SectionWiseScorecard({
                       {formatScoreValue
                         ? formatScoreValue(row.score)
                         : row.score}
-                      {"/" + row.maxScore}
+                      {"/" + (row.maxScore ?? "—")}
                       {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
                     </span>
                   </li>
@@ -126,7 +128,7 @@ export default function SectionWiseScorecard({
                       {formatScoreValue
                         ? formatScoreValue(row.score)
                         : row.score}
-                      {"/" + row.maxScore}
+                      {"/" + (row.maxScore ?? "—")}
                       {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
                     </span>
                   </li>
@@ -194,7 +196,7 @@ export default function SectionWiseScorecard({
                       {formatScoreValue ? formatScoreValue(s.score) : s.score}
                     </span>
                     <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-                      /{s.maxScore}
+                      /{s.maxScore ?? "—"}
                     </span>
                   </span>
 
@@ -335,7 +337,7 @@ export default function SectionWiseScorecard({
                             ? formatScoreValue(s.score)
                             : s.score}
                           <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-                            /{s.maxScore}
+                            /{s.maxScore ?? "—"}
                           </span>
                         </span>
                       </div>
@@ -409,7 +411,7 @@ export default function SectionWiseScorecard({
                     ? formatScoreValue(result?.score || 0)
                     : result?.score || 0}
                   <span className="text-[10px] font-semibold text-slate-400">
-                    /{overallMaxScore}
+                    /{overallMaxScore ?? "—"}
                   </span>
                 </td>
                 <td className="py-3 px-2 text-center font-mono">

@@ -1,3 +1,9 @@
+import {
+  buildCategorySelectionRefs,
+  buildTestCategoryRefs,
+  getAssessmentCategoryRoot,
+  recordMatchesTestCategory,
+} from "../assessments-quizzes/components/questionHelpers.js";
 import { describe, it, expect } from "vitest";
 import { getChangedCategoryLinks } from "../../../shared/utils/categoryHelpers.js";
 
@@ -446,5 +452,30 @@ describe("Test Categories safe relation updates", () => {
         saved,
       ),
     ).toEqual({ seriesStageScopes: null });
+  });
+});
+
+describe("question bank category ownership", () => {
+  const tree = [
+    { id: 1, slug: "mock-tests", name: "Renamed mocks" },
+    { id: 2, slug: "pyps", name: "Renamed papers" },
+    { id: 3, parentId: 1, slug: "mock-quant", name: "Quantitative Aptitude" },
+    { id: 4, parentId: 2, slug: "pyp-quant", name: "Quantitative Aptitude" },
+    { id: 5, parentId: 1, slug: "other", name: "PYPs" },
+    { id: 6, parentId: 2, slug: "2025", name: "2025" },
+  ];
+
+  it("uses the canonical root and leaf ID even when display names conflict", () => {
+    const refs = buildTestCategoryRefs("pyp", tree);
+    expect(getAssessmentCategoryRoot("pyp", tree)?.id).toBe(2);
+    expect(recordMatchesTestCategory({ testCategoryId: 4, category: "Mock Tests" }, refs)).toBe(true);
+    expect(recordMatchesTestCategory({ testCategoryId: 3, category: "PYPs" }, refs)).toBe(false);
+    expect(recordMatchesTestCategory({ category: "PYPs" }, refs)).toBe(true);
+  });
+
+  it("does not match another branch by a duplicate label or generic test year", () => {
+    const refs = buildCategorySelectionRefs(4, tree);
+    expect(recordMatchesTestCategory({ test_category_id: 3, category: "Quantitative Aptitude" }, refs)).toBe(false);
+    expect(recordMatchesTestCategory({ year: 2025 }, buildCategorySelectionRefs(6, tree))).toBe(false);
   });
 });

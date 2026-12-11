@@ -329,9 +329,17 @@ router.post("/attempts/:attemptId/submit", protect, async (req, res) => {
         });
       }
       result.score = Number(result.score.toFixed(2));
+      const configuredThreshold = attempt.quiz_snapshot.passingMarks;
       const threshold =
-        attempt.quiz_snapshot.passingMarks ?? result.totalMarks / 2;
-      result.passed = result.score >= threshold;
+        configuredThreshold == null || configuredThreshold === ""
+          ? null
+          : Number(configuredThreshold);
+      result.passingMarks =
+        Number.isFinite(threshold) && threshold >= 0 ? threshold : null;
+      result.passed =
+        result.passingMarks === null
+          ? null
+          : result.score >= result.passingMarks;
       await client.query(
         "UPDATE catalog_quiz_attempts SET submitted_at = now(), result = $1 WHERE id = $2 AND user_id = $3",
         [JSON.stringify(result), attemptId, req.user.id],

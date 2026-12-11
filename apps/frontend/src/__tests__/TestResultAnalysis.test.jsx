@@ -385,3 +385,89 @@ describe("TestResult Analysis View", () => {
     expect(screen.getAllByText("Cohort Avg").length).toBeGreaterThan(0);
   });
 });
+
+describe("Recorded assessment data", () => {
+  it("never infers a familiar exam pattern from 100 questions", async () => {
+    const { getRecordedInstructionSections } =
+      await import("../shared/lib/questionUtils.js");
+    expect(
+      getRecordedInstructionSections({ totalQuestions: 100 }, 100, false),
+    ).toEqual([
+      {
+        name: "Full Test",
+        questionCount: 100,
+        totalMarks: null,
+        timeLimit: null,
+      },
+    ]);
+    expect(
+      getRecordedInstructionSections(
+        { testSections: "English,Reasoning" },
+        100,
+        true,
+      ),
+    ).toEqual([
+      {
+        name: "English",
+        questionCount: null,
+        totalMarks: null,
+        timeLimit: null,
+      },
+      {
+        name: "Reasoning",
+        questionCount: null,
+        totalMarks: null,
+        timeLimit: null,
+      },
+    ]);
+    expect(
+      getRecordedInstructionSections(
+        {
+          sections: [
+            { name: "Typing", questionCount: 0, totalMarks: 0, time_limit: 45 },
+          ],
+        },
+        0,
+        true,
+      ),
+    ).toEqual([
+      { name: "Typing", questionCount: 0, totalMarks: 0, timeLimit: 0.75 },
+    ]);
+  });
+
+  it("respects placement zeros, awarded marks, and absent scoring metadata", async () => {
+    const { getRecordedQuestionScore, getRecordedMarking } =
+      await import("../shared/lib/questionUtils.js");
+    expect(
+      getRecordedMarking(
+        { marks: 0, negative_marks: 0 },
+        { marksPerQuestion: 3, negativeMarking: 1 },
+      ),
+    ).toEqual({ positive: 0, negative: 0 });
+    expect(getRecordedMarking(null, { negativeMarking: true })).toEqual({
+      positive: null,
+      negative: null,
+    });
+    expect(
+      getRecordedQuestionScore({ marksObtained: 0.5, marks: 3 }, null, {
+        skipped: false,
+        correct: true,
+      }),
+    ).toBe(0.5);
+    expect(
+      getRecordedQuestionScore({}, null, { skipped: false, correct: false }),
+    ).toBeNull();
+  });
+
+  it("does not fabricate rank or percentile from a missing or partial leaderboard", async () => {
+    const { normalizeLeaderboardPayload } =
+      await import("../pages/tests/components/TestLeaderboardTab.jsx");
+    expect(normalizeLeaderboardPayload(null, { score: 25 })).toEqual([]);
+    const rows = normalizeLeaderboardPayload(
+      { data: { data: [{ rank: 41, name: "A", score: 25, percentile: 0 }] } },
+      { score: 25 },
+    );
+    expect(rows[0]).toMatchObject({ rank: 41, percentile: "0.0" });
+    expect(rows).toHaveLength(1);
+  });
+});

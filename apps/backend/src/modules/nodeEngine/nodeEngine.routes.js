@@ -123,7 +123,7 @@ router.post(
         req.user.id,
         parsedNodeId,
         Boolean(isCorrect),
-        parseInt(timeSpentSeconds || "45", 10),
+        timeSpentSeconds == null ? null : Number(timeSpentSeconds),
       );
 
       res.json({

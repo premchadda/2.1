@@ -24,13 +24,15 @@ import {
 import { toast } from "react-hot-toast";
 import { apiClient, adminAPI } from "../../../shared/lib/dataService";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
-import { EXAM_PRESETS } from "../../../shared/config/examPresets";
+import SECTION_PRESETS, {
+  buildSectionPresetPayload,
+} from "../../../shared/config/sectionPresets.js";
 
 const CATEGORY_GROUPS = (() => {
   const orderedCategories = [];
   const categoryExamsMap = {};
 
-  EXAM_PRESETS.forEach((p) => {
+  SECTION_PRESETS.forEach((p) => {
     const cat = p.exam_category || "Other";
     const ex = p.exam || "Other";
 
@@ -109,34 +111,12 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
   const existingNames = new Set(
     existingSections.map((s) => (s.name || "").toLowerCase()),
   );
-  const presetSections = (preset.sections || []).map((row) => {
-    const [
-      alias,
-      examStage,
-      paper,
-      session,
-      sectionCode,
-      expectedQuestions,
-      totalMarks,
-      marksPerQuestion,
-      negativeMarks,
-      timeLimit,
-      isQualifying,
-    ] = row;
-    const canonicalName = resolveCanonical(alias);
+  const presetSections = preset.sections.map((section) => {
+    const name = resolveCanonical(section.name);
     return {
-      name: canonicalName,
-      exam_alias: alias !== canonicalName ? alias : null,
-      exam_stage: examStage,
-      paper,
-      session,
-      section_code: sectionCode,
-      expected_questions: expectedQuestions,
-      total_marks: totalMarks,
-      marks_per_question: marksPerQuestion,
-      negative_marks: negativeMarks,
-      time_limit: timeLimit,
-      is_qualifying: isQualifying,
+      ...section,
+      name,
+      exam_alias: name !== section.name ? section.name : null,
     };
   });
 
@@ -196,7 +176,19 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
         {totalNewQs > 0 && <span>{totalNewQs} new questions</span>}
         {totalNewMarks > 0 && <span>{totalNewMarks} new marks</span>}
         {totalNewTime > 0 && (
-          <span>{Math.round(totalNewTime / 60)} min new time</span>
+          <span>
+            {Math.round(totalNewTime / 60)} min across new section clocks
+          </span>
+        )}
+        {preset.source && (
+          <a
+            className="underline"
+            href={preset.source}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Official notice
+          </a>
         )}
       </div>
 
@@ -388,7 +380,9 @@ function SectionsManager({ testId: propTestId } = {}) {
   const [errors, setErrors] = useState({});
   const [searchQuery, setSearchQuery] = useState("");
   const [testId, _setTestId] = useState(propTestId || "");
-  const [selectedPresetId, setSelectedPresetId] = useState(EXAM_PRESETS[0].id);
+  const [selectedPresetId, setSelectedPresetId] = useState(
+    SECTION_PRESETS[0].id,
+  );
   const [selectedPresetCategory, setSelectedPresetCategory] = useState("SSC");
   const [selectedPresetExam, setSelectedPresetExam] = useState("CGL");
   const [deletingId, setDeletingId] = useState(null);
@@ -1231,7 +1225,7 @@ function SectionsManager({ testId: propTestId } = {}) {
       return;
     }
 
-    const preset = EXAM_PRESETS.find((item) => item.id === selectedPresetId);
+    const preset = SECTION_PRESETS.find((item) => item.id === selectedPresetId);
     if (!preset) return;
 
     try {
@@ -1245,39 +1239,7 @@ function SectionsManager({ testId: propTestId } = {}) {
         )
         .reduce((max, s) => Math.max(max, Number(s.display_order) || 0), 0);
 
-      const sectionsPayload = (preset.sections || []).map((row, index) => {
-        const [
-          alias,
-          examStage,
-          paper,
-          session,
-          sectionCode,
-          expectedQuestions,
-          totalMarks,
-          marksPerQuestion,
-          negativeMarks,
-          timeLimit,
-          isQualifying,
-        ] = row;
-        return {
-          name: alias,
-          description: `${preset.label}${sectionCode ? ` - Section ${sectionCode}` : ""}`,
-          duration: Math.max(1, Math.round(timeLimit / 60)),
-          passing_marks: 0,
-          marks_per_question: marksPerQuestion,
-          negative_marks: negativeMarks,
-          time_limit: timeLimit,
-          display_order: baseOrder + index + 1,
-          instructions: preset.description,
-          expected_questions: expectedQuestions,
-          total_marks: totalMarks,
-          exam_stage: examStage,
-          paper,
-          session,
-          section_code: sectionCode,
-          is_qualifying: isQualifying,
-        };
-      });
+      const sectionsPayload = buildSectionPresetPayload(preset, baseOrder);
 
       const response = await adminAPI.applySectionPreset({
         testId: scope.testId || undefined,
@@ -1845,7 +1807,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                       onChange={(e) => setSelectedPresetId(e.target.value)}
                       className="px-2 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg"
                     >
-                      {EXAM_PRESETS.map((p) => (
+                      {SECTION_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.label}
                         </option>
@@ -1875,7 +1837,9 @@ function SectionsManager({ testId: propTestId } = {}) {
                         !s.stage_id)
                     );
                   })}
-                  preset={EXAM_PRESETS.find((p) => p.id === selectedPresetId)}
+                  preset={SECTION_PRESETS.find(
+                    (p) => p.id === selectedPresetId,
+                  )}
                   seriesName={getSeriesName(linkingSeriesId)}
                   stageName={getStageName(linkingStageId)}
                 />
@@ -1948,7 +1912,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                 </div>
 
                 {(() => {
-                  const filteredPresets = EXAM_PRESETS.filter(
+                  const filteredPresets = SECTION_PRESETS.filter(
                     (p) =>
                       (p.exam_category || "Other") === selectedPresetCategory &&
                       (p.exam || "Other") === selectedPresetExam,

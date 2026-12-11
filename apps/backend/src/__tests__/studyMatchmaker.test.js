@@ -114,9 +114,24 @@ describe("Study Partner Matchmaker & 1v1 Quiz Arena Service", () => {
   describe("1v1 Live Quiz Arena", () => {
     const player1 = { id: 201, name: "Aarav" };
     const player2 = { id: 202, name: "Priya" };
+    const options = {
+      subject: "Mathematics",
+      questions: [1, 2, 0, 2, 1].map((correctOption, index) => ({
+        id: index + 1,
+        text: `Test question ${index + 1}`,
+        options: ["A", "B", "C"],
+        correctOption,
+      })),
+    };
+
+    it("does not use a sample bank when the published pool is missing", () => {
+      expect(() =>
+        createQuizDuel(player1, player2, { subject: "English" }),
+      ).toThrow("published questions are required");
+    });
 
     it("creates an active 1v1 duel with 5 questions", () => {
-      const duel = createQuizDuel(player1, player2, { subject: "Mathematics" });
+      const duel = createQuizDuel(player1, player2, options);
 
       expect(duel.duelId).toBeDefined();
       expect(duel.status).toBe("active");
@@ -126,7 +141,7 @@ describe("Study Partner Matchmaker & 1v1 Quiz Arena Service", () => {
     });
 
     it("awards points for correct answers and resolves the winner", () => {
-      const duel = createQuizDuel(player1, player2);
+      const duel = createQuizDuel(player1, player2, options);
       const duelId = duel.duelId;
 
       // Question 1: correctOption is 1
@@ -183,7 +198,7 @@ describe("Study Partner Matchmaker & 1v1 Quiz Arena Service", () => {
         }),
       ).toThrow("Duel not found");
 
-      const duel = createQuizDuel(player1, player2);
+      const duel = createQuizDuel(player1, player2, options);
       expect(() =>
         submitDuelAnswer(duel.duelId, 999, {
           questionIndex: 0,

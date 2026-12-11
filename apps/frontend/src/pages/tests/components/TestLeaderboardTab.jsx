@@ -1,3 +1,7 @@
+import {
+  getRecordedMaxScore,
+  readRecordedNumber,
+} from "../../../shared/lib/questionUtils.js";
 import React, { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import PropTypes from "prop-types";
@@ -5,126 +9,43 @@ import { Trophy, Crown, Sparkles, Users, Search } from "lucide-react";
 import { apiClient } from "../../../shared/lib/dataService";
 import { getAvatarGradient } from "@trstprep/shared-config";
 
+const percentileLabel = (value) =>
+  readRecordedNumber(value)?.toFixed(1) ?? null;
+
 export const normalizeLeaderboardPayload = (res, result, isProUser = false) => {
-  let rawList = [];
-  if (res?.data?.data) {
-    rawList = res.data.data;
-  } else if (Array.isArray(res?.data)) {
-    rawList = res.data;
-  }
-
-  if (rawList.length > 0 && rawList[0]?.rankings) {
-    rawList = rawList[0].rankings;
-  }
-
-  const normalized = (rawList || []).map((entry, idx) => {
-    const entryRank = entry.rank || idx + 1;
-    const entryPercentile = entry.percentile
-      ? parseFloat(entry.percentile).toFixed(1)
-      : rawList.length > 1
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(
-                ((rawList.length - entryRank) / (rawList.length - 1)) * 100,
-              ),
-            ),
-          ).toFixed(1)
-        : null;
-    return {
-      rank: entryRank,
-      name: entry.name || entry.userName || `Student #${entryRank}`,
-      score: parseFloat(entry.score ?? 0),
-      percentile: entryPercentile,
-      accuracy:
-        entry.accuracy !== undefined && entry.accuracy !== null
-          ? Math.round(entry.accuracy)
-          : null,
+  const payload = res?.data?.data ?? res?.data;
+  let list = Array.isArray(payload) ? payload : [];
+  if (Array.isArray(list[0]?.rankings)) list = list[0].rankings;
+  const rank = readRecordedNumber(result?.rank);
+  const normalized = list
+    .map((entry) => ({
+      rank: readRecordedNumber(entry.rank),
+      name: entry.name || entry.userName || "Participant",
+      score: readRecordedNumber(entry.score),
+      percentile: percentileLabel(entry.percentile),
+      accuracy: readRecordedNumber(entry.accuracy),
       timeSpent: entry.timeSpent ?? entry.timeTaken ?? null,
       isCurrentUser:
-        entry.isCurrentUser ||
-        (result?.rank &&
-          (entry.rank === result.rank || entry.score === result?.score)),
+        entry.isCurrentUser === true ||
+        (entry.userId != null &&
+          result?.userId != null &&
+          String(entry.userId) === String(result.userId)),
       isPro: entry.isPro || false,
-    };
-  });
-
-  if (normalized.length === 0 && result) {
-    const userRank = result.rank || 1;
-    const userTotal = result.totalParticipants || 1;
-    const calcPercentile = result.percentile
-      ? parseFloat(result.percentile).toFixed(1)
-      : userTotal > 1
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(((userTotal - userRank) / (userTotal - 1)) * 100),
-            ),
-          ).toFixed(1)
-        : null;
-    return [
-      {
-        rank: userRank,
-        name: "You",
-        score: parseFloat(result.score || 0),
-        percentile: calcPercentile,
-        accuracy:
-          result.accuracy !== undefined && result.accuracy !== null
-            ? Math.round(result.accuracy)
-            : result.totalQuestions > 0
-              ? Math.round(
-                  ((result.correct || 0) / result.totalQuestions) * 100,
-                )
-              : null,
-        timeSpent: result.timeSpent || result.timeTaken || 0,
-        isCurrentUser: true,
-        isPro: isProUser,
-      },
-    ];
-  }
-
-  const hasUser = normalized.some((e) => e.isCurrentUser);
-  if (!hasUser && result && result.score !== undefined) {
-    const userScore = parseFloat(result.score || 0);
-    const userRank = result.rank || normalized.length + 1;
-    const userTotal = result.totalParticipants || normalized.length + 1;
-    const calcPercentile = result.percentile
-      ? parseFloat(result.percentile).toFixed(1)
-      : userTotal > 1
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(((userTotal - userRank) / (userTotal - 1)) * 100),
-            ),
-          ).toFixed(1)
-        : null;
+    }))
+    .filter((entry) => entry.rank > 0);
+  if (rank > 0 && !normalized.some((entry) => entry.isCurrentUser)) {
     normalized.push({
-      rank: userRank,
+      rank,
       name: "You",
-      score: userScore,
-      percentile: calcPercentile,
-      accuracy:
-        result.accuracy !== undefined && result.accuracy !== null
-          ? Math.round(result.accuracy)
-          : result.totalQuestions > 0
-            ? Math.round(((result.correct || 0) / result.totalQuestions) * 100)
-            : null,
-      timeSpent: result.timeSpent || 0,
+      score: readRecordedNumber(result?.score),
+      percentile: percentileLabel(result?.percentile),
+      accuracy: readRecordedNumber(result?.accuracy),
+      timeSpent: readRecordedNumber(result?.timeSpent, result?.timeTaken),
       isCurrentUser: true,
       isPro: isProUser,
     });
-    normalized.sort((a, b) =>
-      b.score !== a.score ? b.score - a.score : a.rank - b.rank,
-    );
-    normalized.forEach((item, idx) => {
-      item.rank = idx + 1;
-    });
   }
-
-  return normalized;
+  return normalized.sort((a, b) => a.rank - b.rank);
 };
 
 export default function TestLeaderboardTab({
@@ -159,23 +80,9 @@ export default function TestLeaderboardTab({
         setLoading(true);
         setError(null);
 
-        // Fetch leaderboard for this test with fallback to seriesId
-        let res = null;
-        if (testId) {
-          try {
-            res = await apiClient.get(`/api/leaderboards?testId=${testId}`);
-          } catch {
-            // Ignore testId error and try series fallback
-          }
-        }
-
-        if (!res?.data?.data?.length && !res?.data?.length && seriesId) {
-          try {
-            res = await apiClient.get(`/api/leaderboards?seriesId=${seriesId}`);
-          } catch {
-            // Both failed
-          }
-        }
+        const res = testId
+          ? await apiClient.get("/api/leaderboards", { params: { testId } })
+          : null;
 
         if (!isMounted) return;
 
@@ -183,44 +90,10 @@ export default function TestLeaderboardTab({
       } catch (err) {
         if (!isMounted) return;
         logger.error("Leaderboard fetch error:", err);
-        // Fallback to result data
-        if (result) {
-          const userRank = result.rank || 1;
-          const userTotal = result.totalParticipants || 1;
-          const calcPercentile = result.percentile
-            ? parseFloat(result.percentile).toFixed(1)
-            : userTotal > 1
-              ? Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    Math.round(
-                      ((userTotal - userRank) / (userTotal - 1)) * 100,
-                    ),
-                  ),
-                ).toFixed(1)
-              : null;
-          setLeaderboardData([
-            {
-              rank: userRank,
-              name: "You",
-              score: parseFloat(result.score || 0),
-              percentile: calcPercentile,
-              accuracy:
-                result.accuracy !== undefined && result.accuracy !== null
-                  ? Math.round(result.accuracy)
-                  : result.totalQuestions > 0
-                    ? Math.round(
-                        ((result.correct || 0) / result.totalQuestions) * 100,
-                      )
-                    : null,
-              isCurrentUser: true,
-              isPro: isProUser,
-            },
-          ]);
-        } else {
-          setError("Unable to load leaderboard data");
-        }
+        setLeaderboardData(
+          normalizeLeaderboardPayload(null, result, isProUser),
+        );
+        setError("Unable to load leaderboard data");
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -239,30 +112,16 @@ export default function TestLeaderboardTab({
     prefetchedLoading,
   ]);
 
-  const maxScore =
-    result?.maxScore ||
-    result?.totalMarks ||
-    (result?.totalQuestions || 0) *
-      (result?.marksPerQuestion || result?.positiveMarks || 2) ||
-    null;
-
-  const totalParticipants =
-    result?.totalParticipants || Math.max(leaderboardData.length, 1);
+  const maxScore = getRecordedMaxScore(result);
+  const totalParticipants = readRecordedNumber(result?.totalParticipants);
   const userRank =
-    result?.rank || leaderboardData.find((r) => r.isCurrentUser)?.rank || null;
-  const userPercentile = result?.percentile
-    ? parseFloat(result.percentile).toFixed(1)
-    : totalParticipants > 1 && userRank
-      ? Math.max(
-          0,
-          Math.min(
-            100,
-            Math.round(
-              ((totalParticipants - userRank) / (totalParticipants - 1)) * 100,
-            ),
-          ),
-        ).toFixed(1)
-      : null;
+    readRecordedNumber(result?.rank) ||
+    leaderboardData.find((row) => row.isCurrentUser)?.rank ||
+    null;
+  const userPercentile =
+    percentileLabel(result?.percentile) ??
+    leaderboardData.find((row) => row.isCurrentUser)?.percentile ??
+    null;
 
   // Filtered entries
   const filteredList = leaderboardData.filter((entry) => {
@@ -277,7 +136,9 @@ export default function TestLeaderboardTab({
     return true;
   });
 
-  const topThree = leaderboardData.slice(0, 3);
+  const topThree = leaderboardData
+    .filter((entry) => entry.rank <= 3)
+    .slice(0, 3);
 
   return (
     <React.Fragment>

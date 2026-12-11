@@ -24,8 +24,6 @@ import {
   getEntityId,
   coerceArray,
   flattenCategories,
-  normalizeKey,
-  buildCategorySelectionRefs,
 } from "../../../shared/utils/questionHelpers";
 import {
   getCategoryLabel,
@@ -61,11 +59,7 @@ import ImportHistoryModal from "./components/ImportHistoryModal";
 import PassagesModal from "./components/PassagesModal";
 import { resolveTestCategoryTabId } from "../../../shared/utils/categoryHelpers.js";
 
-import {
-  QUESTION_CATEGORIES,
-  QUESTION_CAT_TO_TEST_CAT_MAP,
-  QUESTION_CATEGORY_ALIASES,
-} from "../../../shared/config/questionCategories.js";
+import { QUESTION_CATEGORIES } from "../../../shared/config/questionCategories.js";
 
 import {
   getSeriesId,
@@ -83,6 +77,9 @@ import {
   buildStageRefs,
   stageMatchesExam,
   buildTestCategoryRefs,
+  buildCategorySelectionRefs,
+  getAssessmentCategoryRoot,
+  getCanonicalTestCategoryId,
   recordMatchesTestCategory,
   categoryLinksSeries,
   categoryRecordMatchesRefs,
@@ -776,28 +773,10 @@ function QuestionsManager() {
     [activeCategory, flatTestCategories],
   );
 
-  const activeTestCategoryRecord = useMemo(() => {
-    const rootRefs = new Set();
-    [
-      ...(QUESTION_CATEGORY_ALIASES[activeCategory] || [activeCategory]),
-      QUESTION_CAT_TO_TEST_CAT_MAP[activeCategory],
-    ]
-      .filter(Boolean)
-      .forEach((value) => {
-        rootRefs.add(String(value));
-        rootRefs.add(normalizeKey(value));
-      });
-    return (
-      flatTestCategories.find((cat) =>
-        [cat.id, cat._id, cat.slug, cat.name, cat.label, cat.categoryId]
-          .filter(Boolean)
-          .some(
-            (value) =>
-              rootRefs.has(String(value)) || rootRefs.has(normalizeKey(value)),
-          ),
-      ) || null
-    );
-  }, [flatTestCategories, activeCategory]);
+  const activeTestCategoryRecord = useMemo(
+    () => getAssessmentCategoryRoot(activeCategory, flatTestCategories),
+    [activeCategory, flatTestCategories],
+  );
 
   const activeTestSubCategories = useMemo(() => {
     if (!activeTestCategoryRecord) return [];
@@ -1144,6 +1123,7 @@ function QuestionsManager() {
   const testMatchesSubCategory = useCallback(
     (test, category, refs) => {
       if (recordMatchesTestCategory(test, refs)) return true;
+      if (getCanonicalTestCategoryId(test)) return false;
       const seriesId = getSeriesId(selectedSeries);
       if (!category || !seriesId || !categoryLinksSeries(category, seriesId))
         return false;

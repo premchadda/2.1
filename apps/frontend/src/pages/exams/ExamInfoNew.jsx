@@ -1,9 +1,9 @@
 import {
-  getVerifiedExamSchedule,
-  meaningfulExamDate,
-} from "./verifiedExamSchedule.js";
-import {
   fetchExamSeasons,
+  getPublishedExamContent,
+  getPublishedExamDates,
+  getPublishedExamStatus,
+  includeDatedExamRecord,
   listExamYears,
   mergeExamSeasonYears,
   selectExamSeasons,
@@ -57,15 +57,7 @@ import {
   Layers,
   ClipboardList,
   GitBranch,
-  X,
 } from "lucide-react";
-import {
-  STATIC_EXAM_CONTENT,
-  DEFAULT_EXAM_CONTENT as DEFAULT_CONTENT,
-  getIndicativeFallbackFields,
-  resolveExamSyllabus,
-} from "../../shared/config/examFallbackContent";
-
 // Static classes per exam-status color (Tailwind needs literals)
 const STATUS_CLASSES = {
   emerald: {
@@ -97,59 +89,6 @@ const STATUS_CLASSES = {
     container: "bg-purple-500/20 border border-purple-500/30 text-purple-300",
     dot: "bg-purple-400",
   },
-};
-
-// All exam data now comes from the database via API.
-// Previously hard-coded exam-specific content has been removed per audit recommendations.
-// Yearly data, syllabus changes, and cutoffs should come from backend API endpoints.
-
-const normalizeImportantDates = (raw) => {
-  if (!raw) return [];
-  if (Array.isArray(raw)) {
-    return raw
-      .map((item) => {
-        if (typeof item === "string") {
-          const text = item.trim();
-          return text ? { event: text, date: "", status: "upcoming" } : null;
-        }
-        if (item && typeof item === "object") {
-          if (typeof item.text === "string" && !item.event) {
-            const text = item.text.trim();
-            return text ? { event: text, date: "", status: "upcoming" } : null;
-          }
-          return {
-            event: item.event || item.title || item.label || item.name || "",
-            date: item.date || item.value || "",
-            status: item.status || "upcoming",
-          };
-        }
-        return null;
-      })
-      .filter((item) => item && (item.event || item.date));
-  }
-  if (typeof raw === "object") {
-    if (typeof raw.text === "string") {
-      return normalizeImportantDates(raw.text);
-    }
-    return [];
-  }
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return [];
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      try {
-        return normalizeImportantDates(JSON.parse(trimmed));
-      } catch {
-        // Fallback to plain text lines below
-      }
-    }
-    return trimmed
-      .split(/\r?\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => ({ event: line, date: "", status: "upcoming" }));
-  }
-  return [];
 };
 
 function ExamInfoNew() {
@@ -187,8 +126,6 @@ function ExamInfoNew() {
   const [reportCategory, setReportCategory] = useState("");
   const [reportDetails, setReportDetails] = useState("");
   const [reportSubmitting, setReportSubmitting] = useState(false);
-  const [indicativeNoticeDismissed, setIndicativeNoticeDismissed] =
-    useState(false);
 
   useEffect(() => {
     return () => {
@@ -228,6 +165,19 @@ function ExamInfoNew() {
     return () => controller.abort();
   }, [activeTab, examId, pypRetry, pypReady]);
 
+  useEffect(() => {
+    if (activeTab !== "faq") return undefined;
+    const controller = new AbortController();
+    api.get("/api/faqs", { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      const items = data?.data ?? data;
+      setFaqs(Array.isArray(items) ? items : []);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFaqs([]);
+    });
+    return () => controller.abort();
+  }, [activeTab]);
+
   const fetchExamData = async (signal) => {
     try {
       setLoading(true);
@@ -240,13 +190,20 @@ function ExamInfoNew() {
         updatesData,
         yearlyRes,
         seasons,
+        infoResult,
       ] = await Promise.all([
         getExamCategories().catch(() => []),
         getExams().catch(() => []),
         getTestSeries().catch(() => []),
         getExamUpdates(examId).catch(() => ({ data: { data: [] } })),
         getExamYearlyData(examId).catch(() => ({ data: { data: {} } })),
-        fetchExamSeasons({ signal }).catch(() => []),
+        fetchExamSeasons({ examId, signal }).catch(() => []),
+        api.get(`/api/exam-info/${encodeURIComponent(examId)}`, { signal })
+          .then((response) => {
+            const data = response.data?.data;
+            return { data: data && !Array.isArray(data) ? data : null };
+          })
+          .catch((error) => ({ error })),
       ]);
 
       if (signal?.aborted) return;
@@ -254,34 +211,15 @@ function ExamInfoNew() {
       const updatesList = updatesData.data?.data || [];
       const yearlyMap = yearlyRes.data?.data || {};
 
-      const [faqResult, infoResult] = await Promise.allSettled([
-        api.get("/api/faqs"),
-        api.get("/api/exam-info"),
-      ]);
-
-      if (!signal?.aborted) {
-        if (faqResult.status === "fulfilled") {
-          const faqData =
-            faqResult.value.data?.data || faqResult.value.data || [];
-          setFaqs(Array.isArray(faqData) ? faqData : []);
-        }
-      }
-
-      const allExamInfo =
-        infoResult.status === "fulfilled"
-          ? infoResult.value.data?.data || []
-          : [];
-
-      // Try to find the specific exam info
-      const dynamicInfo = allExamInfo.find((e) => e.examId === examId);
-
+      const dynamicInfo = infoResult.data;
       // Find the base exam from exams list to ensure it exists
       const exam = examsData.find(
         (e) => e.examId === examId || String(e.id) === String(examId),
       );
 
       if (!exam && !dynamicInfo) {
-        setError("Exam not found");
+        setError(infoResult.error?.response?.status === 404
+          ? "Exam not found" : "Failed to load exam information");
         setLoading(false);
         return;
       }
@@ -310,54 +248,11 @@ function ExamInfoNew() {
         })
         .slice(0, 6);
 
-      // Get static content
-      const lowerExamId = examId?.toLowerCase() || "";
-      const matchedKey = Object.keys(STATIC_EXAM_CONTENT).find(
-        (key) =>
-          lowerExamId === key ||
-          lowerExamId.startsWith(key + "-") ||
-          lowerExamId.endsWith("-" + key),
-      );
-      const staticContent =
-        (matchedKey ? STATIC_EXAM_CONTENT[matchedKey] : null) ||
-        DEFAULT_CONTENT;
-
-      // Curated guide content (examFallbackContent) fills any field the
-      // database does not provide. Those fields are indicative, not
-      // authoritative, so track exactly which ones came from the guide.
-      const indicativeFields = getIndicativeFallbackFields(
-        dynamicInfo,
-        staticContent,
-      );
-
-      // Merge data giving priority to dynamic info
-      const mergedExamData = {
-        ...baseExam,
-        ...dynamicInfo,
-        isIndicative: indicativeFields.length > 0,
-        indicativeFields,
-        static: {
-          ...staticContent,
-          overview: dynamicInfo?.description || staticContent.overview,
-          basicEligibility:
-            dynamicInfo?.eligibility || staticContent.basicEligibility,
-          basicAgeLimit: dynamicInfo?.ageLimit || staticContent.basicAgeLimit,
-          selectionProcess:
-            dynamicInfo?.selectionProcess || staticContent.selectionProcess,
-          syllabus: resolveExamSyllabus(
-            dynamicInfo?.syllabus ?? baseExam?.syllabus,
-            staticContent.syllabus,
-          ),
-          // if there are more fields like notification etc., they are in mergedExamData root
-        },
-      };
-
-      // Set dynamic states
-      setExamData(mergedExamData);
+      setExamData({ ...baseExam, ...dynamicInfo });
       setCategoryData(category);
       setRelatedExams(related);
       setTestSeriesData(relatedSeries);
-      if (updatesList.length > 0) setUpdates(updatesList);
+      setUpdates(updatesList);
       const examSeasons = selectExamSeasons(
         seasons,
         examId,
@@ -365,7 +260,10 @@ function ExamInfoNew() {
         baseExam?.examId,
         baseExam?.slug,
       );
-      const availableYears = mergeExamSeasonYears(examSeasons, yearlyMap);
+      const availableYears = includeDatedExamRecord(
+        { ...baseExam, ...dynamicInfo },
+        mergeExamSeasonYears(examSeasons, yearlyMap),
+      );
       setYearlyData(availableYears);
       setSelectedYear(
         String(examSeasons[0]?.year ?? listExamYears(availableYears)[0] ?? ""),
@@ -477,67 +375,25 @@ function ExamInfoNew() {
 
   // Get current year data (must be before examStatus which depends on it)
   const currentYearData = yearlyData[selectedYear];
-  const { entry: officialExamDate, officialCalendar } = getVerifiedExamSchedule(
-    examData?.slug ?? examId,
-    selectedYear,
+  const publishedContent = useMemo(
+    () => getPublishedExamContent(examData, currentYearData),
+    [examData, currentYearData],
   );
-  const hasCycleDate = meaningfulExamDate(currentYearData?.tier1ExamDate);
-  const cycleDateText = hasCycleDate
-    ? currentYearData.tier1ExamDate
-    : officialExamDate?.date;
-  const cycleDateLabel =
-    officialExamDate?.event === "Computer-based exam" ||
-    ["ssc-gd", "ssc-mts", "ssc-steno"].includes(examData?.slug ?? examId)
-      ? "Computer-based exam"
-      : "Tier-I Date";
-
-  const normalizedImportantDates = useMemo(() => {
-    const yearlyDates = normalizeImportantDates(
-      currentYearData?.importantDates ?? currentYearData?.important_dates,
-    );
-    if (!officialExamDate) {
-      return yearlyDates.length || officialCalendar
-        ? yearlyDates
-        : normalizeImportantDates(
-            examData?.importantDates ?? examData?.important_dates,
-          );
-    }
-    const isExamDate = (item) =>
-      /tier[ -]?i(?!i)\b|computer[ -]based|\bcbe\b/i.test(item.event);
-    if (
-      yearlyDates.some(
-        (item) => isExamDate(item) && meaningfulExamDate(item.date),
-      )
-    )
-      return yearlyDates;
-    return [
-      ...yearlyDates.filter((item) => !isExamDate(item)),
-      officialExamDate,
-    ];
-  }, [currentYearData, officialExamDate, officialCalendar, examData]);
-
-  // Compute exam cycle status from importantDates
-  const examStatus = useMemo(() => {
-    const dates = normalizedImportantDates;
-    const _now = new Date();
-    const applicationOpen = dates.find(
-      (d) =>
-        /application|apply|registration/i.test(d.event) &&
-        d.status === "upcoming",
-    );
-    const examUpcoming = dates.find(
-      (d) => /exam|tier/i.test(d.event) && d.status === "upcoming",
-    );
-    const resultDeclared = dates.find((d) => /result/i.test(d.event));
-    if (resultDeclared) return { label: "Result Out", color: "emerald" };
-    if (applicationOpen) return { label: "Application Open", color: "emerald" };
-    if (examUpcoming) return { label: "Exam Soon", color: "amber" };
-    return null;
-  }, [normalizedImportantDates]);
+  const normalizedImportantDates = useMemo(
+    () => getPublishedExamDates(currentYearData, examData),
+    [currentYearData, examData],
+  );
+  const cycleDateText = publishedContent.examDate;
+  const cycleDateLabel = publishedContent.examDateLabel;
+  const examStatus = getPublishedExamStatus(currentYearData);
 
   // Format date helper
   const formatDate = (dateStr) => {
     if (!dateStr) return "TBA";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      const [year, month, day] = dateStr.split("-").map(Number);
+      return new Date(year, month - 1, day).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+    }
     const date = new Date(dateStr);
     if (Number.isNaN(date.getTime())) return String(dateStr);
     return date.toLocaleDateString("en-IN", {
@@ -726,7 +582,7 @@ function ExamInfoNew() {
                     </div>
                   </div>
                 )}
-                {examData?.static?.conductingBody && (
+                {publishedContent?.conductingBody && (
                   <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-lg md:rounded-xl px-2.5 md:px-4 py-2 md:py-2.5 flex items-center gap-2 md:gap-2.5">
                     <Building2 className="w-3.5 h-3.5 md:w-4 md:h-4 text-purple-300 flex-shrink-0" />
                     <div>
@@ -735,9 +591,9 @@ function ExamInfoNew() {
                       </p>
                       <p
                         className="font-extrabold text-[10px] md:text-xs text-white truncate max-w-[80px] md:max-w-[120px]"
-                        title={examData.static.conductingBody}
+                        title={publishedContent.conductingBody}
                       >
-                        {examData.static.conductingBody}
+                        {publishedContent.conductingBody}
                       </p>
                     </div>
                   </div>
@@ -792,33 +648,6 @@ function ExamInfoNew() {
 
       {/* Main Content */}
       <div className="max-w-7xl mx-auto px-3 py-4 sm:py-6 pb-10 md:pb-8">
-        {examData?.isIndicative && !indicativeNoticeDismissed && (
-          <div
-            role="note"
-            className="mb-4 flex items-start gap-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-900/20 px-3 py-2.5 sm:px-4"
-          >
-            <Info
-              className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
-              aria-hidden="true"
-            />
-            <p className="flex-1 text-[11px] sm:text-xs leading-relaxed text-amber-800 dark:text-amber-200">
-              <span className="font-bold">Indicative information:</span>{" "}
-              {examData.indicativeFields?.length
-                ? `the ${examData.indicativeFields.join(", ")} shown here comes from our general exam guide, not the latest official notification.`
-                : "some details here come from our general exam guide, not the latest official notification."}{" "}
-              Verify dates, eligibility and vacancies with the official
-              notification before applying.
-            </p>
-            <button
-              type="button"
-              onClick={() => setIndicativeNoticeDismissed(true)}
-              aria-label="Dismiss indicative information notice"
-              className="shrink-0 rounded-md p-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
         {/* ── Tab Navigation ── sticky, compact mode ── */}
         <div className="sticky top-0 z-30 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-100 dark:border-gray-700 shadow-sm mb-5 -mx-3 sm:-mx-4 lg:-mx-8 px-3 sm:px-4 lg:px-8">
           <div className="overflow-x-auto scrollbar-thin">
@@ -870,58 +699,58 @@ function ExamInfoNew() {
                         </p>
                       </div>
                     )}
-                    {examData?.static?.basicAgeLimit && (
+                    {publishedContent?.basicAgeLimit && (
                       <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Age Limit
                         </p>
                         <p className="font-bold text-xs sm:text-sm text-green-700 dark:text-green-300">
-                          {examData.static.basicAgeLimit}
+                          {publishedContent.basicAgeLimit}
                         </p>
                       </div>
                     )}
-                    {examData?.static?.basicEligibility && (
+                    {publishedContent?.basicEligibility && (
                       <div className="bg-purple-50 dark:bg-purple-900/20 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Eligibility
                         </p>
                         <p className="font-bold text-xs sm:text-sm text-purple-700 dark:text-purple-300 line-clamp-2">
-                          {examData.static.basicEligibility}
+                          {publishedContent.basicEligibility}
                         </p>
                       </div>
                     )}
-                    {examData?.static?.examFrequency && (
+                    {publishedContent?.examFrequency && (
                       <div className="bg-amber-50 dark:bg-amber-900/20 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Frequency
                         </p>
                         <p className="font-bold text-xs sm:text-sm text-amber-700 dark:text-amber-300">
-                          {examData.static.examFrequency}
+                          {publishedContent.examFrequency}
                         </p>
                       </div>
                     )}
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3 mb-3 sm:mb-4">
-                    {examData?.static?.conductingBody && (
+                    {publishedContent?.conductingBody && (
                       <div className="bg-gray-50 dark:bg-gray-900 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Conducting Body
                         </p>
                         <p
                           className="font-bold text-xs sm:text-sm text-gray-700 dark:text-gray-300 truncate"
-                          title={examData.static.conductingBody}
+                          title={publishedContent.conductingBody}
                         >
-                          {examData.static.conductingBody}
+                          {publishedContent.conductingBody}
                         </p>
                       </div>
                     )}
-                    {examData?.static?.examLevel && (
+                    {publishedContent?.examLevel && (
                       <div className="bg-gray-50 dark:bg-gray-900 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Level
                         </p>
                         <p className="font-bold text-xs sm:text-sm text-gray-700 dark:text-gray-300">
-                          {examData.static.examLevel}
+                          {publishedContent.examLevel}
                         </p>
                       </div>
                     )}
@@ -935,22 +764,22 @@ function ExamInfoNew() {
                         </p>
                       </div>
                     )}
-                    {examData?.static?.selectionProcess && (
+                    {publishedContent?.selectionProcess && (
                       <div className="bg-gray-50 dark:bg-gray-900 rounded-lg p-2.5 sm:p-3">
                         <p className="text-[9px] sm:text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide font-semibold">
                           Selection
                         </p>
                         <p className="font-bold text-xs sm:text-sm text-gray-700 dark:text-gray-300 line-clamp-2">
-                          {examData.static.selectionProcess}
+                          {publishedContent.selectionProcess}
                         </p>
                       </div>
                     )}
                   </div>
                   {/* Apply + Notification PDF */}
                   <div className="flex flex-wrap gap-2 sm:gap-3 pt-3 border-t border-gray-100 dark:border-gray-700">
-                    {examData?.applyOnline && (
+                    {publishedContent.applicationUrl && (
                       <a
-                        href={examData.applyOnline}
+                        href={publishedContent.applicationUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 sm:py-2.5 bg-amber-500 text-white rounded-lg font-bold text-xs sm:text-sm hover:bg-amber-600 transition"
@@ -959,9 +788,9 @@ function ExamInfoNew() {
                         Apply Now
                       </a>
                     )}
-                    {examData?.notificationPdf && (
+                    {publishedContent.notificationUrl && (
                       <a
-                        href={examData.notificationPdf}
+                        href={publishedContent.notificationUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 sm:py-2.5 bg-indigo-600 text-white rounded-lg font-bold text-xs sm:text-sm hover:bg-indigo-700 transition"
@@ -1024,8 +853,8 @@ function ExamInfoNew() {
                     About This Exam
                   </h2>
                   <div className="prose prose-indigo max-w-none text-gray-600 dark:text-gray-300 text-sm sm:text-base">
-                    {examData?.static?.overview
-                      ?.split("\n")
+                    {(publishedContent.overview || "Exam overview is not published yet.")
+                      .split("\n")
                       .map((para, idx) => (
                         <p key={`para-${idx}`} className="mb-2 sm:mb-3">
                           {para}
@@ -1041,8 +870,8 @@ function ExamInfoNew() {
                     Selection Process
                   </h2>
                   <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                    {examData?.static?.selectionProcess
-                      ?.split(" → ")
+                    {(publishedContent.selectionProcess || "Selection process is not published for this cycle.")
+                      .split(" → ")
                       .map((step, idx, arr) => (
                         <div
                           key={`step-${step}-${idx}`}
@@ -1063,7 +892,7 @@ function ExamInfoNew() {
                 </div>
 
                 {/* Posts Offered */}
-                {examData?.static?.posts?.length > 0 && (
+                {publishedContent?.posts?.length > 0 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-3 sm:mb-4 flex items-center gap-2">
                       <Award className="w-5 h-5 text-green-600 dark:text-green-400" />
@@ -1086,8 +915,8 @@ function ExamInfoNew() {
                         </thead>
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
                           {(showAllPosts
-                            ? examData.static.posts
-                            : examData.static.posts.slice(0, 5)
+                            ? publishedContent.posts
+                            : publishedContent.posts.slice(0, 5)
                           ).map((post, _idx) => (
                             <tr
                               key={post.name}
@@ -1109,14 +938,14 @@ function ExamInfoNew() {
                         </tbody>
                       </table>
                     </div>
-                    {examData.static.posts.length > 5 && (
+                    {publishedContent.posts.length > 5 && (
                       <button
                         onClick={() => setShowAllPosts(!showAllPosts)}
                         className="mt-3 sm:mt-4 text-indigo-600 dark:text-indigo-400 font-medium text-sm hover:underline flex items-center gap-1"
                       >
                         {showAllPosts
                           ? "Show Less"
-                          : `View All ${examData.static.posts.length} Posts`}
+                          : `View All ${publishedContent.posts.length} Posts`}
                         <ChevronDown
                           className={`w-4 h-4 transition ${showAllPosts ? "rotate-180" : ""}`}
                         />
@@ -1130,23 +959,23 @@ function ExamInfoNew() {
             {/* Syllabus Tab */}
             {activeTab === "syllabus" && (
               <div className="space-y-6">
-                {examData?.static?.syllabus?.text && (
+                {publishedContent?.syllabus?.text && (
                   <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-gray-700 dark:bg-gray-800 sm:p-6">
                     <h2 className="mb-3 text-xl font-bold">Syllabus</h2>
                     <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700 dark:text-gray-300">
-                      {examData.static.syllabus.text}
+                      {publishedContent.syllabus.text}
                     </p>
                   </div>
                 )}
-                {!examData?.static?.syllabus?.text &&
-                  !examData?.static?.syllabus?.tier1 &&
-                  !examData?.static?.syllabus?.tier2 && (
+                {!publishedContent?.syllabus?.text &&
+                  !publishedContent?.syllabus?.tier1 &&
+                  !publishedContent?.syllabus?.tier2 && (
                     <p className="rounded-2xl border border-gray-100 p-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-400">
                       The syllabus has not been published yet. Check the
                       official exam notification for the latest details.
                     </p>
                   )}
-                {examData?.static?.syllabus?.tier1 && (
+                {publishedContent?.syllabus?.tier1 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -1171,7 +1000,7 @@ function ExamInfoNew() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                          {examData.static.syllabus.tier1.map(
+                          {publishedContent.syllabus.tier1.map(
                             (subject, _idx) => (
                               <tr
                                 key={subject.subject}
@@ -1201,19 +1030,19 @@ function ExamInfoNew() {
                               Total
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (sum, s) => sum + s.questions,
                                 0,
                               )}
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (sum, s) => sum + s.marks,
                                 0,
                               )}
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (sum, s) => sum + s.time,
                                 0,
                               )}{" "}
@@ -1226,7 +1055,7 @@ function ExamInfoNew() {
                   </div>
                 )}
 
-                {examData?.static?.syllabus?.tier2 && (
+                {publishedContent?.syllabus?.tier2 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <Layers className="w-5 h-5 text-purple-600 dark:text-purple-400" />
@@ -1251,7 +1080,7 @@ function ExamInfoNew() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                          {examData.static.syllabus.tier2.map(
+                          {publishedContent.syllabus.tier2.map(
                             (subject, _idx) => (
                               <tr
                                 key={subject.subject}
@@ -1285,7 +1114,7 @@ function ExamInfoNew() {
             {/* Exam Pattern Tab */}
             {activeTab === "pattern" && (
               <div className="space-y-6">
-                {examData?.static?.syllabus?.tier1 && (
+                {publishedContent?.syllabus?.tier1 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <Layout className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -1313,7 +1142,7 @@ function ExamInfoNew() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                          {examData.static.syllabus.tier1.map((s, _idx) => (
+                          {publishedContent.syllabus.tier1.map((s, _idx) => (
                             <tr
                               key={s.subject}
                               className="hover:bg-gray-50 dark:hover:bg-gray-700"
@@ -1339,19 +1168,19 @@ function ExamInfoNew() {
                               Total
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (a, s) => a + s.questions,
                                 0,
                               )}
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (a, s) => a + s.marks,
                                 0,
                               )}
                             </td>
                             <td className="px-4 py-3 text-center text-indigo-700 dark:text-indigo-300">
-                              {examData.static.syllabus.tier1.reduce(
+                              {publishedContent.syllabus.tier1.reduce(
                                 (a, s) => a + s.time,
                                 0,
                               )}{" "}
@@ -1363,15 +1192,14 @@ function ExamInfoNew() {
                     </div>
                   </div>
                 )}
-                {!examData?.static?.syllabus?.tier1 && (
+                {!publishedContent?.syllabus?.tier1 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <Layout className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                       Exam Pattern &amp; Syllabus
                     </h2>
                     {(() => {
-                      const pattern =
-                        examData?.examPattern || examData?.exam_pattern;
+                      const pattern = publishedContent.pattern;
                       const tiers = Array.isArray(pattern?.tiers)
                         ? pattern.tiers
                         : [];
@@ -1435,10 +1263,10 @@ function ExamInfoNew() {
                         </div>
                       );
                     })()}
-                    {examData?.static?.syllabus?.text ? (
+                    {publishedContent?.syllabus?.text ? (
                       <div className="prose prose-indigo max-w-none">
                         <pre className="whitespace-pre-wrap font-sans text-sm text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-900 rounded-xl p-4 border border-gray-100 dark:border-gray-700">
-                          {examData.static.syllabus.text}
+                          {publishedContent.syllabus.text}
                         </pre>
                       </div>
                     ) : (
@@ -1493,7 +1321,7 @@ function ExamInfoNew() {
                         Educational Qualification
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {examData?.static?.basicEligibility}
+                        {publishedContent.basicEligibility || "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1506,7 +1334,7 @@ function ExamInfoNew() {
                         Age Limit
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {examData?.static?.basicAgeLimit}
+                        {publishedContent.basicAgeLimit || "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1519,7 +1347,7 @@ function ExamInfoNew() {
                         Age Relaxation
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {examData?.static?.ageRelaxation}
+                        {publishedContent.ageRelaxation || "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1546,7 +1374,7 @@ function ExamInfoNew() {
                             className={`w-3 h-3 rounded-full shrink-0 ${
                               item.status === "upcoming"
                                 ? "bg-yellow-500"
-                                : "bg-green-500"
+                                : item.status === "completed" ? "bg-green-500" : "bg-gray-400"
                             }`}
                           ></div>
                           <span className="font-medium text-gray-900 dark:text-white break-words">
@@ -1577,21 +1405,6 @@ function ExamInfoNew() {
                   <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
                     No dates are published here for{" "}
                     {selectedYear || "this exam"}.
-                    {officialCalendar && (
-                      <>
-                        {" "}
-                        Check the{" "}
-                        <a
-                          className="underline"
-                          href={officialCalendar}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          official SSC calendar
-                        </a>{" "}
-                        for updates.
-                      </>
-                    )}
                   </p>
                 )}
               </div>
@@ -1846,14 +1659,14 @@ function ExamInfoNew() {
                 </div>
 
                 {/* Recommended Books */}
-                {examData?.static?.preparation?.books?.length > 0 && (
+                {publishedContent?.preparation?.books?.length > 0 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                       Recommended Books
                     </h2>
                     <div className="grid grid-cols-1 md:grid-cols-2 sm:gap-4">
-                      {examData.static.preparation.books.map((book, _idx) => (
+                      {publishedContent.preparation.books.map((book, _idx) => (
                         <div
                           key={book.name}
                           className="p-4 bg-gray-50 dark:bg-gray-900 rounded-xl"
@@ -1874,14 +1687,14 @@ function ExamInfoNew() {
                 )}
 
                 {/* Preparation Tips */}
-                {examData?.static?.preparation?.tips?.length > 0 && (
+                {publishedContent?.preparation?.tips?.length > 0 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
                       <Zap className="w-5 h-5 text-amber-500" />
                       Preparation Tips
                     </h2>
                     <ul className="space-y-3">
-                      {examData.static.preparation.tips.map((tip, _idx) => (
+                      {publishedContent.preparation.tips.map((tip, _idx) => (
                         <li key={tip} className="flex items-start gap-3">
                           <CheckCircle className="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
                           <span className="text-gray-600 dark:text-gray-300">
@@ -2012,7 +1825,7 @@ function ExamInfoNew() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                      {examData?.static?.posts?.map((post, _idx) => (
+                      {publishedContent?.posts?.map((post, _idx) => (
                         <tr
                           key={post.name}
                           className="hover:bg-gray-50 dark:hover:bg-gray-700"

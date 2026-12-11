@@ -1,3 +1,4 @@
+import { FREE_TEST_ATTEMPT_LIMIT } from "../constants/lifecycle.constants.js";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import { getReadPool } from "../../config/database-replicas.js";
 import logger from "../infrastructure/logger/logger.js";
@@ -74,7 +75,7 @@ export const FEATURES = {
 };
 
 export const FREE_LIMITS = {
-  MAX_FREE_ATTEMPTS: 3,
+  MAX_FREE_ATTEMPTS: FREE_TEST_ATTEMPT_LIMIT,
   MAX_FREE_TEST_SERIES: 1,
 };
 

@@ -16,15 +16,6 @@ import { useAuth } from "../../shared/providers/AuthContext";
 // NOTE: dataService default-exports the shared axios instance (apiClient).
 import apiClient from "../../shared/lib/dataService";
 
-const DEFAULT_REWARDS = [
-  { referrals: 1, discount: "10%", bonus: "₹100" },
-  { referrals: 3, discount: "15%", bonus: "₹250" },
-  { referrals: 5, discount: "20%", bonus: "₹500" },
-  { referrals: 10, discount: "25%", bonus: "₹1000" },
-  { referrals: 25, discount: "30%", bonus: "₹2500" },
-  { referrals: 50, discount: "40%", bonus: "₹5000" },
-];
-
 export default function ReferAndEarn() {
   const { user: _user } = useAuth();
   const [referralCode, setReferralCode] = useState("");
@@ -81,22 +72,41 @@ export default function ReferAndEarn() {
     copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
-  const { data: referralConfig } = useQuery({
+  const {
+    data: referralConfig,
+    isPending,
+    isError,
+  } = useQuery({
     queryKey: ["referral-config"],
-    queryFn: async () => {
-      const res = await apiClient.get("/api/referrals/config");
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get("/api/referrals/config", { signal });
       return res.data?.data;
     },
     staleTime: 1000 * 60 * 30,
     retry: false,
   });
 
-  const rewards = referralConfig?.rewards || DEFAULT_REWARDS;
-  const friendDiscount = rewards?.[0]?.discount || "configured reward";
+  const rewards = Array.isArray(referralConfig?.rewards)
+    ? referralConfig.rewards.filter(
+        (tier) =>
+          tier && typeof tier === "object" && Number(tier.referrals) > 0,
+      )
+    : [];
+  const firstTier = rewards.find((tier) => Number(tier.referrals) === 1);
+  const friendDiscount =
+    !isError &&
+    typeof firstTier?.discount === "string" &&
+    /^\d+(?:\.\d+)?%$/.test(firstTier.discount) &&
+    Number.parseFloat(firstTier.discount) > 0 &&
+    Number.parseFloat(firstTier.discount) <= 100
+      ? firstTier.discount
+      : null;
 
   const handleShare = (platform) => {
-    const text = `Join Trstprep and get ${friendDiscount} off on qualifying plans! Use my referral code: ${referralCode}`;
-    const _url = window.location.origin;
+    if (!referralCode) return;
+    const text = friendDiscount
+      ? `Join Trstprep and get ${friendDiscount} off on qualifying plans! Use my referral code: ${referralCode}`
+      : `Join Trstprep with my referral code: ${referralCode}`;
 
     if (platform === "whatsapp") {
       const newWindow = window.open(
@@ -128,7 +138,7 @@ export default function ReferAndEarn() {
         <title>Refer & Earn | Trstprep</title>
         <meta
           name="description"
-          content="Invite friends to Trstprep with your referral code and earn discounts and cash bonus rewards."
+          content="Invite friends to Trstprep with your referral code and check current referral terms."
         />
       </Helmet>
 
@@ -143,9 +153,8 @@ export default function ReferAndEarn() {
             Invite Friends, Earn Rewards!
           </h1>
           <p className="text-sm sm:text-lg text-gray-600 dark:text-slate-300 max-w-2xl mx-auto">
-            Share Trstprep with your friends and earn exciting rewards. For
-            every friend who joins using your referral code, you both get
-            discounts!
+            Share Trstprep with friends using your referral code. Check the
+            current terms below for available rewards.
           </p>
         </div>
 
@@ -307,12 +316,12 @@ export default function ReferAndEarn() {
               {
                 step: "2",
                 title: "Friend Signs Up",
-                desc: "Your friend signs up using your referral code and gets instant discount",
+                desc: "Your friend signs up using your referral code during signup",
               },
               {
                 step: "3",
-                title: "Both Earn Rewards",
-                desc: "You earn cash rewards and your friend gets discount on their first purchase!",
+                title: "Check Rewards",
+                desc: "Any rewards depend on the configured terms and qualifying referrals.",
               },
             ].map((item, idx) => (
               <div
@@ -339,46 +348,59 @@ export default function ReferAndEarn() {
         {/* Rewards Tiers */}
         <div className="bg-white dark:bg-slate-900 border border-gray-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
           <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white mb-5">
-            Rewards Tiers
+            Reward Tiers
           </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-gray-200 dark:border-slate-800">
-                  <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
-                    Referrals
-                  </th>
-                  <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
-                    Friend&apos;s Discount
-                  </th>
-                  <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
-                    Your Bonus
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                {rewards.map((tier, idx) => (
-                  <tr
-                    key={idx}
-                    className="hover:bg-gray-50 dark:hover:bg-slate-800/60 transition-colors"
-                  >
-                    <td className="py-3 px-3 sm:px-4 font-medium text-sm text-gray-900 dark:text-white tabular-nums">
-                      {tier.referrals}{" "}
-                      {tier.referrals === 1 ? "Friend" : "Friends"}
-                    </td>
-                    <td className="py-3 px-3 sm:px-4">
-                      <span className="inline-block bg-green-100 dark:bg-emerald-950/60 text-green-700 dark:text-emerald-300 px-3 py-1 rounded-full text-xs sm:text-sm font-medium font-mono tabular-nums whitespace-nowrap">
-                        {tier.discount} Off
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 sm:px-4 font-bold text-sm text-indigo-600 dark:text-indigo-400 font-mono tabular-nums whitespace-nowrap">
-                      {tier.bonus}
-                    </td>
+          {isPending || isError || rewards.length === 0 ? (
+            <p
+              className="text-sm text-gray-600 dark:text-slate-400"
+              role="status"
+            >
+              {isPending
+                ? "Loading referral terms…"
+                : isError
+                  ? "Referral terms could not be loaded."
+                  : "No referral rewards are currently listed."}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-gray-200 dark:border-slate-800">
+                    <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
+                      Referrals
+                    </th>
+                    <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
+                      Friend&apos;s Discount
+                    </th>
+                    <th className="text-left py-3 px-3 sm:px-4 text-xs sm:text-sm font-medium text-gray-500 dark:text-slate-400">
+                      Your Bonus
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                  {rewards.map((tier, idx) => (
+                    <tr
+                      key={idx}
+                      className="hover:bg-gray-50 dark:hover:bg-slate-800/60 transition-colors"
+                    >
+                      <td className="py-3 px-3 sm:px-4 font-medium text-sm text-gray-900 dark:text-white tabular-nums">
+                        {tier.referrals}{" "}
+                        {tier.referrals === 1 ? "Friend" : "Friends"}
+                      </td>
+                      <td className="py-3 px-3 sm:px-4">
+                        <span className="inline-block bg-green-100 dark:bg-emerald-950/60 text-green-700 dark:text-emerald-300 px-3 py-1 rounded-full text-xs sm:text-sm font-medium font-mono tabular-nums whitespace-nowrap">
+                          {tier.discount} Off
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 sm:px-4 font-bold text-sm text-indigo-600 dark:text-indigo-400 font-mono tabular-nums whitespace-nowrap">
+                        {tier.bonus}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     </div>

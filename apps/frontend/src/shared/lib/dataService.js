@@ -390,22 +390,16 @@ class DataService {
           const response = await seriesAPI.getById(id);
           const data = response.data?.data || response.data;
           if (data) return mapTestSeriesToFrontend(data);
-        } catch {
-          // Fallback to searching cached allSeries if direct getById not supported
-          try {
-            const allSeries = await this.getTestSeries(options);
-            const idLower = String(id).toLowerCase().trim();
-            const found = allSeries.find(
-              (s) =>
-                String(s.id || "").toLowerCase() === idLower ||
-                String(s.slug || "").toLowerCase() === idLower ||
-                String(s.public_id || "").toLowerCase() === idLower ||
-                String(s.publicId || "").toLowerCase() === idLower ||
-                String(s._id || "") === String(id) ||
-                String(s.dbId || "") === String(id),
-            );
-            if (found) return found;
-          } catch {}
+        } catch (error) {
+          if (getErrorStatus(error) !== 404 && !(error instanceof NotFoundError)) {
+            throw error;
+          }
+          const allSeries = await this.getTestSeries(options);
+          const idLower = String(id).toLowerCase().trim();
+          return allSeries.find((series) =>
+            [series.id, series.slug, series.public_id, series.publicId, series._id, series.dbId]
+              .some((value) => String(value ?? "").toLowerCase() === idLower),
+          ) ?? null;
         }
         return null;
       },

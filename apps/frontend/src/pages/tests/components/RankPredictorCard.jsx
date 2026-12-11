@@ -1,74 +1,25 @@
 import { useMemo, useRef, useState } from "react";
 import { TrendingUp, RotateCcw, Sparkles } from "lucide-react";
 
-const normalCDF = (x, mean, stdDev) => {
-  if (!Number.isFinite(x) || !Number.isFinite(mean) || stdDev <= 0) return 0;
-  const z = (x - mean) / stdDev;
-  const absZ = Math.abs(z);
-  const t = 1 / (1 + 0.2316419 * absZ);
-  const d = 0.3989422804014327 * Math.exp((-z * z) / 2);
-  const poly =
-    t *
-    (0.31938153 +
-      t *
-        (-0.356563782 +
-          t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
-  const tail = d * poly;
-  const cdf = z >= 0 ? 1 - tail : tail;
-  return Math.max(0.01, Math.min(99.99, cdf * 100));
-};
-
-export default function RankPredictorCard({
-  sectionRef,
-  result,
-  maxScore = 200,
-}) {
-  const safeMaxScore = Math.max(1, Number(maxScore) || 200);
+export default function RankPredictorCard({ sectionRef, result, maxScore }) {
+  const safeMaxScore = Number(result?.rankPredictor?.totalMarks ?? maxScore);
   const actualScore = Number(result?.score ?? 0);
   const [simulatedScore, setSimulatedScore] = useState(null);
   const trackRef = useRef(null);
   const isDraggingRef = useRef(false);
 
-  const predictor = result?.rankPredictor || {};
-  const meanRatio = Number(predictor.meanRatio || 0.52);
-  const stdRatio = Number(predictor.stdRatio || 0.15);
-  const nationalApplicants = Number(predictor.nationalApplicants || 1500000);
-
-  const displayScore = simulatedScore !== null ? simulatedScore : actualScore;
+  const displayScore = simulatedScore ?? actualScore;
   const isSimulating =
     simulatedScore !== null && Math.abs(simulatedScore - actualScore) > 0.01;
-
-  const prediction = useMemo(() => {
-    const pct =
-      !isSimulating &&
-      result?.percentile !== undefined &&
-      result?.percentile !== null
-        ? Number(result.percentile)
-        : normalCDF(
-            displayScore,
-            safeMaxScore * meanRatio,
-            safeMaxScore * stdRatio,
-          );
-
-    const estAir =
-      !isSimulating && predictor.predictedAllIndiaRank
-        ? predictor.predictedAllIndiaRank
-        : Math.max(1, Math.round(((100 - pct) / 100) * nationalApplicants));
-
-    return {
-      percentile: pct,
-      estAir,
-    };
-  }, [
-    isSimulating,
-    result?.percentile,
-    displayScore,
-    safeMaxScore,
-    meanRatio,
-    stdRatio,
-    predictor.predictedAllIndiaRank,
-    nationalApplicants,
-  ]);
+  const measuredPercentile = result?.rankPredictor?.empiricalPercentile;
+  const cohortPercentile =
+    !isSimulating &&
+    measuredPercentile != null &&
+    Number.isFinite(Number(measuredPercentile))
+      ? Number(measuredPercentile)
+      : null;
+  const observedRank =
+    !isSimulating && Number(result?.rank) > 0 ? Number(result.rank) : null;
 
   const markerPct = Math.max(
     0,
@@ -108,6 +59,8 @@ export default function RankPredictorCard({
     setSimulatedScore(snapped);
   };
 
+  if (!Number.isFinite(safeMaxScore) || safeMaxScore <= 0) return null;
+
   return (
     <section
       ref={sectionRef}
@@ -126,8 +79,8 @@ export default function RankPredictorCard({
                 Rank Predictor
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Slide score to simulate your projected percentile &amp; national
-                standing
+                Compare with recorded scores on this paper. The slider sets a
+                score target, not a rank prediction.
               </p>
             </div>
           </div>
@@ -144,7 +97,7 @@ export default function RankPredictorCard({
             )}
             <span className="inline-flex items-center gap-1 bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200/70 dark:border-cyan-800/50 text-[10px] sm:text-xs font-semibold px-2.5 py-0.5 rounded-full tabular-nums">
               <Sparkles className="w-3 h-3" />
-              Calibrated Model
+              Paper cohort
             </span>
           </div>
         </div>
@@ -166,19 +119,23 @@ export default function RankPredictorCard({
 
             <div className="rounded-xl bg-cyan-50/70 dark:bg-cyan-950/30 border border-cyan-200/75 dark:border-cyan-800/50 p-2.5 sm:p-3 text-center">
               <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
-                Projected %ile
+                Paper percentile
               </p>
               <p className="text-base sm:text-lg font-black text-cyan-700 dark:text-cyan-300 font-mono mt-0.5">
-                {prediction.percentile.toFixed(1)}%
+                {cohortPercentile === null
+                  ? "—"
+                  : `${cohortPercentile.toFixed(1)}%`}
               </p>
             </div>
 
             <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/75 dark:border-indigo-800/50 p-2.5 sm:p-3 text-center">
               <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                Est. Exam Rank
+                Paper rank
               </p>
               <p className="text-base sm:text-lg font-black text-indigo-700 dark:text-indigo-300 font-mono mt-0.5">
-                #{prediction.estAir.toLocaleString()}
+                {observedRank === null
+                  ? "—"
+                  : `#${observedRank.toLocaleString()}`}
               </p>
             </div>
           </div>
@@ -192,8 +149,7 @@ export default function RankPredictorCard({
                 style={{ left: `${markerPct}%` }}
               >
                 <div className="bg-slate-900 dark:bg-indigo-600 text-white text-[10px] sm:text-[11px] font-extrabold px-2.5 py-1 rounded-lg shadow-md whitespace-nowrap tabular-nums">
-                  {isSimulating ? "What-If" : "Your Rank"} • #
-                  {prediction.estAir.toLocaleString()}
+                  {isSimulating ? "Target" : "Your score"} · {displayScore}
                 </div>
                 <div className="w-2 h-2 bg-slate-900 dark:bg-indigo-600 rotate-45 mx-auto -mt-1" />
               </div>

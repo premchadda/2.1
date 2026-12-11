@@ -118,6 +118,28 @@ describe("catalog quiz attempts", () => {
     expect(data.questions[0]).not.toHaveProperty("correctOptionIds");
   });
 
+  it("does not assign pass or fail without a configured threshold", async () => {
+    query.mockImplementation(async (sql) => {
+      if (sql.includes("FOR UPDATE"))
+        return {
+          rows: [
+            {
+              questions: [question],
+              quiz_snapshot: { negativeMarking: 0 },
+              deadline_at: new Date(Date.now() + 60_000),
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+    const response = await post(`/attempts/${attemptId}/submit`, {
+      answers: [1],
+    });
+    expect(response.status).toBe(200);
+    const { data } = await response.json();
+    expect(data).toMatchObject({ score: 2, passingMarks: null, passed: null });
+  });
+
   it("scores from the saved answer identity and keeps repeated submission idempotent", async () => {
     let savedResult;
     query.mockImplementation(async (sql, params) => {

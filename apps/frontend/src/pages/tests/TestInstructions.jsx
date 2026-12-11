@@ -1,10 +1,16 @@
+import {
+  getRecordedInstructionSections,
+  getRecordedMarking,
+  getRecordedMaxScore,
+  readRecordedNumber,
+} from "../../shared/lib/questionUtils.js";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
 import {
   getTests,
-  getTestSeries,
+  getTestSeriesById,
   getTestById,
   getTestsBySeriesId,
   getAttemptQuestions,
@@ -50,7 +56,7 @@ function TestInstructions() {
     () => localStorage.getItem("test_language") || "EN",
   );
   const [showRules, setShowRules] = useState(false);
-  const [actualQuestionCount, setActualQuestionCount] = useState(0);
+  const [actualQuestionCount, setActualQuestionCount] = useState(null);
   const [questionsLoading, setQuestionsLoading] = useState(true);
   const [noQuestions, setNoQuestions] = useState(false);
 
@@ -124,110 +130,18 @@ function TestInstructions() {
   const [sectionalTimerOverride, setSectionalTimerOverride] = useState(null);
   const sectionalTimerEnabled = sectionalTimerOverride ?? hasSectionalTiming;
 
-  const effectiveSections = useMemo(() => {
-    const totalDuration = Number(test?.duration) || 60;
-
-    if (Array.isArray(test?.sections) && test.sections.length > 0) {
-      return test.sections.map((s) => {
-        const qCount =
-          s.questionCount ??
-          s.question_count ??
-          Math.round((test.totalQuestions || 100) / test.sections.length);
-        const tMarks =
-          s.totalMarks ??
-          s.total_marks ??
-          (qCount
-            ? qCount * (test.marksPerQuestion || 2)
-            : Math.round((test.totalMarks || 200) / test.sections.length));
-
-        // Resolve section duration in minutes
-        let secDurationMinutes;
-        const d = Number(s.duration ?? s.durationMinutes);
-        if (d > 0 && d <= totalDuration) {
-          secDurationMinutes = d;
-        } else if (d >= 60) {
-          secDurationMinutes = Math.round(d / 60);
-        } else if (s.timeLimit || s.time_limit) {
-          const rawLimit = Number(s.timeLimit ?? s.time_limit);
-          // If rawLimit is in seconds (e.g. >= 60, like 900s), convert to minutes: 900 / 60 = 15
-          secDurationMinutes =
-            rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
-        } else {
-          secDurationMinutes = Math.max(
-            1,
-            Math.round(totalDuration / test.sections.length),
-          );
-        }
-
-        const tLimit = sectionalTimerEnabled ? secDurationMinutes : null;
-        return {
-          name: s.name || s.section_name || "General Section",
-          questionCount: qCount,
-          totalMarks: tMarks,
-          timeLimit: tLimit,
-        };
-      });
-    }
-
-    const sectionNames = Array.isArray(test?.testSections)
-      ? test.testSections
-      : typeof test?.testSections === "string" && test.testSections.trim()
-        ? test.testSections
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : null;
-
-    const totalQs = Number(
-      displayQuestionCount !== "..."
-        ? displayQuestionCount
-        : test?.totalQuestions || 100,
-    );
-    const totalM = Number(
-      test?.totalMarks || totalQs * (test?.marksPerQuestion || 2),
-    );
-
-    // Fallback: If 100 Qs or standard full mock test, use 4 default sections (Reasoning, GK, Math, English)
-    const names =
-      sectionNames && sectionNames.length > 0
-        ? sectionNames
-        : totalQs === 100
-          ? [
-              "General Intelligence & Reasoning",
-              "General Awareness",
-              "Quantitative Aptitude",
-              "English Comprehension",
-            ]
-          : null;
-
-    if (!names || names.length === 0) {
-      return [
-        {
-          name: "Full Test",
-          questionCount: totalQs || 0,
-          totalMarks: totalM || 0,
-          timeLimit: sectionalTimerEnabled ? totalDuration : null,
-        },
-      ];
-    }
-
-    const qPerSec = Math.floor(totalQs / names.length);
-    const mPerSec = Math.floor(totalM / names.length);
-    const secDuration = Math.max(1, Math.round(totalDuration / names.length));
-
-    return names.map((name, i) => ({
-      name,
-      questionCount:
-        i === names.length - 1
-          ? totalQs - qPerSec * (names.length - 1)
-          : qPerSec,
-      totalMarks:
-        i === names.length - 1
-          ? totalM - mPerSec * (names.length - 1)
-          : mPerSec,
-      timeLimit: sectionalTimerEnabled ? secDuration : null,
-    }));
-  }, [test, displayQuestionCount, sectionalTimerEnabled]);
+  const duration = readRecordedNumber(test?.duration);
+  const totalMarks = getRecordedMaxScore(test);
+  const { positive, negative } = getRecordedMarking(null, test);
+  const effectiveSections = useMemo(
+    () =>
+      getRecordedInstructionSections(
+        test,
+        actualQuestionCount,
+        sectionalTimerEnabled,
+      ),
+    [test, actualQuestionCount, sectionalTimerEnabled],
+  );
 
   // Check if user came back from test interface with no questions
   useEffect(() => {
@@ -242,6 +156,10 @@ function TestInstructions() {
     const fetchData = async () => {
       try {
         setLoading(true);
+        setQuestionsLoading(true);
+        setTest(null);
+        setSeries(null);
+        setActualQuestionCount(null);
 
         let currentTest = null;
         try {
@@ -281,6 +199,7 @@ function TestInstructions() {
           );
         }
 
+        if (controller.signal.aborted) return;
         if (currentTest) {
           setTest(currentTest);
 
@@ -304,39 +223,30 @@ function TestInstructions() {
             }
           }
 
-          // Fetch series details
-          try {
-            const allSeries = await getTestSeries();
-            if (!controller.signal.aborted) {
-              const currentSeries = allSeries.find(
-                (s) =>
-                  s._id === seriesId ||
-                  s.id === seriesId ||
-                  s.slug === seriesId ||
-                  String(
-                    s.examId || s.exam_id || s.category || "",
-                  ).toLowerCase() === String(seriesId).toLowerCase() ||
-                  String(s.public_id || "") === seriesId,
-              );
-              setSeries(currentSeries || null);
-            }
-          } catch (e) {
-            logger.error("Failed to fetch series:", e);
-          }
-
-          // Use question count from test metadata
-          const qCount = Number(
-            currentTest.totalQuestions ??
-              currentTest.questions ??
-              currentTest.total_questions ??
-              currentTest.expectedQuestions ??
-              0,
+          const qCount = readRecordedNumber(
+            currentTest.totalQuestions,
+            currentTest.total_questions,
+            currentTest.expectedQuestions,
+            Array.isArray(currentTest.questions)
+              ? currentTest.questions.length
+              : currentTest.questions,
           );
           setActualQuestionCount(qCount);
           setQuestionsLoading(false);
-          if (qCount === 0 && currentTest.isComingSoon) {
-            setNoQuestions(true);
-          }
+          if (qCount === 0 && currentTest.isComingSoon) setNoQuestions(true);
+
+          // Series heading/enrichment should not hold up the test instructions.
+          const parentId =
+            currentTest.seriesId ?? currentTest.series_id ?? seriesId;
+          if (parentId)
+            getTestSeriesById(parentId)
+              .then((parent) => {
+                if (!controller.signal.aborted) setSeries(parent);
+              })
+              .catch((error) => {
+                if (!controller.signal.aborted)
+                  logger.warn("Failed to fetch series:", error);
+              });
         }
       } catch (error) {
         logger.error("Test instructions fetch error:", error);
@@ -574,23 +484,21 @@ function TestInstructions() {
     {
       icon: Clock,
       title: "Time Limit",
-      description: `${test?.duration || 60} minutes`,
+      description: `${duration ?? "—"} minutes`,
       detail:
         "The timer will start as soon as you begin. Ensure you manage your time effectively across all sections.",
     },
     {
       icon: BookOpen,
       title: "Questions",
-      description: `${questionsLoading ? "..." : actualQuestionCount !== null ? actualQuestionCount : test?.totalQuestions || 100} questions`,
-      detail:
-        "Each question carries equal marks. Read each question carefully before selecting your answer.",
+      description: `${questionsLoading ? "..." : actualQuestionCount !== null ? actualQuestionCount : (test?.totalQuestions ?? "—")} questions`,
+      detail: "Read each question carefully before selecting your answer.",
     },
     {
       icon: BarChart3,
       title: "Marking Scheme",
-      description: `+${test?.marksPerQuestion || (test?.totalMarks && test?.totalQuestions ? Math.round(test.totalMarks / test.totalQuestions) : 2)} correct, -${Number(test?.negativeMarking ?? test?.negative_marking ?? 0.5)} incorrect`,
-      detail:
-        "Negative marking applies for wrong answers. No marks deducted for unattempted questions.",
+      description: `${positive === null ? "—" : "+" + positive} correct, ${negative === null ? "—" : "-" + Math.abs(negative)} incorrect`,
+      detail: "Marking follows the published test configuration.",
     },
     {
       icon: Eye,
@@ -1128,8 +1036,8 @@ function TestInstructions() {
                     <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-amber-100/80 text-amber-800 border border-amber-300 flex items-center gap-1">
                       <Timer className="w-3.5 h-3.5 text-amber-600" />{" "}
                       {isHindi
-                        ? `अनुभाग टाइमर: निष्क्रिय (साझा ${test?.duration || 60} मिनट टाइमर)`
-                        : `Sectional Timer: Disabled (Shared ${test?.duration || 60} Min Timer)`}
+                        ? `अनुभाग टाइमर: निष्क्रिय (साझा ${duration ?? "—"} मिनट टाइमर)`
+                        : `Sectional Timer: Disabled (Shared ${duration ?? "—"} Min Timer)`}
                     </span>
                   )}
                 </div>
@@ -1143,7 +1051,7 @@ function TestInstructions() {
                         {isHindi ? "अवधि" : "Duration"}
                       </div>
                       <div className="font-bold text-tcs-text-primary text-xs sm:text-sm">
-                        {test.duration || 60} {isHindi ? "मिनट" : "Mins"}
+                        {duration ?? "—"} {isHindi ? "मिनट" : "Mins"}
                       </div>
                     </div>
                   </div>
@@ -1154,7 +1062,8 @@ function TestInstructions() {
                         {isHindi ? "प्रश्न" : "Questions"}
                       </div>
                       <div className="font-bold text-tcs-text-primary text-xs sm:text-sm">
-                        {displayQuestionCount} {isHindi ? "प्रश्न" : "Qs"}
+                        {displayQuestionCount ?? "—"}{" "}
+                        {isHindi ? "प्रश्न" : "Qs"}
                       </div>
                     </div>
                   </div>
@@ -1165,11 +1074,7 @@ function TestInstructions() {
                         {isHindi ? "कुल अंक" : "Total Marks"}
                       </div>
                       <div className="font-bold text-tcs-text-primary text-xs sm:text-sm">
-                        {test.totalMarks ||
-                          (displayQuestionCount !== "..."
-                            ? Number(displayQuestionCount) * 2
-                            : 200)}{" "}
-                        {isHindi ? "अंक" : "Marks"}
+                        {totalMarks ?? "—"} {isHindi ? "अंक" : "Marks"}
                       </div>
                     </div>
                   </div>
@@ -1181,22 +1086,11 @@ function TestInstructions() {
                       </div>
                       <div className="font-bold text-xs sm:text-sm flex items-center gap-1">
                         <span className="text-emerald-600 font-bold">
-                          +
-                          {test.marksPerQuestion ||
-                            (test?.totalMarks && test?.totalQuestions
-                              ? Math.round(
-                                  test.totalMarks / test.totalQuestions,
-                                )
-                              : 2)}
+                          {positive === null ? "—" : `+${positive}`}
                         </span>
                         <span className="text-slate-400 font-normal">/</span>
                         <span className="text-rose-600 font-bold">
-                          -
-                          {Number(
-                            test.negativeMarking ??
-                              test.negative_marking ??
-                              0.5,
-                          )}
+                          {negative === null ? "—" : `-${Math.abs(negative)}`}
                         </span>
                       </div>
                     </div>
@@ -1252,10 +1146,12 @@ function TestInstructions() {
                               </div>
                             </td>
                             <td className="py-2.5 px-2 text-center font-mono font-medium text-tcs-text-primary text-xs sm:text-sm align-middle whitespace-nowrap">
-                              {sec.questionCount} {isHindi ? "प्रश्न" : "Qs"}
+                              {sec.questionCount ?? "—"}{" "}
+                              {isHindi ? "प्रश्न" : "Qs"}
                             </td>
                             <td className="py-2.5 px-2 text-center font-mono font-medium text-tcs-text-primary text-xs sm:text-sm align-middle whitespace-nowrap">
-                              {sec.totalMarks} {isHindi ? "अंक" : "Marks"}
+                              {sec.totalMarks ?? "—"}{" "}
+                              {isHindi ? "अंक" : "Marks"}
                             </td>
                             <td className="py-2.5 px-3 text-center font-medium text-xs align-middle whitespace-nowrap">
                               {sec.timeLimit ? (
@@ -1267,9 +1163,11 @@ function TestInstructions() {
                                 </span>
                               ) : (
                                 <span className="text-gray-500 font-medium text-xs whitespace-nowrap">
-                                  {isHindi
-                                    ? `साझा (${test?.duration || 60} मिनट)`
-                                    : `Shared (${test?.duration || 60} Mins)`}
+                                  {sectionalTimerEnabled
+                                    ? "—"
+                                    : isHindi
+                                      ? `साझा (${duration ?? "—"} मिनट)`
+                                      : `Shared (${duration ?? "—"} Mins)`}
                                 </span>
                               )}
                             </td>
@@ -1393,8 +1291,8 @@ function TestInstructions() {
                       ? "हर अनुभाग की अपनी समय सीमा लागू होगी।"
                       : "Each section will use its own time limit."
                     : isHindi
-                      ? `सभी अनुभाग ${test?.duration || 60} मिनट के साझा टाइमर का उपयोग करेंगे।`
-                      : `All sections will use one shared ${test?.duration || 60}-minute timer.`}
+                      ? `सभी अनुभाग ${duration ?? "—"} मिनट के साझा टाइमर का उपयोग करेंगे।`
+                      : `All sections will use one shared ${duration ?? "—"}-minute timer.`}
                 </div>
               </div>
 

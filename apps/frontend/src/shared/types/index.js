@@ -319,6 +319,23 @@ export function mapTestToFrontend(backendTest) {
   // into the examId field for any test imported without an exam.
   const examId = backendTest.exam_id ?? backendTest.examId ?? null;
 
+  const toNumericOrNull = (value) => {
+    if (
+      typeof value !== "number" &&
+      !(typeof value === "string" && value.trim() !== "")
+    ) {
+      return null;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+  };
+  const rawNegativeMarking =
+    backendTest.negativeMarking ?? backendTest.negative_marking;
+  const negativeMarks =
+    toNumericOrNull(backendTest.negativeMarks ?? backendTest.negative_marks) ??
+    toNumericOrNull(rawNegativeMarking) ??
+    (rawNegativeMarking === false ? 0 : null);
+
   return {
     id: resolvedId,
     _id: backendTest.id || backendTest._id,
@@ -361,13 +378,15 @@ export function mapTestToFrontend(backendTest) {
         : backendTest.isPro || false,
     totalQuestions:
       backendTest.total_questions || backendTest.totalQuestions || 0,
-    totalMarks: backendTest.total_marks || backendTest.totalMarks || 0,
+    totalMarks: toNumericOrNull(
+      backendTest.total_marks ?? backendTest.totalMarks ?? backendTest.marks,
+    ),
     questions:
       backendTest.questions ||
       backendTest.total_questions ||
       backendTest.totalQuestions ||
       0,
-    duration: backendTest.duration || 60,
+    duration: toNumericOrNull(backendTest.duration),
     year:
       backendTest.year || backendTest.pyq_year || backendTest.pyqYear || null,
     recruitmentYear: backendTest.pyq_year ?? backendTest.pyqYear ?? null,
@@ -434,30 +453,19 @@ export function mapTestToFrontend(backendTest) {
           (backendTest.is_active !== false && backendTest.isActive !== false
             ? "published"
             : "draft"),
-    marksPerQuestion:
-      backendTest.marksPerQuestion !== undefined
-        ? Number(backendTest.marksPerQuestion)
-        : backendTest.marks_per_question !== undefined
-          ? Number(backendTest.marks_per_question)
-          : 2,
+    marksPerQuestion: toNumericOrNull(
+      backendTest.marksPerQuestion ?? backendTest.marks_per_question,
+    ),
     negativeMarking:
-      backendTest.negativeMarking !== undefined
-        ? Number(backendTest.negativeMarking)
-        : backendTest.negative_marking !== undefined
-          ? Number(backendTest.negative_marking)
-          : 0.5,
-    negativeMarks:
-      backendTest.negativeMarks !== undefined
-        ? Number(backendTest.negativeMarks)
-        : backendTest.negative_marks !== undefined
-          ? Number(backendTest.negative_marks)
-          : 0.5,
-    passingMarks:
-      backendTest.passingMarks !== undefined
-        ? Number(backendTest.passingMarks)
-        : backendTest.passing_marks !== undefined
-          ? Number(backendTest.passing_marks)
-          : 0,
+      typeof rawNegativeMarking === "boolean"
+        ? rawNegativeMarking
+        : negativeMarks === null
+          ? null
+          : negativeMarks !== 0,
+    negativeMarks,
+    passingMarks: toNumericOrNull(
+      backendTest.passingMarks ?? backendTest.passing_marks,
+    ),
     sections: Array.isArray(backendTest.sections) ? backendTest.sections : [],
     testSections: backendTest.testSections || backendTest.test_sections || null,
     instructions: backendTest.instructions || null,

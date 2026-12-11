@@ -10,6 +10,7 @@
 
 import {
   USER_PLANS,
+  FREE_TEST_ATTEMPT_LIMIT,
   TEST_STATES,
   ATTEMPT_STATES,
   REATTEMPT_TYPES,
@@ -309,13 +310,12 @@ export class TestPolicyEngine {
     } else if (
       !testIsPro &&
       effectivePlan === USER_PLANS.FREE &&
-      completedAttemptsCount >= 3 &&
+      completedAttemptsCount >= FREE_TEST_ATTEMPT_LIMIT &&
       !hasActiveAttempt
     ) {
       canStart = false;
       startCode = POLICY_ERROR_CODES.ATTEMPT_LIMIT_REACHED;
-      startMessage =
-        "You have reached the free limit of 3 completed attempts for this test. Upgrade to Pro for unlimited attempts.";
+      startMessage = `You have reached the free limit of ${FREE_TEST_ATTEMPT_LIMIT} completed attempts for this test. Upgrade to Pro for unlimited attempts.`;
     } else {
       canStart = true;
     }
@@ -330,7 +330,8 @@ export class TestPolicyEngine {
         !isLiveActive &&
         (isPro ||
           isAdmin ||
-          (effectivePlan === USER_PLANS.FREE && completedAttemptsCount < 3)),
+          (effectivePlan === USER_PLANS.FREE &&
+            completedAttemptsCount < FREE_TEST_ATTEMPT_LIMIT)),
       wrong: !isLiveActive && (isPro || isAdmin),
       unattempted: !isLiveActive && (isPro || isAdmin),
       slow: !isLiveActive && (isPro || isAdmin),

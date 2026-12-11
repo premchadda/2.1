@@ -1,7 +1,19 @@
 import express from "express";
+import { randomInt } from "node:crypto";
+import {
+  proQuestionTestSql,
+  liveQuestionTestSql,
+} from "../../modules/tests/questionPlacements.js";
+import {
+  getQuestionResponseType,
+  isMultipleChoiceKey,
+} from "../../shared/utils/scoreAttempt.js";
 import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
 import { idsMatch } from "../../services/core/common.js";
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   findPeerMatches,
@@ -969,7 +981,81 @@ router.post("/duels/create", protect, async (req, res) => {
       id: opponentId,
       name: opponentName || `Player #${opponentId}`,
     };
-    const duel = createQuizDuel(initiator, opponent, { subject });
+    const subjectKey = typeof subject === "string" ? subject.trim() : "";
+    if (!subjectKey || subjectKey.length > 160) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Select a subject for the duel." });
+    }
+    // Both participants must be allowed to see the questions. Use only shared
+    // free practice content, excluding live and paid placements.
+    const { rows } = await pool.query(
+      `SELECT q.id, q.question_text, q.options, q.correct_option, q.option_ids,
+              q.correct_option_ids, q.question_type, q.type, s.name AS subject_name
+         FROM questions q
+         JOIN subjects s ON s.id = q.subject_id
+        WHERE (s.slug = $1 OR s.public_id = $1 OR lower(s.name) = lower($1))
+          AND s.is_active = true AND NOT COALESCE(s.is_deleted, false)
+          AND q.is_practice = true AND q.is_active = true
+          AND NOT COALESCE(q.is_deleted, false)
+          AND q.status IN ('published', 'active') AND q.moderation_status = 'approved'
+          AND q.passage_id IS NULL AND q.image_asset_id IS NULL
+          AND NOT (COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
+          AND COALESCE(q.source_config->>'isPro', 'false') <> 'true'
+          AND NOT ${proQuestionTestSql("q.id")}
+          AND NOT ${liveQuestionTestSql("q.id")}
+          AND NOT EXISTS (
+            SELECT 1 FROM study_materials sm
+            WHERE sm.id = q.study_material_id AND sm.is_pro = true
+          )
+          ORDER BY q.id DESC LIMIT 60`,
+      [subjectKey],
+    );
+    const candidates = rows.flatMap((q) => {
+      if (
+        getQuestionResponseType(q) !== "choice" ||
+        isMultipleChoiceKey(q) ||
+        !String(q.question_text || "").trim() ||
+        !Array.isArray(q.options) ||
+        q.options.length < 2 ||
+        new Set(q.options).size !== q.options.length ||
+        !q.options.every(
+          (option) => typeof option === "string" && option.trim(),
+        ) ||
+        (q.correct_option_ids?.length ?? 0) > 1
+      )
+        return [];
+      const correctOption =
+        q.correct_option_ids?.length === 1
+          ? q.option_ids?.indexOf(q.correct_option_ids[0])
+          : Number(q.correct_option);
+      if (
+        !Number.isInteger(correctOption) ||
+        correctOption < 0 ||
+        correctOption >= q.options.length
+      )
+        return [];
+      return [
+        { id: q.id, text: q.question_text, options: q.options, correctOption },
+      ];
+    });
+    const duelSize = 5;
+    if (candidates.length < duelSize) {
+      return res
+        .status(422)
+        .json({
+          success: false,
+          message: "Not enough published practice questions for this subject.",
+        });
+    }
+    for (let i = 0; i < duelSize; i += 1) {
+      const j = randomInt(i, candidates.length);
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    const duel = createQuizDuel(initiator, opponent, {
+      subject: rows[0].subject_name,
+      questions: candidates.slice(0, duelSize),
+    });
     const sanitizedDuel = {
       ...duel,
       questions: (duel.questions || []).map(

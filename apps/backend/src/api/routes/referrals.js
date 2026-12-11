@@ -21,44 +21,21 @@ const router = express.Router();
 const referralLimiter = createRateLimiter("strict");
 const referralAdminLimiter = createRateLimiter("moderate");
 
-// Default referral reward tiers (used when DB config is not available)
-const DEFAULT_REFERRAL_REWARDS = [
-  { referrals: 1, discount: "10%", bonus: "₹100" },
-  { referrals: 3, discount: "15%", bonus: "₹250" },
-  { referrals: 5, discount: "20%", bonus: "₹500" },
-  { referrals: 10, discount: "25%", bonus: "₹1000" },
-  { referrals: 25, discount: "30%", bonus: "₹2500" },
-  { referrals: 50, discount: "40%", bonus: "₹5000" },
-];
-
 // @route   GET /api/referrals/config
 // @desc    Get referral program configuration (reward tiers)
 // @access  Public
 router.get("/config", async (req, res) => {
   try {
-    let rewards = DEFAULT_REFERRAL_REWARDS;
-    let config = null;
-
-    try {
-      const result = await pool.query(
-        "SELECT value FROM app_settings WHERE key = 'referral_rewards'",
-      );
-      if (result.rows.length > 0) {
-        config =
-          typeof result.rows[0].value === "string"
-            ? JSON.parse(result.rows[0].value)
-            : result.rows[0].value;
-        if (config?.rewards && Array.isArray(config.rewards)) {
-          rewards = config.rewards;
-        }
-      }
-    } catch {
-      // app_settings table may not exist yet — use defaults
-    }
-
+    const result = await pool.query(
+      "SELECT value FROM app_settings WHERE key = 'referral_rewards'",
+    );
+    const raw = result.rows[0]?.value;
+    const config = typeof raw === "string" ? JSON.parse(raw) : raw;
     res.json({
       success: true,
-      data: { rewards, ...(config || {}) },
+      data: {
+        rewards: Array.isArray(config?.rewards) ? config.rewards : [],
+      },
     });
   } catch (error) {
     res

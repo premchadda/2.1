@@ -1,6 +1,7 @@
 import express from "express";
 import subscriptionService, {
   FEATURES,
+  FREE_LIMITS,
 } from "../../services/SubscriptionService.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import {
@@ -38,7 +39,10 @@ router.get("/plans", async (req, res) => {
       savings: plan.savings,
     }));
 
-    res.json({ plans: formattedPlans });
+    res.json({
+      plans: formattedPlans,
+      policy: { freeAttemptsPerTest: FREE_LIMITS.MAX_FREE_ATTEMPTS },
+    });
   } catch (error) {
     logger.error("Error fetching plans:", error);
     res.status(500).json({ error: "Failed to fetch plans" });

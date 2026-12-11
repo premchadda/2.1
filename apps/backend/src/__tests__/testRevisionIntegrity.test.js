@@ -77,8 +77,7 @@ jest.unstable_mockModule("../services/core/index.js", () => ({
   notificationService: {},
   recommendationService: {},
   rankPredictionService: {
-    calculateCalibratedPercentile: jest.fn(() => ({})),
-    getExamPrior: jest.fn(() => ({})),
+    calculateCohortPercentile: jest.fn(() => null),
   },
 }));
 

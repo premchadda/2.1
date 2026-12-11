@@ -45,18 +45,20 @@ export function generateRecommendations({
     });
   }
 
-  if (topperComparison.gap > 20) {
+  if (topperComparison?.gap > 20) {
     recs.push({
       icon: Trophy,
       severity: "medium",
       title: "Close the Gap with Topper",
-      message: `You're ${topperComparison.gap} points behind the topper. Take ${Math.ceil(topperComparison.gap / 5)} more full-length tests with focused review.`,
+      message: `You're ${topperComparison.gap} points behind the topper. Review missed questions before the next timed mock.`,
       action: "/test-series",
       actionLabel: "Take Full Mock Test",
     });
   }
 
-  const weakestSubject = analytics?.subjectWise?.find((s) => s.accuracy < 60);
+  const weakestSubject = analytics?.subjectWise?.find(
+    (s) => s.accuracy != null && s.accuracy < 60,
+  );
   if (weakestSubject) {
     recs.push({
       icon: BookOpen,
@@ -97,7 +99,7 @@ export function generateRecommendations({
 
 export default function InsightsTab({
   attemptPattern = [],
-  topperComparison = { userScore: 0, topperScore: 100, gap: 0, percent: 0 },
+  topperComparison = null,
   timeAnalysis = [],
   effectiveAnalytics = {},
   difficultyBreakdown = {},
@@ -195,56 +197,60 @@ export default function InsightsTab({
             Comparison with Topper
           </h3>
         </div>
-        <div className="bg-gradient-to-br from-slate-900 to-indigo-900 rounded-2xl p-6 text-white relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/3" />
-          <div className="relative z-10">
-            <div className="grid grid-cols-3 gap-4 mb-4">
-              <div className="text-center">
-                <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
-                  Your Score
-                </p>
-                <p className="text-xl sm:text-2xl lg:text-3xl font-black text-white font-mono tabular-nums">
-                  {topperComparison.userScore}
-                </p>
+        {topperComparison ? (
+          <div className="bg-gradient-to-br from-slate-900 to-indigo-900 rounded-2xl p-6 text-white relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/3" />
+            <div className="relative z-10">
+              <div className="grid grid-cols-3 gap-4 mb-4">
+                <div className="text-center">
+                  <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
+                    Your Score
+                  </p>
+                  <p className="text-xl sm:text-2xl lg:text-3xl font-black text-white font-mono tabular-nums">
+                    {topperComparison.userScore}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
+                    Gap
+                  </p>
+                  <p className="text-xl sm:text-2xl lg:text-3xl font-black text-amber-400 font-mono tabular-nums">
+                    -{topperComparison.gap}
+                  </p>
+                </div>
+                <div className="text-center">
+                  <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
+                    Topper
+                  </p>
+                  <p className="text-xl sm:text-2xl lg:text-3xl font-black text-emerald-400 font-mono tabular-nums">
+                    {topperComparison.topperScore}
+                  </p>
+                </div>
               </div>
-              <div className="text-center">
-                <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
-                  Gap
-                </p>
-                <p className="text-xl sm:text-2xl lg:text-3xl font-black text-amber-400 font-mono tabular-nums">
-                  -{topperComparison.gap}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-[11px] font-bold text-white/70 uppercase tracking-wider mb-1">
-                  Topper
-                </p>
-                <p className="text-xl sm:text-2xl lg:text-3xl font-black text-emerald-400 font-mono tabular-nums">
-                  {topperComparison.topperScore}
-                </p>
-              </div>
+              {topperComparison.percent !== null && (
+                <>
+                  <div className="h-3 bg-white/10 rounded-full overflow-hidden mb-2">
+                    <div
+                      className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 rounded-full transition-all duration-700"
+                      style={{ width: `${topperComparison.percent}%` }}
+                    />
+                  </div>
+                  <p className="text-center text-xs text-white/60">
+                    You're at{" "}
+                    <span className="font-bold text-white">
+                      {topperComparison.percent}%
+                    </span>{" "}
+                    of the topper's score
+                  </p>
+                </>
+              )}
             </div>
-            <div className="h-3 bg-white/10 rounded-full overflow-hidden mb-2">
-              <div
-                className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 rounded-full transition-all duration-700"
-                style={{ width: `${topperComparison.percent}%` }}
-              />
-            </div>
-            <p className="text-center text-xs text-white/60">
-              You're at{" "}
-              <span className="font-bold text-white">
-                {topperComparison.percent}%
-              </span>{" "}
-              of the topper's score
-            </p>
-            {topperComparison.gap > 20 && (
-              <p className="text-center text-[10px] text-amber-400 mt-2">
-                💡 Closing this gap needs ~{Math.ceil(topperComparison.gap / 5)}{" "}
-                focused practice tests
-              </p>
-            )}
           </div>
-        </div>
+        ) : (
+          <p className="text-sm text-gray-500">
+            No comparable topper score available.
+          </p>
+        )}
       </div>
 
       {/* Speed vs Accuracy Quadrant */}
@@ -274,35 +280,31 @@ export default function InsightsTab({
               Needs Improvement
             </span>
             {/* Plot subjects as dots */}
-            {timeAnalysis.map((item, i) => {
-              const speedX = Math.min(
-                95,
-                Math.max(5, 100 - (item.avgTimeSec / 120) * 100),
-              );
-              const accY = Math.min(
-                90,
-                Math.max(
-                  10,
-                  100 - (effectiveAnalytics?.subjectWise?.[i]?.accuracy || 50),
-                ),
-              );
-              return (
-                <div
-                  key={i}
-                  className="absolute w-3 h-3 rounded-full bg-indigo-600 shadow-md transition-all hover:scale-150 cursor-pointer group"
-                  style={{
-                    left: `${speedX}%`,
-                    top: `${accY}%`,
-                    transform: "translate(-50%, -50%)",
-                  }}
-                  title={`${item.subject}: ${item.avgTimeSec}s, ${effectiveAnalytics?.subjectWise?.[i]?.accuracy || 0}% acc`}
-                >
-                  <span className="absolute -top-6 left-1/2 -translate-x-1/2 text-[9px] font-bold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 px-1.5 py-0.5 rounded shadow-sm opacity-0 group-hover:opacity-100 transition whitespace-nowrap">
-                    {item.subject}
-                  </span>
-                </div>
-              );
-            })}
+            {timeAnalysis
+              .filter((item) => item.accuracy != null)
+              .map((item, i) => {
+                const speedX = Math.min(
+                  95,
+                  Math.max(5, (item.avgTimeSec / 120) * 100),
+                );
+                const accY = Math.min(90, Math.max(10, 100 - item.accuracy));
+                return (
+                  <div
+                    key={i}
+                    className="absolute w-3 h-3 rounded-full bg-indigo-600 shadow-md transition-all hover:scale-150 cursor-pointer group"
+                    style={{
+                      left: `${speedX}%`,
+                      top: `${accY}%`,
+                      transform: "translate(-50%, -50%)",
+                    }}
+                    title={`${item.subject}: ${item.avgTimeSec}s, ${item.accuracy}% acc`}
+                  >
+                    <span className="absolute -top-6 left-1/2 -translate-x-1/2 text-[9px] font-bold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 px-1.5 py-0.5 rounded shadow-sm opacity-0 group-hover:opacity-100 transition whitespace-nowrap">
+                      {item.subject}
+                    </span>
+                  </div>
+                );
+              })}
           </div>
           <div className="flex items-center justify-between mt-3 text-[10px] text-gray-400 dark:text-gray-500">
             <span>← Faster</span>

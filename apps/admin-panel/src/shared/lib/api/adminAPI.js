@@ -338,7 +338,6 @@ export const adminAPI = {
     apiClient.delete(`/admin/sections/aliases/${requireId(id, "id")}`),
   resolveSectionAlias: (name) =>
     apiClient.get(`/admin/sections/resolve/${enc(name)}`),
-  seedTemplates: () => apiClient.post("/admin/sections/seed-templates"),
 
   // Study Materials
   getStudyMaterials: (deletedOrParams = false) => {
