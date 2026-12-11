@@ -66,6 +66,8 @@ vi.mock("../../../shared/lib/dataService.js", () => {
       getResults: (...args) => mockGetResults(...args),
       getResultDetail: (...args) => mockGetResultDetail(...args),
       getStages: () => mockGet("/admin/stages"),
+      getTestCategories: () => mockGet("/admin/test-categories"),
+      updateTestCategory: (id, body) => mockPut(`/admin/test-categories/${id}`, body),
       getSections: (params) => mockGet("/admin/sections", { params }),
       getSectionAliases: () => Promise.resolve({ data: { data: [] } }),
       bulkUploadTests: vi.fn(),
@@ -97,6 +99,7 @@ vi.mock("../../../shared/components/MathRenderer", () => ({
   default: ({ content }) => <span>{content}</span>,
 }));
 
+import CategoriesManager from "../exams-categories/CategoriesManager";
 import ExamCategoriesManager from "../exams-categories/ExamCategoriesManager";
 import ExamInfoManager from "../exams-categories/ExamInfoManager";
 import TagConfigsManager from "../exams-categories/TagConfigsManager";
@@ -434,4 +437,35 @@ describe("Group 5 Admin Fixes", () => {
     const slugInput = screen.getByPlaceholderText("how-to-crack-upsc-2026");
     expect(slugInput.value).toBe("custom-url-slug");
   });
+});
+
+it("does not send unchanged scope or relationship fields when renaming a test category", async () => {
+  mockGet.mockImplementation((url) =>
+    Promise.resolve({
+      data: {
+        success: true,
+        data: url === "/admin/test-categories" ? [{
+          id: 6,
+          name: "PYPs",
+          slug: "pyps",
+          stageIds: [2],
+          testSeriesId: [33],
+          seriesStageScopes: null,
+        }] : [],
+      },
+    }),
+  );
+  mockPut.mockResolvedValue({ data: { success: true } });
+  render(<CategoriesManager />);
+  fireEvent.click(await screen.findByTitle("Edit Category"));
+  fireEvent.change(screen.getByLabelText(/^Name/), {
+    target: { value: "Past Papers" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Update Category" }));
+  await waitFor(() => expect(mockPut).toHaveBeenCalled());
+  const [url, payload] = mockPut.mock.calls[0];
+  expect(url).toBe("/admin/test-categories/6");
+  expect(payload.name).toBe("Past Papers");
+  for (const field of ["parentId", "stageIds", "testSeriesId", "seriesStageScopes"])
+    expect(payload).not.toHaveProperty(field);
 });

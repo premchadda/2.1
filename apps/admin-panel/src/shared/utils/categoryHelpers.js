@@ -321,3 +321,39 @@ export default {
   getCategoryPrefixTag,
   TEST_CATEGORY_TAB_IDS,
 };
+
+const comparableIds = (items = []) => [...new Set(items.map(String))].sort();
+const comparablePairs = (pairs) =>
+  Array.isArray(pairs)
+    ? comparableIds(
+        pairs.map(
+          (pair) =>
+            `${pair.seriesId ?? pair.series_id}:${pair.stageId ?? pair.stage_id}`,
+        ),
+      )
+    : null;
+const sameValues = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function getChangedCategoryLinks(initial, current) {
+  const changes = {};
+  const parentKey = (id) => String(id ?? "");
+  if (parentKey(current.parentId) !== parentKey(initial.parentId)) {
+    changes.parentId = current.parentId || null;
+  }
+  if (
+    !sameValues(
+      comparablePairs(initial.seriesStageScopes),
+      comparablePairs(current.seriesStageScopes),
+    )
+  ) {
+    changes.seriesStageScopes = current.seriesStageScopes;
+  }
+  if (!Array.isArray(current.seriesStageScopes)) {
+    for (const field of ["stageIds", "testSeriesId"]) {
+      if (!sameValues(comparableIds(initial[field]), comparableIds(current[field]))) {
+        changes[field] = current[field];
+      }
+    }
+  }
+  return changes;
+}
