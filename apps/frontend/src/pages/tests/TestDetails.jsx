@@ -62,7 +62,7 @@ import {
   canFilterCglPypYear,
   getCglPypRecruitmentYear,
   getCglPypYears,
-  isCglTierTwoPypSeries,
+  getSeriesCategoryLevels,
   labelCglTierTwoPypCategories,
   createMembershipMatcher,
   MAX_CATEGORY_DEPTH,
@@ -636,25 +636,12 @@ function TestDetails() {
   // One tab row per selected level plus the next level of children. This
   // replaces the four hard-coded layers, so a taxonomy deeper than four keeps
   // rendering instead of silently stopping.
-  const categoryLevels = useMemo(() => {
-    const levels = [];
-    let node = categoryPath[0] ? computedCategories[categoryPath[0]] : null;
-    if (!node) return levels;
-    for (let depth = 1; depth < MAX_CATEGORY_DEPTH; depth += 1) {
-      const children = node.children ?? [];
-      const options =
-        isCglTierTwoPypSeries(series) && node.key === "year-based"
-          ? children.filter((child) => child.count > 0)
-          : children;
-      if (!options.length) break;
-      const selected = categoryPath[depth] ?? "all";
-      levels.push({ depth, parent: node, options, selected });
-      const next = options.find((c) => c.key === selected);
-      if (!next) break;
-      node = next;
-    }
-    return levels;
-  }, [computedCategories, categoryPath, series]);
+  const categoryLevels = useMemo(
+    () => getSeriesCategoryLevels(computedCategories, categoryPath),
+    [computedCategories, categoryPath],
+  );
+  const isFullPaperPypBranch =
+    categoryPath[0] === "pyps" && categoryPath[1] === "year-based";
 
   // The deepest node selected in the category navigation, resolved against the
   // tree that produced the tab counts — so the filtered list and the counts
@@ -2072,7 +2059,9 @@ function TestDetails() {
                         }`}
                       >
                         {option.label}
-                        {option.count > 0 && (
+                        {(option.count > 0 ||
+                          (level.parent.key === "year-based" &&
+                            !option.isSynthetic)) && (
                           <span
                             className={`ml-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-black ${
                               isActive
@@ -2235,8 +2224,16 @@ function TestDetails() {
                 ) : (
                   <EmptyState
                     illustration="search"
-                    title="No tests found in this category"
-                    description="Try selecting a different test category, tier, or stage to explore available practice tests."
+                    title={
+                      isFullPaperPypBranch
+                        ? "No full papers published yet"
+                        : "No tests found in this category"
+                    }
+                    description={
+                      isFullPaperPypBranch
+                        ? "Choose another year or browse Module PYPs and Sectional PYPs."
+                        : "Try selecting a different test category, tier, or stage to explore available practice tests."
+                    }
                     className="py-8"
                   />
                 )}
