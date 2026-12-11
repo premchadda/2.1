@@ -35,7 +35,10 @@ import { useStages } from "../../../shared/hooks/useStages";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { toast as hotToast } from "react-hot-toast";
 import { coerceArray } from "../../../shared/utils/questionHelpers";
-import { getSeriesStageScopes } from "../../../shared/utils/categoryHelpers.js";
+import {
+  getChangedCategoryLinks,
+  getSeriesStageScopes,
+} from "../../../shared/utils/categoryHelpers.js";
 import SeriesStageScopeEditor from "./components/SeriesStageScopeEditor";
 
 // Tabs configuration
@@ -636,6 +639,7 @@ export default function CategoriesManager() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const initialEditRef = useRef(null);
   const [parentCategory, setParentCategory] = useState(null);
   const [expandedCategories, setExpandedCategories] = useState({});
   const [hoveredCategory, setHoveredCategory] = useState(null);
@@ -942,18 +946,28 @@ export default function CategoriesManager() {
       }
     }
 
-    const hasActiveScopes = Array.isArray(formData.seriesStageScopes);
     const {
-      testSeriesId: _legacySeriesId,
-      stageIds: _legacyStageIds,
+      testSeriesId,
+      stageIds,
+      seriesStageScopes,
+      parentId,
       ...baseFormData
     } = formData;
+    const links = { testSeriesId, stageIds, seriesStageScopes, parentId };
+    // A null/empty scope is an explicit mutation on the API. Do not send an
+    // unchanged scope from a metadata edit, as this can delete local overrides.
+    const changedLinks = editingId
+      ? getChangedCategoryLinks(initialEditRef.current, links)
+      : {
+          parentId: parentId || null,
+          seriesStageScopes,
+          ...(!Array.isArray(seriesStageScopes) ? { stageIds, testSeriesId } : {}),
+        };
     const payload = {
-      ...(hasActiveScopes ? baseFormData : formData),
+      ...baseFormData,
+      ...changedLinks,
       name: formData.name.trim(),
       slug: formData.slug.trim(),
-      parentId: parentCategory?._id || parentCategory?.id || null,
-      level: parentCategory ? (parentCategory.level || 0) + 1 : 0,
       displayOrder: Number(formData.displayOrder) || 0,
       examCategoryId:
         formData.examCategoryId && String(formData.examCategoryId).trim() !== ""
@@ -1027,7 +1041,7 @@ export default function CategoriesManager() {
       testSeriesId = [item.test_series_id];
     }
 
-    setFormData({
+    const nextForm = {
       name: item.name || "",
       slug: item.slug || "",
       icon: item.icon || "",
@@ -1047,7 +1061,10 @@ export default function CategoriesManager() {
             ? item.is_active
             : true,
       testSeriesId,
-    });
+      parentId: item.parentId ?? item.parent_id ?? "",
+    };
+    initialEditRef.current = nextForm;
+    setFormData(nextForm);
     setEditingId(item._id || item.id);
     const parent =
       categories.find((c) =>
@@ -1127,6 +1144,7 @@ export default function CategoriesManager() {
       seriesStageScopes: null,
       displayOrder: 0,
       isActive: true,
+      parentId: "",
       testSeriesId: [],
     });
     setEditingId(null);
@@ -1213,6 +1231,7 @@ export default function CategoriesManager() {
       seriesStageScopes: getSeriesStageScopes(parent),
       displayOrder: 0,
       isActive: true,
+      parentId: parent._id ?? parent.id,
       testSeriesId: [],
     });
     setEditingId(null);
@@ -1232,6 +1251,7 @@ export default function CategoriesManager() {
       seriesStageScopes: null,
       displayOrder: 0,
       isActive: true,
+      parentId: "",
       testSeriesId: [],
     });
     setEditingId(null);
@@ -2525,11 +2545,7 @@ export default function CategoriesManager() {
                   </label>
                   <select
                     id="parent-category"
-                    value={
-                      parentCategory
-                        ? parentCategory._id || parentCategory.id
-                        : ""
-                    }
+                    value={formData.parentId ?? ""}
                     onChange={(e) => {
                       const selectedId = e.target.value;
                       const selected =
@@ -2537,12 +2553,24 @@ export default function CategoriesManager() {
                           isSameEntityId(c._id ?? c.id, selectedId),
                         ) || null;
                       setParentCategory(selected);
+                      setFormData((previous) => ({
+                        ...previous,
+                        parentId: selectedId,
+                      }));
                     }}
                     className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-750 text-gray-900 dark:text-white"
                   >
                     <option value="">
                       -- [T] Root Category (No Parent) --
                     </option>
+                    {formData.parentId &&
+                      !parentSelectRows.some(({ node }) =>
+                        isSameEntityId(node._id ?? node.id, formData.parentId),
+                      ) && (
+                        <option value={formData.parentId}>
+                          Saved parent #{formData.parentId} (unavailable)
+                        </option>
+                      )}
                     {parentSelectRows.map(({ node, depth }) => {
                       const nid = node._id || node.id;
                       const prefix =

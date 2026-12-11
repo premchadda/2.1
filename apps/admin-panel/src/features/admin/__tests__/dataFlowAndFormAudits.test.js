@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { getChangedCategoryLinks } from "../../../shared/utils/categoryHelpers.js";
 
 describe("Admin Data Flow & Form State Reconciliation Audit", () => {
   describe("ExamInfoManager Data Flow", () => {
@@ -401,5 +402,49 @@ describe("Admin Data Flow & Form State Reconciliation Audit", () => {
       expect(formData.isPinned).toBe(true);
       expect(formData.isActive).toBe(false);
     });
+  });
+});
+
+describe("Test Categories safe relation updates", () => {
+  const saved = {
+    parentId: 6,
+    seriesStageScopes: null,
+    stageIds: [2, 4],
+    testSeriesId: [33],
+  };
+
+  it("omits unchanged fields so metadata edits do not clear scoped assignments", () => {
+    expect(
+      getChangedCategoryLinks(saved, {
+        ...saved,
+        parentId: "6",
+        stageIds: ["4", "2"],
+        testSeriesId: ["33"],
+      }),
+    ).toEqual({});
+  });
+
+  it("preserves unchanged exact pairs even when their aliases or order differ", () => {
+    const a = [{ seriesId: 33, stageId: 2 }, { seriesId: 4, stageId: 3 }];
+    const b = [{ series_id: "4", stage_id: "3" }, { series_id: "33", stage_id: "2" }];
+    expect(
+      getChangedCategoryLinks(
+        { ...saved, seriesStageScopes: a },
+        { ...saved, seriesStageScopes: b },
+      ),
+    ).toEqual({});
+  });
+
+  it("still sends deliberate root, scope and legacy link changes", () => {
+    expect(getChangedCategoryLinks(saved, { ...saved, parentId: "", testSeriesId: [] }))
+      .toEqual({ parentId: null, testSeriesId: [] });
+    expect(getChangedCategoryLinks(saved, { ...saved, seriesStageScopes: [] }))
+      .toEqual({ seriesStageScopes: [] });
+    expect(
+      getChangedCategoryLinks(
+        { ...saved, seriesStageScopes: [] },
+        saved,
+      ),
+    ).toEqual({ seriesStageScopes: null });
   });
 });
