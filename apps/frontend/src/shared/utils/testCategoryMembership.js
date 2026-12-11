@@ -301,3 +301,48 @@ export function createMembershipMatcher({ index, node }) {
     return chain.some((id) => allowed.has(id));
   };
 }
+
+// Keep this display behavior local to the dedicated CGL Tier II series. The
+// shared taxonomy ID and slug are still used for all membership and links.
+export const isCglTierTwoPypSeries = (series) =>
+  series?.slug === "ssc-cgl-2026-tier-2";
+
+export function labelCglTierTwoPypCategories(categories, series) {
+  if (!isCglTierTwoPypSeries(series)) return categories;
+  const root = categories.find((category) => category.slug === "pyps");
+  if (!root) return categories;
+  const rootId = String(getCategoryId(root));
+  return categories.map((category) => {
+    if (String(category.parentId ?? category.parent_id) !== rootId)
+      return category;
+    if (category.slug === "year-based")
+      return { ...category, name: "Full Paper PYPs" };
+    if (category.slug === "sectional")
+      return { ...category, name: "Sectional PYPs" };
+    return category;
+  });
+}
+
+export const canFilterCglPypYear = (series, path) =>
+  isCglTierTwoPypSeries(series) &&
+  path[0] === "pyps" &&
+  ["module-pyps", "sectional"].includes(path[1]);
+
+export function getCglPypRecruitmentYear(test) {
+  // This explicit year is separate from the generic year and sitting date.
+  // Don't infer a recruitment cycle from the title or the generic year field.
+  if (
+    !test.isPyq ||
+    test.isComingSoon ||
+    !["published", "active"].includes(String(test.status).toLowerCase())
+  )
+    return null;
+  const year = String(test.recruitmentYear ?? "");
+  return /^(?:19|20)\d{2}$/.test(year) ? year : null;
+}
+
+export function getCglPypYears(tests) {
+  return [...new Set(tests.map(getCglPypRecruitmentYear).filter(Boolean))].sort(
+    (a, b) => Number(b) - Number(a),
+  );
+}

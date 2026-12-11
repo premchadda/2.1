@@ -59,6 +59,11 @@ import {
 } from "../../shared/utils/testClassification";
 import {
   buildCategoryTree,
+  canFilterCglPypYear,
+  getCglPypRecruitmentYear,
+  getCglPypYears,
+  isCglTierTwoPypSeries,
+  labelCglTierTwoPypCategories,
   createMembershipMatcher,
   MAX_CATEGORY_DEPTH,
   resolveSelectedNode,
@@ -127,6 +132,7 @@ function TestDetails() {
   // Category navigation is a path of selected keys, root first. The
   // taxonomy is recursive, so depth is bounded only by MAX_CATEGORY_DEPTH.
   const [categoryPath, setCategoryPath] = useState([]);
+  const [selectedPypYear, setSelectedPypYear] = useState("all");
   const [activeStage, setActiveStage] = useState("all"); // 'all' or stage-slug
   const [series, setSeries] = useState(null);
   const [tests, setTests] = useState([]);
@@ -613,12 +619,12 @@ function TestDetails() {
   const categoryTreeState = useMemo(() => {
     if (!allTestCategories.length) return { roots: [], index: null };
     return buildCategoryTree({
-      categories: allTestCategories,
+      categories: labelCglTierTwoPypCategories(allTestCategories, series),
       tests: stageFilteredTests,
       isLiveItem: (t) => !checkIsPermanentTest(t),
       isFreeTest: (t) => getTestAccessType(t) === "FREE",
     });
-  }, [stageFilteredTests, allTestCategories]);
+  }, [stageFilteredTests, allTestCategories, series]);
 
   // Roots keyed by slug for the existing lookup/tab APIs.
   const computedCategories = useMemo(() => {
@@ -635,7 +641,11 @@ function TestDetails() {
     let node = categoryPath[0] ? computedCategories[categoryPath[0]] : null;
     if (!node) return levels;
     for (let depth = 1; depth < MAX_CATEGORY_DEPTH; depth += 1) {
-      const options = node.children ?? [];
+      const children = node.children ?? [];
+      const options =
+        isCglTierTwoPypSeries(series) && node.key === "year-based"
+          ? children.filter((child) => child.count > 0)
+          : children;
       if (!options.length) break;
       const selected = categoryPath[depth] ?? "all";
       levels.push({ depth, parent: node, options, selected });
@@ -644,7 +654,7 @@ function TestDetails() {
       node = next;
     }
     return levels;
-  }, [computedCategories, categoryPath]);
+  }, [computedCategories, categoryPath, series]);
 
   // The deepest node selected in the category navigation, resolved against the
   // tree that produced the tab counts — so the filtered list and the counts
@@ -670,12 +680,27 @@ function TestDetails() {
     });
   }, [categoryTreeState.index, activeCategoryNode]);
 
-  // Unified recursive filtering logic for 4 layers (using stage-filtered tests as base)
-  const filteredTests = useMemo(() => {
-    return stageFilteredTests.filter((test) =>
-      testBelongsToActiveCategory(test),
-    );
-  }, [stageFilteredTests, testBelongsToActiveCategory]);
+  const categoryTests = useMemo(
+    () => stageFilteredTests.filter(testBelongsToActiveCategory),
+    [stageFilteredTests, testBelongsToActiveCategory],
+  );
+  const showPypYears = canFilterCglPypYear(series, categoryPath);
+  const pypYears = useMemo(
+    () => (showPypYears ? getCglPypYears(categoryTests) : []),
+    [categoryTests, showPypYears],
+  );
+  const activePypYear = pypYears.includes(selectedPypYear)
+    ? selectedPypYear
+    : "all";
+  const filteredTests = useMemo(
+    () =>
+      activePypYear === "all"
+        ? categoryTests
+        : categoryTests.filter(
+            (test) => getCglPypRecruitmentYear(test) === activePypYear,
+          ),
+    [categoryTests, activePypYear],
+  );
 
   // Most recently active paused / in-progress attempt for THIS specific series and active category
   const categoryResumeTest = useMemo(() => {
@@ -885,6 +910,7 @@ function TestDetails() {
   // parent resets every deeper selection (the old per-level handlers did the
   // same thing with four fixed state variables).
   const handleCategoryPathChange = (depth, key) => {
+    setSelectedPypYear("all");
     setCategoryPath((prev) => [...prev.slice(0, depth), key]);
     setAnimateKey((prev) => prev + 1);
   };
@@ -1199,7 +1225,14 @@ function TestDetails() {
   // Reset to page 1 whenever filters or the series itself change
   useEffect(() => {
     setCurrentPage(1);
-  }, [categoryPath, activeStage, seriesId, series?.id, series?._id]);
+  }, [
+    categoryPath,
+    activeStage,
+    activePypYear,
+    seriesId,
+    series?.id,
+    series?._id,
+  ]);
 
   const hasProPass = user?.hasProPass || false;
   const isAdmin = user?.role === "admin";
@@ -2055,6 +2088,24 @@ function TestDetails() {
                   })}
                 </div>
               ))}
+
+              {pypYears.length > 0 && (
+                <label className="flex flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-2.5 text-xs font-semibold text-gray-700 dark:border-gray-700/60 dark:text-gray-200 sm:px-4">
+                  Recruitment year
+                  <select
+                    value={activePypYear}
+                    onChange={(event) => setSelectedPypYear(event.target.value)}
+                    className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-gray-600 dark:bg-gray-800"
+                  >
+                    <option value="all">All years</option>
+                    {pypYears.map((year) => (
+                      <option key={year} value={year}>
+                        {year}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               {/* Tests - Single Column Layout with Animation (Limit 5 per page) */}
               <div className="py-3 px-2 sm:px-3">

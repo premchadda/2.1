@@ -370,6 +370,7 @@ export function mapTestToFrontend(backendTest) {
     duration: backendTest.duration || 60,
     year:
       backendTest.year || backendTest.pyq_year || backendTest.pyqYear || null,
+    recruitmentYear: backendTest.pyq_year ?? backendTest.pyqYear ?? null,
     pyqYear:
       backendTest.pyq_year || backendTest.pyqYear || backendTest.year || null,
     pyq_year:

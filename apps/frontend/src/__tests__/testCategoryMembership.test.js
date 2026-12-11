@@ -12,9 +12,14 @@
  * 2026) via `tests.year`, so the page showed 179 instead of 149.
  */
 import { describe, it, expect } from "vitest";
+import { mapTestToFrontend } from "../shared/types/index.js";
 import {
   buildCategoryIndex,
   buildCategoryTree,
+  canFilterCglPypYear,
+  getCglPypRecruitmentYear,
+  getCglPypYears,
+  labelCglTierTwoPypCategories,
   collectSubtreeIds,
   createMembershipMatcher,
   getAncestorChain,
@@ -431,5 +436,60 @@ describe("recursive taxonomies", () => {
     });
     expect(roots).toHaveLength(1);
     expect(roots[0].children).toEqual([]);
+  });
+});
+
+describe("CGL Tier II PYP browsing", () => {
+  const series = { slug: "ssc-cgl-2026-tier-2" };
+
+  it("shows year filters only in the requested CGL branches", () => {
+    expect(canFilterCglPypYear(series, ["pyps", "module-pyps", "computer"])).toBe(true);
+    expect(canFilterCglPypYear(series, ["pyps", "sectional", "english"])).toBe(true);
+    expect(canFilterCglPypYear(series, ["pyps", "year-based"])).toBe(false);
+    expect(canFilterCglPypYear(series, ["mock-tests", "sectional"])).toBe(false);
+    expect(canFilterCglPypYear({ slug: "rrb-ntpc-2026" }, ["pyps", "sectional"])).toBe(false);
+  });
+
+  it("changes only the local display label, not membership keys", () => {
+    const labeled = labelCglTierTwoPypCategories(categories, series);
+    expect(labeled.find((category) => category.id === 7)).toEqual({
+      id: 7,
+      slug: "year-based",
+      name: "Full Paper PYPs",
+      parentId: 6,
+    });
+    expect(categories.find((category) => category.id === 7).name).toBe("Year Based");
+    expect(labelCglTierTwoPypCategories(categories, { slug: "rrb-ntpc-2026" })).toBe(categories);
+  });
+
+  it("uses the explicit recruitment year, never a generic year or date in a title", () => {
+    const sitting = mapTestToFrontend({
+      id: 980,
+      title: "SSC CGL Computer Knowledge, 19 Jan 2026",
+      is_pyq: true,
+      status: "published",
+      year: 2026,
+      pyq_year: 2025,
+    });
+    const unknown = mapTestToFrontend({
+      id: 981,
+      year: 2026,
+      is_pyq: true,
+      status: "published",
+    });
+    expect(getCglPypRecruitmentYear(sitting)).toBe("2025");
+    expect(getCglPypRecruitmentYear(unknown)).toBeNull();
+    expect(
+      getCglPypYears([
+        sitting,
+        sitting,
+        { ...sitting, recruitmentYear: 2024 },
+        unknown,
+        { ...sitting, status: "draft", recruitmentYear: 2026 },
+        { ...sitting, status: "archived", recruitmentYear: 2023 },
+        { ...sitting, isComingSoon: true, recruitmentYear: 2027 },
+        { ...sitting, isPyq: false, recruitmentYear: 2028 },
+      ]),
+    ).toEqual(["2025", "2024"]);
   });
 });
