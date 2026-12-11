@@ -19,6 +19,7 @@ import {
   canFilterCglPypYear,
   getCglPypRecruitmentYear,
   getCglPypYears,
+  getSeriesCategoryLevels,
   labelCglTierTwoPypCategories,
   collectSubtreeIds,
   createMembershipMatcher,
@@ -492,4 +493,31 @@ describe("CGL Tier II PYP browsing", () => {
       ]),
     ).toEqual(["2025", "2024"]);
   });
+});
+
+it("keeps configured year folders visible and selectable without full papers", () => {
+  const { roots, index } = buildCategoryTree({
+    categories: [
+      ...categories,
+      { id: 72, name: "Module PYPs", slug: "module-pyps", parentId: 6 },
+      { id: 69, name: "Computer Knowledge", slug: "computer", parentId: 72 },
+    ],
+    tests: [{ id: "computer-test", testCategoryId: 69 }],
+  });
+  const path = ["pyps", "year-based", "2025"];
+  const levels = getSeriesCategoryLevels(
+    Object.fromEntries(roots.map((node) => [node.key, node])),
+    path,
+  );
+  expect(levels[1].selected).toBe("2025");
+  expect(levels[1].options).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ key: "2025", count: 0 }),
+      expect.objectContaining({ key: "2026", count: 0 }),
+    ]),
+  );
+  const year = resolveSelectedNode({ roots, path });
+  expect(year.key).toBe("2025");
+  expect(createMembershipMatcher({ index, node: year })({ testCategoryId: 69 }))
+    .toBe(false);
 });

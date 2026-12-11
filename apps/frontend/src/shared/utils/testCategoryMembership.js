@@ -346,3 +346,17 @@ export function getCglPypYears(tests) {
     (a, b) => Number(b) - Number(a),
   );
 }
+
+/** Build navigation from configured categories, not from paper availability. */
+export function getSeriesCategoryLevels(rootsByKey, path) {
+  const levels = [];
+  let node = rootsByKey[path[0]];
+  for (let depth = 1; node && depth < MAX_CATEGORY_DEPTH; depth += 1) {
+    const options = node.children ?? [];
+    if (!options.length) break;
+    const selected = path[depth] ?? "all";
+    levels.push({ depth, parent: node, options, selected });
+    node = options.find((child) => child.key === selected);
+  }
+  return levels;
+}
