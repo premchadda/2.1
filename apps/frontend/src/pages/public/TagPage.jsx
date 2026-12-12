@@ -39,10 +39,20 @@ function TagPage({ tagProp }) {
     const fetchData = async () => {
       try {
         setLoading(true);
-        // Fetch direct tag tests, fallback test data, series, and tag config in parallel
-        const [tagRes, testsFallback, series, configRes] = await Promise.all([
-          testsAPI.getByTag(tag).catch(() => null),
-          getTests().catch(() => []),
+        // Start the focused catalog request, series and config in parallel.
+        // Only request the broader legacy catalog when the focused response
+        // was empty or unavailable, as custom configurations can rely on it.
+        const [candidateTests, series, configRes] = await Promise.all([
+          testsAPI
+            .getByTag(tag)
+            .catch(() => null)
+            .then((response) => {
+              if (controller.signal.aborted) return [];
+              const directTests = response?.data?.data || response?.data;
+              return Array.isArray(directTests) && directTests.length > 0
+                ? directTests
+                : getTests().catch(() => []);
+            }),
           getTestSeries().catch(() => []),
           apiClient
             .get(`/api/tag-configs/${tag}`, { signal: controller.signal })
@@ -50,12 +60,6 @@ function TagPage({ tagProp }) {
             .catch(() => null),
         ]);
         if (controller.signal.aborted) return;
-
-        const directTests = tagRes?.data?.data || tagRes?.data;
-        const candidateTests =
-          Array.isArray(directTests) && directTests.length > 0
-            ? directTests
-            : testsFallback;
 
         setTestsData(candidateTests);
         setSeriesData(series);
@@ -119,6 +123,16 @@ function TagPage({ tagProp }) {
         : "Browse all available tests"),
   };
 
+  const seriesById = useMemo(() => {
+    const index = new Map();
+    for (const series of seriesData) {
+      const id = String(series._id || series.id);
+      // Match the original first entry when the endpoint contains duplicates.
+      if (!index.has(id)) index.set(id, series);
+    }
+    return index;
+  }, [seriesData]);
+
   // ALL useMemo hooks must be called before any conditional returns
   const allTests = useMemo(() => {
     if (loading || !tagConfig) return [];
@@ -177,9 +191,7 @@ function TagPage({ tagProp }) {
       })
       .map((test) => {
         const testSeriesId = test.seriesId ?? test.series_id;
-        const series = seriesData.find(
-          (s) => String(s._id || s.id) === String(testSeriesId),
-        );
+        const series = seriesById.get(String(testSeriesId));
         const isQuizSource = test.sourceTable === "quizzes";
         return {
           ...test,
@@ -199,7 +211,7 @@ function TagPage({ tagProp }) {
               : undefined),
         };
       });
-  }, [testsData, seriesData, tag, tagConfig, loading]);
+  }, [testsData, seriesById, tag, tagConfig, loading]);
 
   // Filter tests - called unconditionally
   const filteredTests = useMemo(() => {
@@ -244,9 +256,9 @@ function TagPage({ tagProp }) {
     if (loading) return [];
     const unique = new Set(allTests.map((t) => t.seriesId).filter(Boolean));
     return Array.from(unique)
-      .map((id) => seriesData.find((s) => String(s._id || s.id) === String(id)))
+      .map((id) => seriesById.get(String(id)))
       .filter(Boolean);
-  }, [allTests, seriesData, loading]);
+  }, [allTests, seriesById, loading]);
 
   // Get series sorted by order and isPinned for display
   const sortedSeriesOptions = useMemo(() => {

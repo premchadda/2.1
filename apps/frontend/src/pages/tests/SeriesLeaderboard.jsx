@@ -39,7 +39,12 @@ export default function SeriesLeaderboard() {
     isFetching: isFetchingLeaderboard,
     refetch: refetchLeaderboard,
   } = useQuery({
-    queryKey: ["leaderboard", id, timeFilter],
+    queryKey: [
+      "leaderboard",
+      id,
+      timeFilter,
+      user ? (user.id ?? user._id ?? "me") : "public",
+    ],
     queryFn: () => getLeaderboard(id, timeFilter),
     staleTime: 1000 * 60 * 2, // 2 minutes
     enabled: !!id,
@@ -59,13 +64,15 @@ export default function SeriesLeaderboard() {
     return cleanup;
   }, [socket, id, on, queryClient]);
 
-  const currentSeries = seriesData.find((s) => s._id === id || s.id === id);
+  const currentSeries = seriesData.find((series) =>
+    [series._id, series.id, series.slug, series.public_id].some(
+      (key) => key != null && String(key) === id,
+    ),
+  );
   const seriesName = currentSeries?.title || "Test Series";
 
   const userRank = user
-    ? leaderboard.find(
-        (entry) => entry.userId === user.id || entry.userId === user._id,
-      )
+    ? leaderboard.find((entry) => entry.isCurrentUser === true)
     : null;
 
   const getRankIcon = (rank) => {
@@ -558,9 +565,9 @@ export default function SeriesLeaderboard() {
           <div className="divide-y divide-gray-50 dark:divide-gray-700">
             {restOfLeaderboard.map((entry, index) => (
               <div
-                key={entry.userId || index}
+                key={entry.rank ?? index}
                 className={`group px-6 py-5 flex items-center gap-4 transition-all duration-300 ${getRankStyle(entry.rank || index + 4)} ${
-                  entry.userId === user?.id || entry.userId === user?._id
+                  user && entry.isCurrentUser === true
                     ? "bg-indigo-50/50 dark:bg-indigo-900/10"
                     : ""
                 }`}

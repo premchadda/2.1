@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
@@ -9,10 +9,14 @@ vi.mock("../shared/providers/AuthContext", () => ({
   useAuth: () => ({ user: null }),
 }));
 vi.mock("../shared/lib/websocket.js", () => ({ getSocket: () => null }));
+const renderCard = vi.hoisted(() => vi.fn());
 vi.mock("../shared/components", () => ({
-  AnimatedHero: () => null,
+  AnimatedHero: ({ children }) => <>{children}</>,
   Breadcrumb: () => null,
-  TestCard: ({ test }) => <p>{test.title}</p>,
+  TestCard: ({ test }) => {
+    renderCard(test.id);
+    return <p>{test.title}</p>;
+  },
 }));
 vi.mock("../shared/lib/dataService.js", () => ({
   getExams: async () => [
@@ -37,20 +41,23 @@ vi.mock("../shared/lib/dataService.js", () => ({
   },
 }));
 
-describe("Live Tests exam filter", () => {
+const mountRoster = (client) =>
+  render(
+    <QueryClientProvider client={client}>
+      <HelmetProvider>
+        <MemoryRouter>
+          <LiveTests />
+        </MemoryRouter>
+      </HelmetProvider>
+    </QueryClientProvider>,
+  );
+
+describe("Live Tests directory", () => {
   it("uses exam array results, dedupes roster labels, and filters by the displayed exam", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    render(
-      <QueryClientProvider client={client}>
-        <HelmetProvider>
-          <MemoryRouter>
-            <LiveTests />
-          </MemoryRouter>
-        </HelmetProvider>
-      </QueryClientProvider>,
-    );
+    mountRoster(client);
     const cgl = await screen.findByRole("option", { name: "SSC CGL" });
     expect(
       await screen.findAllByRole("option", { name: "RRB NTPC" }),
@@ -61,5 +68,56 @@ describe("Live Tests exam filter", () => {
     const ntpc = screen.getByRole("option", { name: "RRB NTPC" });
     fireEvent.change(exams, { target: { value: ntpc.value } });
     expect(screen.getAllByText("Railway live mock").length).toBeGreaterThan(0);
+  });
+
+  it("updates countdowns without rerendering cards and moves a test between tabs on schedule", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const now = new Date("2026-12-12T12:00:00Z").getTime();
+    vi.setSystemTime(now);
+    client.setQueryData(
+      ["live-tests"],
+      [
+        {
+          id: "timed",
+          title: "Scheduled practice",
+          isLive: true,
+          startTime: new Date(now + 3000).toISOString(),
+          endTime: new Date(now + 8000).toISOString(),
+        },
+      ],
+    );
+    client.setQueryData(["test-categories-roots"], []);
+    client.setQueryData(["exams-directory"], []);
+    const view = mountRoster(client);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /upcoming 1/i }));
+      const count = renderCard.mock.calls.length;
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
+        "0m 8s",
+      );
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
+        "0m 7s",
+      );
+      expect(renderCard).toHaveBeenCalledTimes(count);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(
+        screen.getByRole("button", { name: /upcoming 0/i }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /live now 1/i }));
+      expect(screen.getByText("Scheduled practice")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(5001));
+      expect(
+        screen.getByRole("button", { name: /past tests 1/i }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Scheduled practice")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      client.clear();
+      vi.useRealTimers();
+    }
   });
 });

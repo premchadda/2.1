@@ -649,14 +649,16 @@ export const clearAllNotifications = () =>
   apiClient.delete("/api/notifications/clear-all");
 
 // Leaderboard functions
-export const getLeaderboard = (seriesId, timeFilter) => {
-  const params = new URLSearchParams({ testId: seriesId });
+export const getLeaderboard = async (seriesId, timeFilter) => {
+  const params = new URLSearchParams({ seriesId });
   // Optional time window ("all" | "week" | "month" | "today") — the
   // backend ignores unknown values, so "all"/undefined is a plain fetch.
   if (timeFilter && timeFilter !== "all") {
     params.set("timeFilter", timeFilter);
   }
-  return apiClient.get(`/api/leaderboards?${params.toString()}`);
+  const response = await apiClient.get(`/api/leaderboards?${params.toString()}`);
+  const rankings = response.data?.data;
+  return Array.isArray(rankings) ? rankings : [];
 };
 
 // Intelligence Leaderboard - Multiple ranking categories

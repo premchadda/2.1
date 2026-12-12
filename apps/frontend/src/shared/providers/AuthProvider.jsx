@@ -31,6 +31,7 @@ import {
 import { clearDashboardCache } from "../lib/dashboardCache";
 import { mapUserToFrontend } from "../types";
 import { useWebSocket } from "../hooks/useWebSocket";
+import { PUBLIC_SETTINGS_QUERY_KEY } from "../hooks/usePublicSettings";
 import { toast } from "react-hot-toast";
 import { getCsrfToken, logger } from "@trstprep/shared-config";
 import { AuthContext } from "./AuthContextCore";
@@ -121,28 +122,42 @@ export function AuthProvider({ children }) {
    * shared device user B could be served user A's cached profile/notifications
    * whenever the network was slow.
    */
-  const purgeUserCaches = useCallback(async () => {
-    // 1) React Query cache — the primary leak.
-    try {
-      queryClient?.clear();
-    } catch {
-      // never block logout on a cache failure
-    }
-
-    // 2) Service-worker Cache Storage entries for authenticated user state.
-    try {
-      if (typeof caches !== "undefined") {
-        const keys = await caches.keys();
-        await Promise.all(
-          keys
-            .filter((k) => k.startsWith("api-user-state"))
-            .map((k) => caches.delete(k)),
-        );
+  const purgeUserCaches = useCallback(
+    async (keepGuestPublicSettings = false) => {
+      // 1) React Query cache — the primary leak.
+      try {
+        if (keepGuestPublicSettings) {
+          // This route returns identical site-wide data for every caller. Only a
+          // confirmed anonymous boot can retain its in-flight settings query.
+          queryClient?.removeQueries({
+            predicate: ({ queryKey }) =>
+              queryKey.length !== 1 ||
+              queryKey[0] !== PUBLIC_SETTINGS_QUERY_KEY[0],
+          });
+          queryClient?.getMutationCache().clear();
+        } else {
+          queryClient?.clear();
+        }
+      } catch {
+        // never block logout on a cache failure
       }
-    } catch {
-      // best effort — never block logout
-    }
-  }, [queryClient]);
+
+      // 2) Service-worker Cache Storage entries for authenticated user state.
+      try {
+        if (typeof caches !== "undefined") {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys
+              .filter((k) => k.startsWith("api-user-state"))
+              .map((k) => caches.delete(k)),
+          );
+        }
+      } catch {
+        // best effort — never block logout
+      }
+    },
+    [queryClient],
+  );
 
   /**
    * Drop the shared apiClient's retained rotated bearer + in-flight refresh
@@ -210,13 +225,16 @@ export function AuthProvider({ children }) {
    * account's profile/dashboard/notifications when offline or on a slow
    * network.
    */
-  const teardownSession = useCallback(async () => {
-    resetClientAuthState();
-    clearAuthTokens();
-    saveUserCache(null);
-    setUser(null);
-    await purgeUserCaches();
-  }, [purgeUserCaches, resetClientAuthState]);
+  const teardownSession = useCallback(
+    async (keepGuestPublicSettings = false) => {
+      resetClientAuthState();
+      clearAuthTokens();
+      saveUserCache(null);
+      setUser(null);
+      await purgeUserCaches(keepGuestPublicSettings);
+    },
+    [purgeUserCaches, resetClientAuthState],
+  );
 
   const refreshToken = useCallback(async () => {
     try {
@@ -248,6 +266,7 @@ export function AuthProvider({ children }) {
     const controller = new AbortController();
     let retryTimer;
     const sequenceAtStart = authSequenceRef.current;
+    const isGuestBootstrap = sessionCheckRun === 0 && !getInitialSessionHint();
     const isCurrent = () =>
       !controller.signal.aborted && authSequenceRef.current === sequenceAtStart;
 
@@ -280,7 +299,7 @@ export function AuthProvider({ children }) {
           setUser(frontendUser);
           saveUserCache(frontendUser, prefersPersistentStorage());
         } else {
-          teardownSession();
+          teardownSession(isGuestBootstrap && !getInitialSessionHint());
         }
         setLoading(false);
         setAuthResolved(true);
@@ -303,7 +322,7 @@ export function AuthProvider({ children }) {
           return;
         }
         if (isAuthError) {
-          teardownSession();
+          teardownSession(isGuestBootstrap && !getInitialSessionHint());
           setAuthResolved(true);
         } else {
           setSessionCheckFailed(true);

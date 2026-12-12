@@ -719,63 +719,69 @@ export default function CategoriesManager() {
 
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
+  const activeLoadRef = useRef(null);
   const fetchAllData = useCallback(async () => {
+    activeLoadRef.current?.abort();
+    const controller = new AbortController();
+    activeLoadRef.current = controller;
+    const { signal } = controller;
+    setLoading(true);
+
     try {
-      setLoading(true);
-
-      try {
-        const savedExpanded = localStorage.getItem("categories_expanded");
-        if (savedExpanded) {
-          setExpandedCategories(JSON.parse(savedExpanded));
-        }
-      } catch (e) {
-        logger.warn("Could not restore expanded state:", e);
-      }
-
-      const catResponse = await adminAPI.getTestCategories({
-        includeInactive: true,
-      });
-      if (catResponse.data.success) {
-        setCategories(catResponse.data.data || []);
-      }
-
-      try {
-        const examCatResponse = await apiClient.get("/admin/exam-categories");
-        if (examCatResponse.data.success) {
-          setExamCategories(examCatResponse.data.data || []);
-        }
-      } catch (err) {
-        logger.error("Failed to fetch exam categories:", err);
-      }
-
-      try {
-        const seriesResponse = await apiClient.get("/admin/test-series");
-        if (seriesResponse.data && seriesResponse.data.success) {
-          setTestSeries(seriesResponse.data.data || []);
-        }
-      } catch (err) {
-        logger.error("Failed to fetch test series:", err);
-      }
-
-      try {
-        const testsResponse = await apiClient.get("/admin/tests");
-        if (testsResponse.data && testsResponse.data.success) {
-          setTests(testsResponse.data.data || []);
-        }
-      } catch (err) {
-        logger.error("Failed to fetch tests:", err);
+      const savedExpanded = localStorage.getItem("categories_expanded");
+      if (savedExpanded) {
+        setExpandedCategories(JSON.parse(savedExpanded));
       }
     } catch (error) {
-      logger.error("Failed to fetch data:", error);
-      addActivityLog("fetch", "Fetch All Data", null, null, error);
-      showToast("Failed to load categories data", "error");
-    } finally {
+      logger.warn("Could not restore expanded state:", error);
+    }
+
+    const requests = [
+      [
+        () => adminAPI.getTestCategories({ includeInactive: true }, { signal }),
+        setCategories,
+        "test categories",
+      ],
+      [
+        () => apiClient.get("/admin/exam-categories", { signal }),
+        setExamCategories,
+        "exam categories",
+      ],
+      [
+        () => apiClient.get("/admin/test-series", { signal }),
+        setTestSeries,
+        "test series",
+      ],
+      [() => apiClient.get("/admin/tests", { signal }), setTests, "tests"],
+    ];
+
+    await Promise.all(
+      requests.map(async ([request, save, label], index) => {
+        try {
+          const response = await request();
+          if (!signal.aborted && response.data?.success) {
+            save(response.data.data || []);
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          logger.error(`Failed to fetch ${label}:`, error);
+          if (index === 0) {
+            addActivityLog("fetch", "Fetch All Data", null, null, error);
+            showToast("Failed to load categories data", "error");
+          }
+        }
+      }),
+    );
+
+    if (!signal.aborted) {
+      activeLoadRef.current = null;
       setLoading(false);
     }
   }, [addActivityLog, showToast]);
 
   useEffect(() => {
     fetchAllData();
+    return () => activeLoadRef.current?.abort();
   }, [fetchAllData, refreshTrigger]);
 
   // Validate slug uniqueness against active categories (supports numeric ID normalization)
@@ -961,7 +967,9 @@ export default function CategoriesManager() {
       : {
           parentId: parentId || null,
           seriesStageScopes,
-          ...(!Array.isArray(seriesStageScopes) ? { stageIds, testSeriesId } : {}),
+          ...(!Array.isArray(seriesStageScopes)
+            ? { stageIds, testSeriesId }
+            : {}),
         };
     const payload = {
       ...baseFormData,

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { apiClient } from '../lib/dataService'
 
-export function useTestCategories() {
+export function useTestCategories({ preloadRoots = true } = {}) {
   const [categories, setCategories] = useState([])
   const [tree, setTree] = useState([])
   const [roots, setRoots] = useState([])
@@ -153,8 +153,8 @@ export function useTestCategories() {
   // Initial fetch
   useEffect(() => {
     fetchCategories()
-    fetchRoots()
-  }, [fetchCategories, fetchRoots])
+    if (preloadRoots) fetchRoots()
+  }, [fetchCategories, fetchRoots, preloadRoots])
 
   return {
     categories,
