@@ -9,12 +9,7 @@ import {
   HeroBackdrop,
   ScrollReveal,
 } from "../../shared/components";
-import {
-  getTestSeries,
-  getTests,
-  userAPI,
-  testsAPI,
-} from "../../shared/lib/dataService";
+import { getTestSeries, userAPI, testsAPI } from "../../shared/lib/dataService";
 import { useTestCategories } from "../../shared/hooks/useTestCategories";
 import {
   Users,
@@ -44,11 +39,7 @@ import {
   isSeriesEnrolled,
 } from "../../shared/lib/enrollment.js";
 import { getTestAccessType } from "../../shared/utils/entitlement";
-import {
-  checkIsLive,
-  checkIsQuiz,
-  checkIsLiveExpired,
-} from "../../shared/utils/testClassification";
+import { checkIsLiveExpired } from "../../shared/utils/testClassification";
 import { getSeriesTestStats } from "../../shared/lib/testSeriesStats.js";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 import AttemptedTestsCarouselSection from "./components/AttemptedTestsCarouselSection";
@@ -158,43 +149,36 @@ function TestSeries() {
     staleTime: 1000 * 60 * 5, // 5 minutes
   });
 
-  const { data: liveTests = [] } = useQuery({
+  const { data: liveDirectory = [] } = useQuery({
     queryKey: ["live-tests-summary"],
     queryFn: async () => {
-      try {
-        const res = await testsAPI.getByTag("live-tests");
-        const raw = res.data?.data || res.data || [];
-        return (Array.isArray(raw) ? raw : [])
-          .filter((t) => !checkIsLiveExpired(t))
-          .slice(0, 3);
-      } catch {
-        return [];
-      }
+      const res = await testsAPI.getByTag("live-tests");
+      const raw = res.data?.data || res.data || [];
+      return (Array.isArray(raw) ? raw : []).filter(
+        (t) => !t.isDeleted && t.isPublic !== false && !checkIsLiveExpired(t),
+      );
     },
     staleTime: 1000 * 60 * 3,
   });
 
-  const { data: freeQuizzes = [] } = useQuery({
+  const { data: quizDirectory = [] } = useQuery({
     queryKey: ["quizzes-summary"],
     queryFn: async () => {
-      try {
-        const res = await testsAPI.getByTag("quizzes");
-        const raw = res.data?.data || res.data || [];
-        return (Array.isArray(raw) ? raw : [])
-          .filter(
-            (t) =>
-              !t.isDeleted &&
-              t.isPublic !== false &&
-              !checkIsLiveExpired(t) &&
-              getTestAccessType(t) === "FREE",
-          )
-          .slice(0, 3);
-      } catch {
-        return [];
-      }
+      const res = await testsAPI.getByTag("quizzes");
+      const raw = res.data?.data || res.data || [];
+      return (Array.isArray(raw) ? raw : []).filter(
+        (t) => !t.isDeleted && t.isPublic !== false && !checkIsLiveExpired(t),
+      );
     },
     staleTime: 1000 * 60 * 3,
   });
+
+  const liveTests = useMemo(() => liveDirectory.slice(0, 3), [liveDirectory]);
+  const freeQuizzes = useMemo(
+    () =>
+      quizDirectory.filter((t) => getTestAccessType(t) === "FREE").slice(0, 3),
+    [quizDirectory],
+  );
 
   const { data: attemptRows = [], isLoading: loadingAttempts } = useQuery({
     queryKey: ["user-attempts", user?.id],
@@ -385,59 +369,11 @@ function TestSeries() {
     }
   };
 
-  // All tests (display-only enrichment: live/quiz badges + per-series stats)
-  const { data: allTestsDirectory = [] } = useQuery({
-    queryKey: ["tests-directory"],
-    queryFn: async () => {
-      const res = await getTests({ limit: 200 });
-      return res?.data?.data || res?.data || [];
-    },
-    staleTime: 1000 * 60 * 5,
-  });
-
-  const liveDirectoryCount = allTestsDirectory.filter((t) =>
-    checkIsLive(t),
-  ).length;
-  const quizDirectoryCount = allTestsDirectory.filter((t) =>
-    checkIsQuiz(t),
-  ).length;
-
-  // Enrich series with dynamic active test counts and real types
-  const seriesWithStats = useMemo(() => {
-    return allSeries.map((series) => {
-      const withStats = getSeriesTestStats(series, allTestsDirectory);
-      return {
-        ...withStats,
-        totalTests: Number(
-          withStats.totalTests ?? series.totalTests ?? series.total_tests ?? 0,
-        ),
-        freeTests: Number(
-          withStats.freeTests ?? series.freeTests ?? series.free_tests ?? 0,
-        ),
-        liveTestsCount: allTestsDirectory.filter(
-          (t) =>
-            checkIsLive(t) &&
-            String(t.seriesId || t.series_slug || t.seriesSlug || "") !== "" &&
-            [series._id, series.id, series.slug, series.public_id]
-              .filter(Boolean)
-              .map(String)
-              .includes(
-                String(t.seriesId || t.series_slug || t.seriesSlug || ""),
-              ),
-        ).length,
-        quizTestsCount: allTestsDirectory.filter(
-          (t) =>
-            checkIsQuiz(t) &&
-            [series._id, series.id, series.slug, series.public_id]
-              .filter(Boolean)
-              .map(String)
-              .includes(
-                String(t.seriesId || t.series_slug || t.seriesSlug || ""),
-              ),
-        ).length,
-      };
-    });
-  }, [allSeries, allTestsDirectory]);
+  // The series API supplies full counts; a capped list of tests cannot replace them.
+  const seriesWithStats = useMemo(
+    () => allSeries.map((series) => getSeriesTestStats(series)),
+    [allSeries],
+  );
 
   // Get enrolled series for logged-in users - check actual enrollment & attempts
   const enrolledSeries = useMemo(() => {
@@ -1476,8 +1412,8 @@ function TestSeries() {
                         Hindi only
                       </button>
                       <span className="ml-auto text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
-                        {liveDirectoryCount} live • {quizDirectoryCount} quizzes
-                        in directory
+                        {liveDirectory.length} live • {quizDirectory.length}{" "}
+                        quizzes in directory
                       </span>
                     </div>
                     <div className="relative z-10 flex items-stretch gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-hide">

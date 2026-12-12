@@ -4,9 +4,11 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
 import Home from "../pages/public/Home";
+import Footer from "../shared/components/layout/Footer";
 import {
   getTestSeries,
   getStudyMaterials,
+  getExamCategories,
   examAPI,
   testsAPI,
   fetchFromAPI,
@@ -19,6 +21,7 @@ vi.mock("../shared/providers/AuthContext", () => ({
 vi.mock("../shared/lib/dataService", () => ({
   getTestSeries: vi.fn(),
   getStudyMaterials: vi.fn(),
+  getExamCategories: vi.fn(),
   examAPI: {
     getExams: vi.fn(),
     getCategories: vi.fn(),
@@ -29,7 +32,7 @@ vi.mock("../shared/lib/dataService", () => ({
   apiClient: { get: vi.fn().mockResolvedValue({ data: { data: [] } }) },
 }));
 
-const renderHome = (queryClient) => {
+const renderHome = (queryClient, withFooter = false) => {
   queryClient =
     queryClient ||
     new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -38,6 +41,7 @@ const renderHome = (queryClient) => {
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <Home />
+          {withFooter && <Footer />}
         </MemoryRouter>
       </QueryClientProvider>
     </HelmetProvider>,
@@ -55,7 +59,7 @@ beforeEach(() => {
       ],
     },
   });
-  examAPI.getCategories.mockReset().mockResolvedValue({ data: { data: [] } });
+  getExamCategories.mockReset().mockResolvedValue([]);
   examAPI.getPublicStats
     .mockReset()
     .mockResolvedValue({ data: { data: { activeLearners: 10 } } });
@@ -64,6 +68,32 @@ beforeEach(() => {
 });
 
 describe("Home section resilience", () => {
+  it("shares one pending exam categories request between Home and Footer", async () => {
+    getTestSeries.mockResolvedValue([]);
+    let resolveCategories;
+    getExamCategories.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCategories = resolve;
+      }),
+    );
+
+    renderHome(undefined, true);
+
+    await waitFor(() => expect(getExamCategories).toHaveBeenCalledTimes(1));
+    resolveCategories([
+      {
+        id: 1,
+        slug: "ssc",
+        name: "SSC Exams",
+        exams: [{ id: 11, title: "SSC CGL Mock Fest", isActive: true }],
+      },
+    ]);
+    expect(
+      await screen.findByRole("link", { name: "SSC Exams" }),
+    ).toBeInTheDocument();
+    expect(getExamCategories).toHaveBeenCalledTimes(1);
+  });
+
   it("replaces a failed section's skeleton with a truthful unavailable state", async () => {
     getTestSeries.mockRejectedValue(new Error("series endpoint down"));
 
@@ -91,14 +121,14 @@ describe("Home section resilience", () => {
   it("shows stats placeholders instead of 0+ while the stats request never settles", async () => {
     getTestSeries.mockResolvedValue([]);
     examAPI.getExams.mockResolvedValue({ data: { data: [] } });
-    examAPI.getCategories.mockResolvedValue({ data: { data: [] } });
+    getExamCategories.mockResolvedValue([]);
     // A stalled request: the promise never resolves or rejects.
     examAPI.getPublicStats.mockReturnValue(new Promise(() => {}));
 
     renderHome();
 
     await waitFor(() => {
-      expect(examAPI.getCategories).toHaveBeenCalled();
+      expect(getExamCategories).toHaveBeenCalled();
     });
 
     expect(await screen.findAllByTestId("stat-skeleton")).toHaveLength(3);

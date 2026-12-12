@@ -36,6 +36,12 @@ import {
 } from "../../shared/utils/testClassification";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 
+const normalizeExamFilter = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/[-_\s]+/g, " ")
+    .trim();
+
 export default function LiveTests() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -115,10 +121,7 @@ export default function LiveTests() {
   // Exams directory (display-only enrichment for the exam filter)
   const { data: examsDirectory = [] } = useQuery({
     queryKey: ["exams-directory"],
-    queryFn: async () => {
-      const res = await getExams();
-      return res?.data?.data || res?.data || [];
-    },
+    queryFn: () => getExams(),
     staleTime: 1000 * 60 * 10,
   });
 
@@ -142,41 +145,41 @@ export default function LiveTests() {
     ]);
 
     const map = new Map();
-    map.set("all", "Exams");
+    const labels = new Set();
+    const addOption = (value, label) => {
+      const id = normalizeExamFilter(value);
+      const normalizedLabel = normalizeExamFilter(label);
+      if (
+        !id ||
+        !normalizedLabel ||
+        map.has(id) ||
+        labels.has(normalizedLabel) ||
+        EXCLUDED.has(id)
+      )
+        return;
+      map.set(id, label);
+      labels.add(normalizedLabel);
+    };
+    addOption("all", "Exams");
 
     if (Array.isArray(serverCategories)) {
       serverCategories.forEach((cat) => {
         const label = cat.name || cat.title;
-        if (label) {
-          const id = (cat.slug || label).toLowerCase().trim();
-          if (!EXCLUDED.has(id)) {
-            map.set(id, label);
-          }
-        }
+        addOption(cat.slug || label, label);
       });
     }
 
     if (Array.isArray(examsDirectory)) {
       examsDirectory.forEach((exam) => {
         const label = exam.name || exam.title || exam.examName;
-        if (label) {
-          const id = (exam.slug || label).toLowerCase().trim();
-          if (!EXCLUDED.has(id) && !map.has(id)) {
-            map.set(id, label);
-          }
-        }
+        addOption(exam.slug || label, label);
       });
     }
 
     allTests.forEach((test) => {
-      const ex =
+      const label =
         test.examName || test.exam || test.category || test.categoryName;
-      if (ex && typeof ex === "string" && ex.trim()) {
-        const id = ex.toLowerCase().trim();
-        if (!EXCLUDED.has(id) && !map.has(id)) {
-          map.set(id, ex.trim());
-        }
-      }
+      if (typeof label === "string") addOption(label, label.trim());
     });
 
     return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
@@ -324,14 +327,19 @@ export default function LiveTests() {
     else if (activeTab === "upcoming") list = upcomingTests;
     else if (activeTab === "past") list = pastTests;
 
+    const selectedExamLabel = normalizeExamFilter(
+      examOptions.find(({ id }) => id === selectedExam)?.label,
+    );
+    const searchText = searchQuery.trim().toLowerCase();
+
     return list.filter((test) => {
       // Format Filter (Live Tests vs Live Quizzes)
       if (formatFilter === "tests" && isQuiz(test)) return false;
       if (formatFilter === "quizzes" && !isQuiz(test)) return false;
 
       // Search query filter
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if (searchText) {
+        const q = searchText;
         const titleMatch = String(test.title || "")
           .toLowerCase()
           .includes(q);
@@ -368,25 +376,22 @@ export default function LiveTests() {
 
       // Exam filter
       if (selectedExam !== "all") {
-        const ex = selectedExam.toLowerCase();
-        const matchExam =
-          String(test.category || "")
-            .toLowerCase()
-            .includes(ex) ||
-          String(test.categoryName || "")
-            .toLowerCase()
-            .includes(ex) ||
-          String(test.exam || "")
-            .toLowerCase()
-            .includes(ex) ||
-          String(test.examName || "")
-            .toLowerCase()
-            .includes(ex) ||
-          String(test.title || "")
-            .toLowerCase()
-            .includes(ex) ||
-          (Array.isArray(test.tags) &&
-            test.tags.some((t) => String(t).toLowerCase().includes(ex)));
+        const matchExam = [
+          test.examSlug,
+          test.exam_slug,
+          test.examName,
+          test.exam,
+          test.category,
+          test.categoryName,
+          test.title,
+          ...(Array.isArray(test.tags) ? test.tags : []),
+        ].some((field) => {
+          const value = normalizeExamFilter(field);
+          return (
+            value.includes(selectedExam) ||
+            (selectedExamLabel && value.includes(selectedExamLabel))
+          );
+        });
         if (!matchExam) return false;
       }
 
@@ -421,6 +426,7 @@ export default function LiveTests() {
     pastTests,
     searchQuery,
     selectedExam,
+    examOptions,
     selectedSubject,
     isQuiz,
   ]);
