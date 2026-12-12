@@ -8,6 +8,7 @@ import {
   flagQuestionsOrphanedByTest,
 } from "../../modules/tests/questionPlacements.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import {
   isSectionalTiming,
   normalizeTimingPolicy,
@@ -56,6 +57,7 @@ const invalidateTestCaches = async () => {
     invalidateResponseCache("admin-test-series-list"),
     invalidateResponseCache("tests-list-v2"),
     invalidateResponseCache("tests-tag-v2"),
+    invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     invalidateResponseCache("admin-sections-batch"),
     invalidateResponseCache("res:public:live:"),
     invalidateResponseCache("series-list-v2"),

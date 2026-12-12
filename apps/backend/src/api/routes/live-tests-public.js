@@ -12,7 +12,7 @@ const router = express.Router();
 router.get(
   "/",
   // Public identical-for-everyone roster: cache once globally, not per user.
-  responseCache({ ttl: 30, prefix: "res:public:live:", userScoped: false }),
+  responseCache({ ttl: 30, prefix: "res:public:live:v2:", userScoped: false }),
   async (req, res) => {
     try {
       const { limit = 50, page = 1, type, difficulty } = req.query;
@@ -121,7 +121,20 @@ router.get(
       const liveItems = testsRes.rows
         .filter((row) => row.id != null)
         .map((row) => {
-          const { live_listing_total: _total, ...item } = row;
+          // Existing live cards consume test metadata, not moderation/audit
+          // internals, storage paths, or the server-side shuffle seed.
+          const {
+            live_listing_total: _total,
+            content_path: _contentPath,
+            review_notes: _reviewNotes,
+            reviewed_by: _reviewedBy,
+            reviewed_at: _reviewedAt,
+            state_updated_by: _stateUpdatedBy,
+            deleted_by: _deletedBy,
+            deleted_reason: _deletedReason,
+            shuffle_seed: _shuffleSeed,
+            ...item
+          } = row;
           const camel = dbHelpers.toCamel(item);
           const isQuiz = Boolean(
             camel.type === "quiz" ||

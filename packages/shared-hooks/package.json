@@ -31,6 +31,7 @@
     "./useDebounce": "./useDebounce.js",
     "./useSearch": "./useSearch.js",
     "./searchUtils": "./searchUtils.js",
+    "./monitorPwaUpdates.js": "./monitorPwaUpdates.js",
     "./usePwaInstall": "./usePwaInstall.js",
     "./apiClientConfig": "./apiClientConfig.js",
     "./EmptyState": "./src/EmptyState.jsx",

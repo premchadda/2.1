@@ -5,10 +5,11 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { publicPypScope } from "../../modules/tests/publicPypScope.js";
 
 const router = express.Router();
 
-const PYP_WHERE = `(is_pyq = true OR category = 'PYPs' OR 'pyp' = ANY(tags) OR 'previous-year' = ANY(tags))`;
+const VISIBLE_PYP = publicPypScope("t");
 
 function toCamel(row) {
   return dbHelpers.toCamel(row);
@@ -75,8 +76,7 @@ const getPypCategoriesHandler = async (req, res) => {
              COALESCE(SUM(t.attempt_count), 0) AS total_attempts
       FROM exam_categories ec
       LEFT JOIN tests t ON t.exam_category_id = ec.id
-        AND t.is_active = true
-        AND (t.is_pyq = true OR t.category = 'PYPs' OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags))
+        AND ${VISIBLE_PYP}
       WHERE ec.is_active = true OR ec.is_active IS NULL
       GROUP BY ec.id, ec.slug, ec.label, ec.icon, ec.description, ec.category_id
       ORDER BY COUNT(t.id) DESC, ec.order ASC NULLS LAST
@@ -137,8 +137,7 @@ router.get("/categories/:catSlug/exams", async (req, res) => {
              MAX(t.pyq_year) AS latest_year
       FROM exams e
       LEFT JOIN tests t ON (t.exam_id::text = e.id::text OR t.exam_id::text = e.slug OR t.exam_id::text = e.public_id)
-        AND t.is_active = true
-        AND (t.is_pyq = true OR t.category = 'PYPs' OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags))
+        AND ${VISIBLE_PYP}
       WHERE (e.category_id::text = $1 OR e.category_id = (SELECT ec.category_id FROM exam_categories ec WHERE ec.slug = $1 LIMIT 1) OR $1 = 'all')
         AND (e.is_active = true OR e.is_active IS NULL)
       GROUP BY e.id, e.slug, e.title, e.full_name, e.category_id
@@ -183,10 +182,12 @@ router.get("/categories/:catSlug/exams", async (req, res) => {
         `
         SELECT t.exam_id::int AS exam_id, COUNT(*) AS new_count
         FROM tests t
-        WHERE t.is_active = true
-          AND (t.is_pyq = true OR t.category = 'PYPs' OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags))
+        WHERE ${VISIBLE_PYP}
           AND t.exam_id::int = ANY($1::int[])
-          AND t.pyq_year = (SELECT MAX(pyq_year) FROM tests WHERE exam_id::int = t.exam_id::int AND is_active = true AND (is_pyq = true OR category = 'PYPs' OR 'pyp' = ANY(tags) OR 'previous-year' = ANY(tags)))
+          AND t.pyq_year = (
+            SELECT MAX(latest.pyq_year) FROM tests latest
+            WHERE latest.exam_id::int = t.exam_id::int AND ${publicPypScope("latest")}
+          )
         GROUP BY t.exam_id::int
       `,
         [examIds],
@@ -247,11 +248,7 @@ router.get("/exams/:examSlug", async (req, res) => {
       )
     )`;
 
-    const conditions = [
-      "t.is_active = true",
-      "(t.is_pyq = true OR t.category = 'PYPs' OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags))",
-      examMatch,
-    ];
+    const conditions = [VISIBLE_PYP, examMatch];
     const params = [examSlug];
     let paramIndex = 2;
 
@@ -362,8 +359,7 @@ router.get("/exams/:examSlug", async (req, res) => {
             SELECT DISTINCT COALESCE(t.stage_id, sid.sid) AS sid_val
             FROM tests t
             LEFT JOIN LATERAL unnest(COALESCE(t.stage_ids, ARRAY[]::integer[])) AS sid(sid) ON true
-            WHERE t.is_active = true
-              AND (t.is_pyq = true OR t.category = 'PYPs' OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags))
+            WHERE ${VISIBLE_PYP}
               AND ${examMatch}
           )
         )
@@ -378,11 +374,7 @@ router.get("/exams/:examSlug", async (req, res) => {
 
     // Available test categories (PYP subcategories: Full PYP, Year Based, Sectional, Chapter-wise, etc.)
     // Counts are scoped to the selected stage/year so the UI can default to a path that actually has papers.
-    const testCatConditions = [
-      "t.is_active = true",
-      PYP_WHERE.replace(/\b(is_pyq|category|tags)\b/g, "t.$1"),
-      examMatch,
-    ];
+    const testCatConditions = [VISIBLE_PYP, examMatch];
     const testCatParams = [examSlug];
     let testCatParamIndex = 2;
 

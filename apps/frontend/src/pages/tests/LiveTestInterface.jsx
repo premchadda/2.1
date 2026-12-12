@@ -16,7 +16,11 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 import { formatTime } from "../../shared/lib/format.js";
-import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
+import {
+  getErrorStatus,
+  getErrorDetails,
+  isCancel,
+} from "../../shared/lib/apiClient.js";
 import {
   getEstimatedReadingSeconds,
   formatReadingTime,
@@ -155,7 +159,11 @@ const LiveTestInterface = () => {
 
   useEffect(() => {
     const controller = new AbortController();
+    setLoading(true);
     setLoadError(null);
+    setTest(null);
+    setAttemptId(null);
+    setIsSubmitted(false);
     const fetchTest = async () => {
       try {
         const [testResponse, startResponse] = await Promise.all([
@@ -169,6 +177,7 @@ const LiveTestInterface = () => {
           ),
         ]);
 
+        if (controller.signal.aborted) return;
         const liveTest = testResponse.data?.data;
         const startData = startResponse.data?.data;
         if (liveTest && startData) {
@@ -231,7 +240,7 @@ const LiveTestInterface = () => {
           setAttemptId(startData.attemptId);
         }
       } catch (error) {
-        if (api.isCancel(error)) return;
+        if (controller.signal.aborted || isCancel(error)) return;
         const status = getErrorStatus(error);
         const details = getErrorDetails(error);
         const msg =
@@ -265,7 +274,7 @@ const LiveTestInterface = () => {
         setLoadError({ code, message: msg });
         logger.error("Error fetching test:", msg);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 

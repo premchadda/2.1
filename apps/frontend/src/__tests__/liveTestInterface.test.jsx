@@ -14,7 +14,6 @@ import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 const mocks = vi.hoisted(() => ({
   apiGet: vi.fn(),
   apiPost: vi.fn(),
-  apiIsCancel: vi.fn(() => false),
   telemetryStart: vi.fn(),
   telemetryStop: vi.fn(),
   toastError: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock("../shared/lib/dataService", () => ({
   api: {
     get: (...args) => mocks.apiGet(...args),
     post: (...args) => mocks.apiPost(...args),
-    isCancel: (...args) => mocks.apiIsCancel(...args),
   },
 }));
 

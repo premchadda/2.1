@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -34,13 +34,35 @@ function useDocumentVisible() {
 /**
  * Admin-panel update prompt.
  *
- * Detects a newly deployed admin build within minutes (see usePwaUpdate),
+ * Detects a newly deployed admin build on the foreground update check,
  * animates in, auto-applies after a countdown unless the admin is typing /
  * a modal is open, and confirms the upgrade after the reload.
  */
 export default function AdminPwaUpdatePrompt() {
-  const { needRefresh, applyUpdate } = usePwaUpdate();
+  const { needRefresh, applyUpdate, cancelUpdate } = usePwaUpdate();
   const docVisible = useDocumentVisible();
+  // Generic editors do not all expose a saved/dirty signal. Once any editor
+  // is changed, require consent for this document rather than guessing a save.
+  const editGeneration = useRef(0);
+  const [hasEdited, setHasEdited] = useState(false);
+
+  useEffect(() => {
+    const rememberEdit = (event) => {
+      if (
+        event.target?.closest?.(
+          'input:not([readonly]):not([disabled]), textarea:not([readonly]):not([disabled]), select:not([disabled]), [contenteditable]:not([contenteditable="false"])',
+        )
+      ) {
+        if (++editGeneration.current === 1) setHasEdited(true);
+      }
+    };
+    document.addEventListener("input", rememberEdit, true);
+    document.addEventListener("change", rememberEdit, true);
+    return () => {
+      document.removeEventListener("input", rememberEdit, true);
+      document.removeEventListener("change", rememberEdit, true);
+    };
+  }, []);
 
   const [isApplying, setIsApplying] = useState(false);
   const [applyFailed, setApplyFailed] = useState(false);
@@ -71,41 +93,64 @@ export default function AdminPwaUpdatePrompt() {
     setCountdown(AUTO_APPLY_SECONDS);
     if (!promptVisible || !docVisible) return;
     const id = setInterval(() => {
-      if (isUserEditing()) return;
+      if (editGeneration.current > 0 || isUserEditing()) return;
       setCountdown((value) => Math.max(0, value - 1));
     }, 1000);
     return () => clearInterval(id);
   }, [promptVisible, docVisible]);
 
-  const handleApply = useCallback(async () => {
-    setIsApplying(true);
-    setApplyFailed(false);
-    try {
-      await applyUpdate();
-    } catch {
-      setIsApplying(false);
-      setApplyFailed(true);
-      setCountdown(AUTO_APPLY_SECONDS);
-    }
-  }, [applyUpdate]);
+  const handleApply = useCallback(
+    (manual) => {
+      const editAtApproval = editGeneration.current;
+      const editing = isUserEditing();
+      if (editAtApproval > 0 || editing) {
+        if (
+          !manual ||
+          !window.confirm(
+            "Reload the admin panel now? Any unsaved edits on this page will be lost.",
+          )
+        )
+          return;
+      }
+      const canReload = () =>
+        document.visibilityState !== "hidden" &&
+        editAtApproval === editGeneration.current &&
+        (manual || !isUserEditing());
+      if (!canReload()) return;
+      const resetApply = () => {
+        setIsApplying(false);
+        setApplyFailed(true);
+        setCountdown(AUTO_APPLY_SECONDS);
+      };
+      setIsApplying(true);
+      setApplyFailed(false);
+      try {
+        applyUpdate(canReload, resetApply);
+      } catch {
+        resetApply();
+      }
+    },
+    [applyUpdate],
+  );
 
   useEffect(() => {
-    if (!promptVisible || countdown > 0) return;
-    if (isUserEditing()) {
+    if (!promptVisible || !docVisible || countdown > 0) return;
+    if (editGeneration.current > 0 || isUserEditing()) {
       setCountdown(5);
       return;
     }
-    handleApply();
-  }, [promptVisible, countdown, handleApply]);
+    handleApply(false);
+  }, [promptVisible, docVisible, countdown, handleApply]);
 
   useEffect(() => {
     if (!isApplying) return;
     const timer = setTimeout(() => {
+      cancelUpdate();
       setIsApplying(false);
       setApplyFailed(true);
     }, APPLY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [isApplying]);
+  }, [isApplying, cancelUpdate]);
 
   return (
     <>
@@ -198,9 +243,11 @@ export default function AdminPwaUpdatePrompt() {
               <div className="mt-3">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
                   <span>
-                    {applyFailed
-                      ? "Update could not be applied automatically"
-                      : `Updating automatically in ${countdown}s`}
+                    {hasEdited
+                      ? "Update when you’re done editing"
+                      : applyFailed
+                        ? "Update could not be applied automatically"
+                        : `Updating automatically in ${countdown}s`}
                   </span>
                   <span className="text-slate-400">admin</span>
                 </div>
@@ -217,7 +264,7 @@ export default function AdminPwaUpdatePrompt() {
               <div className="mt-3 flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleApply}
+                  onClick={() => handleApply(true)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/30 transition-all duration-200 hover:bg-indigo-700 active:scale-95"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />

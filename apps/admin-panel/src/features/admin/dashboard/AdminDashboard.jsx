@@ -418,8 +418,8 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Top Action Controls - single row on all breakpoints, never wraps */}
-      <div className="flex items-center justify-between gap-1 sm:gap-2.5 flex-nowrap w-full min-w-0">
+      {/* The sidebar reduces usable width at tablet breakpoints. */}
+      <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-2.5 w-full min-w-0">
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
           <span className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-1 text-[10px] sm:text-xs font-extrabold bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-400 rounded-xl shadow-xs whitespace-nowrap shrink-0">
             <span className="relative flex h-2 w-2 shrink-0">

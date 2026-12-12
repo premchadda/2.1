@@ -4,6 +4,10 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
 import logger from "../../infrastructure/logger/logger.js";
+import {
+  PUBLIC_PYP_CACHE_NAMESPACE,
+  publicPypScope,
+} from "../../modules/tests/publicPypScope.js";
 
 const router = express.Router();
 
@@ -17,7 +21,11 @@ const integerParam = (value, fallback, min, max) => {
 // evidence that a paper belongs to that exam.
 router.get(
   "/",
-  responseCache({ ttl: 60, prefix: "res:public:pyp:v2:", userScoped: false }),
+  responseCache({
+    ttl: 60,
+    prefix: PUBLIC_PYP_CACHE_NAMESPACE,
+    userScoped: false,
+  }),
   async (req, res) => {
     try {
       const { exam, year, limit, page } = req.query;
@@ -25,13 +33,7 @@ router.get(
       const parsedPage = integerParam(page, 1, 1, 100000);
       const offset = (parsedPage - 1) * parsedLimit;
 
-      const scope = [
-        "t.is_active = true",
-        "NOT COALESCE(t.is_deleted, false)",
-        "(t.status IS NULL OR LOWER(t.status) IN ('published', 'active'))",
-        `(t.is_pyq = true OR 'pyp' = ANY(t.tags) OR 'previous-year' = ANY(t.tags)
-           OR t.category = 'PYPs' OR t.type = 'Previous Year Papers')`,
-      ];
+      const scope = [publicPypScope("t")];
       const scopeParams = [];
 
       if (exam !== undefined) {
