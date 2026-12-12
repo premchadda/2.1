@@ -121,6 +121,7 @@ export default function ResultsManager() {
     seasonId: [],
   });
   useEffect(() => {
+    if (catalogResults) return;
     let active = true;
     Promise.all(
       [
@@ -143,7 +144,7 @@ export default function ResultsManager() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [catalogResults]);
   const [testsList, setTestsList] = useState([]);
   const [seriesList, setSeriesList] = useState([]);
   const [selectedResult, setSelectedResult] = useState(null);
@@ -155,6 +156,7 @@ export default function ResultsManager() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(15);
   const resultRequest = useRef(0);
+  const hasRequestedResults = useRef(false);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -260,12 +262,13 @@ export default function ResultsManager() {
   ]);
 
   useEffect(() => {
-    // Load filter dropdown metadata when available
+    if (catalogResults) return;
+    let active = true;
     if (typeof adminAPI.getTests === "function") {
       Promise.resolve(adminAPI.getTests({ limit: 200 }))
         .then((res) => {
           const rows = res?.data?.data?.tests || res?.data?.data || [];
-          if (Array.isArray(rows)) setTestsList(rows);
+          if (active && Array.isArray(rows)) setTestsList(rows);
         })
         .catch(() => {});
     }
@@ -273,14 +276,23 @@ export default function ResultsManager() {
       Promise.resolve(adminAPI.getTestSeries({ limit: 200 }))
         .then((res) => {
           const rows = res?.data?.data || [];
-          if (Array.isArray(rows)) setSeriesList(rows);
+          if (active && Array.isArray(rows)) setSeriesList(rows);
         })
         .catch(() => {});
     }
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [catalogResults]);
 
   useEffect(() => {
-    const timer = setTimeout(fetchResults, 250);
+    const timer = setTimeout(
+      () => {
+        hasRequestedResults.current = true;
+        void fetchResults();
+      },
+      hasRequestedResults.current ? 250 : 0,
+    );
     return () => {
       clearTimeout(timer);
       resultRequest.current += 1;

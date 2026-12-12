@@ -38,7 +38,7 @@ export default function EmailTemplatesManager() {
       const res = await adminAPI.apiClient.get("/admin/email-templates", {
         signal,
       });
-      if (!signal.aborted) {
+      if (!signal?.aborted) {
         const raw = res.data?.data;
         const list = Array.isArray(raw)
           ? raw
@@ -48,11 +48,11 @@ export default function EmailTemplatesManager() {
         setTemplates(list);
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal?.aborted) return;
       logger.error("Error fetching email templates:", error);
       toast.error("Failed to load email templates");
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
@@ -284,11 +284,13 @@ export default function EmailTemplatesManager() {
   }
 
   const safeTemplates = Array.isArray(templates) ? templates : [];
+  const templateRows =
+    editingId === "new" ? [{ id: "new" }, ...safeTemplates] : safeTemplates;
 
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Mail className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />
@@ -298,14 +300,14 @@ export default function EmailTemplatesManager() {
             Manage system transactional email templates
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input
             type="email"
             aria-label="Test email address"
             placeholder="Test email address"
             value={testEmail}
             onChange={(e) => setTestEmail(e.target.value)}
-            className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
+            className="min-w-0 max-w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
           />
           <button
             onClick={handleCreate}
@@ -314,7 +316,8 @@ export default function EmailTemplatesManager() {
             <Plus className="w-4 h-4" /> New Template
           </button>
           <button
-            onClick={fetchTemplates}
+            onClick={() => void fetchTemplates()}
+            aria-label="Refresh templates"
             className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
           >
             <RefreshCw className="w-4 h-4" />
@@ -324,7 +327,7 @@ export default function EmailTemplatesManager() {
 
       {/* Templates List */}
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
-        {safeTemplates.length === 0 ? (
+        {templateRows.length === 0 ? (
           <div className="p-6 sm:p-8 text-center text-gray-500">
             <Mail className="w-12 h-12 mx-auto mb-4 opacity-50" />
             <p className="font-medium">No email templates found</p>
@@ -332,7 +335,7 @@ export default function EmailTemplatesManager() {
           </div>
         ) : (
           <div className="divide-y divide-gray-200 dark:divide-gray-700">
-            {safeTemplates.map((template) => {
+            {templateRows.map((template) => {
               const templateId = template.id || template._id;
               return (
                 <div
@@ -422,6 +425,7 @@ export default function EmailTemplatesManager() {
                         <div className="flex items-center gap-2">
                           <button
                             onClick={() => setEditingId(null)}
+                            aria-label="Cancel editing template"
                             className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
                           >
                             <X className="w-4 h-4" />

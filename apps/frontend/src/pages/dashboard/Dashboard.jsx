@@ -64,6 +64,16 @@ function Dashboard() {
   const { user } = useAuth();
   const currentUserId = user?.id || user?._id || user?.email || null;
 
+  return (
+    <DashboardContent
+      key={currentUserId == null ? "guest" : `user:${currentUserId}`}
+      user={user}
+      currentUserId={currentUserId}
+    />
+  );
+}
+
+function DashboardContent({ user, currentUserId }) {
   const cachedData = getDashboardCache(currentUserId);
   const isCacheValid = Boolean(cachedData);
 
@@ -110,20 +120,16 @@ function Dashboard() {
   // Staged parallel fetch for dashboard data to eliminate render blocking and waterfalls
   useEffect(() => {
     let cancelled = false;
+    let latestRequest = 0;
 
-    const activeUserId = user?.id || user?._id || user?.email || null;
+    const activeUserId = currentUserId;
 
     const fetchDashboardData = async () => {
+      const request = ++latestRequest;
+      const isCurrent = () => !cancelled && request === latestRequest;
       try {
-        const isUserCacheValid = Boolean(getDashboardCache(activeUserId));
-
-        if (!isUserCacheValid) {
-          setLoading(true);
-          setTopPerformersLoading(true);
-          setLiveTestsLoading(true);
-          setFreeQuizzesLoading(true);
-        }
-
+        const previousCache = getDashboardCache(activeUserId);
+        // Initial loading is account-scoped; refreshes keep existing cards visible.
         // Stage 1: Fast essential data required for core series & progress
         const secondaryPromise = Promise.allSettled([
           getUserAnalytics(),
@@ -132,21 +138,29 @@ function Dashboard() {
           testsAPI.getByTag("quizzes"),
           aiAPI.getDueRevisions(),
         ]);
-        const [allSeriesRes, allTestsRes, attemptsRes, examsRes, enrolledRes] =
+        // Legacy attempt/series enrichment and empty tag fallbacks still need
+        // the broad catalog. Let them arrive later instead of holding up core cards.
+        const catalogPromise = Promise.allSettled([getTests()]).then(
+          ([result]) => {
+            if (result.status !== "fulfilled")
+              return previousCache?.allTests || [];
+            const tests = Array.isArray(result.value) ? result.value : [];
+            if (isCurrent()) _setTests(tests);
+            return tests;
+          },
+        );
+        const [allSeriesRes, attemptsRes, examsRes, enrolledRes] =
           await Promise.allSettled([
             getTestSeries(),
-            getTests(),
             userAPI.getAttempts(),
             getExams(),
             userAPI.getEnrolledSeries(),
           ]);
 
-        if (cancelled) return;
+        if (!isCurrent()) return;
 
         const allSeries =
           allSeriesRes.status === "fulfilled" ? allSeriesRes.value || [] : [];
-        const allTests =
-          allTestsRes.status === "fulfilled" ? allTestsRes.value || [] : [];
         const attemptsData =
           attemptsRes.status === "fulfilled" && attemptsRes.value?.data?.data
             ? Array.isArray(attemptsRes.value.data.data)
@@ -169,7 +183,6 @@ function Dashboard() {
         if (enrolledRes.status === "fulfilled")
           setUserEnrolledSeries(fetchedEnrolled);
         if (allSeriesRes.status === "fulfilled") setTestSeries(allSeries);
-        if (allTestsRes.status === "fulfilled") _setTests(allTests);
         if (attemptsRes.status === "fulfilled") setAttemptRows(attemptsData);
         if (examsRes.status === "fulfilled") setAllExams(examsData);
         setLoading(false);
@@ -183,7 +196,7 @@ function Dashboard() {
           revisionsRes,
         ] = await secondaryPromise;
 
-        if (cancelled) return;
+        if (!isCurrent()) return;
 
         const analyticsData =
           analyticsRes.status === "fulfilled" ? analyticsRes.value : null;
@@ -194,6 +207,7 @@ function Dashboard() {
           const rawPerformers =
             topPerformersRes.value?.data?.data || topPerformersRes.value || [];
           performersSorted = (Array.isArray(rawPerformers) ? rawPerformers : [])
+            .slice()
             .sort(
               (a, b) =>
                 (b.testsAttempted || b.testsTaken || 0) -
@@ -204,13 +218,21 @@ function Dashboard() {
         }
         setTopPerformersLoading(false);
 
-        // Live tests
-        let mappedLive = [];
-        if (liveTestsRes.status === "fulfilled") {
+        if (revisionsRes.status === "fulfilled") {
+          setDueRevisions(revisionsRes.value || []);
+        }
+        if (analyticsRes.status === "fulfilled") setAnalytics(analyticsData);
+
+        // Non-empty focused results can render without the broad fallback.
+        const loadLive = async () => {
+          if (liveTestsRes.status !== "fulfilled") {
+            setLiveTestsLoading(false);
+            return previousCache?.liveTests || [];
+          }
           let liveData =
             liveTestsRes.value?.data?.data || liveTestsRes.value || [];
           if (!Array.isArray(liveData) || liveData.length === 0) {
-            liveData = allTests.filter(
+            liveData = (await catalogPromise).filter(
               (t) =>
                 t.is_live ||
                 t.isLive ||
@@ -218,7 +240,7 @@ function Dashboard() {
                 (t.tags && t.tags.includes("live-tests")),
             );
           }
-          mappedLive = (Array.isArray(liveData) ? liveData : [])
+          const mappedLive = (Array.isArray(liveData) ? liveData : [])
             .filter((test) => !checkIsLiveExpired(test))
             .slice(0, 3)
             .map((test) => {
@@ -248,21 +270,25 @@ function Dashboard() {
                 series,
               };
             });
-          setLiveTests(mappedLive);
-        }
-        setLiveTestsLoading(false);
-
-        // Free quizzes
-        let mappedQuizzes = [];
-        if (quizzesRes.status === "fulfilled") {
+          if (isCurrent()) {
+            setLiveTests(mappedLive);
+            setLiveTestsLoading(false);
+          }
+          return mappedLive;
+        };
+        const loadQuizzes = async () => {
+          if (quizzesRes.status !== "fulfilled") {
+            setFreeQuizzesLoading(false);
+            return previousCache?.freeQuizzes || [];
+          }
           let quizzesData =
             quizzesRes.value?.data?.data || quizzesRes.value || [];
           if (!Array.isArray(quizzesData) || quizzesData.length === 0) {
-            quizzesData = allTests.filter((t) => checkIsQuiz(t));
+            quizzesData = (await catalogPromise).filter((t) => checkIsQuiz(t));
           } else {
             quizzesData = quizzesData.filter((t) => checkIsQuiz(t));
           }
-          mappedQuizzes = (Array.isArray(quizzesData) ? quizzesData : [])
+          const mappedQuizzes = (Array.isArray(quizzesData) ? quizzesData : [])
             .filter(
               (test) =>
                 (!test.isPro || test.type === "Free" || test.type === "quiz") &&
@@ -289,16 +315,18 @@ function Dashboard() {
                 series,
               };
             });
-          setFreeQuizzes(mappedQuizzes);
-        }
-        setFreeQuizzesLoading(false);
-
-        // Due revisions
-        if (revisionsRes.status === "fulfilled") {
-          setDueRevisions(revisionsRes.value || []);
-        }
-
-        setAnalytics(analyticsData);
+          if (isCurrent()) {
+            setFreeQuizzes(mappedQuizzes);
+            setFreeQuizzesLoading(false);
+          }
+          return mappedQuizzes;
+        };
+        const [allTests, mappedLive, mappedQuizzes] = await Promise.all([
+          catalogPromise,
+          loadLive(),
+          loadQuizzes(),
+        ]);
+        if (!isCurrent()) return;
 
         // Store in client-side memory cache for instant future loads.
         // Only cache successful payloads (essential stage-1 data present) and
@@ -333,7 +361,7 @@ function Dashboard() {
           err?.message ?? err,
         );
       } finally {
-        if (!cancelled) {
+        if (isCurrent()) {
           setLoading(false);
           setTopPerformersLoading(false);
           setLiveTestsLoading(false);
@@ -360,7 +388,7 @@ function Dashboard() {
         );
       }
     };
-  }, [user]);
+  }, [currentUserId, user]);
 
   // Define quick access items with soft, cohesive pastel tints
   const quickAccessItems = [

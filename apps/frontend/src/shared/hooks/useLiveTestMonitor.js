@@ -1,86 +1,110 @@
-import { useState, useEffect, useRef } from "react";
-// NOTE: the app's socket singleton lives in shared/lib/websocket.js, which is
-// owned by this module's useWebSocket (the one AuthProvider calls directly) —
-// NOT the same-named re-export in hooks/index.js, which points at
-// @trstprep/shared-hooks and keeps a separate socket. Importing the sibling
-// keeps this hook on the same singleton the live-test events are emitted on.
+import { useState, useEffect } from "react";
 import { useWebSocket } from "./useWebSocket";
+import { isLiveLeaderboardSocketReady } from "../lib/websocket";
+
+const REFRESH_BATCH_MS = 250;
 
 /**
- * Hook to monitor live test activity in real-time
- * @param {string} testId - The test ID to monitor
- * @returns {Object} Real-time test data
+ * Subscribe to the canonical session for a leaderboard route (including slug
+ * and public-id routes). The socket carries no rankings; HTTP remains the
+ * source of truth and anonymizes rows for the current viewer.
  */
-export function useLiveTestMonitor(testId) {
-  const [participants, setParticipants] = useState(0);
-  const [submissions, setSubmissions] = useState([]);
-  const [leaderboard, setLeaderboard] = useState([]);
-  const [isLive, setIsLive] = useState(false);
-  const joinedRef = useRef(false);
-
-  // Also makes this component a socket consumer, so the connection exists even
-  // if this hook is ever used outside AuthProvider's subtree.
-  const { isConnected, on, emit } = useWebSocket(Boolean(testId));
+export function useLiveTestMonitor(
+  testId,
+  { enabled, refresh, trackPresence = true },
+) {
+  const [presence, setPresence] = useState(null);
+  const [joinedRoute, setJoinedRoute] = useState(null);
+  const { socket, on, emit } = useWebSocket(enabled && Boolean(testId));
 
   useEffect(() => {
-    if (!testId) return undefined;
+    if (!enabled || !testId || !socket) return undefined;
 
-    const joinRoom = () => {
-      if (joinedRef.current) return;
-      joinedRef.current = true;
-      emit("live-tests:join", { testId });
+    setJoinedRoute(null);
+    setPresence(null);
+    let active = true;
+    let generation = 0;
+    let sessionId = null;
+    let joinedBefore = false;
+    let refreshTimer;
+    let pendingRefresh = false;
+    let refreshing = false;
+    const scheduleRefresh = () => {
+      pendingRefresh = true;
+      if (!active || refreshTimer !== undefined || refreshing) return;
+      refreshTimer = setTimeout(async () => {
+        refreshTimer = undefined;
+        pendingRefresh = false;
+        refreshing = true;
+        try {
+          await refresh();
+        } catch {
+          // Keep the current standings; HTTP owns its existing error handling.
+        } finally {
+          refreshing = false;
+          if (active && pendingRefresh) scheduleRefresh();
+        }
+      }, REFRESH_BATCH_MS);
     };
 
-    // If the socket is not connected yet, wait for the 'connect' event
-    // before joining the room. Previously this returned early immediately,
-    // and the effect never retried — leaving the component with 0
-    // participants and no leaderboard updates permanently.
-    if (isConnected) {
-      joinRoom();
-    }
+    const join = () => {
+      const connectGeneration = ++generation;
+      emit("live-tests:join", { testId, scope: "leaderboard" }, (ack) => {
+        if (
+          !active ||
+          connectGeneration !== generation ||
+          !ack?.success ||
+          ack.scope !== "leaderboard" ||
+          !ack.testId
+        ) {
+          return;
+        }
+        sessionId = String(ack.testId);
+        setJoinedRoute(testId);
+        if (trackPresence) {
+          setPresence({ route: testId, count: ack.participantCount ?? 0 });
+        }
+        if (joinedBefore) scheduleRefresh();
+        joinedBefore = true;
+      });
+    };
+    const matchesSession = (event) =>
+      sessionId !== null && String(event?.testId) === sessionId;
 
-    // Listen for live test updates. `on()` queues the registration when the
-    // socket does not exist yet, so the child-effect ordering problem (this
-    // page's effect flushing before AuthProvider's) can no longer drop the
-    // listeners. Each returned unsubscribe also detaches queued entries, so
-    // unmount still leaves nothing behind.
-    const offConnect = on("connect", joinRoom);
-
-    const handleSubmission = (data) => {
-      if (data.testId === testId) {
-        setSubmissions((prev) => [
-          ...prev.slice(-50),
-          { ...data, timestamp: new Date().toISOString() },
-        ]);
+    const offReady = on("live-leaderboard:ready", join);
+    const offDisconnect = on("disconnect", () => {
+      generation++;
+      sessionId = null;
+      setJoinedRoute(null);
+      if (trackPresence) setPresence(null);
+    });
+    const offChanged = on("live-leaderboard:changed", (event) => {
+      if (matchesSession(event)) scheduleRefresh();
+    });
+    const offCount = on("live-test:participant_count", (event) => {
+      if (trackPresence && matchesSession(event)) {
+        setPresence({ route: testId, count: event.count ?? 0 });
       }
-    };
+    });
 
-    const handleLeaderboardUpdate = (data) => {
-      if (data.testId === testId) {
-        setLeaderboard(data.entries || []);
-      }
-    };
-
-    const handleParticipantCount = (data) => {
-      if (data.testId === testId) {
-        setParticipants(data.count || 0);
-        setIsLive(data.isLive ?? true);
-      }
-    };
-
-    const offSubmission = on("live-test:attempt_submitted", handleSubmission);
-    const offLeaderboard = on("leaderboard:updated", handleLeaderboardUpdate);
-    const offCount = on("live-test:participant_count", handleParticipantCount);
-
+    if (isLiveLeaderboardSocketReady(socket)) join();
     return () => {
-      joinedRef.current = false;
-      offConnect();
-      offSubmission();
-      offLeaderboard();
+      active = false;
+      clearTimeout(refreshTimer);
+      offReady();
+      offDisconnect();
+      offChanged();
       offCount();
-      emit("live-tests:leave", { testId });
+      if (socket.connected)
+        emit("live-tests:leave", { testId, scope: "leaderboard" });
     };
-  }, [testId, isConnected, on, emit]);
+  }, [enabled, testId, socket, on, emit, refresh, trackPresence]);
 
-  return { participants, submissions, leaderboard, isLive };
+  const participants =
+    enabled && presence?.route === testId ? presence.count : 0;
+  return {
+    participants,
+    isLive: participants > 0,
+    subscribed: Boolean(enabled && joinedRoute === testId),
+  };
 }

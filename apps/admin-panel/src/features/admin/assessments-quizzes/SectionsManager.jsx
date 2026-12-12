@@ -1413,7 +1413,7 @@ function SectionsManager({ testId: propTestId } = {}) {
         </div>
 
         {/* Tabs - Middle */}
-        <div className="flex p-1 bg-slate-100 rounded-xl overflow-x-auto whitespace-nowrap scrollbar-hide border border-slate-200 shadow-inner w-fit xl:mx-auto">
+        <div className="flex p-1 bg-slate-100 rounded-xl overflow-x-auto whitespace-nowrap scrollbar-hide border border-slate-200 shadow-inner w-fit max-w-full xl:mx-auto">
           {[
             {
               id: "all sections",

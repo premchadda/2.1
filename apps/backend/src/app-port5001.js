@@ -728,6 +728,7 @@ app.use(validateOrigin);
 
 app.use("/api", generalLimiter);
 app.use(["/api/tests", "/api/exams", "/api/series"], catalogLimiter);
+app.use(cacheControlMiddleware);
 app.use(requestDedup);
 // NOTE: the app-level catch-all responseCache(...) mount was removed. It
 // stacked a second cache layer above routes that already carry their own
@@ -738,7 +739,6 @@ app.use(requestDedup);
 // invalidation, risking stale responses after admin edits. Route-level
 // caches remain authoritative; heavy unrouted public paths are covered by
 // their own namespace caches.
-app.use(cacheControlMiddleware);
 app.use(maintenanceMiddleware);
 app.use("/api/auth", authLimiter, authRoutes);
 

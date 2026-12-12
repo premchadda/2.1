@@ -2,9 +2,9 @@ import { apiClient, ValidationError } from "./apiClient.js";
 
 export const testsAPI = {
   getAll: () => apiClient.get("/api/tests"),
-  getById: (id) => {
+  getById: (id, options) => {
     if (!id) throw new ValidationError("Test ID is required");
-    return apiClient.get(`/api/tests/${id}`);
+    return apiClient.get(`/api/tests/${id}`, options);
   },
   getByTag: (tag, params = undefined) => {
     if (!tag) throw new ValidationError("Tag is required");

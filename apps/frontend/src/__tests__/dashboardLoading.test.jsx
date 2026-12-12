@@ -1,0 +1,159 @@
+import { act, render, screen } from "@testing-library/react";
+import { HelmetProvider } from "react-helmet-async";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import Dashboard from "../pages/dashboard/Dashboard";
+import {
+  getTests,
+  getTestSeries,
+  testsAPI,
+  userAPI,
+} from "../shared/lib/dataService";
+import {
+  clearDashboardCache,
+  getDashboardCache,
+} from "../shared/lib/dashboardCache";
+
+const auth = vi.hoisted(() => ({ user: null }));
+
+vi.mock("../shared/providers/AuthContext", () => ({ useAuth: () => auth }));
+vi.mock("../shared/components", () => ({
+  HeroBackdrop: () => null,
+  ScrollReveal: ({ children }) => children,
+}));
+vi.mock("../shared/lib/dataService", () => ({
+  getTestSeries: vi.fn(),
+  getTests: vi.fn(),
+  getUserAnalytics: vi.fn(async () => ({})),
+  getTopPerformers: vi.fn(async () => []),
+  getExams: vi.fn(async () => []),
+  testsAPI: { getByTag: vi.fn() },
+  userAPI: {
+    getAttempts: vi.fn(),
+    getEnrolledSeries: vi.fn(async () => ({ data: [] })),
+  },
+  aiAPI: { getDueRevisions: vi.fn(async () => []) },
+}));
+
+const page = () => (
+  <HelmetProvider>
+    <MemoryRouter>
+      <Dashboard />
+    </MemoryRouter>
+  </HelmetProvider>
+);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
+const makeAttempt = (title) => ({ id: 81, testId: 12, title, score: 5 });
+
+beforeEach(() => {
+  clearDashboardCache();
+  auth.user = { id: 1, name: "First Learner" };
+  getTests.mockReset().mockResolvedValue([]);
+  getTestSeries
+    .mockReset()
+    .mockResolvedValue([
+      { id: 42, slug: "legacy-series", title: "Legacy Series", totalTests: 3 },
+    ]);
+  testsAPI.getByTag.mockReset().mockResolvedValue({ data: { data: [] } });
+  userAPI.getAttempts
+    .mockReset()
+    .mockResolvedValue({ data: [makeAttempt("First Learner's Attempt")] });
+});
+
+describe("Dashboard catalog isolation", () => {
+  it("renders attempts and focused quizzes before the catalog, but retains legacy and live fallbacks", async () => {
+    const catalog = deferred();
+    getTests.mockReturnValue(catalog.promise);
+    testsAPI.getByTag.mockImplementation(async (tag) =>
+      tag === "quizzes"
+        ? { data: { data: [{ id: 9, title: "Focused Quiz", type: "quiz" }] } }
+        : { data: { data: [] } },
+    );
+
+    render(page());
+
+    expect(
+      await screen.findByText("First Learner's Attempt"),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Focused Quiz")).toBeInTheDocument();
+    expect(screen.queryByText("Catalog Live Test")).not.toBeInTheDocument();
+    expect(getTests).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      catalog.resolve([
+        { id: 12, seriesId: 42 },
+        { id: 13, seriesId: 42, isLive: true, title: "Catalog Live Test" },
+      ]);
+    });
+    expect(await screen.findByText("Catalog Live Test")).toBeInTheDocument();
+    expect(getDashboardCache(1)?.allTests).toHaveLength(2);
+    expect(screen.getAllByText("Legacy Series").length).toBeGreaterThan(1);
+  });
+
+  it("immediately drops previous attempts and ignores that account's late catalog", async () => {
+    const firstCatalog = deferred();
+    getTests.mockReturnValueOnce(firstCatalog.promise);
+    const view = render(page());
+    expect(
+      await screen.findByText("First Learner's Attempt"),
+    ).toBeInTheDocument();
+
+    auth.user = { id: 2, name: "Second Learner" };
+    userAPI.getAttempts.mockResolvedValue({
+      data: [makeAttempt("Second Learner's Attempt")],
+    });
+    view.rerender(page());
+    expect(
+      screen.queryByText("First Learner's Attempt"),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Second Learner's Attempt"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      firstCatalog.resolve([
+        { id: 13, seriesId: 42, isLive: true, title: "Old Catalog Test" },
+      ]);
+    });
+    expect(screen.queryByText("Old Catalog Test")).not.toBeInTheDocument();
+    expect(getDashboardCache(1)).toBeNull();
+    expect(getDashboardCache(2)?.attemptsData[0].title).toBe(
+      "Second Learner's Attempt",
+    );
+  });
+
+  it("retains visible content during refresh and ignores overtaken catalog loads", async () => {
+    const firstCatalog = deferred();
+    getTests.mockReturnValueOnce(firstCatalog.promise);
+    render(page());
+    expect(
+      await screen.findByText("First Learner's Attempt"),
+    ).toBeInTheDocument();
+    getTests.mockResolvedValue([
+      { id: 15, isLive: true, title: "Latest Catalog Test" },
+    ]);
+    await act(async () => {
+      window.dispatchEvent(new Event("trstprep:data-invalidated"));
+      expect(screen.getByText("First Learner's Attempt")).toBeInTheDocument();
+    });
+    expect(await screen.findByText("Latest Catalog Test")).toBeInTheDocument();
+
+    await act(async () => {
+      firstCatalog.resolve([
+        { id: 13, isLive: true, title: "Overtaken Catalog Test" },
+      ]);
+    });
+    expect(
+      screen.queryByText("Overtaken Catalog Test"),
+    ).not.toBeInTheDocument();
+    expect(getDashboardCache(1)?.allTests[0].id).toBe(15);
+  });
+});

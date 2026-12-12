@@ -8,7 +8,7 @@ import { toast } from "react-hot-toast";
 import { api } from "../../shared/lib/dataService";
 import { sanitizeHtml } from "../../shared/lib/htmlSanitizer";
 import Telemetry from "../../shared/lib/telemetry";
-import { useAuth } from "../../shared/providers/AuthContext";
+import { useLiveTestMonitor } from "../../shared/hooks/useLiveTestMonitor";
 import { clearDashboardCache } from "../../shared/lib/dashboardCache";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import MathRenderer from "../../shared/components/MathRenderer";
@@ -16,7 +16,11 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 import { formatTime } from "../../shared/lib/format.js";
-import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
+import {
+  getErrorStatus,
+  getErrorDetails,
+  isCancel,
+} from "../../shared/lib/apiClient.js";
 import {
   getEstimatedReadingSeconds,
   formatReadingTime,
@@ -59,7 +63,6 @@ const LiveTestInterface = () => {
   const { liveTestId } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { socket, on, emit } = useAuth();
   const tabSwitchCountRef = useRef(0);
   const redirectTimerRef = useRef(null);
   const _lastActivityRef = useRef(Date.now());
@@ -97,6 +100,12 @@ const LiveTestInterface = () => {
       logger.error("Error fetching rank:", error?.message ?? error);
     }
   }, [liveTestId]);
+
+  const { subscribed: liveRankSubscribed } = useLiveTestMonitor(liveTestId, {
+    enabled: Boolean(test) && !isSubmitted,
+    refresh: fetchLiveRank,
+    trackPresence: false,
+  });
 
   const handleSubmit = useCallback(async () => {
     if (!test || isSubmitted) return;
@@ -150,7 +159,11 @@ const LiveTestInterface = () => {
 
   useEffect(() => {
     const controller = new AbortController();
+    setLoading(true);
     setLoadError(null);
+    setTest(null);
+    setAttemptId(null);
+    setIsSubmitted(false);
     const fetchTest = async () => {
       try {
         const [testResponse, startResponse] = await Promise.all([
@@ -164,6 +177,7 @@ const LiveTestInterface = () => {
           ),
         ]);
 
+        if (controller.signal.aborted) return;
         const liveTest = testResponse.data?.data;
         const startData = startResponse.data?.data;
         if (liveTest && startData) {
@@ -226,7 +240,7 @@ const LiveTestInterface = () => {
           setAttemptId(startData.attemptId);
         }
       } catch (error) {
-        if (api.isCancel(error)) return;
+        if (controller.signal.aborted || isCancel(error)) return;
         const status = getErrorStatus(error);
         const details = getErrorDetails(error);
         const msg =
@@ -260,7 +274,7 @@ const LiveTestInterface = () => {
         setLoadError({ code, message: msg });
         logger.error("Error fetching test:", msg);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
@@ -322,39 +336,23 @@ const LiveTestInterface = () => {
       }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [test, isSubmitted, fetchLiveRank]);
 
-    // If socket is active, leaderboard:updated pushes live updates;
-    // polling serves only as a slow fallback (30s).
-    // If socket is inactive, poll at 10s only when document is visible.
-    const pollIntervalMs = socket ? 30000 : 10000;
+  useEffect(() => {
+    if (!test || isSubmitted) return undefined;
+    // Realtime rank changes arrive through the session room when subscribed.
+    // Keep the existing visible-tab fallback when the socket cannot join.
+    const pollIntervalMs = liveRankSubscribed ? 30000 : 10000;
     const rankInterval = setInterval(() => {
       if (!document.hidden) {
         fetchLiveRank();
       }
     }, pollIntervalMs);
 
-    return () => {
-      clearInterval(rankInterval);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [test, isSubmitted, fetchLiveRank, socket]);
-
-  useEffect(() => {
-    if (!socket || !test || isSubmitted) return;
-
-    emit("live-tests:join", { testId: liveTestId });
-
-    const cleanup = on("leaderboard:updated", (payload) => {
-      if (String(payload?.testId) === String(liveTestId)) {
-        fetchLiveRank();
-      }
-    });
-
-    return () => {
-      cleanup();
-      emit("live-tests:leave", { testId: liveTestId });
-    };
-  }, [socket, test, isSubmitted, liveTestId, emit, on, fetchLiveRank]);
+    return () => clearInterval(rankInterval);
+  }, [test, isSubmitted, fetchLiveRank, liveRankSubscribed]);
 
   // Refs to share active state values dynamically with the Telemetry singleton without triggering re-renders
   const currentQuestionRef = useRef(currentQuestion);

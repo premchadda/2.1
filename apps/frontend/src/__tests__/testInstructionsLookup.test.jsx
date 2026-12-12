@@ -1,0 +1,153 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import TestInstructions from "../pages/tests/TestInstructions.jsx";
+import {
+  apiClient,
+  clearCache,
+  testsAPI,
+  seriesAPI,
+} from "../shared/lib/dataService.js";
+
+vi.mock("../shared/providers/AuthContext", () => ({
+  useAuth: () => ({ user: { id: 1, name: "Learner" } }),
+}));
+
+const paper = {
+  id: 41,
+  slug: "cgl-mock",
+  public_id: "4a6edd12-52d6-4ca4-a803-907bdd9a4c2d",
+  title: "CGL learner paper",
+  status: "published",
+  duration: 60,
+  totalQuestions: 100,
+  totalMarks: 200,
+};
+const reply = (value) => ({ data: { data: value } });
+const notFound = { status: 404 };
+
+const direct = vi.spyOn(testsAPI, "getById");
+const bySeries = vi.spyOn(testsAPI, "getBySeriesId");
+const allTests = vi.spyOn(testsAPI, "getAll");
+const series = vi.spyOn(seriesAPI, "getById");
+const allSeries = vi.spyOn(seriesAPI, "getAll");
+const start = vi.spyOn(apiClient, "post");
+
+const open = (id) =>
+  render(
+    <MemoryRouter initialEntries={[`/series/cgl/${id}/instructions`]}>
+      <Link to="/series/cgl/new-paper/instructions">Next paper</Link>
+      <Routes>
+        <Route
+          path="/series/:seriesSlug/:testId/instructions"
+          element={<TestInstructions />}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+describe("Test Instructions catalog lookup", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    localStorage.clear();
+    clearCache();
+    series.mockResolvedValue(reply({ id: 1, title: "CGL series" }));
+    allSeries.mockResolvedValue(reply([]));
+    bySeries.mockResolvedValue(reply([]));
+    allTests.mockResolvedValue(reply([]));
+  });
+
+  it("shows locked access from the exact test without reading either fallback", async () => {
+    direct.mockResolvedValueOnce(reply({ ...paper, is_pro: true }));
+    open(paper.public_id);
+    expect(
+      await screen.findByRole("heading", { name: paper.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Pro Pass Required")).toBeInTheDocument();
+    expect(bySeries).not.toHaveBeenCalled();
+    expect(allTests).not.toHaveBeenCalled();
+  });
+
+  it("starts the learner attempt without requesting freshly loaded test details again", async () => {
+    direct.mockResolvedValueOnce(reply(paper));
+    start.mockResolvedValueOnce(reply({}));
+    open(paper.public_id);
+    const agreement = await screen.findAllByRole("checkbox", {
+      name: /read and agree/i,
+    });
+    fireEvent.click(agreement[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith("/api/tests/41/start", {
+        isReattempt: false,
+      }),
+    );
+    expect(direct).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([paper.id, paper.slug, paper.public_id])(
+    "resolves legacy identifier %s from its own series before the full catalog",
+    async (id) => {
+      direct.mockRejectedValueOnce(notFound);
+      bySeries.mockResolvedValueOnce(reply([{ ...paper, is_pyq: true }]));
+      open(id);
+      expect(
+        await screen.findByRole("heading", { name: paper.title }),
+      ).toBeInTheDocument();
+      expect(bySeries).toHaveBeenCalledTimes(1);
+      expect(allTests).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains a single global fallback when the exact and scoped lookup miss", async () => {
+    direct.mockRejectedValueOnce(notFound);
+    allTests.mockResolvedValueOnce(reply([paper]));
+    open(paper.slug);
+    expect(
+      await screen.findByRole("heading", { name: paper.title }),
+    ).toBeInTheDocument();
+    expect(bySeries).toHaveBeenCalledTimes(1);
+    expect(allTests).toHaveBeenCalledTimes(1);
+    expect(bySeries.mock.invocationCallOrder[0]).toBeLessThan(
+      allTests.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([
+    { status: 403 },
+    { status: 503 },
+    { status: 404, details: { code: "TEST_UNAVAILABLE" } },
+  ])("does not mask a test denial or outage: %o", async (error) => {
+    direct.mockRejectedValueOnce(error);
+    open(paper.slug);
+    expect(await screen.findByText("Test Not Found")).toBeInTheDocument();
+    expect(bySeries).not.toHaveBeenCalled();
+    expect(allTests).not.toHaveBeenCalled();
+  });
+
+  it("does not start fallback requests after a learner navigates away", async () => {
+    let rejectOld;
+    direct
+      .mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (rejectOld = reject)),
+      )
+      .mockResolvedValueOnce(reply({ ...paper, title: "New paper" }));
+    open(paper.slug);
+    await waitFor(() => expect(direct).toHaveBeenCalledTimes(1));
+    const signal = direct.mock.calls[0][1].signal;
+    fireEvent.click(screen.getByRole("link", { name: "Next paper" }));
+    expect(
+      await screen.findByRole("heading", { name: "New paper" }),
+    ).toBeInTheDocument();
+    expect(signal.aborted).toBe(true);
+    await act(async () => rejectOld(notFound));
+    expect(bySeries).not.toHaveBeenCalled();
+    expect(allTests).not.toHaveBeenCalled();
+  });
+});

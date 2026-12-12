@@ -58,6 +58,7 @@ describe("CacheControl Middleware", () => {
     "/api/videos/1/progress",
     "/api/study/videos/hierarchical",
     "/api/exam-categories/private-view",
+    "/api/pyps/categories",
   ])("never shares personalized or unknown nested API path %s", (path) => {
     mockReq.path = path;
     cacheControl(mockReq, mockRes, nextFunction);

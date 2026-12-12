@@ -67,14 +67,20 @@ export default function PreviousYearPapers() {
   // Fetch Papers from Real API
   const { data: papers = [], isLoading } = useQuery({
     queryKey: ["previous-year-papers", examFilter, yearFilter],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       if (examFilter !== "all") params.append("exam", examFilter);
       if (yearFilter !== "all") params.append("year", yearFilter);
-      const response = await api.get(`/api/previous-year-papers?${params}`);
+      const response = await api.get(`/api/previous-year-papers?${params}`, {
+        signal,
+      });
       return response.data?.data || [];
     },
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
+    refetchInterval: 1000 * 60,
+    refetchIntervalInBackground: false,
   });
 
   // Derived filters

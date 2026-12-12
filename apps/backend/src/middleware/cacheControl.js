@@ -4,12 +4,17 @@ const staticEndpoints = new Set([
   "/api/subscription-plans",
   "/api/exam-categories",
   "/api/test-categories",
-  "/api/pyps/categories",
   "/api/public-stats",
   "/api/settings/public",
   "/api/testimonials",
   "/api/faqs",
 ]);
+
+export const isAnonymousPublicCacheRequest = (req) =>
+  (req.method === "GET" || req.method === "HEAD") &&
+  !req.headers?.authorization &&
+  !req.headers?.cookie &&
+  staticEndpoints.has(req.path);
 
 const cacheControl = (req, res, next) => {
   const path = req.path;
@@ -26,12 +31,7 @@ const cacheControl = (req, res, next) => {
   }
   // Only exact, audited public endpoints may be cached. Never inherit that
   // decision for nested resources, or for browsing with session credentials.
-  else if (
-    (req.method === "GET" || req.method === "HEAD") &&
-    !req.headers?.authorization &&
-    !req.headers?.cookie &&
-    staticEndpoints.has(path)
-  ) {
+  else if (isAnonymousPublicCacheRequest(req)) {
     res.set("Cache-Control", "public, max-age=300");
     res.set("Vary", "Accept-Encoding, Cookie, Authorization, Origin");
   }

@@ -15,7 +15,11 @@ import {
   getTestsBySeriesId,
   getAttemptQuestions,
   apiClient,
+  getErrorDetails,
+  getErrorStatus,
+  testsAPI,
 } from "../../shared/lib/dataService";
+import { mapTestToFrontend } from "../../shared/types/index.js";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { toast } from "react-hot-toast";
 import {
@@ -39,6 +43,58 @@ import { checkFeatureAccess } from "../../shared/utils/pass-helpers";
 import { checkIsLive } from "../../shared/utils/testClassification";
 import { getTestEntitlement } from "../../shared/utils/entitlement";
 
+const EXACT_DETAILS_TTL_MS = 30_000;
+
+const matchesTestId = (test, id) =>
+  [
+    test?.id,
+    test?._id,
+    test?.slug,
+    test?.public_id,
+    test?.publicId,
+    test?.public_id_uuid,
+    test?.uuid,
+  ].some(
+    (alias) =>
+      alias != null && String(alias).toLowerCase() === String(id).toLowerCase(),
+  );
+
+async function loadInstructionTest(testId, seriesId, signal) {
+  try {
+    const response = await testsAPI.getById(testId, { signal });
+    const data = response.data?.data ?? response.data;
+    return data ? { test: mapTestToFrontend(data), exact: true } : null;
+  } catch (error) {
+    if (signal.aborted) return null;
+    // Only legacy identifier misses merit a catalog lookup. Lifecycle denials
+    // and network failures must not start additional requests or show stale data.
+    if (
+      getErrorStatus(error) !== 404 ||
+      getErrorDetails(error)?.code === "TEST_UNAVAILABLE"
+    ) {
+      throw error;
+    }
+  }
+
+  if (seriesId) {
+    try {
+      const scoped = await getTestsBySeriesId(seriesId);
+      if (signal.aborted) return null;
+      const match = scoped.find((item) => matchesTestId(item, testId));
+      if (match) return { test: match, exact: false };
+    } catch (error) {
+      if (signal.aborted) return null;
+      if (getErrorStatus(error) !== 404) throw error;
+    }
+  }
+
+  if (signal.aborted) return null;
+  const catalog = await getTests();
+  if (signal.aborted) return null;
+  const match = catalog.find((item) => matchesTestId(item, testId));
+  return match ? { test: match, exact: false } : null;
+}
+
 function TestInstructions() {
   const routeParams = useParams();
   const testId = routeParams.testId;
@@ -46,6 +102,8 @@ function TestInstructions() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const viewerId = user?.id ?? user?._id ?? null;
+  const exactDetailsRef = useRef(null);
   const [test, setTest] = useState(null);
   const [series, setSeries] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -158,49 +216,26 @@ function TestInstructions() {
         setLoading(true);
         setQuestionsLoading(true);
         setTest(null);
+        exactDetailsRef.current = null;
         setSeries(null);
         setActualQuestionCount(null);
 
-        let currentTest = null;
-        try {
-          currentTest = await getTestById(testId);
-        } catch {
-          // getTestById failed, try next strategy
-        }
-
-        if (!currentTest && seriesId) {
-          try {
-            const seriesTests = await getTestsBySeriesId(seriesId);
-            currentTest = seriesTests.find(
-              (t) =>
-                t._id === testId ||
-                t.id === testId ||
-                t.slug === testId ||
-                String(t._id || t.id) === testId ||
-                String(t.public_id || "") === testId ||
-                String(t.public_id_uuid || "") === testId,
-            );
-          } catch {
-            // series tests fetch failed
-          }
-        }
-
-        if (!currentTest) {
-          const tests = await getTests();
-          if (controller.signal.aborted) return;
-          currentTest = tests.find(
-            (t) =>
-              t._id === testId ||
-              t.id === testId ||
-              t.slug === testId ||
-              String(t._id || t.id) === testId ||
-              String(t.public_id || "") === testId ||
-              String(t.public_id_uuid || "") === testId,
-          );
-        }
+        const loaded = await loadInstructionTest(
+          testId,
+          seriesId,
+          controller.signal,
+        );
 
         if (controller.signal.aborted) return;
+        const currentTest = loaded?.test;
         if (currentTest) {
+          if (loaded.exact) {
+            exactDetailsRef.current = {
+              test: currentTest,
+              viewerId,
+              expiresAt: Date.now() + EXACT_DETAILS_TTL_MS,
+            };
+          }
           setTest(currentTest);
 
           // If the page was loaded with a numeric testId, normalize URL to canonical public_id (UUID)
@@ -249,7 +284,8 @@ function TestInstructions() {
               });
         }
       } catch (error) {
-        logger.error("Test instructions fetch error:", error);
+        if (!controller.signal.aborted)
+          logger.error("Test instructions fetch error:", error);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -259,7 +295,7 @@ function TestInstructions() {
       fetchData();
     }
     return () => controller.abort();
-  }, [testId, seriesId]);
+  }, [testId, seriesId, viewerId]);
 
   // Pro & Free access resolution
   const entitlement = useMemo(() => {
@@ -301,8 +337,13 @@ function TestInstructions() {
       prefetchPromiseRef.current = (async () => {
         try {
           const requestTestId = test?._id || test?.id || targetTestId;
+          const exact = exactDetailsRef.current;
+          const reuseExact =
+            exact?.test === test &&
+            exact.viewerId === viewerId &&
+            exact.expiresAt > Date.now();
           const [fetchedTestData, attemptResponse] = await Promise.all([
-            getTestById(targetTestId).catch(() => test),
+            reuseExact ? test : getTestById(targetTestId).catch(() => test),
             apiClient.post(`/api/tests/${requestTestId}/start`, {
               isReattempt,
             }),
