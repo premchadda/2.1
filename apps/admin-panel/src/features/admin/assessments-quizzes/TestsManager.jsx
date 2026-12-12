@@ -2925,8 +2925,13 @@ function TestsManager() {
       setSelectedTestIds([]);
     } catch (error) {
       logger.error("Bulk publish error:", error);
+      const data = error.details ?? error.response?.data;
+      const first = data?.errors?.[0];
+      const reason = first?.errors?.[0]?.message;
       toast.error(
-        error.response?.data?.message || "Failed to publish selected tests",
+        reason
+          ? `Test #${first.testId}: ${reason} (${data.errors.length} affected)`
+          : data?.message || error.message || "Failed to publish selected tests",
       );
     } finally {
       setBulkProcessing(false);

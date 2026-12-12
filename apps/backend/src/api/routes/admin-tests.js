@@ -1168,7 +1168,10 @@ router.post("/tests/bulk-status", async (req, res) => {
       targetStatus,
       async (client) => {
         const resUpdate = await client.query(
-          `UPDATE tests SET status = $1, is_active = $2, is_live = CASE WHEN $1 = 'draft' THEN false ELSE is_live END, version = COALESCE(version, 1) + 1, updated_at = NOW() WHERE id = ANY($3)`,
+          `UPDATE tests SET status = $1::varchar, is_active = $2,
+             is_live = CASE WHEN $1::varchar = 'draft' THEN false ELSE is_live END,
+             version = COALESCE(version, 1) + 1, updated_at = NOW()
+           WHERE id = ANY($3::int[])`,
           [targetStatus, isActive, validIds],
         );
         if (targetStatus === "draft") {
@@ -2066,7 +2069,21 @@ const getPublicationValidation = async (
   if ((test.contentSource ?? test.content_source) === "json-file") {
     const { fetchQuestionsFromJsonFile } =
       await import("../../modules/tests/test.helpers.js");
-    fileQuestions = await fetchQuestionsFromJsonFile(test);
+    try {
+      fileQuestions = await fetchQuestionsFromJsonFile(test);
+    } catch (error) {
+      logger.error("[Tests] Cannot read publication content", {
+        testId,
+        code: error.code,
+      });
+      return {
+        errors: [{
+          field: "contentPath",
+          message: "Cannot read the saved JSON. Check storage before publishing.",
+        }],
+        questionCount: 0,
+      };
+    }
     questionCount = fileQuestions.length;
   } else {
     const questionsResult = await db.query(
