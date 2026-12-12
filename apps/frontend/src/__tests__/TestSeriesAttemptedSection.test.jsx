@@ -1,0 +1,276 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { HelmetProvider } from "react-helmet-async";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import TestSeries from "../pages/tests/TestSeries";
+import AttemptedTestsCarouselSection from "../pages/tests/components/AttemptedTestsCarouselSection";
+import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
+
+const mockAuthState = vi.hoisted(() => ({
+  user: {
+    id: "user-1",
+    name: "Candidate",
+    enrolledSeries: ["series-1"],
+    attemptedTests: { "series-1": 2 },
+  },
+}));
+
+const mockAttempts = vi.hoisted(() => [
+  {
+    id: "attempt-1",
+    testId: "test-mock-1",
+    testSlug: "ssc-cgl-mock-01",
+    seriesId: "series-1",
+    seriesSlug: "ssc-cgl",
+    title: "SSC CGL Full Mock 01",
+    seriesTitle: "SSC CGL 2026",
+    type: "mock",
+    score: 152,
+    totalMarks: 200,
+    accuracy: 78,
+    timeSpent: 3420,
+    submittedAt: "2026-12-10T10:00:00Z",
+    isLive: false,
+    isReattempt: false,
+  },
+  {
+    id: "attempt-2",
+    testId: "test-quiz-1",
+    testSlug: "daily-reasoning-quiz-05",
+    seriesId: "series-1",
+    seriesSlug: "ssc-cgl",
+    title: "Daily Reasoning Quiz 05",
+    seriesTitle: "SSC CGL 2026",
+    type: "quiz",
+    score: 18,
+    totalMarks: 20,
+    accuracy: 90,
+    timeSpent: 480,
+    submittedAt: "2026-12-11T09:00:00Z",
+    isLive: false,
+    isReattempt: true,
+  },
+]);
+
+const mockGetAttempts = vi.hoisted(() => vi.fn());
+
+vi.mock("../shared/providers/AuthContext", () => ({
+  useAuth: () => ({
+    user: mockAuthState.user,
+    refreshUser: vi.fn(),
+    socket: null,
+    on: vi.fn(() => () => {}),
+  }),
+}));
+
+vi.mock("../shared/hooks/useTestCategories", () => ({
+  useTestCategories: () => ({
+    getRootCategoryNames: () => ["SSC", "Banking"],
+    getCategoryEmoji: () => "📘",
+  }),
+}));
+
+vi.mock("../shared/lib/dataService", () => ({
+  getTestSeries: vi.fn().mockResolvedValue([
+    {
+      _id: "series-1",
+      id: "series-1",
+      slug: "ssc-cgl",
+      title: "SSC CGL 2026",
+      category: "SSC",
+      categoryName: "SSC",
+      totalTests: 25,
+      freeTests: 5,
+      isPro: false,
+      users: 1200,
+    },
+  ]),
+  getTests: vi.fn().mockResolvedValue([]),
+  userAPI: {
+    getAttempts: mockGetAttempts,
+    getEnrolledSeries: vi.fn().mockResolvedValue({
+      data: {
+        data: [
+          {
+            _id: "series-1",
+            id: "series-1",
+            slug: "ssc-cgl",
+            title: "SSC CGL 2026",
+            category: "SSC",
+            categoryName: "SSC",
+            totalTests: 25,
+            freeTests: 5,
+          },
+        ],
+      },
+    }),
+  },
+  testsAPI: {
+    getByTag: vi.fn().mockResolvedValue({ data: { data: [] } }),
+  },
+}));
+
+const renderWithProviders = (ui) => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
+  return render(
+    <HelmetProvider>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter future={ROUTER_FUTURE_FLAGS}>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    </HelmetProvider>,
+  );
+};
+
+describe("TestSeries Attempted Tests horizontal section", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAuthState.user = {
+      id: "user-1",
+      name: "Candidate",
+      enrolledSeries: ["series-1"],
+      attemptedTests: { "series-1": 2 },
+    };
+    mockGetAttempts.mockResolvedValue({
+      data: { data: mockAttempts },
+    });
+  });
+
+  it("renders Attempted Tests section immediately after Enrolled Test Series for logged-in users", async () => {
+    renderWithProviders(<TestSeries />);
+
+    const enrolledHeading = await screen.findByRole("heading", {
+      name: /Enrolled Test Series/i,
+    });
+    const attemptedHeading = await screen.findByRole("heading", {
+      name: /Attempted Tests/i,
+    });
+
+    // Enrolled section must appear before Attempted section in document order
+    const position = enrolledHeading.compareDocumentPosition(attemptedHeading);
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("SSC CGL Full Mock 01").length,
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      screen.getAllByText("Daily Reasoning Quiz 05").length,
+    ).toBeGreaterThan(0);
+
+    // Option to navigate to /attempted-tests
+    const attemptedPageLink = screen.getByRole("link", {
+      name: /Go to Attempted Tests page/i,
+    });
+    expect(attemptedPageLink).toHaveAttribute("href", "/attempted-tests");
+  });
+
+  it("hides Attempted Tests section for guest users", async () => {
+    mockAuthState.user = null;
+    renderWithProviders(<TestSeries />);
+
+    await screen.findByRole("heading", { name: /Popular Test Series/i });
+    expect(
+      screen.queryByTestId("attempted-tests-section"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders left-to-right scrollable attempted cards with score, accuracy, time, report and retake links", () => {
+    renderWithProviders(
+      <AttemptedTestsCarouselSection attempts={mockAttempts} />,
+    );
+
+    const scrollRow = screen.getByTestId("attempted-tests-scroll-row");
+    expect(scrollRow.className).toContain("overflow-x-auto");
+    expect(scrollRow.className).toContain("flex");
+
+    expect(screen.getByText("152/200")).toBeInTheDocument();
+    expect(screen.getByText("78%")).toBeInTheDocument();
+    expect(screen.getByText("57m")).toBeInTheDocument();
+
+    const reportLinks = screen.getAllByRole("link", { name: /View Report/i });
+    expect(reportLinks[0]).toHaveAttribute(
+      "href",
+      "/test-result/ssc-cgl/ssc-cgl-mock-01",
+    );
+
+    const retakeLink = screen.getByRole("link", {
+      name: /Retake SSC CGL Full Mock 01/i,
+    });
+    expect(retakeLink).toHaveAttribute(
+      "href",
+      "/test/ssc-cgl/ssc-cgl-mock-01/instructions",
+    );
+  });
+
+  it("scrolls left and right when scroll buttons are clicked", () => {
+    renderWithProviders(
+      <AttemptedTestsCarouselSection attempts={mockAttempts} />,
+    );
+
+    const scrollRow = screen.getByTestId("attempted-tests-scroll-row");
+    const scrollBySpy = vi.fn();
+    scrollRow.scrollBy = scrollBySpy;
+
+    const rightBtn = screen.getByRole("button", {
+      name: /Scroll attempted tests right/i,
+    });
+    const leftBtn = screen.getByRole("button", {
+      name: /Scroll attempted tests left/i,
+    });
+
+    fireEvent.click(rightBtn);
+    expect(scrollBySpy).toHaveBeenCalledWith({
+      left: 300,
+      behavior: "smooth",
+    });
+
+    fireEvent.click(leftBtn);
+    expect(scrollBySpy).toHaveBeenCalledWith({
+      left: -300,
+      behavior: "smooth",
+    });
+  });
+
+  it("shows trailing View All card when user has more than 12 attempts and keeps header link in empty state", () => {
+    const manyAttempts = Array.from({ length: 14 }, (_, i) => ({
+      ...mockAttempts[0],
+      id: `attempt-${i + 1}`,
+      testSlug: `mock-${i + 1}`,
+      title: `Mock Test ${i + 1}`,
+    }));
+
+    const { rerender } = render(
+      <HelmetProvider>
+        <MemoryRouter future={ROUTER_FUTURE_FLAGS}>
+          <AttemptedTestsCarouselSection attempts={manyAttempts} />
+        </MemoryRouter>
+      </HelmetProvider>,
+    );
+
+    const viewAllCard = screen.getByRole("link", {
+      name: /View All 14 Attempts/i,
+    });
+    expect(viewAllCard).toHaveAttribute("href", "/attempted-tests");
+
+    rerender(
+      <HelmetProvider>
+        <MemoryRouter future={ROUTER_FUTURE_FLAGS}>
+          <AttemptedTestsCarouselSection attempts={[]} />
+        </MemoryRouter>
+      </HelmetProvider>,
+    );
+
+    expect(screen.getByText(/No Attempted Tests Yet/i)).toBeInTheDocument();
+    const links = screen.getAllByRole("link", { name: /Attempted/i });
+    expect(links.length).toBeGreaterThanOrEqual(2);
+    links.forEach((link) => {
+      expect(link).toHaveAttribute("href", "/attempted-tests");
+    });
+  });
+});

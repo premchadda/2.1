@@ -51,6 +51,7 @@ import {
 } from "../../shared/utils/testClassification";
 import { getSeriesTestStats } from "../../shared/lib/testSeriesStats.js";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
+import AttemptedTestsCarouselSection from "./components/AttemptedTestsCarouselSection";
 
 const getCategoryStyles = (cat) => {
   const lower = String(cat || "").toLowerCase();
@@ -195,7 +196,7 @@ function TestSeries() {
     staleTime: 1000 * 60 * 3,
   });
 
-  const { data: attemptRows = [] } = useQuery({
+  const { data: attemptRows = [], isLoading: loadingAttempts } = useQuery({
     queryKey: ["user-attempts", user?.id],
     queryFn: async () => {
       const response = await userAPI.getAttempts();
@@ -834,24 +835,24 @@ function TestSeries() {
                     </div>
                   </div>
 
-                  <div className="p-4 sm:p-5">
+                  <div className="p-3.5 sm:p-4">
                     {loadingEnrolled && enrolledSeries.length === 0 ? (
-                      <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-hide">
+                      <div className="flex gap-3 overflow-x-auto pb-1.5 scrollbar-hide">
                         {[1, 2, 3].map((i, idx) => (
                           <div
                             key={i}
                             style={{ "--card-index": idx }}
-                            className="card-enter bg-slate-50/80 dark:bg-slate-800/45 rounded-xl border border-slate-200/75 dark:border-slate-700 p-4 w-64 sm:w-72 shrink-0 space-y-3"
+                            className="card-enter bg-slate-50/80 dark:bg-slate-800/45 rounded-xl border border-slate-200/75 dark:border-slate-700 p-3 w-60 sm:w-64 shrink-0 space-y-2"
                           >
-                            <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-lg skeleton-enhanced shrink-0" />
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-8 h-8 rounded-lg skeleton-enhanced shrink-0" />
                               <div className="flex-1 space-y-1.5">
                                 <div className="h-3.5 skeleton-enhanced w-3/4" />
                                 <div className="h-2.5 skeleton-enhanced w-1/2" />
                               </div>
                             </div>
                             <div className="h-1.5 rounded-full skeleton-enhanced" />
-                            <div className="h-8 rounded-xl skeleton-enhanced" />
+                            <div className="h-7 rounded-lg skeleton-enhanced" />
                           </div>
                         ))}
                       </div>
@@ -966,16 +967,16 @@ function TestSeries() {
                               key={`${enrolledViewMode}-${series._id || series.id}`}
                               to={targetHref}
                               style={{ "--card-index": Math.min(idx, 8) }}
-                              className={`card-enter card-hover-lift cursor-card group relative bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:shadow-sm p-3.5 sm:p-4 cursor-pointer transition-all duration-200 overflow-hidden flex flex-col justify-between ${
+                              className={`card-enter card-hover-lift cursor-card group relative bg-slate-50/70 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:shadow-sm p-2.5 sm:p-3 cursor-pointer transition-all duration-200 overflow-hidden flex flex-col justify-between ${
                                 enrolledViewMode === "grid"
                                   ? "w-full"
-                                  : "flex-shrink-0 w-64 sm:w-72 max-w-[80vw]"
+                                  : "flex-shrink-0 w-60 sm:w-64 max-w-[78vw]"
                               }`}
                             >
                               <div>
-                                <div className="flex items-center gap-2.5 sm:gap-3 mb-3">
+                                <div className="flex items-center gap-2.5 mb-2">
                                   <div
-                                    className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center text-lg shrink-0 ${styles.iconBox}`}
+                                    className={`w-8 h-8 rounded-lg border flex items-center justify-center text-base shrink-0 ${styles.iconBox}`}
                                   >
                                     {series.icon ||
                                       getCategoryEmoji(
@@ -984,7 +985,7 @@ function TestSeries() {
                                   </div>
                                   <div className="flex-1 min-w-0">
                                     <h3
-                                      className="font-semibold text-slate-900 dark:text-slate-100 text-xs sm:text-sm truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors"
+                                      className="font-semibold text-slate-900 dark:text-slate-100 text-xs sm:text-[13px] leading-snug truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors"
                                       title={series.title}
                                     >
                                       {series.title}
@@ -1003,39 +1004,35 @@ function TestSeries() {
                                   </div>
                                 </div>
 
-                                <div className="flex justify-between items-center mb-1.5">
-                                  <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
-                                    Progress
+                                <div className="flex justify-between items-center gap-2 mb-1 text-[11px] tabular-nums">
+                                  <span className="text-slate-500 dark:text-slate-400 font-medium truncate">
+                                    {userAttemptedTests}/
+                                    {series.totalTests || 0} completed
                                   </span>
-                                  <span
-                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono tabular-nums border ${progressBadgeClass}`}
-                                  >
-                                    {progress}% Done
-                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {progress === 100 && (
+                                      <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[10px] tracking-wide uppercase">
+                                        Done
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border ${progressBadgeClass}`}
+                                    >
+                                      {progress}%
+                                    </span>
+                                  </div>
                                 </div>
 
-                                <div className="h-1.5 bg-slate-200/80 dark:bg-slate-700 rounded-full overflow-hidden mb-2">
+                                <div className="h-1.5 bg-slate-200/80 dark:bg-slate-700 rounded-full overflow-hidden">
                                   <div
                                     className={`h-full rounded-full transition-all duration-500 ${progressFillClass}`}
                                     style={{ width: `${progress}%` }}
                                   />
                                 </div>
-
-                                <div className="flex justify-between items-center text-xs tabular-nums">
-                                  <span className="text-slate-500 dark:text-slate-400 font-medium text-[11px]">
-                                    {userAttemptedTests} of{" "}
-                                    {series.totalTests || 0} completed
-                                  </span>
-                                  {progress === 100 && (
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[10px] tracking-wide uppercase">
-                                      Finished
-                                    </span>
-                                  )}
-                                </div>
                               </div>
 
-                              <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-700/60">
-                                <span className="w-full py-2 px-3 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/50 group-hover:bg-indigo-600 group-hover:text-white group-hover:border-indigo-600 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors">
+                              <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                                <span className="w-full py-1.5 px-2.5 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/50 group-hover:bg-indigo-600 group-hover:text-white group-hover:border-indigo-600 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors">
                                   <span>
                                     {progress > 0
                                       ? "Continue Series"
@@ -1078,6 +1075,18 @@ function TestSeries() {
                   </div>
                 </section>
               </ScrollReveal>
+            )}
+
+            {/* LOGGED-IN USER: Attempted Tests (Horizontal Scroll) */}
+            {user && (
+              <AttemptedTestsCarouselSection
+                attempts={attemptRows}
+                isLoading={loadingAttempts}
+                onExploreClick={() => {
+                  const el = document.getElementById("all-series-grid");
+                  if (el) el.scrollIntoView({ behavior: "smooth" });
+                }}
+              />
             )}
 
             {/* Guest Promo Banner */}
