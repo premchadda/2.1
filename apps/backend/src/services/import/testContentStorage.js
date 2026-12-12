@@ -29,6 +29,52 @@ function isS3Mode() {
   );
 }
 
+// Use a separate private bucket for answer keys, independent of public assets.
+function useSupabase() {
+  return (process.env.TEST_CONTENT_PROVIDER || process.env.STORAGE_PROVIDER || "local")
+    .toLowerCase() === "supabase";
+}
+
+async function privateObject(method, suffix, body, allowMissing = false) {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+  const base = process.env.SUPABASE_URL;
+  if (!key || !base || new URL(base).protocol !== "https:") {
+    throw new Error("Private test storage requires Supabase configuration");
+  }
+  const headers = { apikey: key, "Content-Type": "application/json" };
+  if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
+  if (method === "POST" && suffix.startsWith("test-content/")) {
+    headers["x-upsert"] = "true";
+  }
+  const response = await fetch(new URL(`/storage/v1/object/${suffix}`, base), {
+    method, headers, body, redirect: "error", signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) {
+    const info = await response.json().catch(() => ({}));
+    if (allowMissing && (response.status === 404 || info?.code === "NoSuchKey" ||
+      String(info?.statusCode) === "404")) return null;
+    throw new Error(`Test storage request failed (${response.status})`);
+  }
+  return response.json();
+}
+
+function objectKey(id) {
+  if (!/^[1-9]\d*$/.test(String(id))) throw new Error("Invalid test ID");
+  return `test-content/${id}.json`;
+}
+
+async function readPrivate(id) {
+  const data = await privateObject("GET", `authenticated/${objectKey(id)}`, undefined, true);
+  if (data === null) {
+    // Preserve existing local files during migration. Never mask auth or network errors.
+    return JSON.parse(await fs.readFile(filePathFor(id), "utf8"));
+  }
+  if (String(data.testId) !== String(id) || !Array.isArray(data.sections)) {
+    throw new Error("Stored test identity or sections are invalid");
+  }
+  return data;
+}
+
 async function getS3Client() {
   const { S3Client } = await import("@aws-sdk/client-s3");
   const clientConfig = {
@@ -45,6 +91,11 @@ async function getS3Client() {
 }
 
 async function saveTestContent(testId, content) {
+  if (useSupabase()) {
+    if (String(content.testId) !== String(testId)) throw new Error("Test ID mismatch");
+    await privateObject("POST", objectKey(testId), JSON.stringify(content));
+    return relativePathFor(testId);
+  }
   const json = JSON.stringify(content, null, 2);
 
   if (isS3Mode()) {
@@ -69,6 +120,7 @@ async function saveTestContent(testId, content) {
 }
 
 async function readTestContent(testId) {
+  if (useSupabase()) return readPrivate(testId);
   if (isS3Mode()) {
     const { GetObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
@@ -89,6 +141,8 @@ async function readTestContent(testId) {
 }
 
 async function readTestContentByPath(contentPath) {
+  const match = /^storage\/tests\/([1-9]\d*)\.json$/.exec(contentPath);
+  if (match && useSupabase()) return readPrivate(match[1]);
   if (isS3Mode() && contentPath.startsWith("tests/")) {
     const { GetObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
@@ -112,6 +166,10 @@ async function readTestContentByPath(contentPath) {
 }
 
 async function deleteTestContent(testId) {
+  if (useSupabase()) {
+    await privateObject("DELETE", objectKey(testId));
+    return true;
+  }
   if (isS3Mode()) {
     const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
@@ -138,6 +196,15 @@ async function deleteTestContent(testId) {
 }
 
 async function testContentExists(testId) {
+  if (useSupabase()) {
+    try {
+      await readPrivate(testId);
+      return true;
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  }
   if (isS3Mode()) {
     const { HeadObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
@@ -164,6 +231,17 @@ async function testContentExists(testId) {
 }
 
 async function listTestContent() {
+  if (useSupabase()) {
+    const ids = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = await privateObject("POST", "list/test-content",
+        JSON.stringify({ prefix: "", limit: 100, offset, sortBy: { column: "name", order: "asc" } }));
+      for (const { name } of page) {
+        if (/^[1-9]\d*\.json$/.test(name)) ids.push(name.slice(0, -5));
+      }
+      if (page.length < 100) return ids;
+    }
+  }
   if (isS3Mode()) {
     const { ListObjectsV2Command } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
