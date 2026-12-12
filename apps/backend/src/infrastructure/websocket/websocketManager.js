@@ -303,13 +303,37 @@ export const initWebSocket = async (server) => {
       });
     });
 
+    // Leaderboard viewers use the same session resolver as the HTTP rankings
+    // route. Keep these rooms separate from the legacy test-id event rooms.
+    let leaderboardView = null;
+    const leaveLeaderboardView = async (view) => {
+      if (!view?.room) return;
+      await socket.leave(view.room);
+      const count = io.sockets.adapter.rooms.get(view.room)?.size || 0;
+      io.to(view.room).emit("live-test:participant_count", {
+        testId: view.testId,
+        count,
+        isLive: count > 0,
+      });
+    };
+
     // Join live test room - requires authentication
     socket.on("live-tests:join", async (data = {}, acknowledge) => {
+      const { testId } = data ?? {};
+      let view;
+      let previous;
+      if (data?.scope === "leaderboard" && socket.isAuthenticated && testId) {
+        view = { key: String(testId), room: null };
+        previous = leaderboardView;
+        leaderboardView = view;
+      }
+
       const rateLimiter = createSocketRateLimiter(
         "live-tests:join",
         SOCKET_RATE_LIMIT.maxEventsPerMinute,
       );
       if (!(await rateLimiter(socket.id))) {
+        if (view && leaderboardView === view) leaderboardView = previous;
         return acknowledge?.({
           success: false,
           message: "Rate limit exceeded",
@@ -323,13 +347,76 @@ export const initWebSocket = async (server) => {
         });
       }
 
-      const { testId } = data;
       const roomName = normalizeTestRoom(testId);
       if (!roomName) {
         return acknowledge?.({
           success: false,
           message: "Valid testId is required",
         });
+      }
+
+      if (data?.scope === "leaderboard") {
+        try {
+          if (previous?.room) await leaveLeaderboardView(previous);
+          if (!view || leaderboardView !== view || socket.disconnected) return;
+          const { default: liveMockService } =
+            await import("../../modules/live/liveMock.service.js");
+          const session = await liveMockService.getById(testId);
+          if (leaderboardView !== view || socket.disconnected) return;
+          if (!session?.id) {
+            return acknowledge?.({ success: false, message: "Invalid test" });
+          }
+
+          const { pool } = await import("../database/postgres-helpers.js");
+          const access = await pool.query(
+            `SELECT EXISTS (
+                SELECT 1 FROM live_test_registrations
+                WHERE live_test_id = $1 AND user_id = $2
+              ) OR max_participants IS NULL OR (
+                SELECT COUNT(*) FROM live_test_registrations
+                WHERE live_test_id = $1
+              ) < max_participants AS allowed
+              FROM live_tests WHERE id = $1`,
+            [session.id, socket.userId],
+          );
+          if (leaderboardView !== view || socket.disconnected) return;
+          if (!access.rows[0]?.allowed) {
+            return acknowledge?.({
+              success: false,
+              message: "Not registered for this live test",
+            });
+          }
+
+          // This room sends only a change signal and the existing viewer count.
+          view.testId = session.id;
+          view.room = `live-leaderboard:${session.id}`;
+          await socket.join(view.room);
+          if (leaderboardView !== view || socket.disconnected) {
+            // A newer subscription to this same room owns its membership.
+            if (leaderboardView?.room !== view.room) {
+              await leaveLeaderboardView(view);
+            }
+            return;
+          }
+          const participantCount =
+            io.sockets.adapter.rooms.get(view.room)?.size || 0;
+          acknowledge?.({
+            success: true,
+            scope: "leaderboard",
+            testId: session.id,
+            participantCount,
+          });
+          io.to(view.room).emit("live-test:participant_count", {
+            testId: session.id,
+            count: participantCount,
+            isLive: participantCount > 0,
+          });
+        } catch {
+          if (leaderboardView === view) {
+            acknowledge?.({ success: false, message: "Live test unavailable" });
+          }
+        }
+        return;
       }
 
       // Slug support: non-numeric testIds are SEO slugs — resolve to the live
@@ -462,13 +549,29 @@ export const initWebSocket = async (server) => {
         });
       }
 
-      const { testId } = data;
+      const { testId } = data ?? {};
       const roomName = normalizeTestRoom(testId);
       if (!roomName) {
         return acknowledge?.({
           success: false,
           message: "Valid testId is required",
         });
+      }
+
+      if (data.scope === "leaderboard") {
+        const view = leaderboardView;
+        if (view?.key === String(testId)) {
+          leaderboardView = null;
+          try {
+            await leaveLeaderboardView(view);
+          } catch {
+            return acknowledge?.({
+              success: false,
+              message: "Live test unavailable",
+            });
+          }
+        }
+        return acknowledge?.({ success: true });
       }
 
       // Resolve slug→numeric exactly like join, so leave targets the numeric
@@ -667,6 +770,12 @@ export const initWebSocket = async (server) => {
     socket.on("disconnect", (reason) => {
       logger.info(`[WebSocket] Disconnected: ${socket.id} (Reason: ${reason})`);
 
+      const view = leaderboardView;
+      leaderboardView = null;
+      if (view?.room) {
+        void leaveLeaderboardView(view).catch(() => {});
+      }
+
       // Clean up rate limit tracking
       socketEventCounts.delete(socket.id);
 
@@ -682,6 +791,10 @@ export const initWebSocket = async (server) => {
     socket.on("error", (error) => {
       logger.error(`[WebSocket] Error for socket ${socket.id}:`, error.message);
     });
+
+    // Socket.IO connect can reach the browser before the asynchronous
+    // session check above. Announce readiness only after room handlers exist.
+    socket.emit("live-leaderboard:ready");
   });
 
   // Setup event bus listeners for real-time data push

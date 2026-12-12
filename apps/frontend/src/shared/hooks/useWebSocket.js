@@ -109,8 +109,8 @@ export const useWebSocket = (enabled = true, optionsOrUrl = null) => {
     };
   }, [enabled, url, token]);
 
-  const emit = useCallback((event, data) => {
-    getSocket()?.emit(event, data);
+  const emit = useCallback((event, ...args) => {
+    getSocket()?.emit(event, ...args);
   }, []);
 
   const on = useCallback((event, callback) => {

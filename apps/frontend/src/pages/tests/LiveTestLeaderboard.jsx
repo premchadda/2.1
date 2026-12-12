@@ -1,24 +1,28 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Trophy, Medal, ArrowLeft } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../shared/lib/dataService";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { useLiveTestMonitor } from "../../shared/hooks";
-// Direct import of the app's socket hook (not the @trstprep/shared-hooks
-// re-export in hooks/index.js) so this subscribes to the same singleton the
-// backend emits live-test events on. Its `on()` also queues registrations made
-// before the socket exists, which is what previously made this a silent no-op:
-// the page's effect flushes before AuthProvider's, so getSocket() was null.
-import { useWebSocket } from "../../shared/hooks/useWebSocket";
-
 export default function LiveTestLeaderboard() {
   const { liveTestId } = useParams();
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
-  const { participants, isLive } = useLiveTestMonitor(liveTestId);
-  const { on } = useWebSocket(Boolean(user));
+  const viewerId = user?.id ?? user?._id ?? null;
+  const refresh = useCallback(
+    () =>
+      queryClient.invalidateQueries({
+        queryKey: ["live-test-leaderboard", liveTestId, viewerId],
+        exact: true,
+      }),
+    [liveTestId, queryClient, viewerId],
+  );
+  const { participants, isLive, subscribed } = useLiveTestMonitor(liveTestId, {
+    enabled: Boolean(viewerId),
+    refresh,
+  });
 
   const {
     data: leaderboard = [],
@@ -28,38 +32,24 @@ export default function LiveTestLeaderboard() {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ["live-test-leaderboard", liveTestId],
-    queryFn: async () => {
+    queryKey: ["live-test-leaderboard", liveTestId, viewerId],
+    queryFn: async ({ signal }) => {
       const response = await api.get(
         `/api/live-tests/${liveTestId}/leaderboard`,
+        { signal },
       );
       return response.data?.data || [];
     },
     staleTime: 1000 * 30,
+    refetchInterval: subscribed ? false : 30_000,
+    refetchIntervalInBackground: false,
   });
 
-  useEffect(() => {
-    if (!liveTestId) return undefined;
-
-    const handleLeaderboardUpdate = (payload) => {
-      if (String(payload?.testId) === String(liveTestId)) {
-        queryClient.invalidateQueries({
-          queryKey: ["live-test-leaderboard", liveTestId],
-        });
-      }
-    };
-
-    // Queued-registration `on()` — attaches whether or not the socket exists
-    // yet, and the returned unsubscribe detaches on unmount.
-    return on("leaderboard:updated", handleLeaderboardUpdate);
-  }, [liveTestId, queryClient, on]);
-
-  const userEntry = useMemo(() => {
-    if (!user) return null;
-    return leaderboard.find(
-      (entry) => String(entry.userId) === String(user.id || user._id),
-    );
-  }, [leaderboard, user]);
+  const userEntry = useMemo(
+    () =>
+      viewerId ? leaderboard.find((entry) => entry.is_current_user) : null,
+    [leaderboard, viewerId],
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 py-10 px-4">
@@ -225,12 +215,13 @@ export default function LiveTestLeaderboard() {
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {leaderboard.map((entry) => {
-                const isCurrentUser =
-                  String(entry.userId) === String(user?.id || user?._id);
+              {leaderboard.map((entry, index) => {
+                const isCurrentUser = Boolean(
+                  viewerId && entry.is_current_user,
+                );
                 return (
                   <div
-                    key={entry.userId ?? entry.id ?? entry.rank}
+                    key={entry.user_id ?? `${entry.rank}:${index}`}
                     className={`px-6 py-4 flex items-center justify-between ${isCurrentUser ? "bg-indigo-50" : ""}`}
                   >
                     <div className="flex items-center gap-4">
@@ -243,7 +234,7 @@ export default function LiveTestLeaderboard() {
                         <div
                           className={`font-bold ${isCurrentUser ? "text-indigo-700" : "text-slate-900"}`}
                         >
-                          {entry.userName}
+                          {entry.user_name}
                           {isCurrentUser && (
                             <span className="ml-2 text-xs font-semibold text-indigo-500">
                               You

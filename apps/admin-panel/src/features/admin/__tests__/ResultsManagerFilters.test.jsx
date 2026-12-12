@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 
 const {
   mockGetResults,
@@ -108,6 +114,17 @@ beforeEach(() => {
 });
 
 describe("ResultsManager scope filters", () => {
+  it("starts the first results request without waiting for the filter debounce", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<ResultsManager />);
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(mockGetResults).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("maps URL-seeded filter state into the results request params", async () => {
     searchParamsHolder.value = new URLSearchParams(
       "examId=7&stageId=2&seasonId=5&seriesId=9&testId=11&status=passed&search=asha&from=2026-01-01&to=2026-12-31",
@@ -192,5 +209,39 @@ describe("ResultsManager scope filters", () => {
     expect(screen.getByLabelText("Filter by stage")).toBeInTheDocument();
     expect(screen.getByLabelText("Filter by cycle")).toBeInTheDocument();
     await waitFor(() => expect(mockToast.error).toHaveBeenCalled());
+  });
+
+  it("loads catalog quiz results without requesting hidden filter options", async () => {
+    searchParamsHolder.value = new URLSearchParams(
+      "assessmentType=catalog-quiz",
+    );
+    mockGetResults.mockResolvedValue(
+      resultsResponse([{ ...resultRow, assessmentType: "catalog-quiz" }]),
+    );
+    const { rerender } = render(<ResultsManager />);
+
+    expect(await screen.findByText("Asha")).toBeInTheDocument();
+    expect(mockGetResults).toHaveBeenCalledTimes(1);
+    expect(mockGetResults).toHaveBeenCalledWith(
+      expect.objectContaining({ assessmentType: "catalog-quiz" }),
+    );
+    expect(screen.queryByLabelText("Filter by exam")).not.toBeInTheDocument();
+    for (const getOptions of [
+      mockGetTests,
+      mockGetTestSeries,
+      mockGetExams,
+      mockGetStages,
+      mockGetExamSeasons,
+    ]) {
+      expect(getOptions).not.toHaveBeenCalled();
+    }
+
+    searchParamsHolder.value = new URLSearchParams();
+    rerender(<ResultsManager />);
+    expect(
+      await screen.findByRole("option", { name: "SSC CGL" }),
+    ).toBeInTheDocument();
+    expect(mockGetTests).toHaveBeenCalledTimes(1);
+    expect(mockGetTestSeries).toHaveBeenCalledTimes(1);
   });
 });

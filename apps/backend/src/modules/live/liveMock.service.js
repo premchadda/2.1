@@ -1114,7 +1114,8 @@ const liveMockService = {
     answers = {},
     { attemptId, answerVersions } = {},
   ) {
-    return withLiveClient(
+    let completedSessionId;
+    const result = await withLiveClient(
       async (client) => {
         const session = await this.getById(liveTestId, client);
         if (!session)
@@ -1251,6 +1252,7 @@ const liveMockService = {
           ],
         );
 
+        completedSessionId = session.id;
         return {
           attemptId: attempt.id,
           score: scoreRounded,
@@ -1262,6 +1264,19 @@ const liveMockService = {
       },
       { transaction: true },
     );
+    // A rollback or idempotent retry must never announce fresh standings.
+    if (completedSessionId) {
+      void import("../../infrastructure/websocket/websocketManager.js")
+        .then(({ broadcastToRoom }) =>
+          broadcastToRoom(
+            `live-leaderboard:${completedSessionId}`,
+            "live-leaderboard:changed",
+            { testId: completedSessionId },
+          ),
+        )
+        .catch(() => {});
+    }
+    return result;
   },
 
   /**

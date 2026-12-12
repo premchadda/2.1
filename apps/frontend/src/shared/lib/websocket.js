@@ -2,6 +2,10 @@ import { io } from "socket.io-client";
 import { logger } from "@trstprep/shared-config";
 
 let socket = null;
+const leaderboardReadySockets = new WeakSet();
+
+export const isLiveLeaderboardSocketReady = (candidate) =>
+  Boolean(candidate?.connected && leaderboardReadySockets.has(candidate));
 
 /**
  * Canonical socket-URL resolver (single source of truth).
@@ -117,6 +121,12 @@ export const initWebSocket = ({
  */
 const setupEventListeners = () => {
   if (!socket) return;
+
+  const instance = socket;
+  instance.on("live-leaderboard:ready", () =>
+    leaderboardReadySockets.add(instance),
+  );
+  instance.on("disconnect", () => leaderboardReadySockets.delete(instance));
 
   socket.on("test:result_ready", (data) => {
     dispatchCustomEvent("testResultReady", data);

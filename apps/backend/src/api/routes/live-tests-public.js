@@ -71,73 +71,83 @@ router.get(
 
       const WHERE_CLAUSE = `WHERE ${conditions.join(" AND ")}`;
 
-      const countRes = await readQuery(
-        `SELECT COUNT(*) as total
-         FROM tests t
-         LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
-         ${WHERE_CLAUSE}`,
-        params,
-      );
-      const total = parseInt(countRes.rows[0].total, 10) || 0;
-
       const queryParams = [...params, parsedLimit, offset];
+      // Materialize only the matching keys and sort columns. Page first so
+      // wide test rows and participant counts are read only for displayed items.
       const testsRes = await readQuery(
-        `SELECT t.*,
-              lt.id AS live_test_id,
-              COALESCE(lt.start_time, t.start_time, t.scheduled_at) AS start_time,
-              COALESCE(lt.end_time, t.end_time) AS end_time,
-              lt.result_time,
-              lt.show_leaderboard,
-              ts.title as series_title, 
-              ts.slug as series_slug,
-              COALESCE(
-                (SELECT COUNT(DISTINCT a.user_id) 
-                 FROM attempts a 
-                 WHERE a.test_id = t.id AND a.is_active = true AND COALESCE(a.is_deleted, false) = false), 
-                0
-              )::integer as participants_count
-       FROM tests t
-       LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
-       LEFT JOIN test_series ts ON t.series_id = ts.id
-       ${WHERE_CLAUSE}
-       ORDER BY 
-         CASE 
-           WHEN (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) <= NOW() AND (COALESCE(lt.end_time, t.end_time) IS NULL OR COALESCE(lt.end_time, t.end_time) >= NOW())) THEN 0
-           WHEN (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) > NOW()) THEN 1
-           ELSE 2
-         END ASC,
-         COALESCE(lt.start_time, t.scheduled_at, t.start_time, t.created_at) DESC NULLS LAST
-       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        `WITH matching AS MATERIALIZED (
+          SELECT t.id AS test_id, lt.id AS live_test_id,
+            CASE
+              WHEN COALESCE(lt.start_time, t.scheduled_at, t.start_time) <= NOW()
+                AND (COALESCE(lt.end_time, t.end_time) IS NULL OR COALESCE(lt.end_time, t.end_time) >= NOW()) THEN 0
+              WHEN COALESCE(lt.start_time, t.scheduled_at, t.start_time) > NOW() THEN 1
+              ELSE 2
+            END AS sort_priority,
+            COALESCE(lt.start_time, t.scheduled_at, t.start_time, t.created_at) AS sort_date
+          FROM tests t
+          LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
+          ${WHERE_CLAUSE}
+        ), page_matches AS (
+          SELECT test_id, live_test_id, sort_priority, sort_date
+          FROM matching
+          ORDER BY sort_priority, sort_date DESC NULLS LAST, test_id, live_test_id
+          LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+        )
+        SELECT t.*,
+               lt.id AS live_test_id,
+               COALESCE(lt.start_time, t.start_time, t.scheduled_at) AS start_time,
+               COALESCE(lt.end_time, t.end_time) AS end_time,
+               lt.result_time,
+               lt.show_leaderboard,
+               ts.title AS series_title,
+               ts.slug AS series_slug,
+               CASE WHEN t.id IS NULL THEN 0 ELSE (
+                 SELECT COUNT(DISTINCT a.user_id)::integer
+                 FROM attempts a
+                 WHERE a.test_id = t.id AND a.is_active = true AND COALESCE(a.is_deleted, false) = false
+               ) END AS participants_count,
+               totals.live_listing_total
+        FROM (SELECT COUNT(*) AS live_listing_total FROM matching) totals
+        LEFT JOIN page_matches pm ON true
+        LEFT JOIN tests t ON t.id = pm.test_id
+        LEFT JOIN live_tests lt ON lt.id = pm.live_test_id
+        LEFT JOIN test_series ts ON t.series_id = ts.id
+        ORDER BY pm.sort_priority, pm.sort_date DESC NULLS LAST, pm.test_id, pm.live_test_id`,
         queryParams,
       );
 
-      const liveItems = testsRes.rows.map((row) => {
-        const camel = dbHelpers.toCamel(row);
-        const isQuiz = Boolean(
-          camel.type === "quiz" ||
-          camel.type === "quizzes" ||
-          camel.testType === "quiz" ||
-          camel.testType === "quizzes" ||
-          String(camel.category || "")
-            .toLowerCase()
-            .includes("quiz") ||
-          String(camel.subCategory || "")
-            .toLowerCase()
-            .includes("quiz") ||
-          (Array.isArray(camel.tags) &&
-            camel.tags.some((t) => String(t).toLowerCase().includes("quiz"))),
-        );
+      // The total remains available even for empty or out-of-range pages.
+      const total = Number(testsRes.rows[0]?.live_listing_total) || 0;
+      const liveItems = testsRes.rows
+        .filter((row) => row.id != null)
+        .map((row) => {
+          const { live_listing_total: _total, ...item } = row;
+          const camel = dbHelpers.toCamel(item);
+          const isQuiz = Boolean(
+            camel.type === "quiz" ||
+            camel.type === "quizzes" ||
+            camel.testType === "quiz" ||
+            camel.testType === "quizzes" ||
+            String(camel.category || "")
+              .toLowerCase()
+              .includes("quiz") ||
+            String(camel.subCategory || "")
+              .toLowerCase()
+              .includes("quiz") ||
+            (Array.isArray(camel.tags) &&
+              camel.tags.some((t) => String(t).toLowerCase().includes("quiz"))),
+          );
 
-        const realParticipants = Number(row.participants_count) || 0;
+          const realParticipants = Number(row.participants_count) || 0;
 
-        return {
-          ...camel,
-          participants: realParticipants,
-          participantsCount: realParticipants,
-          itemType: isQuiz ? "quiz" : "test",
-          isQuiz,
-        };
-      });
+          return {
+            ...camel,
+            participants: realParticipants,
+            participantsCount: realParticipants,
+            itemType: isQuiz ? "quiz" : "test",
+            isQuiz,
+          };
+        });
 
       res.json({
         success: true,

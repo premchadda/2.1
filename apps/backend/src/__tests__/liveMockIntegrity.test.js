@@ -1,6 +1,11 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 const mockConnect = jest.fn();
+const mockBroadcast = jest.fn();
+jest.unstable_mockModule(
+  "../infrastructure/websocket/websocketManager.js",
+  () => ({ broadcastToRoom: mockBroadcast }),
+);
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -62,6 +67,7 @@ describe("live mock attempt integrity", () => {
   beforeEach(() => {
     jest.restoreAllMocks();
     mockConnect.mockReset();
+    mockBroadcast.mockReset();
   });
 
   it("rejects submissions for a registered-but-never-started attempt", async () => {
@@ -103,6 +109,7 @@ describe("live mock attempt integrity", () => {
     const result = await liveMockService.submitAttempt(7, 5, {});
     expect(result.alreadySubmitted).toBe(true);
     expect(result.score).toBe(12);
+    expect(mockBroadcast).not.toHaveBeenCalled();
     expect(client.query).toHaveBeenCalledWith("COMMIT");
   });
 
@@ -147,38 +154,61 @@ describe("live mock attempt integrity", () => {
     },
   );
 
-  it("locks the attempt row and marks it completed when submitting", async () => {
-    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
-    let selectSql = "";
-    let updateSql = "";
-    makeClient((sql) => {
-      if (/FROM attempts WHERE user_id/.test(sql)) {
-        selectSql = sql;
-        return {
-          rows: [
-            {
-              id: 3,
-              status: "in_progress",
-              started_at: new Date().toISOString(),
-              answers: {},
-            },
-          ],
-        };
-      }
-      if (/FROM test_questions tq/.test(sql)) return { rows: [mockQuestion] };
-      if (/FROM tests WHERE id/.test(sql)) return { rows: [] };
-      if (/UPDATE attempts SET/.test(sql)) {
-        updateSql = sql;
+  it.each([false, true])(
+    "publishes only committed live results (failed commit: %s)",
+    async (failCommit) => {
+      jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+      let selectSql = "";
+      let updateSql = "";
+      const client = makeClient((sql) => {
+        if (sql === "COMMIT" && failCommit) throw new Error("Commit failed");
+        if (/FROM attempts WHERE user_id/.test(sql)) {
+          selectSql = sql;
+          return {
+            rows: [
+              {
+                id: 3,
+                status: "in_progress",
+                started_at: new Date().toISOString(),
+                answers: {},
+              },
+            ],
+          };
+        }
+        if (/FROM test_questions tq/.test(sql)) return { rows: [mockQuestion] };
+        if (/FROM tests WHERE id/.test(sql)) return { rows: [] };
+        if (/UPDATE attempts SET/.test(sql)) {
+          updateSql = sql;
+          return { rows: [] };
+        }
         return { rows: [] };
-      }
-      return { rows: [] };
-    });
+      });
 
-    const result = await liveMockService.submitAttempt(7, 5, {});
-    expect(result.alreadySubmitted).toBeUndefined();
-    expect(selectSql).toContain("FOR UPDATE");
-    expect(updateSql).toContain("is_completed = true");
-  });
+      mockBroadcast.mockImplementation(() => {
+        expect(client.query).toHaveBeenCalledWith("COMMIT");
+        expect(client.release).toHaveBeenCalled();
+      });
+      const submission = liveMockService.submitAttempt(7, "cgl-night", {});
+      if (failCommit) {
+        await expect(submission).rejects.toThrow("Commit failed");
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockBroadcast).not.toHaveBeenCalled();
+        expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+      } else {
+        const result = await submission;
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(result.alreadySubmitted).toBeUndefined();
+        expect(mockBroadcast).toHaveBeenCalledTimes(1);
+        expect(mockBroadcast).toHaveBeenCalledWith(
+          "live-leaderboard:8",
+          "live-leaderboard:changed",
+          { testId: 8 },
+        );
+        expect(selectSql).toContain("FOR UPDATE");
+        expect(updateSql).toContain("is_completed = true");
+      }
+    },
+  );
 
   it("grades a late submission from the last persisted answers and caps time", async () => {
     jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
