@@ -3,7 +3,6 @@ import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import {
-  Clock,
   Calendar,
   Zap,
   Loader2,
@@ -14,7 +13,6 @@ import {
   ArrowRight,
   RefreshCw,
   X,
-  Timer,
 } from "lucide-react";
 import { api, getExams } from "../../shared/lib/dataService.js";
 import { getSocket } from "../../shared/lib/websocket.js";
@@ -25,6 +23,8 @@ import { AnimatedHero, Breadcrumb, TestCard } from "../../shared/components";
 import {
   getTestStartDate,
   getTestEndDate,
+  getEffectiveTestEndDate,
+  SEVEN_DAYS_MS,
   checkIsLiveExpired,
   checkIsArchivedLive,
   checkIsUpcoming,
@@ -32,9 +32,11 @@ import {
   checkIsQuiz,
   getTestId as getTestIdShared,
   formatDateRange as formatDateRangeShared,
-  getTimeUntil,
 } from "../../shared/utils/testClassification";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
+import { LiveStartsIn, LiveTimeLeft } from "./components/LiveCountdown";
+
+const EMPTY_ROSTER = [];
 
 const normalizeExamFilter = (value) =>
   String(value ?? "")
@@ -55,19 +57,11 @@ export default function LiveTests() {
   const [selectedSubject, setSelectedSubject] = useState("all");
   const [registeringId, setRegisteringId] = useState(null);
   const [registeredTests, setRegisteredTests] = useState(() => new Set());
-  const [_currentTime, setCurrentTime] = useState(new Date());
-
-  // Clock ticker for real-time countdown updates
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const [scheduleRevision, setScheduleRevision] = useState(0);
 
   // Fetch Live Tests & Quizzes Query
   const {
-    data: allTests = [],
+    data: allTests = EMPTY_ROSTER,
     isLoading,
     refetch,
   } = useQuery({
@@ -263,6 +257,31 @@ export default function LiveTests() {
     );
   }, []);
 
+  // Reclassify the roster only when a scheduled boundary is crossed, not
+  // every second. Countdown text updates independently in the visible cards.
+  useEffect(() => {
+    const now = Date.now();
+    let next = Infinity;
+    for (const test of allTests) {
+      const start = getTestStartDate(test);
+      const end = getEffectiveTestEndDate(test)?.getTime();
+      const boundaries = [
+        start ? new Date(start).getTime() : NaN,
+        end + 1, // expiry check uses a strict less-than comparison
+        end + SEVEN_DAYS_MS + 1,
+      ];
+      for (const at of boundaries) {
+        if (at > now && at < next) next = at;
+      }
+    }
+    if (!Number.isFinite(next)) return;
+    const timeout = setTimeout(
+      () => setScheduleRevision((revision) => revision + 1),
+      Math.min(next - now, 2_147_483_647),
+    );
+    return () => clearTimeout(timeout);
+  }, [allTests, scheduleRevision]);
+
   // Split and categorize tests & quizzes
   const { liveTests, upcomingTests, pastTests } = useMemo(() => {
     const now = new Date();
@@ -300,7 +319,7 @@ export default function LiveTests() {
       upcomingTests: upcoming,
       pastTests: past,
     };
-  }, [allTests]);
+  }, [allTests, scheduleRevision]);
 
   // Count tests vs quizzes for the currently selected active tab
   const formatCounts = useMemo(() => {
@@ -450,22 +469,6 @@ export default function LiveTests() {
     });
   };
 
-  const getRemainingTimeFormatted = (test) => {
-    const end = getTestEndDate(test);
-    if (!end) return "Closing Soon";
-    const diff = new Date(end) - new Date();
-    if (diff <= 0) return "Session Ended";
-    const hours = Math.floor(diff / 3600000);
-    const minutes = Math.floor((diff % 3600000) / 60000);
-    const seconds = Math.floor((diff % 60000) / 1000);
-    if (hours > 24) {
-      const days = Math.floor(hours / 24);
-      return `${days}d ${hours % 24}h ${minutes}m`;
-    }
-    if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-    return `${minutes}m ${seconds}s`;
-  };
-
   const getScheduleWindowText = (test) => {
     const start = getTestStartDate(test);
     const end = getTestEndDate(test);
@@ -560,13 +563,13 @@ export default function LiveTests() {
                 const isLiveBadge = checkIsLive(test);
                 const isUpcomingBadge = checkIsUpcoming(test);
                 const scheduleText = getScheduleWindowText(test);
-                const remainingText = getRemainingTimeFormatted(test);
+
                 const dateRangeText = formatDateRangeShared(
                   getTestStartDate(test),
                   getTestEndDate(test),
                   test.duration || 60,
                 );
-                const startsInText = getTimeUntil(getTestStartDate(test));
+
                 return (
                   <div key={testId} className="flex flex-col gap-2">
                     <div
@@ -580,19 +583,10 @@ export default function LiveTests() {
                         </span>
                       )}
                       {isUpcomingBadge && (
-                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                          <Clock className="w-3 h-3" aria-hidden="true" />
-                          Starts in {startsInText}
-                        </span>
+                        <LiveStartsIn start={getTestStartDate(test)} />
                       )}
                       <span title={scheduleText}>{scheduleText}</span>
-                      <span title="Time left in this window">
-                        <Timer
-                          className="w-3 h-3 inline mr-0.5 text-sky-600"
-                          aria-hidden="true"
-                        />
-                        {remainingText}
-                      </span>
+                      <LiveTimeLeft end={getTestEndDate(test)} />
                       {dateRangeText && (
                         <span
                           className="text-slate-400 dark:text-slate-500"
@@ -680,13 +674,13 @@ export default function LiveTests() {
               const isLiveBadge = checkIsLive(test);
               const isUpcomingBadge = checkIsUpcoming(test);
               const scheduleText = getScheduleWindowText(test);
-              const remainingText = getRemainingTimeFormatted(test);
+
               const dateRangeText = formatDateRangeShared(
                 getTestStartDate(test),
                 getTestEndDate(test),
                 test.duration || 60,
               );
-              const startsInText = getTimeUntil(getTestStartDate(test));
+
               return (
                 <div key={testId} className="flex flex-col gap-2">
                   <div
@@ -700,19 +694,10 @@ export default function LiveTests() {
                       </span>
                     )}
                     {isUpcomingBadge && (
-                      <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                        <Clock className="w-3 h-3" aria-hidden="true" />
-                        Starts in {startsInText}
-                      </span>
+                      <LiveStartsIn start={getTestStartDate(test)} />
                     )}
                     <span title={scheduleText}>{scheduleText}</span>
-                    <span title="Time left in this window">
-                      <Timer
-                        className="w-3 h-3 inline mr-0.5 text-sky-600"
-                        aria-hidden="true"
-                      />
-                      {remainingText}
-                    </span>
+                    <LiveTimeLeft end={getTestEndDate(test)} />
                     {dateRangeText && (
                       <span
                         className="text-slate-400 dark:text-slate-500"

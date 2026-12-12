@@ -88,9 +88,10 @@ export const adminAPI = {
     apiClient.get("/admin/tests", {
       params: { includeInactive: true, ...params },
     }),
-  getTestCategories: (params) =>
+  getTestCategories: (params, { signal } = {}) =>
     apiClient.get("/admin/test-categories", {
       params: { includeInactive: true, ...params },
+      signal,
     }),
   createTest: (data) =>
     withInvalidation(apiClient.post("/admin/tests", data), [

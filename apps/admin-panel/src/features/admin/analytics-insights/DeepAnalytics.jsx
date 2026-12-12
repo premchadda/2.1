@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   BarChart,
@@ -76,18 +76,51 @@ const metric = (value) =>
 
 const formatPercent = (value) => (value === null ? "Unavailable" : `${value}%`);
 
+// Keep each dataset in this page's lifetime, and let a filter change cancel
+// only its own request. Responses from superseded requests cannot replace data.
+function useAnalyticsDataset(request, enabled) {
+  const [data, setData] = useState(null);
+  const [pending, setPending] = useState(enabled);
+  const controllerRef = useRef(null);
+
+  const load = useCallback(async () => {
+    if (!enabled) return true;
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const { signal } = controller;
+    setPending(true);
+    try {
+      const response = await request(signal);
+      if (signal.aborted) return false;
+      if (response.data?.data) setData(response.data.data);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (!signal.aborted) {
+        controllerRef.current = null;
+        setPending(false);
+      }
+    }
+  }, [enabled, request]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setPending(false);
+      return;
+    }
+    load();
+    return () => controllerRef.current?.abort();
+  }, [enabled, load]);
+
+  return { data, loading: enabled && pending, load };
+}
+
 export default function DeepAnalytics({ diagnosticsOnly = false }) {
   const [analyticsTab, setActiveTab] = useState("funnel");
   const activeTab = diagnosticsOnly ? "diagnostics" : analyticsTab;
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-
-  // Datasets
-  const [funnelData, setFunnelData] = useState(null);
-  const [cohortData, setCohortData] = useState(null);
-  const [engagementData, setEngagementData] = useState(null);
-  const [userScoresData, setUserScoresData] = useState(null);
-  const [diagnosticsData, setDiagnosticsData] = useState(null);
 
   // Filters
   const [cohortPeriod, setCohortPeriod] = useState("monthly");
@@ -98,86 +131,79 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
   const [selectedTier, setSelectedTier] = useState("all");
   const [inspectingUser, setInspectingUser] = useState(null);
 
-  // Fetch all deep analytics datasets
-  const fetchAllData = useCallback(
-    async (signal) => {
-      try {
-        setLoading(true);
-        if (diagnosticsOnly) {
-          const response = await apiClient
-            .get("/admin/analytics/deep/diagnostics", { signal })
-            .catch((error) => {
-              if (signal.aborted) throw error;
-              return apiClient.get("/admin/analytics/diagnostics", { signal });
-            });
-          if (!signal.aborted) setDiagnosticsData(response.data?.data ?? null);
-          return;
-        }
-        const [funnelRes, cohortRes, engagementRes, deepEngagementRes] =
-          await Promise.allSettled([
-            apiClient.get("/admin/analytics/funnel", { signal }),
-            apiClient.get("/admin/analytics/cohort", {
-              params: { period: cohortPeriod, months: cohortMonths },
-              signal,
-            }),
-            apiClient.get(
-              `/admin/analytics/engagement?range=${engagementRange}&granularity=${engagementGranularity}`,
-              { signal },
-            ),
-            apiClient.get("/admin/analytics/deep/engagement", { signal }),
-          ]);
-
-        if (funnelRes.status === "fulfilled" && funnelRes.value?.data?.data) {
-          setFunnelData(funnelRes.value.data.data);
-        }
-        if (cohortRes.status === "fulfilled" && cohortRes.value?.data?.data) {
-          setCohortData(cohortRes.value.data.data);
-        }
-        if (
-          engagementRes.status === "fulfilled" &&
-          engagementRes.value?.data?.data
-        ) {
-          setEngagementData(engagementRes.value.data.data);
-        }
-        if (
-          deepEngagementRes.status === "fulfilled" &&
-          deepEngagementRes.value?.data?.data
-        ) {
-          setUserScoresData(deepEngagementRes.value.data.data);
-        }
-      } catch (err) {
-        if (!signal.aborted && err?.name !== "CanceledError") {
-          toast.error(
-            diagnosticsOnly
-              ? "Failed to load diagnostic health"
-              : "Failed to load deep analytics",
-          );
-        }
-      } finally {
-        if (!signal.aborted) setLoading(false);
-      }
-    },
-    [
-      cohortPeriod,
-      cohortMonths,
-      engagementRange,
-      engagementGranularity,
-      diagnosticsOnly,
-    ],
+  const requestFunnel = useCallback(
+    (signal) => apiClient.get("/admin/analytics/funnel", { signal }),
+    [],
   );
+  const requestCohorts = useCallback(
+    (signal) =>
+      apiClient.get("/admin/analytics/cohort", {
+        params: { period: cohortPeriod, months: cohortMonths },
+        signal,
+      }),
+    [cohortPeriod, cohortMonths],
+  );
+  const requestEngagement = useCallback(
+    (signal) =>
+      apiClient.get(
+        `/admin/analytics/engagement?range=${engagementRange}&granularity=${engagementGranularity}`,
+        { signal },
+      ),
+    [engagementRange, engagementGranularity],
+  );
+  const requestScores = useCallback(
+    (signal) => apiClient.get("/admin/analytics/deep/engagement", { signal }),
+    [],
+  );
+  const requestDiagnostics = useCallback(async (signal) => {
+    try {
+      return await apiClient.get("/admin/analytics/deep/diagnostics", {
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      try {
+        return await apiClient.get("/admin/analytics/diagnostics", { signal });
+      } catch (fallbackError) {
+        if (!signal.aborted) toast.error("Failed to load diagnostic health");
+        throw fallbackError;
+      }
+    }
+  }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchAllData(controller.signal);
-    return () => controller.abort();
-  }, [fetchAllData]);
+  const funnel = useAnalyticsDataset(requestFunnel, !diagnosticsOnly);
+  const cohortsRequest = useAnalyticsDataset(requestCohorts, !diagnosticsOnly);
+  const engagement = useAnalyticsDataset(requestEngagement, !diagnosticsOnly);
+  const scores = useAnalyticsDataset(requestScores, !diagnosticsOnly);
+  const diagnosticsRequest = useAnalyticsDataset(
+    requestDiagnostics,
+    diagnosticsOnly,
+  );
+  const { data: funnelData } = funnel;
+  const { data: cohortData } = cohortsRequest;
+  const { data: engagementData } = engagement;
+  const { data: userScoresData } = scores;
+  const { data: diagnosticsData } = diagnosticsRequest;
+  const loading =
+    funnel.loading ||
+    cohortsRequest.loading ||
+    engagement.loading ||
+    scores.loading ||
+    diagnosticsRequest.loading;
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      const controller = new AbortController();
-      await fetchAllData(controller.signal);
-      toast.success("Analytics refreshed");
+      const results = await Promise.all([
+        funnel.load(),
+        cohortsRequest.load(),
+        engagement.load(),
+        scores.load(),
+        diagnosticsRequest.load(),
+      ]);
+      if (results.every(Boolean)) toast.success("Analytics refreshed");
+      else if (!diagnosticsOnly)
+        toast.error("Some analytics could not be refreshed");
     } finally {
       setRefreshing(false);
     }

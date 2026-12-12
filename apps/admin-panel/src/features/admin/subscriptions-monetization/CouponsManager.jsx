@@ -26,7 +26,7 @@ const DISCOUNT_TYPES = [
 ];
 
 export default function CouponsManager() {
-  const { getRootCategoryNames } = useTestCategories();
+  const { getRootCategoryNames } = useTestCategories({ preloadRoots: false });
   const [coupons, setCoupons] = useState([]);
   const [plans, setPlans] = useState([]);
   const [plansUnavailable, setPlansUnavailable] = useState(false);

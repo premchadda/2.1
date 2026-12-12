@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "../lib/dataService.js";
 
+export const PUBLIC_SETTINGS_QUERY_KEY = ["public-settings"];
+
 const FALLBACK_SETTINGS = {
   features: {
     userRegistration: true,
@@ -72,7 +74,7 @@ function applyAppearance(appearance) {
 export function usePublicSettings() {
   const { data, isLoading, isSuccess, isError, error, dataUpdatedAt } =
     useQuery({
-      queryKey: ["public-settings"],
+      queryKey: PUBLIC_SETTINGS_QUERY_KEY,
       // NOTE: queryFn deliberately does NOT catch. It used to swallow every
       // error and `return FALLBACK_SETTINGS`, which made the fetch RESOLVE
       // successfully — so a real 500 was indistinguishable from "feature off",
