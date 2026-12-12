@@ -7,7 +7,8 @@
  *
  * Usage:
  *   node scripts/sync-repo-brain.mjs          # update in place
- *   node scripts/sync-repo-brain.mjs --check  # exit 1 if stale (CI guard)
+ *   node scripts/sync-repo-brain.mjs --check        # exit 1 if stale (CI guard)
+ *   node scripts/sync-repo-brain.mjs --counts-only  # refresh checkout facts without Graphify
  *
  * Wired to: .husky/post-commit (after the graphify graph rebuild).
  * Graph source: graphify-out/graph.json + GRAPH_REPORT.md
@@ -23,6 +24,7 @@ const BRAIN_MD = join(ROOT, 'docs', 'REPO_BRAIN.md');
 const GRAPH = join(ROOT, 'graphify-out', 'graph.json');
 const REPORT = join(ROOT, 'graphify-out', 'GRAPH_REPORT.md');
 const CHECK_ONLY = process.argv.includes('--check');
+const COUNTS_ONLY = process.argv.includes('--counts-only');
 
 // ---------- helpers ----------
 const sh = (cmd) => {
@@ -77,7 +79,7 @@ facts.refreshed = isNaN(d.getTime())
   : `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 
 // graph
-if (existsSync(GRAPH)) {
+if (!COUNTS_ONLY && existsSync(GRAPH)) {
   const g = JSON.parse(readFileSync(GRAPH, 'utf8'));
   const deg = {};
   for (const l of g.links || []) {
@@ -118,7 +120,7 @@ if (existsSync(GRAPH)) {
 }
 
 // report fallback for graph summary + communities (regex on summary line)
-if (existsSync(REPORT)) {
+if (!COUNTS_ONLY && existsSync(REPORT)) {
   const rpt = readFileSync(REPORT, 'utf8');
   const m = rpt.match(/^- (\d+) nodes · (\d+) edges · (\d+) communities/m);
   if (m) {
@@ -166,7 +168,7 @@ try {
 // In CI (--check), graphify-out/ is gitignored and absent; only enforce
 // graph_nodes when graph artifacts are present or when writing updates.
 const hasGraphArtifacts = existsSync(GRAPH) || existsSync(REPORT);
-const requiredKeys = (!CHECK_ONLY || hasGraphArtifacts)
+const requiredKeys = !COUNTS_ONLY && (!CHECK_ONLY || hasGraphArtifacts)
   ? ['graph_nodes', 'backend_src_files', 'frontend_src_files', 'admin_src_files']
   : ['backend_src_files', 'frontend_src_files', 'admin_src_files'];
 for (const k of requiredKeys) {
@@ -189,6 +191,8 @@ const syncTarget = (filePath) => {
   let fileChanged = 0;
   text = text.replace(/<span data-brain="([^"]+)"[^>]*>([^<]*)<\/span>/g,
     (m, key, old) => {
+      // Keep graph snapshot provenance unchanged when refreshing checkout counts.
+      if (COUNTS_ONLY && (key === 'head' || key === 'refreshed')) return m;
       const value = facts[key];
       if (value === undefined) return m;
       seen.add(key);
@@ -199,7 +203,7 @@ const syncTarget = (filePath) => {
       return m.replace(/>[^<]*</, `>${value}<`);
     });
 
-  if (filePath.endsWith('.html')) {
+  if (!COUNTS_ONLY && filePath.endsWith('.html')) {
     const titleRe = /(<title>Trstprep V2\.1 — Repo Brain \(Updated )([^<]+?)(\)<\/title>)/;
     if (titleRe.test(text)) {
       const cur = text.match(titleRe)[2];
@@ -239,5 +243,9 @@ if (CHECK_ONLY) {
   }
   console.log(`[sync-repo-brain] --check: ${enforced.length} span(s) stale (${enforced.join(', ')}).`);
   process.exit(1);
+}
+if (COUNTS_ONLY) {
+  console.log(`[sync-repo-brain] refreshed ${changed} checkout count(s); graph snapshot preserved.`);
+  process.exit(0);
 }
 console.log(`[sync-repo-brain] refreshed ${changed} value(s) across HTML & MD (${unchanged} already current): HEAD ${facts.head}, ${facts.graph_nodes} nodes / ${facts.graph_edges} edges / ${facts.graph_communities} communities, ${facts.migration_files} migrations.`);
