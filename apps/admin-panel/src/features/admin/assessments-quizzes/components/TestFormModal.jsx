@@ -508,6 +508,9 @@ export default function TestFormModal({
   selectedSeries = null,
   stages = [],
 }) {
+  const selectedScheme = SECTION_PRESETS.find(
+    (entry) => entry.id === selectedPresetId,
+  );
   // `tests.type` holds an access tier ("Pro"/"Free") on most rows, so the group
   // is resolved from isLive -> a valid `type` -> the linked category root.
   const selectedTabId = useMemo(
@@ -1007,6 +1010,22 @@ export default function TestFormModal({
                             Apply to Test
                           </button>
                         </div>
+                        {selectedScheme?.source && (
+                          <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
+                            {selectedScheme.timingMode === "shared" &&
+                              `Set the test duration to ${selectedScheme.paperDurationMinutes} min with sectional timing off. `}
+                            <a
+                              href={selectedScheme.source}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline"
+                            >
+                              Official notice
+                            </a>
+                            {selectedScheme.syllabusReference &&
+                              ` · ${selectedScheme.syllabusReference}`}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>

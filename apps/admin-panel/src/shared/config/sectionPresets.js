@@ -15,10 +15,134 @@ const sectionKeys = [
   "is_qualifying",
 ];
 
+// Each row of an untimed subject split retains the shared clock for the section
+// form, which requires a positive duration. Do not sum these clocks or turn on
+// sectional timing when applying a shared-clock paper.
+function writtenBlueprint({
+  id,
+  category,
+  exam,
+  year,
+  variant,
+  stage,
+  label,
+  source,
+  syllabusReference,
+  minutes,
+  subjects,
+  negative,
+  marksPerQuestion = 1,
+  sectionalMinutes,
+  note = "",
+}) {
+  const questionCount = subjects.reduce(
+    (sum, [, questions]) => sum + questions,
+    0,
+  );
+  const penalty = negative === 0.33 ? "1/3 (stored as 0.33)" : String(negative);
+  return {
+    id,
+    exam_category: category,
+    exam,
+    cycleYear: year,
+    variant,
+    stage,
+    label,
+    source,
+    syllabusReference,
+    paperDurationMinutes: minutes,
+    timingMode: sectionalMinutes ? "sectional" : "shared",
+    description: `${questionCount} Qs, ${questionCount * marksPerQuestion} marks, ${minutes} min ${sectionalMinutes ? `(${sectionalMinutes} min per section)` : "(shared clock)"}, −${penalty} per wrong answer.${note ? ` ${note}` : ""}`,
+    sections: subjects.map(([name, questions], index) => [
+      name,
+      stage,
+      stage,
+      "",
+      String(index + 1),
+      questions,
+      questions * marksPerQuestion,
+      marksPerQuestion,
+      negative,
+      60 * (sectionalMinutes ?? minutes),
+      false,
+    ]),
+  };
+}
+
+const sscNotice = (file) =>
+  `https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/${file}`;
+
+const selectionPost = {
+  category: "SSC",
+  exam: "Selection Post",
+  year: 2026,
+  stage: "CBE",
+  source: sscNotice("Notice_of_RHQ_2026_phase_xiv.pdf") + "#page=18",
+  minutes: 60,
+  sectionalMinutes: 15,
+  marksPerQuestion: 2,
+  negative: 0.5,
+  subjects: [
+    ["General Intelligence", 25],
+    ["General Awareness", 25],
+    ["Quantitative Aptitude", 25],
+    ["English Language", 25],
+  ],
+  note: "Any prescribed post-specific skill test is separate.",
+};
+
+const rrbJe = {
+  category: "RRB",
+  exam: "JE",
+  year: 2025,
+  negative: 0.33,
+  source: "https://www.rrbcdg.gov.in/uploads/2025/05-JE/052025JE-CEN.pdf",
+};
+
+const rrbTechnician = {
+  category: "RRB",
+  exam: "Technician",
+  year: 2025,
+  stage: "CBT",
+  minutes: 90,
+  negative: 0.33,
+  source:
+    "https://www.rrbcdg.gov.in/uploads/2025/02-TECH/022025-CEN-%E0%A4%B9%E0%A4%BF%E0%A4%A8%E0%A5%8D%E0%A4%A6%E0%A5%80.pdf",
+  note: "Subject counts are indicative in the notice; document verification and medical are separate.",
+};
+
+const headConstable = {
+  category: "SSC",
+  exam: "Delhi Police Head Constable",
+  year: 2025,
+  stage: "CBE",
+  minutes: 90,
+  negative: 0.25,
+};
+
+const rpf = {
+  category: "RRB",
+  exam: "RPF",
+  year: 2024,
+  stage: "CBT",
+  minutes: 90,
+  negative: 0.33,
+  subjects: [
+    ["General Awareness", 50],
+    ["Arithmetic", 35],
+    ["General Intelligence & Reasoning", 35],
+  ],
+  note: "Qualifying PE&MT, document verification and medical are separate.",
+};
+
 const blueprints = [
   // ───────────────────── SSC CGL ─────────────────────
   {
     id: "ssc-cgl-tier-1",
+    cycleYear: 2026,
+    syllabusReference: "§13.10: Tier-I indicative syllabus",
+    paperDurationMinutes: 60,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CGL",
     stage: "Tier-I",
@@ -84,6 +208,11 @@ const blueprints = [
   },
   {
     id: "ssc-cgl-tier-2-paper-1",
+    cycleYear: 2026,
+    syllabusReference:
+      "§13.11: Paper-I Maths, Reasoning, English, GA, Computer and DEST",
+    paperDurationMinutes: 150,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CGL",
     stage: "Tier-II",
@@ -175,6 +304,10 @@ const blueprints = [
   },
   {
     id: "ssc-cgl-tier-2-paper-2",
+    cycleYear: 2026,
+    syllabusReference: "§13.11: Paper-II Statistics",
+    paperDurationMinutes: 120,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "CGL",
     stage: "Tier-II",
@@ -201,6 +334,10 @@ const blueprints = [
   },
   {
     id: "ssc-cgl-tier-2-paper-3",
+    cycleYear: 2026,
+    syllabusReference: "§13.11: Paper-III Finance and Economics",
+    paperDurationMinutes: 120,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "CGL",
     stage: "Tier-II",
@@ -208,7 +345,7 @@ const blueprints = [
     source:
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf",
     description:
-      "For AAO shortlists — 100 Qs, 200 marks, 120 min, −0.50 per wrong answer",
+      "For shortlisted Assistant Audit Officer / Assistant Accounts Officer candidates — 100 Qs, 200 marks, 120 min, −0.50 per wrong answer",
     sections: [
       [
         "General Studies (Finance and Economics)",
@@ -229,6 +366,10 @@ const blueprints = [
   // ───────────────────── SSC CHSL ─────────────────────
   {
     id: "ssc-chsl-tier-1",
+    cycleYear: 2026,
+    syllabusReference: "§13.10: Tier-I indicative syllabus",
+    paperDurationMinutes: 60,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CHSL",
     stage: "Tier-I",
@@ -294,6 +435,11 @@ const blueprints = [
   },
   {
     id: "ssc-chsl-tier-2-session-1",
+    cycleYear: 2026,
+    syllabusReference:
+      "§13.11: Tier-II syllabus; §13.9.13: Session-II skill and typing rules",
+    paperDurationMinutes: 135,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CHSL",
     stage: "Tier-II",
@@ -301,7 +447,7 @@ const blueprints = [
     source:
       "https://sscmpr.gov.in/newlook/downloads/noticeboard/Notice_of_adv_chsl_2026_07092026.pdf",
     description:
-      "135 MCQs, 360 merit marks + 45 qualifying computer marks, 135 min, −1 per wrong answer",
+      "135 MCQs, 360 merit marks + 45 qualifying computer marks, 135 min, −1 per wrong answer. Separate qualifying Session-II: DEO skill (15 min) or LDC/JSA typing (10 min), depending on post.",
     sections: [
       [
         "Mathematical Abilities",
@@ -374,6 +520,8 @@ const blueprints = [
   // ───────────────────── SSC MTS ─────────────────────
   {
     id: "ssc-mts-session-1",
+    paperDurationMinutes: 45,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "MTS",
     stage: "Session-I",
@@ -410,6 +558,8 @@ const blueprints = [
   },
   {
     id: "ssc-mts-session-2",
+    paperDurationMinutes: 45,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "MTS",
     stage: "Session-II",
@@ -448,6 +598,10 @@ const blueprints = [
   // ───────────────────── SSC CPO ─────────────────────
   {
     id: "ssc-cpo-paper-1",
+    cycleYear: 2025,
+    syllabusReference: "Official notice: Paper-I indicative syllabus",
+    paperDurationMinutes: 120,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CPO",
     stage: "Paper-I",
@@ -513,6 +667,10 @@ const blueprints = [
   },
   {
     id: "ssc-cpo-paper-2",
+    cycleYear: 2025,
+    syllabusReference: "Official notice: Paper-II English syllabus",
+    paperDurationMinutes: 120,
+    timingMode: "practice",
     exam_category: "SSC",
     exam: "CPO",
     stage: "Paper-II",
@@ -539,6 +697,10 @@ const blueprints = [
   },
   {
     id: "ssc-cpo-2026-paper-1",
+    cycleYear: 2026,
+    syllabusReference: "Official notice: Paper-I indicative syllabus",
+    paperDurationMinutes: 60,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CPO",
     stage: "Paper-I",
@@ -604,6 +766,10 @@ const blueprints = [
   },
   {
     id: "ssc-cpo-2026-paper-2",
+    cycleYear: 2026,
+    syllabusReference: "Official notice: Paper-II indicative syllabus",
+    paperDurationMinutes: 120,
+    timingMode: "sectional",
     exam_category: "SSC",
     exam: "CPO",
     stage: "Paper-II",
@@ -775,6 +941,8 @@ const blueprints = [
   // ───────────────────── SSC JE ─────────────────────
   {
     id: "ssc-je-paper-1",
+    paperDurationMinutes: 120,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "JE",
     stage: "Paper-I",
@@ -824,6 +992,8 @@ const blueprints = [
   },
   {
     id: "ssc-je-paper-2",
+    paperDurationMinutes: 120,
+    timingMode: "shared",
     exam_category: "SSC",
     exam: "JE",
     stage: "Paper-II",
@@ -849,6 +1019,8 @@ const blueprints = [
   // ───────────────────── RRB NTPC ─────────────────────
   {
     id: "rrb-ntpc-cbt-1",
+    paperDurationMinutes: 90,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "NTPC",
     stage: "CBT-1",
@@ -886,6 +1058,8 @@ const blueprints = [
   },
   {
     id: "rrb-ntpc-cbt-2",
+    paperDurationMinutes: 90,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "NTPC",
     stage: "CBT-2",
@@ -925,6 +1099,11 @@ const blueprints = [
   // ───────────────────── RRB ALP ─────────────────────
   {
     id: "rrb-alp-cbt-1",
+    cycleYear: 2025,
+    syllabusReference:
+      "§13: CBT-1 syllabus; this preset uses a suggested split",
+    paperDurationMinutes: 60,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "ALP",
     stage: "CBT-1",
@@ -978,6 +1157,10 @@ const blueprints = [
   },
   {
     id: "rrb-alp-2026-cbt-1",
+    cycleYear: 2026,
+    syllabusReference: "§13: CBT-1 syllabus",
+    paperDurationMinutes: 60,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "ALP",
     stage: "CBT-1",
@@ -1003,10 +1186,14 @@ const blueprints = [
   },
   {
     id: "rrb-alp-cbt-2-part-a",
+    cycleYear: 2026,
+    syllabusReference: "§13: CBT-2 Part-A syllabus",
+    paperDurationMinutes: 90,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "ALP",
     stage: "CBT-2",
-    label: "RRB ALP CBT-2 Part-A",
+    label: "RRB ALP 2026 CBT-2 Part-A",
     source: "https://www.rrbcdg.gov.in/uploads/2026/01-ALP/012026ALP-CEN.pdf",
     description:
       "100 Qs, 100 marks, 90 min, −1/3. Set the final subject split when assembling the paper.",
@@ -1054,10 +1241,15 @@ const blueprints = [
   },
   {
     id: "rrb-alp-cbt-2-part-b",
+    cycleYear: 2026,
+    syllabusReference:
+      "§13: CBT-2 Part-B trade syllabus and qualifying standard",
+    paperDurationMinutes: 60,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "ALP",
     stage: "CBT-2",
-    label: "RRB ALP CBT-2 Part-B (Trade)",
+    label: "RRB ALP 2026 CBT-2 Part-B (Trade)",
     source: "https://www.rrbcdg.gov.in/uploads/2026/01-ALP/012026ALP-CEN.pdf",
     description:
       "Trade-specific — 75 Qs, 75 marks, 60 min, −1/3; 35% qualifying",
@@ -1081,6 +1273,8 @@ const blueprints = [
   // ───────────────────── RRB Group D ─────────────────────
   {
     id: "rrb-group-d",
+    paperDurationMinutes: 90,
+    timingMode: "shared",
     exam_category: "RRB",
     exam: "Group D",
     stage: "CBT",
@@ -1119,43 +1313,136 @@ const blueprints = [
   },
 
   // ───────────────────── RPF ─────────────────────
-  {
-    id: "rpf-constable-si",
-    exam_category: "RRB",
-    exam: "RPF",
-    stage: "CBT",
-    label: "RPF Constable / Sub-Inspector",
-    description: "120 Qs, 120 marks, 90 min, -1/3 neg, no sectional timing",
-    sections: [
-      [
-        "General Awareness",
-        "CBT",
-        "CBT",
-        "",
-        "1",
-        50,
-        50,
-        1,
-        0.33,
-        5400,
-        false,
-      ],
-      ["Arithmetic", "CBT", "CBT", "", "2", 35, 35, 1, 0.33, 5400, false],
-      [
-        "General Intelligence & Reasoning",
-        "CBT",
-        "CBT",
-        "",
-        "3",
-        35,
-        35,
-        1,
-        0.33,
-        5400,
-        false,
-      ],
+  ...[
+    ["matriculation", "Matriculation", "§15.9.1"],
+    ["higher-secondary", "Higher Secondary (10+2)", "§15.9.2"],
+    ["graduate", "Graduation and above", "§15.9.3"],
+  ].map(([variant, level, syllabus]) =>
+    writtenBlueprint({
+      ...selectionPost,
+      id: `ssc-selection-post-2026-${variant}`,
+      variant,
+      label: `SSC Selection Post Phase XIV 2026 — ${level}`,
+      syllabusReference: `${syllabus}: ${level} syllabus`,
+    }),
+  ),
+  writtenBlueprint({
+    ...rrbJe,
+    id: "rrb-je-cen-05-2025-cbt-1",
+    stage: "CBT-1",
+    label: "RRB JE / DMS / CMA CEN 05/2025 CBT-1",
+    minutes: 90,
+    syllabusReference: "§13.1: CBT-1 syllabus",
+    subjects: [
+      ["Mathematics", 30],
+      ["General Intelligence & Reasoning", 25],
+      ["General Awareness", 15],
+      ["General Science", 30],
     ],
-  },
+    note: "Subject counts are indicative in the notice.",
+  }),
+  ...[
+    ["mechanical", "Mechanical and Allied Engineering"],
+    ["electrical", "Electrical and Allied Engineering"],
+    ["electronics", "Electronics and Allied Engineering"],
+    ["civil", "Civil and Allied Engineering"],
+    ["cma", "Chemical and Metallurgical Assistant (CMA)"],
+  ].map(([variant, discipline]) =>
+    writtenBlueprint({
+      ...rrbJe,
+      id: `rrb-je-cen-05-2025-cbt-2-${variant}`,
+      variant,
+      stage: "CBT-2",
+      label: `RRB JE / DMS / CMA CEN 05/2025 CBT-2 — ${discipline}`,
+      minutes: 120,
+      syllabusReference: `§§13.2–13.3 and Annexure VII: ${discipline}`,
+      subjects: [
+        ["General Awareness", 15],
+        ["Physics & Chemistry", 15],
+        ["Basics of Computers and Applications", 10],
+        ["Basics of Environment and Pollution Control", 10],
+        [`Technical Abilities — ${discipline}`, 100],
+      ],
+      note: "Subject counts are indicative. Use only the chosen discipline’s technical syllabus.",
+    }),
+  ),
+  writtenBlueprint({
+    ...rrbTechnician,
+    id: "rrb-technician-cen-02-2025-grade-1",
+    variant: "grade-1-signal",
+    label: "RRB Technician CEN 02/2025 — Grade I Signal",
+    syllabusReference: "§13.1(A): Grade I Signal CBT syllabus",
+    subjects: [
+      ["General Awareness", 10],
+      ["General Intelligence & Reasoning", 15],
+      ["Basics of Computers and Applications", 20],
+      ["Mathematics", 20],
+      ["Basic Science and Engineering", 35],
+    ],
+  }),
+  writtenBlueprint({
+    ...rrbTechnician,
+    id: "rrb-technician-cen-02-2025-grade-3",
+    variant: "grade-3",
+    label: "RRB Technician CEN 02/2025 — Grade III",
+    syllabusReference: "§13.1(B): Grade III CBT syllabus",
+    subjects: [
+      ["Mathematics", 25],
+      ["General Intelligence & Reasoning", 25],
+      ["General Science", 40],
+      ["General Awareness", 10],
+    ],
+  }),
+  writtenBlueprint({
+    ...headConstable,
+    id: "delhi-police-hc-awo-tpo-2025-cbe",
+    variant: "awo-tpo",
+    label: "Delhi Police Head Constable AWO/TPO 2025 — CBE",
+    source: sscNotice("Notice_of_DPHCT_2025.pdf") + "#page=15",
+    syllabusReference:
+      "§16: CBE syllabus; separate PE&MT, trade, word-processing and basic computer tests",
+    subjects: [
+      ["General Awareness", 20],
+      ["General Science", 25],
+      ["Mathematics", 25],
+      ["Reasoning", 20],
+      ["Computer Fundamentals", 10],
+    ],
+  }),
+  writtenBlueprint({
+    ...headConstable,
+    id: "delhi-police-hc-ministerial-2025-cbe",
+    variant: "ministerial",
+    label: "Delhi Police Head Constable Ministerial 2025 — CBE",
+    source: sscNotice("Notice_of_DPHCM_2025.pdf") + "#page=16",
+    syllabusReference:
+      "§16: CBE syllabus; separate PE&MT, scored typing and qualifying formatting",
+    subjects: [
+      ["General Awareness", 20],
+      ["Quantitative Aptitude", 20],
+      ["General Intelligence", 25],
+      ["English Language", 25],
+      ["Computer Fundamentals", 10],
+    ],
+  }),
+  writtenBlueprint({
+    ...rpf,
+    id: "rpf-constable-si",
+    variant: "si",
+    label: "RPF SI 2024 (CEN 01/2024) — CBT",
+    source:
+      "https://www.rrbcdg.gov.in/uploads/rpf202401/CEN%202024-01%20RPF-SI.pdf#page=9",
+    syllabusReference: "§13: graduate-standard CBT syllabus",
+  }),
+  writtenBlueprint({
+    ...rpf,
+    id: "rpf-constable-2024-cbt",
+    variant: "constable",
+    label: "RPF Constable 2024 (CEN 02/2024) — CBT",
+    source:
+      "https://www.rrbcdg.gov.in/uploads/rpf202402/CEN%202024-02%20RPF-Const.pdf#page=9",
+    syllabusReference: "§13: matriculation-standard CBT syllabus",
+  }),
 ];
 
 const SECTION_PRESETS = Object.freeze(
