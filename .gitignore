@@ -168,6 +168,7 @@ dev-tools/*.backup
 
 # Backend readiness signal
 .backend-ready
+.staged-test-imports/
 
 # AI agent configs
 .agents/

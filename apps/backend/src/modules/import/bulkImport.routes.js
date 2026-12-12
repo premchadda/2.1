@@ -1,5 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { readTrstPackage } from "../../services/import/trstPackage.js";
+import {
+  createTestUploadStaging,
+  getStagingTests,
+} from "../../services/import/stagedTestUploads.js";
 import express from "express";
 import multer from "multer";
 import path from "path";
@@ -35,6 +38,7 @@ const invalidateBulkImportCaches = async () => {
 };
 
 const router = express.Router();
+const stagedTests = createTestUploadStaging();
 
 // Apply full admin security pipeline
 router.use(restrictAdminOrigin);
@@ -468,9 +472,7 @@ router.post(
       const packed = req.file.originalname.toLowerCase().endsWith(".trst");
       try {
         if (packed) {
-          const parsed = await readTrstPackage(req.file.buffer);
-          json = parsed.json;
-          req.file.buffer = parsed.bytes;
+          ({ json } = await readTrstPackage(req.file.buffer));
         } else {
           json = JSON.parse(req.file.buffer.toString("utf8"));
         }
@@ -483,46 +485,23 @@ router.post(
         });
       }
 
-      const uploadSessionId = randomUUID();
-
-      // Save the file to an isolated temp location on disk keyed by user + sessionId
-      const tempDir = path.join(process.cwd(), "uploads", "test-imports");
-      await fs.mkdir(tempDir, { recursive: true });
-      // Best-effort TTL sweep of abandoned temp uploads (> 1 hour old)
-      try {
-        const entries = await fs.readdir(tempDir);
-        const cutoff = Date.now() - 60 * 60 * 1000;
-        for (const entry of entries) {
-          if (!entry.startsWith("temp-") || !entry.endsWith(".json")) continue;
-          const entryPath = path.join(tempDir, entry);
-          const stat = await fs.stat(entryPath).catch(() => null);
-          if (stat && stat.mtimeMs < cutoff) {
-            await fs.unlink(entryPath).catch(() => {});
-          }
-        }
-      } catch {
-        // non-fatal
+      req.file.buffer = null;
+      const tests = getStagingTests(json);
+      if (!tests) {
+        return res.status(400).json({
+          success: false,
+          message: "Expected one or more tests with sections or questions.",
+        });
       }
-      const sessionPath = path.join(
-        tempDir,
-        `temp-${req.user.id}_${uploadSessionId}.json`,
-      );
-
-
-      // Analyze the JSON
-      const isArray = Array.isArray(json);
-      const tests = isArray
-        ? json
-        : Array.isArray(json?.tests)
-          ? json.tests
-          : [json];
 
       const testList = tests.map((t, index) => {
         const sectionsCount = (t.sections || []).length;
-        const questionsCount = (t.sections || []).reduce(
-          (sum, s) => sum + (s.questions || []).length,
-          0,
-        );
+        const questionsCount = Array.isArray(t.sections)
+          ? t.sections.reduce(
+              (sum, section) => sum + section.questions.length,
+              0,
+            )
+          : t.questions.length;
         return {
           index,
           id: t.id || `test-${index}`,
@@ -549,8 +528,7 @@ router.post(
       });
 
       const schemaValidation = validateJsonSchema(json);
-      await fs.writeFile(sessionPath, req.file.buffer, { flag: "wx", mode: 0o600 });
-      req.file.buffer = null;
+      const uploadSessionId = await stagedTests.stage(req.user.id, json);
 
       res.json({
         success: true,
@@ -562,6 +540,9 @@ router.post(
         },
       });
     } catch (error) {
+      if (error.code === "IMPORT_BATCH_TOO_LARGE") {
+        return res.status(413).json({ success: false, message: error.message });
+      }
       res
         .status(500)
         .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -571,32 +552,27 @@ router.post(
 
 // A session belongs to the whole selection, never to a single chunk.
 // Abandoned sessions are swept on the next upload after an hour of inactivity.
-function sessionFile(req) {
-  const id = req.body?.uploadSessionId ?? req.query?.uploadSessionId ??
-    req.headers["x-upload-session-id"];
-  if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return null;
-  return path.join(process.cwd(), "uploads", "test-imports", `temp-${req.user.id}_${id}.json`);
+function uploadSessionIdFrom(req) {
+  return (
+    req.body?.uploadSessionId ??
+    req.query?.uploadSessionId ??
+    req.headers["x-upload-session-id"]
+  );
 }
 
 async function readSession(req) {
-  const file = sessionFile(req);
-  if (!file) return null;
-  try {
-    const now = new Date();
-    await fs.utimes(file, now, now);
-    const json = JSON.parse(await fs.readFile(file, "utf8"));
-    return Array.isArray(json) ? json : Array.isArray(json?.tests) ? json.tests : [json];
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  }
+  return stagedTests.read(req.user.id, uploadSessionIdFrom(req));
 }
 
 router.post("/full-test/finish", protect, admin, async (req, res, next) => {
-  const file = sessionFile(req);
-  if (!file) return res.status(400).json({ success: false, message: "Invalid upload session" });
+  const id = uploadSessionIdFrom(req);
+  if (typeof id !== "string" || !id) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid upload session" });
+  }
   try {
-    await fs.rm(file, { force: true });
+    await stagedTests.finish(req.user.id, id);
     res.json({ success: true });
   } catch (error) {
     next(error);
@@ -618,7 +594,8 @@ router.get(
       if (!tests) {
         return res.status(404).json({
           success: false,
-          message: "Upload session missing or expired. Please upload the file again.",
+          message:
+            "Upload session missing or expired. Please upload the file again.",
         });
       }
 
@@ -668,7 +645,8 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     if (!tests) {
       return res.status(404).json({
         success: false,
-        message: "Upload session missing or expired. Please upload the file again.",
+        message:
+          "Upload session missing or expired. Please upload the file again.",
       });
     }
 
