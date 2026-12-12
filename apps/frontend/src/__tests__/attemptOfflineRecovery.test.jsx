@@ -118,19 +118,34 @@ describe("Standard attempt recovery", () => {
   it("does not replay offline edits across accounts", async () => {
     setLocal({ base: 12, answers: {}, markedForReview: [] });
     mocks.user = { id: 84, name: "Other learner" };
-    mount();
-    await screen.findByText("Recovery fixture");
-    fireEvent(window, new Event("online"));
-    await waitFor(() =>
-      expect(mocks.put).toHaveBeenCalledWith(
-        "/api/tests/10/autosave",
-        expect.objectContaining({
-          answers: [expect.objectContaining({ selectedOption: 1 })],
-          markedForReview: [0],
-        }),
-      ),
-    );
-    expect(localStorage.getItem(key)).not.toBeNull();
+    const listenerRegistration = vi.spyOn(window, "addEventListener");
+    try {
+      mount();
+      await screen.findByText("Recovery fixture");
+      // React can paint the heading before the reconnect effect subscribes.
+      // Wait for TestInterface's subscription, not the router/query listeners.
+      await waitFor(() =>
+        expect(
+          listenerRegistration.mock.calls.some(
+            ([event, listener]) =>
+              event === "online" && listener?.name === "autosave",
+          ),
+        ).toBe(true),
+      );
+      fireEvent(window, new Event("online"));
+      await waitFor(() =>
+        expect(mocks.put).toHaveBeenCalledWith(
+          "/api/tests/10/autosave",
+          expect.objectContaining({
+            answers: [expect.objectContaining({ selectedOption: 1 })],
+            markedForReview: [0],
+          }),
+        ),
+      );
+      expect(localStorage.getItem(key)).not.toBeNull();
+    } finally {
+      listenerRegistration.mockRestore();
+    }
   });
 
   it("revalidates preloaded attempt state before applying pending changes on a retake", async () => {
