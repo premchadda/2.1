@@ -124,3 +124,54 @@ describe("ExamInfo Syllabus tab", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("ExamInfo Overview guide", () => {
+  it("shows published paragraphs, cycle milestones, and their source link", async () => {
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1 },
+    ]);
+    getExamYearlyData.mockResolvedValue({
+      data: {
+        data: {
+          2026: {
+            description: "First published paragraph.\r\n\r\nSecond published paragraph.",
+            importantDates: [
+              {
+                event: "Final application date",
+                date: "2026-07-01",
+                status: "Revised",
+                source: "https://ssc.gov.in/example-notice",
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    renderExam();
+
+    const guide = await screen.findByRole("article", { name: "About This Exam" });
+    expect(guide).toHaveTextContent("First published paragraph.");
+    expect(guide).toHaveTextContent("Second published paragraph.");
+    expect(guide).toHaveTextContent("2026 recruitment timeline");
+    expect(guide).toHaveTextContent(/1 Jul 2026\s*\(Revised\)/);
+    expect(screen.getByRole("link", { name: "Source for Final application date" })).toHaveAttribute(
+      "href",
+      "https://ssc.gov.in/example-notice",
+    );
+  });
+
+  it("does not show a dated description in a different recruitment year", async () => {
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1, year: 2025, description: "2025 cycle details" },
+    ]);
+    getExamYearlyData.mockResolvedValue({ data: { data: { 2026: { vacancy: 500 } } } });
+
+    renderExam();
+
+    const guide = await screen.findByRole("article", { name: "About This Exam" });
+    expect(guide).toHaveTextContent("Exam overview is not published yet.");
+    expect(guide).not.toHaveTextContent("2025 cycle details");
+    expect(guide).not.toHaveTextContent("recruitment timeline");
+  });
+});

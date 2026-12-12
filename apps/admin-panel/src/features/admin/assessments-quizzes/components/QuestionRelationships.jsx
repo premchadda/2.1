@@ -100,6 +100,7 @@ function QuestionRelationshipData({ questionId }) {
     deliveryRevisions = [],
     families = [],
     variants = [],
+    identityGraphStatus,
   } = result.data;
 
   return (
@@ -132,6 +133,12 @@ function QuestionRelationshipData({ questionId }) {
               <li key={family.id}>{family.title || "Family " + family.id}</li>
             ))}
           </ul>
+        ) : identityGraphStatus === "unavailable" ? (
+          <p role="status">
+            Question families could not be loaded. Close and reopen to retry.
+          </p>
+        ) : identityGraphStatus === "not_configured" ? (
+          <p>Question family data is not configured in this environment.</p>
         ) : (
           <p>No question family recorded.</p>
         )}

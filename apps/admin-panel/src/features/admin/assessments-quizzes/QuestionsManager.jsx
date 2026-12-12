@@ -1496,10 +1496,13 @@ function QuestionsManager() {
         directionsHi: data.directionsHi || "",
         questionFormat: data.questionFormat || "",
         type: data.type,
-        category: data.category || activeCategory,
-        categoryId: activeTestCategoryRecord
-          ? getEntityId(activeTestCategoryRecord)
-          : null,
+        // The category being browsed is a default for new questions, not an edit field.
+        ...(!editingId && {
+          category: data.category || activeCategory,
+          categoryId: activeTestCategoryRecord
+            ? getEntityId(activeTestCategoryRecord)
+            : null,
+        }),
         subject: resolvedSubjectLabel,
         subjectId: resolvedSubjectId,
         chapter: data.chapter,
@@ -1858,18 +1861,15 @@ function QuestionsManager() {
       );
       setShowBulkImport(false);
 
-      // Refresh questions (paginated to avoid OOM)
-      const res = await questionsAPI.getAll({ page: 1, limit: 50 });
-      if (res.data?.success || Array.isArray(res.data?.data)) {
-        const rawQuestions = res.data.data || res.data || [];
-        setQuestions((prev) => {
-          const map = new Map(prev.map((q) => [String(q._id || q.id), q]));
-          (Array.isArray(rawQuestions) ? rawQuestions : []).forEach((r) => {
-            const nq = normalizeQuestion(r);
-            map.set(String(nq._id || nq.id), nq);
-          });
-          return Array.from(map.values());
-        });
+      // The import is already committed; refresh this view without relabeling it as failed.
+      try {
+        if (selectedTest) {
+          await Promise.all([reloadSelectedTestQuestions(), refreshTests()]);
+        } else {
+          await fetchQuestionsPage(page, searchTerm);
+        }
+      } catch (refreshError) {
+        logger.warn("Could not refresh questions after import:", refreshError);
       }
     } catch (err) {
       logger.error("Bulk import failed:", err);

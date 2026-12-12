@@ -3,7 +3,7 @@ import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
 import { Calendar, User, Clock, ArrowLeft, Share2 } from "lucide-react";
 // NOTE: dataService default-exports the shared axios instance (apiClient).
-import apiClient from "../../shared/lib/dataService";
+import apiClient, { isCancel } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import LazyImage from "../../shared/components/common/LazyImage";
 
@@ -22,9 +22,11 @@ export default function BlogDetail() {
   const fetchBlog = async (signal) => {
     try {
       setLoading(true);
+      setError(null);
+      setBlog(null);
       const response = await apiClient.get(`/api/blogs/${id}`, { signal });
       if (signal?.aborted) return;
-      if (response.data?.success) {
+      if (response.data?.success && response.data?.data) {
         const data = response.data.data;
         setBlog({
           ...data,
@@ -39,7 +41,7 @@ export default function BlogDetail() {
         setError("Blog post not found");
       }
     } catch (error) {
-      if (error.name !== "AbortError") {
+      if (!signal?.aborted && !isCancel(error)) {
         logger.error("Failed to fetch blog:", error);
         setError("Failed to load blog post");
       }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -42,6 +42,7 @@ export default function Bookmarks() {
   const [reportsLoading, setReportsLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
+  const [reportError, setReportError] = useState(null);
   const [_totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -55,117 +56,78 @@ export default function Bookmarks() {
   const [layoutMode, setLayoutMode] = useState("list"); // 'list' | 'grid'
   const [activeModalIndex, setActiveModalIndex] = useState(null);
 
-  const cancelledRef = useRef(false);
+  const bookmarkRequest = useRef(null);
+  const reportRequest = useRef(null);
 
-  useEffect(() => {
-    if (user) {
-      const controller = new AbortController();
-      cancelledRef.current = false;
-      const loadBookmarks = async () => {
-        try {
-          setLoading(true);
-          setError(null);
-          const [bookmarksRes, countRes] = await Promise.all([
-            // Enriched list paint (includeDetails=true) so questions show statements, subjects, and difficulty
-            bookmarksAPI.getAll(1, 20, {
-              signal: controller.signal,
-              includeDetails: true,
-            }),
-            bookmarksAPI.getCount({ signal: controller.signal }),
-          ]);
-          if (!cancelledRef.current) {
-            setBookmarks(bookmarksRes.data || []);
-            setTotalCount(countRes?.count || 0);
-          }
-        } catch (err) {
-          if (
-            err?.name !== "CanceledError" &&
-            err?.code !== "ERR_CANCELED" &&
-            !cancelledRef.current
-          ) {
-            logger.error("Error fetching bookmarks:", err?.message ?? err);
-            if (!cancelledRef.current)
-              setError("Failed to load saved items. Please try again.");
-          }
-        } finally {
-          if (!cancelledRef.current) setLoading(false);
-        }
-      };
-      loadBookmarks();
-      return () => {
-        cancelledRef.current = true;
-        controller.abort();
-      };
-    } else {
-      setLoading(false);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (user && activeTab === "reported") {
-      const controller = new AbortController();
-      cancelledRef.current = false;
-      const fetchMyReports = async () => {
-        try {
-          setReportsLoading(true);
-          const res = await apiClient.get("/api/practice/reports/my", {
-            signal: controller.signal,
-          });
-          if (!cancelledRef.current) {
-            setMyReports(res.data?.data || []);
-          }
-        } catch (err) {
-          if (
-            err?.name !== "CanceledError" &&
-            err?.code !== "ERR_CANCELED" &&
-            !controller.signal.aborted &&
-            !cancelledRef.current
-          ) {
-            logger.error(
-              "Failed to fetch reported questions:",
-              err?.message ?? err,
-            );
-            setError("Failed to fetch reported questions.");
-          }
-        } finally {
-          if (!cancelledRef.current) setReportsLoading(false);
-        }
-      };
-      fetchMyReports();
-      return () => {
-        cancelledRef.current = true;
-        controller.abort();
-      };
-    }
-  }, [user, activeTab]);
-
-  const fetchBookmarks = async (signal) => {
+  const fetchBookmarks = useCallback(async (signal) => {
+    if (!signal || signal.aborted) return;
+    setLoading(true);
+    setError(null);
     try {
-      if (cancelledRef.current) return;
-      setLoading(true);
-      setError(null);
       const [response, countData] = await Promise.all([
-        bookmarksAPI.getAll(page, 20, { includeDetails: true, signal }),
+        bookmarksAPI.getAll(1, 20, { includeDetails: true, signal }),
         bookmarksAPI.getCount({ signal }).catch(() => null),
       ]);
-      if (!cancelledRef.current) {
-        setBookmarks(response.data || []);
-        setTotalCount(countData?.count || 0);
-        setHasMore((response.data || []).length >= 20);
-      }
+      if (signal.aborted) return;
+      const rows = response.data || [];
+      setBookmarks(rows);
+      setTotalCount(countData?.count || 0);
+      setPage(1);
+      setHasMore(rows.length >= 20);
     } catch (err) {
-      if (!cancelledRef.current) {
-        logger.error("Failed to fetch bookmarks:", err?.message ?? err);
-        setError("Failed to load saved items.");
-        setBookmarks([]);
-      }
+      if (signal.aborted) return;
+      logger.error("Failed to fetch bookmarks:", err?.message ?? err);
+      setError("Failed to load saved items. Please try again.");
     } finally {
-      if (!cancelledRef.current) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    bookmarkRequest.current = controller;
+    setLoadingMore(false);
+    void fetchBookmarks(controller.signal);
+    return () => controller.abort();
+  }, [user, fetchBookmarks]);
+
+  const fetchMyReports = useCallback(async (signal) => {
+    if (!signal || signal.aborted) return;
+    setReportsLoading(true);
+    setReportError(null);
+    try {
+      const res = await apiClient.get("/api/practice/reports/my", { signal });
+      if (!signal.aborted) setMyReports(res.data?.data || []);
+    } catch (err) {
+      if (signal.aborted) return;
+      logger.error("Failed to fetch reported questions:", err?.message ?? err);
+      setReportError("Failed to fetch reported questions.");
+    } finally {
+      if (!signal.aborted) setReportsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || activeTab !== "reported") return;
+    const controller = new AbortController();
+    reportRequest.current = controller;
+    void fetchMyReports(controller.signal);
+    return () => controller.abort();
+  }, [user, activeTab, fetchMyReports]);
+
+  const tabError = activeTab === "reported" ? reportError : error;
+  const retryActiveTab = () =>
+    activeTab === "reported"
+      ? fetchMyReports(reportRequest.current?.signal)
+      : fetchBookmarks(bookmarkRequest.current?.signal);
 
   const loadMore = async () => {
-    if (cancelledRef.current || loadingMore) return;
+    const signal = bookmarkRequest.current?.signal;
+    if (!signal || signal.aborted || loadingMore) return;
     // Cap client-side accumulation at 200 rows to bound DOM/memory cost.
     // Users past the cap should refine filters instead of paging further
     // (server-side pagination remains the source of truth; consider
@@ -175,13 +137,12 @@ export default function Bookmarks() {
     try {
       setLoadingMore(true);
       const nextPage = page + 1;
-      const controller = new AbortController();
       const response = await bookmarksAPI.getAll(nextPage, 20, {
         includeDetails: true,
-        signal: controller.signal,
+        signal,
       });
       const newBookmarks = response.data || [];
-      if (!cancelledRef.current) {
+      if (!signal.aborted) {
         setBookmarks((prev) =>
           [...prev, ...newBookmarks].slice(0, MAX_BOOKMARK_ROWS),
         );
@@ -189,12 +150,12 @@ export default function Bookmarks() {
         setHasMore(newBookmarks.length >= 20);
       }
     } catch (err) {
-      if (!cancelledRef.current) {
+      if (!signal.aborted) {
         logger.error("Failed to load more bookmarks:", err?.message ?? err);
         toast.error("Failed to load more items.");
       }
     } finally {
-      if (!cancelledRef.current) setLoadingMore(false);
+      if (!signal.aborted) setLoadingMore(false);
     }
   };
 
@@ -461,14 +422,14 @@ export default function Bookmarks() {
         </div>
 
         {/* Error Alert */}
-        {error && (
+        {tabError && (
           <div className="p-3 bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 rounded-xl flex items-center justify-between text-xs text-rose-700 dark:text-rose-300">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-              <span>{error}</span>
+              <span>{tabError}</span>
             </div>
             <button
-              onClick={fetchBookmarks}
+              onClick={retryActiveTab}
               className="font-bold underline hover:opacity-80"
             >
               Retry

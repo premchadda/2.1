@@ -187,7 +187,11 @@ export default function Leaderboard() {
     queryKey: ["intelligence-streak"],
     queryFn: async () => {
       const res = await api.get("/api/intelligence/streak");
-      return res.data?.data || { current: 0, longest: 0 };
+      const data = res.data?.data || {};
+      return {
+        current: data.currentStreak ?? 0,
+        longest: data.bestStreak ?? 0,
+      };
     },
     enabled: Boolean(hasAccess && !!user),
     staleTime: 1000 * 60 * 5,
@@ -227,7 +231,8 @@ export default function Leaderboard() {
   }, [socket, on, queryClient]);
 
   const rankings = useMemo(
-    () => leaderboardData?.entries || [],
+    () =>
+      Array.isArray(leaderboardData?.entries) ? leaderboardData.entries : [],
     [leaderboardData],
   );
   const filteredRankings = useMemo(

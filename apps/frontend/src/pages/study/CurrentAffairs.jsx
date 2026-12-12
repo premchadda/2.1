@@ -27,13 +27,14 @@ export default function CurrentAffairs() {
   const [category, setCategory] = useState("all");
   const [error, setError] = useState(null);
   const [showingLatest, setShowingLatest] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const navigate = useNavigate();
 
   useEffect(() => {
     const controller = new AbortController();
     fetchArticles(controller.signal);
     return () => controller.abort();
-  }, [selectedDate, category]);
+  }, [selectedDate, retryCount]);
 
   const fetchArticles = async (signal) => {
     setLoading(true);
@@ -63,9 +64,12 @@ export default function CurrentAffairs() {
         signal,
       });
       if (signal?.aborted) return;
-      const latestItems = latestResponse.data?.success
-        ? normalizeArticles(latestResponse.data.data)
-        : [];
+      if (!latestResponse.data?.success) {
+        throw new Error(
+          latestResponse.data?.message || "Failed to load latest articles",
+        );
+      }
+      const latestItems = normalizeArticles(latestResponse.data.data);
       setArticles(latestItems);
       setShowingLatest(latestItems.length > 0);
     } catch (error) {
@@ -290,7 +294,7 @@ export default function CurrentAffairs() {
               onClick={() => {
                 setLoading(true);
                 setError(null);
-                fetchArticles(new AbortController().signal);
+                setRetryCount((count) => count + 1);
               }}
               className="min-h-[40px] px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >

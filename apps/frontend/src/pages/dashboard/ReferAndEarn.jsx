@@ -12,12 +12,18 @@ import {
   Mail,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "react-hot-toast";
 import { useAuth } from "../../shared/providers/AuthContext";
 // NOTE: dataService default-exports the shared axios instance (apiClient).
 import apiClient from "../../shared/lib/dataService";
 
 export default function ReferAndEarn() {
-  const { user: _user } = useAuth();
+  const { user } = useAuth();
+  const accountId = user?.id ?? user?._id ?? null;
+  return <ReferralPage key={accountId ?? "guest"} accountId={accountId} />;
+}
+
+function ReferralPage({ accountId }) {
   const [referralCode, setReferralCode] = useState("");
   const [copied, setCopied] = useState(false);
   const [stats, setStats] = useState({
@@ -26,13 +32,14 @@ export default function ReferAndEarn() {
     pendingRewards: 0,
     usedDiscount: 0,
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(accountId !== null);
 
   useEffect(() => {
+    if (accountId === null) return;
     const controller = new AbortController();
     fetchReferralData(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [accountId]);
 
   const fetchReferralData = async (signal) => {
     try {
@@ -66,10 +73,15 @@ export default function ReferAndEarn() {
     };
   }, []);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(referralCode);
-    setCopied(true);
-    copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(referralCode);
+      clearTimeout(copiedTimerRef.current);
+      setCopied(true);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Could not copy the code. Select it to copy manually.");
+    }
   };
 
   const {

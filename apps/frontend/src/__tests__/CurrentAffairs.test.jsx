@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, Link } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import CurrentAffairs from "../pages/study/CurrentAffairs";
 import CurrentAffairsDetail from "../pages/public/CurrentAffairsDetail";
@@ -37,6 +37,7 @@ const renderDetail = (id = "7") =>
   render(
     <HelmetProvider>
       <MemoryRouter initialEntries={["/current-affairs/" + id]}>
+        <Link to="/current-affairs/missing">Open missing article</Link>
         <Routes>
           <Route
             path="/current-affairs/:caId"
@@ -115,6 +116,33 @@ describe("Current Affairs list", () => {
     );
   });
 
+  it("switches category locally without making another article request", async () => {
+    const user = userEvent.setup();
+    api.get.mockResolvedValue({
+      data: { success: true, data: [article] },
+    });
+    renderList();
+    expect(await screen.findByText(article.title)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sports" }));
+    expect(screen.queryByText(article.title)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Economy" }));
+    expect(screen.getByText(article.title)).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed latest-feed fallback instead of claiming no published articles", async () => {
+    api.get
+      .mockResolvedValueOnce({ data: { success: true, data: [] } })
+      .mockResolvedValueOnce({ data: { success: false } });
+    renderList();
+    expect(
+      await screen.findByText("Failed to load articles"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No current affairs have been published/),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows the empty state only when nothing has been published at all", async () => {
     api.get.mockResolvedValue({ data: { success: true, data: [] } });
 
@@ -174,6 +202,24 @@ describe("Current Affairs detail", () => {
     expect(
       await screen.findByRole("heading", { name: "Recovered article" }),
     ).toBeInTheDocument();
+  });
+
+  it("does not show the previous article after opening a missing article", async () => {
+    const user = userEvent.setup();
+    api.get
+      .mockResolvedValueOnce({ data: { success: true, data: article } })
+      .mockRejectedValueOnce({ response: { status: 404 } });
+    renderDetail();
+    expect(
+      await screen.findByRole("heading", { name: article.title }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("link", { name: "Open missing article" }),
+    );
+    expect(await screen.findByText("Article not found")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: article.title }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows Article not found for a 404", async () => {

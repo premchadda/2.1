@@ -55,26 +55,29 @@ function Harness({
 }) {
   const [formData, setFormData] = useState(initialForm);
   return (
-    <TestFormModal
-      isOpen
-      onClose={vi.fn()}
-      onSubmit={vi.fn()}
-      formData={formData}
-      setFormData={setFormData}
-      editingId={null}
-      contextLabel=""
-      saving={false}
-      relationshipSummary={null}
-      availableSections={[]}
-      allSubCategories={[]}
-      flatTestCategories={[]}
-      selectedPresetId=""
-      setSelectedPresetId={vi.fn()}
-      applySectionPreset={vi.fn()}
-      seriesList={seriesList}
-      selectedSeries={null}
-      stages={STAGES}
-    />
+    <>
+      <output aria-label="Stage IDs">{formData.stageIds}</output>
+      <TestFormModal
+        isOpen
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+        formData={formData}
+        setFormData={setFormData}
+        editingId={null}
+        contextLabel=""
+        saving={false}
+        relationshipSummary={null}
+        availableSections={[]}
+        allSubCategories={[]}
+        flatTestCategories={[]}
+        selectedPresetId=""
+        setSelectedPresetId={vi.fn()}
+        applySectionPreset={vi.fn()}
+        seriesList={seriesList}
+        selectedSeries={null}
+        stages={STAGES}
+      />
+    </>
   );
 }
 
@@ -127,6 +130,22 @@ describe("TestFormModal stage scope", () => {
     await user.selectOptions(screen.getByLabelText(/Test Series/), "4");
 
     expect(screen.getByLabelText("Stage")).toHaveValue("11");
+  });
+
+  it("removes incompatible secondary stages even when the primary stage is shared", async () => {
+    const user = userEvent.setup();
+    const sharedSeries = { id: 4, title: "Series D", stages: [11] };
+    render(
+      <Harness
+        initialForm={{ ...BASE_FORM, stageIds: "11, 21" }}
+        seriesList={[{ ...SERIES_A, stages: [11, 21] }, sharedSeries]}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText(/Test Series/), "4");
+
+    expect(screen.getByLabelText("Stage")).toHaveValue("11");
+    expect(screen.getByLabelText("Stage IDs")).toHaveTextContent(/^11$/);
   });
 
   it("flags an existing stage that is not linked to the series", () => {

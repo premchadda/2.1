@@ -137,6 +137,7 @@ function CommunityHubView() {
       const res = await apiClient.get("/api/study-groups/categories");
       return res.data?.data || [];
     },
+    enabled: activeTab !== "doubts" || showCreateForm,
     staleTime: 1000 * 60 * 30,
   });
 

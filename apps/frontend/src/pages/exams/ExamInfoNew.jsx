@@ -3,6 +3,7 @@ import {
   getPublishedExamContent,
   getPublishedExamDates,
   getPublishedExamStatus,
+  hasPublishedExamDate,
   includeDatedExamRecord,
   listExamYears,
   mergeExamSeasonYears,
@@ -382,6 +383,9 @@ function ExamInfoNew() {
   const normalizedImportantDates = useMemo(
     () => getPublishedExamDates(currentYearData, examData),
     [currentYearData, examData],
+  );
+  const publishedTimeline = normalizedImportantDates.filter(
+    (entry) => entry.event && hasPublishedExamDate(entry.date),
   );
   const cycleDateText = publishedContent.examDate;
   const cycleDateLabel = publishedContent.examDateLabel;
@@ -846,22 +850,72 @@ function ExamInfoNew() {
                   </div>
                 )}
 
-                {/* About Section */}
-                <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">
-                  <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-3 sm:mb-4 flex items-center gap-2">
+                {/* The guide reads from the selected cycle, not a fixed exam year. */}
+                <article
+                  aria-labelledby="exam-guide-heading"
+                  className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6"
+                >
+                  <h2
+                    id="exam-guide-heading"
+                    className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-3 sm:mb-4 flex items-center gap-2"
+                  >
                     <Info className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                     About This Exam
                   </h2>
-                  <div className="prose prose-indigo max-w-none text-gray-600 dark:text-gray-300 text-sm sm:text-base">
+                  <div className="max-w-prose space-y-3 break-words text-sm leading-relaxed text-gray-600 dark:text-gray-300 sm:text-base">
                     {(publishedContent.overview || "Exam overview is not published yet.")
-                      .split("\n")
+                      .split(/\r?\n+/)
+                      .map((para) => para.trim())
+                      .filter(Boolean)
                       .map((para, idx) => (
-                        <p key={`para-${idx}`} className="mb-2 sm:mb-3">
-                          {para}
-                        </p>
+                        <p key={idx}>{para}</p>
                       ))}
                   </div>
-                </div>
+                  {publishedTimeline.length > 0 && (
+                    <section
+                      aria-labelledby="exam-guide-dates"
+                      className="mt-5 border-t border-gray-100 pt-4 dark:border-gray-700"
+                    >
+                      <h3
+                        id="exam-guide-dates"
+                        className="mb-2 font-bold text-gray-900 dark:text-white"
+                      >
+                        {selectedYear
+                          ? selectedYear + " recruitment timeline"
+                          : "Recruitment timeline"}
+                      </h3>
+                      <dl className="divide-y divide-gray-100 text-sm dark:divide-gray-700">
+                        {publishedTimeline.map((entry, idx) => (
+                          <div
+                            key={idx}
+                            className="flex flex-wrap justify-between gap-x-4 gap-y-1 break-words py-2"
+                          >
+                            <dt className="font-medium text-gray-800 dark:text-gray-200">
+                              {entry.event}
+                            </dt>
+                            <dd className="text-gray-600 dark:text-gray-300">
+                              {formatDate(entry.date)}
+                              {entry.status && (
+                                <span className="ml-2"> ({entry.status})</span>
+                              )}
+                              {entry.source && (
+                                <a
+                                  className="ml-2 text-indigo-700 underline dark:text-indigo-300"
+                                  href={entry.source}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={"Source for " + entry.event}
+                                >
+                                  Source
+                                </a>
+                              )}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </section>
+                  )}
+                </article>
 
                 {/* Selection Process */}
                 <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">

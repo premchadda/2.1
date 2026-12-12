@@ -13,6 +13,10 @@ import "./CurrentAffairsDetail.css";
 
 const CurrentAffairsDetail = () => {
   const { caId } = useParams();
+  return <Article key={caId} caId={caId} />;
+};
+
+const Article = ({ caId }) => {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
 
@@ -42,6 +46,7 @@ const CurrentAffairsDetail = () => {
         const response = await api.get(`/api/current-affairs/${caId}`, {
           signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         const raw = response.data?.data || null;
         if (!raw) {
           setArticle(null);
@@ -62,7 +67,7 @@ const CurrentAffairsDetail = () => {
           date: a.date || a.published_at || a.created_at,
         });
       } catch (err) {
-        if (isCancel(err)) return;
+        if (controller.signal.aborted || isCancel(err)) return;
         logger.error("Error fetching article:", err);
         // A 404 is a genuine "not found"; anything else is a load failure and
         // must not be presented as a missing article.
@@ -70,7 +75,7 @@ const CurrentAffairsDetail = () => {
           setError("Failed to load article");
         }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
