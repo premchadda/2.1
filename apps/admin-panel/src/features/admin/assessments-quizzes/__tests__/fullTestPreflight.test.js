@@ -65,3 +65,23 @@ it("reports a rejected preflight for a selected test without throwing away prior
   expect(results[0].warnings).toEqual(["Existing paper"]);
   expect(results[1].errors).toEqual(["Unknown taxonomy path"]);
 });
+
+it("previews a TRST selection from the decoded session without reading ZIP as text", async () => {
+  const file = { text: vi.fn() };
+  const loadTest = vi.fn().mockResolvedValue({ sections: [{ questions: [] }] });
+  const preview = vi.fn().mockResolvedValue({
+    data: { success: true, data: { questionsFound: 0 } },
+  });
+  const results = await runFullTestPreflight({
+    file,
+    selectedTests: [{ index: 15, title: "Paper 16" }],
+    loadTest,
+    preview,
+    strict: true,
+    signal: new AbortController().signal,
+  });
+  expect(file.text).not.toHaveBeenCalled();
+  expect(loadTest).toHaveBeenCalledWith(15);
+  expect(preview).toHaveBeenCalledOnce();
+  expect(results[0].errors).toEqual([]);
+});

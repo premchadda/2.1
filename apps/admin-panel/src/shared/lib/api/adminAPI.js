@@ -222,6 +222,8 @@ export const adminAPI = {
       timeout: 300000,
       ...config,
     }),
+  finishFullTestUpload: (uploadSessionId) =>
+    apiClient.post("/import/full-test/finish", { uploadSessionId }),
   importSelectedTests: (data, config = {}) =>
     apiClient.post("/import/full-test/import-selected", data, {
       timeout: 300000,

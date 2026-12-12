@@ -3,9 +3,10 @@ export async function runFullTestPreflight({
   selectedTests,
   strict,
   preview,
+  loadTest,
   signal,
 }) {
-  const json = JSON.parse(await file.text());
+  const json = loadTest ? null : JSON.parse(await file.text());
   const tests = Array.isArray(json)
     ? json
     : Array.isArray(json?.tests)
@@ -16,10 +17,18 @@ export async function runFullTestPreflight({
   // Send the selected tests one at a time so large uploads do not fan out.
   for (const { index, title } of selectedTests) {
     if (signal.aborted) break;
-    const test = tests[index];
+
     const result = { index, title, warnings: [], errors: [] };
     results.push(result);
 
+    let test;
+    try {
+      test = loadTest ? await loadTest(index) : tests[index];
+    } catch (error) {
+      if (signal.aborted) break;
+      result.errors.push(error.response?.data?.message || error.message);
+      break;
+    }
     if (!test || !Array.isArray(test.sections)) {
       result.errors.push("The selected test has no sections array.");
       continue;
