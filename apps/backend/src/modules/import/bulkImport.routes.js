@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { readTrstPackage } from "../../services/import/trstPackage.js";
 import express from "express";
 import multer from "multer";
 import path from "path";
@@ -226,7 +228,11 @@ const fullTestUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
-    if (!file.originalname.toLowerCase().endsWith(".json")) {
+    const name = file.originalname.toLowerCase();
+    if (name.endsWith(".trst") && req.path === "/full-test/upload") {
+      return cb(null, true);
+    }
+    if (!name.endsWith(".json")) {
       return cb(new Error("Only JSON files are accepted for full-test import"));
     }
     cb(null, true);
@@ -459,22 +465,25 @@ router.post(
       }
 
       let json;
+      const packed = req.file.originalname.toLowerCase().endsWith(".trst");
       try {
-        json = JSON.parse(req.file.buffer.toString("utf8"));
-      } catch (err) {
+        if (packed) {
+          const parsed = await readTrstPackage(req.file.buffer);
+          json = parsed.json;
+          req.file.buffer = parsed.bytes;
+        } else {
+          json = JSON.parse(req.file.buffer.toString("utf8"));
+        }
+      } catch {
         return res.status(400).json({
           success: false,
-          message: `Invalid JSON file: ${err.message}`,
+          message: packed
+            ? "Invalid TRST v1 package. Check the manifest, sizes and checksums."
+            : "Invalid JSON file",
         });
       }
 
-      const rawSessionId =
-        req.body?.uploadSessionId || req.query?.uploadSessionId;
-      const uploadSessionId = rawSessionId
-        ? String(rawSessionId)
-            .replace(/[^a-zA-Z0-9_-]/g, "")
-            .slice(0, 64)
-        : `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const uploadSessionId = randomUUID();
 
       // Save the file to an isolated temp location on disk keyed by user + sessionId
       const tempDir = path.join(process.cwd(), "uploads", "test-imports");
@@ -498,8 +507,7 @@ router.post(
         tempDir,
         `temp-${req.user.id}_${uploadSessionId}.json`,
       );
-      await fs.writeFile(sessionPath, req.file.buffer);
-      req.file.buffer = null;
+
 
       // Analyze the JSON
       const isArray = Array.isArray(json);
@@ -541,6 +549,8 @@ router.post(
       });
 
       const schemaValidation = validateJsonSchema(json);
+      await fs.writeFile(sessionPath, req.file.buffer, { flag: "wx", mode: 0o600 });
+      req.file.buffer = null;
 
       res.json({
         success: true,
@@ -559,6 +569,40 @@ router.post(
   },
 );
 
+// A session belongs to the whole selection, never to a single chunk.
+// Abandoned sessions are swept on the next upload after an hour of inactivity.
+function sessionFile(req) {
+  const id = req.body?.uploadSessionId ?? req.query?.uploadSessionId ??
+    req.headers["x-upload-session-id"];
+  if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return null;
+  return path.join(process.cwd(), "uploads", "test-imports", `temp-${req.user.id}_${id}.json`);
+}
+
+async function readSession(req) {
+  const file = sessionFile(req);
+  if (!file) return null;
+  try {
+    const now = new Date();
+    await fs.utimes(file, now, now);
+    const json = JSON.parse(await fs.readFile(file, "utf8"));
+    return Array.isArray(json) ? json : Array.isArray(json?.tests) ? json.tests : [json];
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+router.post("/full-test/finish", protect, admin, async (req, res, next) => {
+  const file = sessionFile(req);
+  if (!file) return res.status(400).json({ success: false, message: "Invalid upload session" });
+  try {
+    await fs.rm(file, { force: true });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /**
  * @route   GET /api/import/full-test/preview-test/:index
  * @desc    Retrieves a single test from the cached temp file for preview.
@@ -569,61 +613,16 @@ router.get(
   admin,
   async (req, res) => {
     try {
-      const index = parseInt(req.params.index, 10);
-      const rawSessionId =
-        req.query?.uploadSessionId || req.headers["x-upload-session-id"];
-      const uploadSessionId = rawSessionId
-        ? String(rawSessionId)
-            .replace(/[^a-zA-Z0-9_-]/g, "")
-            .slice(0, 64)
-        : null;
-      const sessionPath = uploadSessionId
-        ? path.join(
-            process.cwd(),
-            "uploads",
-            "test-imports",
-            `temp-${req.user.id}_${uploadSessionId}.json`,
-          )
-        : null;
-      const legacyPath = path.join(
-        process.cwd(),
-        "uploads",
-        "test-imports",
-        `temp-${req.user.id}.json`,
-      );
-
-      let tempPath = null;
-      if (sessionPath) {
-        try {
-          await fs.access(sessionPath);
-          tempPath = sessionPath;
-        } catch {
-          // Fall through to legacy
-        }
-      }
-      if (!tempPath) {
-        try {
-          await fs.access(legacyPath);
-          tempPath = legacyPath;
-        } catch {
-          return res.status(404).json({
-            success: false,
-            message: "No uploaded file found. Please upload the file again.",
-          });
-        }
+      const index = Number(req.params.index);
+      const tests = await readSession(req);
+      if (!tests) {
+        return res.status(404).json({
+          success: false,
+          message: "Upload session missing or expired. Please upload the file again.",
+        });
       }
 
-      const fileContent = await fs.readFile(tempPath, "utf8");
-      const json = JSON.parse(fileContent);
-
-      const isArray = Array.isArray(json);
-      const tests = isArray
-        ? json
-        : Array.isArray(json?.tests)
-          ? json.tests
-          : [json];
-
-      if (index < 0 || index >= tests.length) {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= tests.length) {
         return res
           .status(400)
           .json({ success: false, message: "Invalid test index" });
@@ -653,8 +652,6 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     "StorageMode:",
     req.body?.storageMode,
   );
-  let sessionPath = null;
-  let legacyPath = null;
   try {
     const { indices, strict } = req.body;
     if (!Array.isArray(indices) || indices.length === 0) {
@@ -667,63 +664,14 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     const storageMode =
       req.body.storageMode === "json-file" ? "json-file" : "database";
 
-    const rawSessionId =
-      req.body?.uploadSessionId ||
-      req.query?.uploadSessionId ||
-      req.headers["x-upload-session-id"];
-    const uploadSessionId = rawSessionId
-      ? String(rawSessionId)
-          .replace(/[^a-zA-Z0-9_-]/g, "")
-          .slice(0, 64)
-      : null;
-    sessionPath = uploadSessionId
-      ? path.join(
-          process.cwd(),
-          "uploads",
-          "test-imports",
-          `temp-${req.user.id}_${uploadSessionId}.json`,
-        )
-      : null;
-    legacyPath = path.join(
-      process.cwd(),
-      "uploads",
-      "test-imports",
-      `temp-${req.user.id}.json`,
-    );
-
-    let tempPath = null;
-    if (sessionPath) {
-      try {
-        await fs.access(sessionPath);
-        tempPath = sessionPath;
-      } catch {
-        // Fall through to legacy
-      }
-    }
-    if (!tempPath) {
-      try {
-        await fs.access(legacyPath);
-        tempPath = legacyPath;
-      } catch {
-        logger.error(
-          "[Bulk Import] Temp file not found at session/legacy paths",
-        );
-        return res.status(404).json({
-          success: false,
-          message: "No uploaded file found. Please upload the file again.",
-        });
-      }
+    const tests = await readSession(req);
+    if (!tests) {
+      return res.status(404).json({
+        success: false,
+        message: "Upload session missing or expired. Please upload the file again.",
+      });
     }
 
-    const fileContent = await fs.readFile(tempPath, "utf8");
-    const json = JSON.parse(fileContent);
-
-    const isArray = Array.isArray(json);
-    const tests = isArray
-      ? json
-      : Array.isArray(json?.tests)
-        ? json.tests
-        : [json];
     logger.info(
       `[Bulk Import] Loaded ${tests.length} tests from temp JSON file.`,
     );
@@ -735,9 +683,8 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
 
     const isStrict = strict === true || strict === "true";
 
-    for (const index of indices) {
-      const idx = parseInt(index, 10);
-      if (idx < 0 || idx >= tests.length) {
+    for (const idx of new Set(indices)) {
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= tests.length) {
         logger.warn(
           `[Bulk Import] Index ${idx} is out of bounds (total tests: ${tests.length})`,
         );
@@ -804,9 +751,6 @@ router.post("/full-test/import-selected", protect, admin, async (req, res) => {
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
-  } finally {
-    if (sessionPath) await fs.unlink(sessionPath).catch(() => {});
-    if (legacyPath) await fs.unlink(legacyPath).catch(() => {});
   }
 });
 

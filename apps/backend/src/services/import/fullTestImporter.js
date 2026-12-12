@@ -2318,6 +2318,7 @@ export function validateJsonSchema(json) {
   const expectedSection = ["name", "subjectId", "questions"];
 
   const knownTestKeys = new Set([
+    "passages",
     ...expectedTest,
     "id",
     "officialPaperId",
@@ -2481,6 +2482,8 @@ export function validateJsonSchema(json) {
   ]);
 
   const knownQuestionKeys = new Set([
+    "optionIds",
+    "passageKey",
     "id",
     "questionType",
     "question_type",

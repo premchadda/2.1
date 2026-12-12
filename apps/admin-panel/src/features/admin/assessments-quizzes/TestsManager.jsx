@@ -3216,7 +3216,7 @@ function TestsManager() {
           <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 sm:p-6 text-center">
             <p className="text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-200">
               No tests found. Select a test series above, then use “Create
-              Test”, “Bulk Create”, or “Import JSON” to add your first test.
+              Test”, “Bulk Create”, or “Import JSON or TRST” to add your first test.
             </p>
           </div>
         </div>
@@ -3825,7 +3825,7 @@ function TestsManager() {
                     className="py-2.5 px-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shadow-xs"
                   >
                     <FileText className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    <span>Import JSON</span>
+                    <span>Import JSON or TRST</span>
                   </button>
                 </div>
 

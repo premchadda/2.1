@@ -116,12 +116,12 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
 
   if (!isOpen) return null;
 
-  // Mirror BulkImportModal validation: .json only, 50MB cap, empty check.
+  // The server also limits the expanded contents of a TRST archive.
   const validateFile = (f) => {
     if (!f) return false;
     const name = String(f.name || "").toLowerCase();
-    if (!name.endsWith(".json")) {
-      toast.error("Invalid file type. Use a .json file");
+    if (!name.endsWith(".json") && !name.endsWith(".trst")) {
+      toast.error("Invalid file type. Use a .json or .trst file");
       return false;
     }
     if (f.size > 50 * 1024 * 1024) {
@@ -154,7 +154,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   // Step 1: Upload and get test list + schema validation
   const handleUploadAndValidate = async () => {
     if (!file) {
-      toast.error("Please select a JSON file first");
+      toast.error("Please select a JSON or TRST file first");
       return;
     }
     if (!validateFile(file)) return;
@@ -206,6 +206,14 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         ),
         strict,
         preview: adminAPI.previewFullTest,
+        loadTest: file.name.toLowerCase().endsWith(".trst")
+          ? async (index) => {
+              const response = await adminAPI.previewSingleTest(
+                index, { uploadSessionId }, { signal: controller.signal },
+              );
+              return response.data.data;
+            }
+          : undefined,
         signal: controller.signal,
       });
       if (!controller.signal.aborted) setPreflight({ strict, results });
@@ -289,7 +297,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     }
   };
 
-  // Step 2: Bulk Import Selected (High-Speed Chunked Concurrent Worker Pool)
+  // Serialize batches so CSRF recovery completes before the next write.
   const handleImportSelected = async () => {
     if (selectedIndices.length === 0) {
       toast.error("Please select at least one test to import");
@@ -302,7 +310,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     setImportProgress({
       current: 0,
       total,
-      currentTitle: "Initializing parallel batch import engine...",
+      currentTitle: "Starting import…",
     });
 
     const accumulatedResults = {
@@ -310,112 +318,47 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       failed: [],
     };
 
-    // Chunk selected indices into batches of 5 for optimal DB batching & network efficiency
-    const BATCH_SIZE = 5;
-    const chunks = [];
-    for (let i = 0; i < selectedIndices.length; i += BATCH_SIZE) {
-      chunks.push(selectedIndices.slice(i, i + BATCH_SIZE));
-    }
-
-    let completedCount = 0;
-    const chunkQueue = [...chunks];
-    let queueHead = 0;
-    // Run 3 concurrent worker pipelines (queueHead increment is synchronous, avoids race)
-    const CONCURRENCY = Math.min(3, chunkQueue.length);
-    const getNextChunk = () => {
-      if (queueHead >= chunkQueue.length) return null;
-      return chunkQueue[queueHead++];
-    };
-
-    abortControllerRef.current = new AbortController();
-
-    const executeWithRetry = async (payload, maxRetries = 2) => {
-      let lastError = null;
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        if (abortControllerRef.current?.signal?.aborted) {
-          throw new Error("Import aborted by user");
-        }
-        try {
-          const res = await adminAPI.importSelectedTests(payload, {
-            signal: abortControllerRef.current?.signal,
-          });
-          return res.data?.data || {};
-        } catch (err) {
-          lastError = err;
-          if (abortControllerRef.current?.signal?.aborted) {
-            throw new Error("Import aborted by user");
-          }
-          const status = err.response?.status ?? err.status;
-          if (status >= 400 && status < 500 && ![408, 429].includes(status)) {
-            throw lastError;
-          }
-          if (attempt < maxRetries) {
-            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-          }
-        }
-      }
-      throw lastError;
-    };
-
-    const worker = async (workerId) => {
-      while (!abortControllerRef.current?.signal?.aborted) {
-        const chunkIndices = getNextChunk();
-        if (!chunkIndices) break;
-        const firstIdx = chunkIndices[0];
-        const testObj = tests.find((t) => t.index === firstIdx);
-        const chunkLabel = testObj
-          ? testObj.title
-          : `Tests (${chunkIndices.length})`;
-
-        const payload = {
-          indices: chunkIndices,
-          strict,
-          storageMode,
-          uploadSessionId,
-        };
-
-        try {
-          const resData = await executeWithRetry(payload);
-          if (resData.imported && resData.imported.length > 0) {
-            accumulatedResults.imported.push(...resData.imported);
-          }
-          if (resData.failed && resData.failed.length > 0) {
-            accumulatedResults.failed.push(...resData.failed);
-          }
-        } catch (error) {
-          logger.error(
-            `[Import Modal Worker ${workerId}] Batch failed:`,
-            error,
-          );
-          const errorMsg =
-            error.response?.data?.message ||
-            error.message ||
-            "Import request failed";
-          chunkIndices.forEach((idx) => {
-            const tObj = tests.find((t) => t.index === idx);
-            accumulatedResults.failed.push({
-              index: idx,
-              testTitle: tObj ? tObj.title : `Test #${idx}`,
-              error: errorMsg,
-            });
-          });
-        } finally {
-          completedCount += chunkIndices.length;
-          setImportProgress({
-            current: Math.min(completedCount, total),
-            total,
-            currentTitle: chunkLabel,
-          });
-        }
-      }
-    };
-
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
-      const workers = Array.from({ length: CONCURRENCY }, (_, i) =>
-        worker(i + 1),
-      );
-      await Promise.all(workers);
-
+      const batchSize = 5;
+      const titles = new Map(tests.map((test) => [test.index, test.title]));
+      for (let start = 0; start < total; start += batchSize) {
+        const indices = selectedIndices.slice(start, start + batchSize);
+        setImportProgress({ current: start, total, currentTitle: titles.get(indices[0]) });
+        try {
+          const response = await adminAPI.importSelectedTests(
+            { indices, strict, storageMode, uploadSessionId },
+            { signal: controller.signal },
+          );
+          const { imported, failed } = response.data.data;
+          if (imported.length + failed.length !== indices.length) {
+            throw new Error("Incomplete batch response");
+          }
+          accumulatedResults.imported.push(...imported);
+          accumulatedResults.failed.push(...failed);
+          setImportProgress({ current: start + indices.length, total, currentTitle: "" });
+        } catch (error) {
+          // The shared client already retries CSRF once. A lost response
+          // may follow a commit, so never blindly replay an entire batch.
+          const reason = error.response?.data?.message || error.message;
+          for (const index of selectedIndices.slice(start)) {
+            accumulatedResults.failed.push({
+              index,
+              testTitle: titles.get(index),
+              error: indices.includes(index)
+                ? `${reason}. Check saved drafts before retrying.`
+                : "Not attempted because the previous batch stopped.",
+            });
+          }
+          break;
+        }
+      }
+      if (!accumulatedResults.failed.length && uploadSessionId) {
+        await adminAPI.finishFullTestUpload(uploadSessionId).catch(() => {
+          logger.warn("Import finished. Temporary upload will expire automatically.");
+        });
+      }
       setImportResult(accumulatedResults);
 
       const successCount = accumulatedResults.imported.length;
@@ -1016,7 +959,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white truncate">
-                {step === 1 && "Upload Full Test JSON"}
+                {step === 1 && "Upload Full Test"}
                 {step === 2 && "Select Tests to Import"}
                 {step === 3 && `Preview: ${previewTest?.title || "Loading..."}`}
                 {step === 4 && "Import Progress & Summary"}
@@ -1083,7 +1026,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
               {/* File input */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Select JSON File
+                  Select JSON or TRST File
                 </label>
                 <div
                   onDragOver={(e) => e.preventDefault()}
@@ -1101,7 +1044,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                 >
                   <input
                     type="file"
-                    accept=".json"
+                    accept=".json,.trst"
                     onChange={handleFileChange}
                     className="hidden"
                     id="full-test-file-input"
@@ -1124,11 +1067,10 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                     ) : (
                       <>
                         <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          Click or drag to select a JSON file
+                          Click or drag to select a JSON or TRST file
                         </p>
                         <p className="text-xs text-gray-500 mt-1">
-                          Accepts full test JSON (single test object or array of
-                          tests)
+                          Full-test JSON or TRST v1 package, up to 50 MB expanded
                         </p>
                       </>
                     )}
