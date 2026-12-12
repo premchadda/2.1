@@ -478,8 +478,9 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     });
     expect(bulkStatusRes.status).toBe(200);
     const bulkSqlCall = mockPoolQuery.mock.calls.find((c) =>
-      String(c[0]).includes("UPDATE tests SET status = $1, is_active = $2"),
+      String(c[0]).includes("UPDATE tests SET status = $1::varchar, is_active = $2"),
     );
+    expect(bulkSqlCall[0]).toContain("CASE WHEN $1::varchar = 'draft'");
     expect(bulkSqlCall[1]).toEqual(["draft", true, [1, 2]]);
   });
 
