@@ -630,7 +630,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       )}
 
       {/* 2. Top Summary KPI Cards (2 cards per row on mobile, 4 on desktop) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-2 min-[900px]:grid-cols-4 gap-2.5 sm:gap-3">
         <div className="bg-white dark:bg-gray-900 p-3 sm:p-3.5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive">
           <div className="flex items-center justify-between">
             <span className="text-[10px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-wider">

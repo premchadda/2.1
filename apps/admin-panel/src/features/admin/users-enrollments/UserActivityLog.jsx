@@ -559,7 +559,7 @@ export default function UserActivityLog() {
 
       {/* 3. Search, Filter Chips & View Mode Bar (Timeline / Table / Charts) */}
       <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs p-3 space-y-3">
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 justify-between">
+        <div className="flex flex-wrap items-center gap-2.5 justify-between">
           {/* Enhanced Search Input */}
           <div className="w-full sm:w-72">
             <SearchInput
@@ -572,7 +572,7 @@ export default function UserActivityLog() {
           </div>
 
           {/* 3-Way View Mode Toggle: Timeline vs Table vs Charts */}
-          <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl shrink-0 max-w-full overflow-x-auto">
             <button
               onClick={() => setViewMode("timeline")}
               className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition-all tap-feedback shrink-0 ${

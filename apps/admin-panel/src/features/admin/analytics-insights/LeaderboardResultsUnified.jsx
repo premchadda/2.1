@@ -804,7 +804,7 @@ export default function LeaderboardResultsUnified() {
               </div>
 
               {/* Sort By Pills */}
-              <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl shrink-0 self-end lg:self-center">
+              <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl shrink-0 self-end lg:self-center max-w-full overflow-x-auto">
                 {[
                   { id: "score", label: "Highest Score" },
                   { id: "time", label: "Fastest Pace" },

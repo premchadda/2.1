@@ -547,7 +547,7 @@ export default function ServerLogsManager() {
           </div>
 
           {/* Global Actions — single row, horizontally scrollable on tiny screens */}
-          <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0 overflow-x-auto scrollbar-none">
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap min-w-0 overflow-x-auto scrollbar-none">
             {/* Add to Home Screen — install as app to see logs directly */}
             {!isStandalone && (
               <button
@@ -813,7 +813,7 @@ export default function ServerLogsManager() {
           </div>
 
           {/* Explicit filter controls */}
-          <div className="flex items-center gap-1.5 flex-nowrap shrink-0 overflow-x-auto scrollbar-none">
+          <div className="flex items-center gap-1.5 flex-nowrap min-w-0 overflow-x-auto scrollbar-none">
             <div className="relative shrink-0">
               <Sliders className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
               <select
