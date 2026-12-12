@@ -469,3 +469,77 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     expect(sql).toMatch(/must be valid UUIDs/);
   });
 });
+
+describe("Answer save receipts", () => {
+  const lastSavedAt = "2026-12-12T05:00:00.000Z";
+  const row = () => ({
+    id: 200,
+    user_id: 42,
+    test_id: 10,
+    status: "in_progress",
+    started_at: new Date().toISOString(),
+    client_seq: 12,
+    metadata: { answerSave: { savedAt: lastSavedAt } },
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFindTest.mockResolvedValue({
+      id: 10,
+      duration: 60,
+      isActive: true,
+      timingConfig: { mode: "overall" },
+    });
+    mockFindAttemptByIdentifier.mockImplementation(async (_db, collection) =>
+      collection === "attempts" ? row() : null,
+    );
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE") ? [row()] : [],
+    }));
+    mockDbUpdateById.mockResolvedValue({ id: 200 });
+    mockDbFind.mockResolvedValue([]);
+  });
+
+  const save = (overrides = {}) =>
+    invokeFinalHandler(testRouter, "put", "/:testId/autosave", {
+      params: { testId: 10 },
+      body: {
+        attemptId: 200,
+        answers: [],
+        markedForReview: [],
+        timeSpent: 2,
+        baseClientSeq: 12,
+        clientSeq: 13,
+        ...overrides,
+      },
+    });
+
+  it("acknowledges the new revision and records the answer timestamp only after commit", async () => {
+    const result = await save();
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toMatchObject({
+      success: true,
+      clientSeq: 13,
+      savedAt: expect.any(String),
+    });
+    const [, , updated] = mockDbUpdateById.mock.calls[0];
+    expect(updated).toMatchObject({
+      answers: [],
+      markedForReview: [],
+      client_seq: 13,
+      metadata: { answerSave: { savedAt: result.body.savedAt } },
+    });
+    expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+  });
+
+  it("reports a changed base revision without accepting the save", async () => {
+    const result = await save({ baseClientSeq: 11 });
+    expect(result.body).toMatchObject({
+      skipped: "stale_autosave",
+      clientSeq: 12,
+      savedAt: lastSavedAt,
+    });
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+  });
+});

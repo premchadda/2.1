@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import {
   Brain,
@@ -93,6 +93,9 @@ export default function QuizzesManager() {
 
   // Quiz Question Manager Sub-State
   const [quizQuestions, setQuizQuestions] = useState([]);
+  const [membershipState, setMembershipState] = useState("ready");
+  const [membershipDirty, setMembershipDirty] = useState(false);
+  const editorRequest = useRef(0);
   const [showQuestionPicker, setShowQuestionPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");
   const [pickerLoading, setPickerLoading] = useState(false);
@@ -357,6 +360,10 @@ export default function QuizzesManager() {
 
   // Create / Edit Modal Opener
   const handleOpenCreateModal = () => {
+    editorRequest.current += 1;
+    setMembershipState("ready");
+    setMembershipDirty(false);
+    setShowQuestionPicker(false);
     setEditingQuiz(null);
     setPickerSearch("");
     const defaultSubject =
@@ -382,6 +389,11 @@ export default function QuizzesManager() {
   };
 
   const handleOpenEditModal = async (q) => {
+    const request = ++editorRequest.current;
+    setMembershipState("loading");
+    setMembershipDirty(false);
+    setQuizQuestions([]);
+    setShowQuestionPicker(false);
     setEditingQuiz(q);
     const parsedTags = Array.isArray(q.tags)
       ? q.tags
@@ -418,42 +430,52 @@ export default function QuizzesManager() {
       isPro: q.isPro || q.is_pro || false,
       status: q.status || (q.isActive || q.is_active ? "active" : "draft"),
       tags: parsedTags,
-      expectedVersion: q.version ?? null,
+      expectedVersion: Number(q.version ?? 1),
     });
-
-    // Find questions linked to this quiz via API and fallback to local cache
-    const quizId = q.id || q._id;
-    const storedIds = Array.isArray(q.question_ids)
-      ? q.question_ids
-      : Array.isArray(q.questionIds)
-        ? q.questionIds
-        : [];
-    let linked;
-    try {
-      const qParams = { quizId, limit: 500 };
-      if (storedIds.length > 0) {
-        qParams.ids = storedIds.join(",");
-      }
-      const res = await adminAPI.apiClient.get("/admin/questions", {
-        params: qParams,
-      });
-      linked = res.data?.data || res.data || [];
-    } catch (e) {
-      logger.warn(
-        "Could not fetch quiz questions via API, falling back to local pool:",
-        e,
-      );
-      linked = allQuestions.filter(
-        (item) =>
-          String(item.quiz_id || item.quizId || item.test_id || item.testId) ===
-            String(quizId) ||
-          storedIds.map(String).includes(String(item.id || item._id)),
-      );
-    }
-    setQuizQuestions(linked);
 
     setActiveFormTab("basic");
     setShowFormModal(true);
+    const quizId = encodeURIComponent(String(q.id ?? q._id));
+    try {
+      const response = await adminAPI.apiClient.get(
+        `/admin/quizzes/${quizId}/membership`,
+      );
+      const { questionIds, version } = response.data?.data ?? {};
+      if (!Array.isArray(questionIds) || version !== Number(q.version ?? 1))
+        throw new Error(
+          "Quiz membership is unavailable or changed. Reopen the latest quiz.",
+        );
+      const rows = [];
+      // Bound each lookup and use IDs, not the first page of a global picker.
+      for (let i = 0; i < questionIds.length; i += 100) {
+        if (request !== editorRequest.current) return;
+        const ids = questionIds.slice(i, i + 100);
+        const details = await adminAPI.apiClient.get("/admin/questions", {
+          params: {
+            ids: ids.join(","),
+            limit: ids.length,
+            includeInactive: true,
+          },
+        });
+        const page = details.data?.data ?? details.data;
+        if (!Array.isArray(page))
+          throw new Error("Unexpected question response");
+        rows.push(...page);
+      }
+      const byId = new Map(
+        rows.map((item) => [String(item.id ?? item._id), item]),
+      );
+      const ordered = questionIds.map((id) => byId.get(String(id)));
+      if (ordered.some((item) => !item))
+        throw new Error("One or more linked questions could not be loaded");
+      if (request !== editorRequest.current) return;
+      setQuizQuestions(ordered);
+      setMembershipState("ready");
+    } catch (err) {
+      if (request !== editorRequest.current) return;
+      logger.warn("Quiz question editing is unavailable:", err);
+      setMembershipState("unavailable");
+    }
   };
 
   // Duplicate Quiz - fixed to query live linked questions, not truncated 200-item sample
@@ -511,7 +533,13 @@ export default function QuizzesManager() {
     }
 
     const targetStatus = statusOverride || formData.status || "active";
-    if (targetStatus === "active" && quizQuestions.length === 0) {
+    const writesMembership = !editingQuiz || membershipDirty;
+    if (writesMembership && membershipState !== "ready") return;
+    if (
+      writesMembership &&
+      targetStatus === "active" &&
+      quizQuestions.length === 0
+    ) {
       toast.error(
         "An active quiz must have at least 1 question (save as draft or add questions first)",
       );
@@ -575,8 +603,9 @@ export default function QuizzesManager() {
       tags: cleanTags,
       status: targetStatus,
       is_active: targetStatus === "active",
-      totalQuestions: quizQuestions.length,
-      questionIds: quizQuestions.map((q) => q.id || q._id),
+      ...(writesMembership
+        ? { questionIds: quizQuestions.map((q) => q.id ?? q._id) }
+        : {}),
       ...(editingQuiz && formData.expectedVersion != null
         ? { expectedVersion: formData.expectedVersion }
         : {}),
@@ -1617,7 +1646,12 @@ export default function QuizzesManager() {
                     : "border-transparent text-gray-500 hover:text-gray-700"
                 }`}
               >
-                <span>❓ 2. Questions ({quizQuestions.length})</span>
+                <span>
+                  ❓ 2. Questions
+                  {membershipState === "ready"
+                    ? ` (${quizQuestions.length})`
+                    : ""}
+                </span>
               </button>
               <button
                 type="button"
@@ -2028,7 +2062,17 @@ export default function QuizzesManager() {
               )}
 
               {/* Tab 2: Questions Manager (Inside the Quiz) */}
-              {activeFormTab === "questions" && (
+              {activeFormTab === "questions" && membershipState !== "ready" && (
+                <p
+                  role="status"
+                  className="text-sm text-gray-600 dark:text-gray-300"
+                >
+                  {membershipState === "loading"
+                    ? "Loading linked questions…"
+                    : "The full question list could not be loaded. Reopen the quiz to retry; saving other edits will keep the existing questions."}
+                </p>
+              )}
+              {activeFormTab === "questions" && membershipState === "ready" && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
@@ -2100,11 +2144,12 @@ export default function QuizzesManager() {
 
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setMembershipDirty(true);
                               setQuizQuestions((prev) =>
                                 prev.filter((_, i) => i !== idx),
-                              )
-                            }
+                              );
+                            }}
                             className="p-1 text-gray-400 hover:text-rose-500 rounded-lg shrink-0"
                             title="Remove from quiz"
                           >
@@ -2135,6 +2180,7 @@ export default function QuizzesManager() {
                         <button
                           type="button"
                           onClick={() => {
+                            setMembershipDirty(true);
                             setQuizQuestions((previous) => [
                               ...previous,
                               question,

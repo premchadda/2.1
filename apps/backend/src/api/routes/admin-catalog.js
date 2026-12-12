@@ -88,6 +88,7 @@ const syncQuizQuestions = async (
   quizId,
   questionIds,
   existingClient = null,
+  { strict = false } = {},
 ) => {
   if (!quizId || !Array.isArray(questionIds)) return;
   const cleanIds = parseQuizQuestionIds(questionIds);
@@ -139,6 +140,7 @@ const syncQuizQuestions = async (
         }
       }
     } catch (m2mErr) {
+      if (strict) throw m2mErr;
       logger.warn("[Quizzes] quiz_questions M2M sync skipped:", m2mErr.message);
     }
   };
@@ -149,7 +151,10 @@ const syncQuizQuestions = async (
   }
 };
 
-const resolveExistingQuizQuestionIds = async (quiz) => {
+const resolveExistingQuizQuestionIds = async (
+  quiz,
+  { strict = false } = {},
+) => {
   const fromArray = parseQuizQuestionIds(
     quiz?.questionIds ?? quiz?.question_ids,
   );
@@ -176,7 +181,8 @@ const resolveExistingQuizQuestionIds = async (quiz) => {
       [quizId],
     );
     return parseQuizQuestionIds((qRes?.rows || []).map((r) => r.id));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 };
@@ -237,13 +243,24 @@ const handleUpdateQuiz = asyncHandler(async (req, res) => {
   }
 
   const normalized = normalizeQuizPayload(req.body);
+  // The membership writer derives count from the same ordered list.
+  const changesMembership = Array.isArray(normalized.question_ids);
+  if (changesMembership) {
+    normalized.question_ids = parseQuizQuestionIds(normalized.question_ids);
+    normalized.total_questions = normalized.question_ids.length;
+  } else {
+    delete normalized.total_questions;
+  }
+  const wasActive =
+    (existing.isActive ?? existing.is_active) !== false &&
+    existing.status !== "draft";
   const effectiveStatus = normalized.status ?? existing.status;
   const effectiveIsActive =
     normalized.is_active ?? existing.isActive ?? existing.is_active;
   const isActivatingOrActive =
     effectiveIsActive !== false && effectiveStatus !== "draft";
 
-  if (isActivatingOrActive) {
+  if (isActivatingOrActive && (changesMembership || !wasActive)) {
     const effectiveQuestionIds = Array.isArray(normalized.question_ids)
       ? normalized.question_ids
       : await resolveExistingQuizQuestionIds(existing);
@@ -264,6 +281,15 @@ const handleUpdateQuiz = asyncHandler(async (req, res) => {
 
   const nextVersion = Number(existing.version ?? 1) + 1;
   const updated = await runQuizTransaction(async (client) => {
+    const result = await client.query(
+      "SELECT version FROM quizzes WHERE id = $1 FOR UPDATE",
+      [existing.id ?? existing._id],
+    );
+    const locked = result.rows[0];
+    if (!locked) return null;
+    const lockedVersion = Number(locked.version ?? 1);
+    if (lockedVersion !== nextVersion - 1)
+      return { conflictVersion: lockedVersion };
     const updatedQuiz = await dbHelpers.updateById(
       "quizzes",
       req.params.id,
@@ -280,12 +306,21 @@ const handleUpdateQuiz = asyncHandler(async (req, res) => {
         updatedQuiz.id || req.params.id,
         normalized.question_ids,
         client,
+        { strict: true },
       );
     }
     return updatedQuiz;
   });
   if (!updated) {
     return res.status(404).json({ success: false, message: "Quiz not found" });
+  }
+  if (updated.conflictVersion != null) {
+    return res.status(409).json({
+      success: false,
+      code: "VERSION_CONFLICT",
+      message: "Quiz changed while saving.",
+      currentVersion: updated.conflictVersion,
+    });
   }
   await invalidateQuizCaches();
   res.json({ success: true, data: updated });
@@ -443,6 +478,32 @@ const normalizeQuizPayload = (body = {}) => {
   return payload;
 };
 
+router.get(
+  "/quizzes/:id/membership",
+  asyncHandler(async (req, res) => {
+    const quiz = await dbHelpers.findById("quizzes", req.params.id);
+    if (!quiz)
+      return res
+        .status(404)
+        .json({ success: false, message: "Quiz not found" });
+    const questionIds = await resolveExistingQuizQuestionIds(quiz, {
+      strict: true,
+    });
+    const recordedCount = Number(
+      quiz.totalQuestions ?? quiz.total_questions ?? questionIds.length,
+    );
+    if (recordedCount > questionIds.length) {
+      return res.status(409).json({
+        success: false,
+        message: "Recorded quiz membership is incomplete",
+      });
+    }
+    return res.json({
+      success: true,
+      data: { questionIds, version: Number(quiz.version ?? 1) },
+    });
+  }),
+);
 router.put("/quizzes/:id", handleUpdateQuiz);
 router.patch("/quizzes/:id", handleUpdateQuiz);
 
