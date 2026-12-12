@@ -429,7 +429,7 @@ function StudyMaterial() {
                                 aria-hidden="true"
                               />
                             </div>
-                            <div className="grid grid-cols-3 gap-2">
+                            <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-2">
                               <div
                                 className="h-11 rounded-lg skeleton-enhanced"
                                 aria-hidden="true"
@@ -638,7 +638,7 @@ function StudyMaterial() {
             )}
 
             {/* Stats */}
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-2">
               <div className="flex flex-col items-center p-2 bg-blue-50/40 dark:bg-blue-900/20 rounded-lg border border-blue-50">
                 <div className="flex items-center gap-1 text-blue-600 dark:text-blue-400 mb-0.5">
                   <Play className="w-3 h-3" />
@@ -1096,7 +1096,7 @@ function StudyMaterial() {
               Expert Study Tips
             </h3>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
             {[
               {
                 title: "Weak Subjects First",

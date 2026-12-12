@@ -501,16 +501,17 @@ class DataService {
   async getStudyMaterialById(id, options = {}) {
     if (!id) throw new ValidationError("Study material ID is required");
 
-    const key = this.cache.generateKey(`/study/${id}`);
+    const { chapter, ...cacheOptions } = options;
+    const key = this.cache.generateKey(`/study/${id}`, { chapter });
     return this.fetchWithCache(
       key,
       async () => {
-        const response = await studyAPI.getById(id);
+        const response = await studyAPI.getById(id, { chapter });
         return response.data?.data || response.data || null;
       },
       {
         ttl: this.cache.defaultTTL,
-        ...options,
+        ...cacheOptions,
       },
     );
   }

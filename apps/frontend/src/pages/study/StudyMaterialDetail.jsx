@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { getAccountStorageKey } from "../../shared/lib/accountStorage";
 import { getStudyMaterialById } from "../../shared/lib/dataService";
@@ -119,7 +119,11 @@ function StudyMaterialDetail() {
   const [subject, setSubject] = useState(null);
   const [loading, setLoading] = useState(true);
   const [expandedChapters, setExpandedChapters] = useState(() => new Set());
-  const [activeTab, setActiveTab] = useState("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const activeTab = ["all", "videos", "notes", "tests"].includes(requestedTab)
+    ? requestedTab
+    : "all";
   const [viewMode, setViewMode] = useState("hierarchy");
   const [collapsedParts, setCollapsedParts] = useState([]);
   const [collapsedUnits, setCollapsedUnits] = useState(() => new Set());
@@ -144,10 +148,21 @@ function StudyMaterialDetail() {
     });
   }, []);
 
-  const handleTabChange = useCallback((tabId) => {
-    setActiveTab(tabId);
+  const handleTabChange = (tabId) => {
+    if (tabId === activeTab) return;
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        if (tabId === "all") next.delete("tab");
+        else next.set("tab", tabId);
+        return next;
+      },
+      { preventScrollReset: true },
+    );
+  };
+  useEffect(() => {
     setExpandedChapters(new Set());
-  }, []);
+  }, [activeTab]);
   const [isViewModeMenuOpen, setIsViewModeMenuOpen] = useState(false);
 
   // Viewer states
@@ -779,7 +794,7 @@ function StudyMaterialDetail() {
             </div>
 
             {/* Hero Stats Badges */}
-            <div className="flex overflow-x-auto scrollbar-hide gap-1.5 sm:gap-2 pb-1 md:pb-0">
+            <div className="flex flex-wrap gap-1.5 sm:gap-2 pb-1 md:pb-0">
               {[
                 {
                   key: "videos",
@@ -870,12 +885,13 @@ function StudyMaterialDetail() {
           {/* Section 1: Content Tabs */}
           <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 sm:mx-0 max-w-none p-1 sm:p-1.5 relative">
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <div className="flex bg-gray-50 dark:bg-gray-900 rounded-xl p-1 overflow-x-auto scrollbar-hide flex-1 min-w-0 gap-1">
+              <div className="flex flex-wrap bg-gray-50 dark:bg-gray-900 rounded-xl p-1 flex-1 min-w-0 gap-1">
                 {tabs.map((tab) => (
                   <button
                     key={tab.id}
                     onClick={() => handleTabChange(tab.id)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-2 md:px-4 rounded-lg text-xs font-bold whitespace-nowrap transition-all duration-300 shrink-0 sm:flex-1 justify-center min-w-fit ${
+                    aria-pressed={activeTab === tab.id}
+                    className={`flex items-center gap-1.5 min-h-11 px-2.5 py-1.5 sm:px-3 md:px-4 rounded-lg text-xs font-bold transition-all duration-300 flex-1 justify-center ${
                       activeTab === tab.id
                         ? "bg-white dark:bg-gray-800 text-brand-start shadow-sm ring-1 ring-gray-100 dark:ring-gray-700"
                         : "text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300"
