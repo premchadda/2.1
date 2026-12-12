@@ -18,6 +18,7 @@ import { useDraggableScroll } from "../../shared/hooks/useDraggableScroll";
 import { checkIsLiveExpired } from "../../shared/utils/testClassification";
 import { dedupeById } from "../../shared/utils/dedupeById";
 import { getPublicTestimonials } from "../../shared/utils/publicCatalog";
+import { publicExamCategoriesQuery } from "../../shared/lib/publicExamCategoriesQuery";
 
 const categoryThemes = {
   ssc: {
@@ -181,9 +182,8 @@ function Home() {
         ...homeQueryDefaults,
       },
       {
-        queryKey: ["home-catalog", "categories", isAuthenticated],
-        queryFn: () => examAPI.getCategories(),
         ...homeQueryDefaults,
+        ...publicExamCategoriesQuery,
       },
       {
         queryKey: ["public-stats"],
@@ -228,7 +228,7 @@ function Home() {
     return dedupeById(exams.filter((exam) => exam.isActive)).slice(0, 6);
   }, [examsQuery.data]);
   const examCategories = useMemo(
-    () => dedupeById(categoriesQuery.data?.data?.data),
+    () => dedupeById(categoriesQuery.data),
     [categoriesQuery.data],
   );
   const platformStats = statsQuery.data;

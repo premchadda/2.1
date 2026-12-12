@@ -5,6 +5,7 @@ import { HelmetProvider } from "react-helmet-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import TestSeries from "../pages/tests/TestSeries";
 import AttemptedTestsCarouselSection from "../pages/tests/components/AttemptedTestsCarouselSection";
+import { getTests, testsAPI, userAPI } from "../shared/lib/dataService";
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
 const mockAuthState = vi.hoisted(() => ({
@@ -125,6 +126,35 @@ const renderWithProviders = (ui) => {
     </HelmetProvider>,
   );
 };
+
+it("uses the existing live and quiz directories without fetching the general catalog", async () => {
+  mockAuthState.user = { id: "user-1", enrolledSeries: [] };
+  userAPI.getEnrolledSeries.mockResolvedValueOnce({ data: { data: [] } });
+  mockGetAttempts.mockResolvedValueOnce({ data: { data: [] } });
+  testsAPI.getByTag.mockImplementation(async (tag) => ({
+    data: {
+      data: Array.from({ length: tag === "live-tests" ? 5 : 4 }, (_, i) => ({
+        id: `${tag}-${i}`,
+        title: `${tag} ${i}`,
+        accessType: "FREE",
+      })),
+    },
+  }));
+
+  renderWithProviders(<TestSeries />);
+
+  await waitFor(() => {
+    expect(screen.getByText(/quizzes in directory/)).toHaveTextContent(
+      /5 live • 4 quizzes in directory/,
+    );
+  });
+  expect(getTests).not.toHaveBeenCalled();
+  expect(testsAPI.getByTag.mock.calls.map(([tag]) => tag).sort()).toEqual([
+    "live-tests",
+    "quizzes",
+  ]);
+  testsAPI.getByTag.mockReset().mockResolvedValue({ data: { data: [] } });
+});
 
 describe("TestSeries Attempted Tests horizontal section", () => {
   beforeEach(() => {

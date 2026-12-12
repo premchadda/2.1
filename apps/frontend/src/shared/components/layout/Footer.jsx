@@ -1,15 +1,10 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getExamCategories } from "../../lib/dataService";
+import { publicExamCategoriesQuery } from "../../lib/publicExamCategoriesQuery";
 import { getPublishedExamLinks } from "../../utils/publicCatalog";
 
 export default function Footer({ isLeftNavMode = false }) {
-  const { data: categories } = useQuery({
-    queryKey: ["footer-exam-categories"],
-    queryFn: () => getExamCategories(),
-    staleTime: 10 * 60 * 1000,
-    retry: false,
-  });
+  const { data: categories } = useQuery(publicExamCategoriesQuery);
   const examLinks = getPublishedExamLinks(categories).slice(0, 4);
   return (
     <footer
