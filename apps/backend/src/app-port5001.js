@@ -31,13 +31,13 @@ import {
   dbHelpers,
   testConnection,
 } from "./infrastructure/database/postgres-helpers.js";
+import { createDatabaseReadiness } from "./infrastructure/database/readiness.js";
 import {
   runMigrations,
   previewMigrations,
 } from "./infrastructure/database/migrationRunner.js";
 import {
   warmPools,
-  verifyRuntimeDatabaseRoles,
   createMigrationPool,
   getServicePool,
 } from "../config/database-replicas.js";
@@ -397,11 +397,20 @@ app.use((_req, res, next) => {
 
 const getLocalNetworkIPs = () => {
   const ips = [];
-  for (const name in os.networkInterfaces()) {
-    for (const iface of os.networkInterfaces()[name]) {
-      if ((iface.family === "IPv4" || iface.family === 4) && !iface.internal)
-        ips.push(iface.address);
+  try {
+    for (const interfaces of Object.values(os.networkInterfaces())) {
+      for (const entry of interfaces ?? []) {
+        if (
+          (entry.family === "IPv4" || entry.family === 4) &&
+          !entry.internal
+        ) {
+          ips.push(entry.address);
+        }
+      }
     }
+  } catch (error) {
+    // LAN address discovery is optional in restricted runtimes.
+    logger.warn({ code: error?.code }, "Local network discovery unavailable");
   }
   return ips;
 };
@@ -601,7 +610,24 @@ app.get("/healthz", (_req, res) => {
   });
 });
 
+// Production readiness checks only the runtime database. Deep diagnostics
+// still run in non-production. No externally shared cache for either route.
+const checkProductionDatabase = createDatabaseReadiness(() =>
+  pool.query({ text: "SELECT 1", query_timeout: 1500 }),
+);
+const productionReadiness = async (res) => {
+  const healthy = await checkProductionDatabase();
+  return res
+    .set("Cache-Control", "no-store")
+    .status(healthy ? 200 : 503)
+    .json({
+      status: healthy ? "ok" : "degraded",
+      timestamp: new Date().toISOString(),
+    });
+};
+
 app.get("/health", async (req, res) => {
+  if (isProduction) return productionReadiness(res);
   const health = {
     status: "ok",
     timestamp: new Date().toISOString(),
@@ -622,12 +648,6 @@ app.get("/health", async (req, res) => {
     } catch {
       health.redis = "disconnected";
     }
-  }
-  if (process.env.NODE_ENV === "production") {
-    return res.status(health.status === "ok" ? 200 : 503).json({
-      status: health.status,
-      timestamp: health.timestamp,
-    });
   }
   const statusCode = health.status === "ok" ? 200 : 503;
   res.status(statusCode).json(health);
@@ -924,6 +944,7 @@ app.use(
 );
 
 app.get("/api/health", async (req, res) => {
+  if (isProduction) return productionReadiness(res);
   try {
     const dbHealth =
       typeof dbHelpers.healthCheck === "function"
@@ -948,15 +969,13 @@ app.get("/api/health", async (req, res) => {
     const redisHealth = getRedisStatus();
     const queueHealth = await getQueueStatus();
 
-    const isProd = process.env.NODE_ENV === "production";
-
     // Sanitize dbHealth to prevent info leakage
     const cleanDbHealth = {
       healthy: dbHealth.healthy,
       latencyMs: dbHealth.latencyMs,
       provider: dbHealth.provider,
     };
-    if (!isProd && dbHealth.error) {
+    if (dbHealth.error) {
       cleanDbHealth.error = dbHealth.error;
     }
 
@@ -966,7 +985,7 @@ app.get("/api/health", async (req, res) => {
       connected: redisHealth?.connected,
       status: redisHealth?.status,
     };
-    if (!isProd && redisHealth?.error) {
+    if (redisHealth?.error) {
       cleanRedisHealth.error = redisHealth.error;
     }
 
@@ -975,15 +994,8 @@ app.get("/api/health", async (req, res) => {
       enabled: queueHealth?.enabled,
       status: queueHealth?.status,
     };
-    if (!isProd && queueHealth?.error) {
+    if (queueHealth?.error) {
       cleanQueueHealth.error = queueHealth.error;
-    }
-
-    if (isProd) {
-      return res.status(cleanDbHealth.healthy ? 200 : 503).json({
-        status: cleanDbHealth.healthy ? "ok" : "degraded",
-        timestamp: new Date().toISOString(),
-      });
     }
 
     if (!cleanDbHealth.healthy) {
@@ -1299,41 +1311,41 @@ setupSwagger(app);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// Tables behind the hottest public routes. Running one cheap query each
-// before the listener accepts traffic primes pool connections, the catalog
-// caches (getSelectColumns/columnExists) and the Postgres plan cache, so the
-// first real user request does not pay the cold-DB penalty (observed ~12.5s
-// first-hit stalls on some boots when a request raced the first DB round-trip).
-const HOT_PRIME_TABLES = [
-  ["subscriptionPlans", "subscription plans"],
-  ["exams", "exams"],
-  ["tests", "tests"],
-  ["examCategories", "exam categories"],
-  ["testCategories", "test categories"],
-  ["testSeries", "test series"],
-  ["liveTests", "live tests"],
-  ["appSettings", "app settings"],
-];
-
-const primeHotTables = async () => {
-  if (process.env.PRIME_DB_OFF) return;
-  await Promise.allSettled(
-    HOT_PRIME_TABLES.map(async ([collection, label]) => {
-      const t = Date.now();
-      try {
-        await Promise.race([
-          dbHelpers.findReadOnly(collection, { isActive: true }, 50),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("prime timeout")), 5000),
-          ),
-        ]);
-        logger.info(`Hot table primed (${label}) in ${Date.now() - t}ms`);
-      } catch (e) {
-        logger.warn(`Hot table priming skipped (${label}): ${e.message}`);
-      }
-    }),
+// Optional warming never holds up the listener or scheduler startup.
+const enabledFlag = (value) =>
+  ["true", "1", "yes", "on"].includes(
+    String(value ?? "")
+      .trim()
+      .toLowerCase(),
   );
+const warmPublicCaches = async (signal) => {
+  if (
+    enabledFlag(process.env.WARMUP_OFF) ||
+    enabledFlag(process.env.PRIME_DB_OFF)
+  )
+    return;
+  let warmed = 0;
+  for (const path of [
+    "/api/settings/public",
+    "/api/exam-categories",
+    "/api/test-categories",
+    "/api/series",
+  ]) {
+    if (signal.aborted) break;
+    try {
+      const response = await fetch(`http://127.0.0.1:${PORT}${path}`, {
+        headers: { "x-request-id": "warmup" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+      });
+      await response.arrayBuffer();
+      if (response.ok) warmed++;
+    } catch {
+      // Best-effort only: do not retry while real traffic needs the pool.
+    }
+  }
+  if (!signal.aborted) logger.info({ warmed }, "Optional public caches warmed");
 };
+let warmupController;
 
 /**
  * Should this process apply pending migrations at boot?
@@ -1356,6 +1368,20 @@ const resolveMigrateAtBoot = () => {
 };
 
 const startServer = async () => {
+  const bootStartedAt = Date.now();
+  let phaseStartedAt = bootStartedAt;
+  const recordBootPhase = (phase) => {
+    const now = Date.now();
+    logger.info(
+      {
+        phase,
+        durationMs: now - phaseStartedAt,
+        elapsedMs: now - bootStartedAt,
+      },
+      "Backend boot phase",
+    );
+    phaseStartedAt = now;
+  };
   try {
     if (!isDevelopment && existsSync(READY_FILE)) unlinkSync(READY_FILE);
     const connected = await testConnection(5, 3000);
@@ -1363,6 +1389,7 @@ const startServer = async () => {
       logger.error("Failed to connect to database after multiple attempts");
       process.exit(1);
     }
+    recordBootPhase("database-connect");
     // Migration policy (see MIGRATION_BOOT_POLICY below).
     //
     // `npm run dev` runs Node --watch with `--watch-path src/infrastructure`,
@@ -1398,7 +1425,7 @@ const startServer = async () => {
       );
     }
 
-    await verifyRuntimeDatabaseRoles();
+    recordBootPhase("migrations");
     logger.info("Warming database connection pools...");
     try {
       const { writeWarmed, readWarmed } = await warmPools();
@@ -1406,8 +1433,10 @@ const startServer = async () => {
         `Connection pools warmed (write: ${writeWarmed}, read: ${readWarmed}).`,
       );
     } catch (e) {
+      if (e.code === "RLS_NOT_ENFORCED") throw e;
       logger.warn(`Pool warming failed (non-fatal): ${e.message}`);
     }
+    recordBootPhase("runtime-pools");
 
     logger.info("Initializing Redis and background queues...");
     await initRedis();
@@ -1415,37 +1444,26 @@ const startServer = async () => {
     const redisClient = getRedisClient();
     if (redisClient) global.redis = redisClient;
     initQueues();
+    recordBootPhase("redis-and-queues");
 
     logger.info("Initializing Event-Driven Message Broker...");
     await messageBroker.init();
     registerUserEventSubscribers();
+    recordBootPhase("message-broker");
 
     logger.info("Initializing WebSocket server...");
     const server = createServer(app);
     httpServer = server;
     await initWebSocket(server);
+    recordBootPhase("websocket");
 
     // FIX #11: Per-request timeout to bound runaway/abandoned connections.
     server.setTimeout(30000);
     server.headersTimeout = 31000;
 
-    logger.info("Priming hot-path database queries...");
-    if (isDevelopment) {
-      // In development, warm hot caches in parallel without blocking the HTTP listener
-      // so Vite frontend/admin dev servers don't wait an extra 5-35s on remote DB RTT.
-      primeHotTables().catch((e) => {
-        logger.warn(`Hot-table priming failed (non-fatal): ${e.message}`);
-      });
-    } else {
-      try {
-        await primeHotTables();
-      } catch (e) {
-        logger.warn(`Hot-table priming failed (non-fatal): ${e.message}`);
-      }
-    }
-
     logger.info("Starting server listener...");
     server.listen(PORT, "0.0.0.0", async () => {
+      recordBootPhase("listener");
       const localIPs = getLocalNetworkIPs();
       const primaryIP = localIPs[0] || "localhost";
       logger.info(`Server running on http://localhost:${PORT}`);
@@ -1496,43 +1514,6 @@ const startServer = async () => {
       logger.info(`[Queue] ${isQueueEnabled() ? "Enabled" : "Disabled"}`);
       logger.info(`Background initialization complete.`);
 
-      // PERF: pre-warm the most commonly hit public endpoints so the first
-      // real user request does not pay the cold-cache penalty (Redis + pool +
-      // query planner warmup was 1-2s on the first hit per route).
-      try {
-        const warmupPaths = [
-          "/api/settings/public",
-          "/api/exams",
-          "/api/exam-categories",
-          "/api/test-categories",
-          "/api/series",
-          "/api/tests",
-          "/api/live-tests?limit=10",
-          "/api/intelligence/top-performers?limit=5&seriesId=1",
-        ];
-        const warm = async (p) => {
-          try {
-            const res = await fetch(`http://127.0.0.1:${PORT}${p}`, {
-              headers: { "x-request-id": "warmup" },
-            });
-            await res.arrayBuffer().catch(() => {});
-          } catch {
-            /* best-effort only */
-          }
-        };
-        // Stagger warmup in batches of 2 to avoid saturating Postgres pool at boot
-        for (
-          let i = 0;
-          !process.env.WARMUP_OFF && i < warmupPaths.length;
-          i += 2
-        ) {
-          const batch = warmupPaths.slice(i, i + 2);
-          await Promise.allSettled(batch.map(warm));
-        }
-        logger.info(`Cache warmup complete (${warmupPaths.length} routes).`);
-      } catch (e) {
-        logger.warn(`Cache warmup failed (non-fatal): ${e.message}`);
-      }
       try {
         startScheduler();
         startOutboxPoller();
@@ -1599,6 +1580,11 @@ const startServer = async () => {
       } catch (err) {
         logger.error(`Failed to start schedulers: ${err.message}`);
       }
+      warmupController = new AbortController();
+      const signal = warmupController.signal;
+      setTimeout(() => {
+        void warmPublicCaches(signal);
+      }, 8000).unref();
       logger.info(
         `Available endpoints: /api/auth/*, /api/admin/*, /api/tests/*, /api/study/*`,
       );
@@ -1616,6 +1602,7 @@ const gracefulShutdown = async (signal, exitCode = 0) => {
   if (shutdownPromise) return shutdownPromise;
   shutdownPromise = (async () => {
     logger.info(`${signal} received. Shutting down gracefully...`);
+    warmupController?.abort();
     try {
       if (existsSync(READY_FILE)) unlinkSync(READY_FILE);
     } catch {

@@ -2330,12 +2330,22 @@ export const testConnection = async (maxAttempts = 1, initialDelayMs = 0) => {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const res = await pool.query("SELECT NOW()");
-      logger.info("PostgreSQL database connected (", res.rows[0].now, ")");
+      logger.info(
+        { databaseTime: res.rows[0]?.now },
+        "PostgreSQL database connected",
+      );
       return true;
     } catch (err) {
+      // Error strings can contain connection details. Keep the driver code
+      // for diagnosis without emitting credentials or the full connection URL.
+      const code = String(err?.code ?? "");
       logger.error(
-        `PostgreSQL Connection Error (attempt ${attempt}/${attempts}):`,
-        err.message,
+        {
+          attempt,
+          attempts,
+          code: /^[A-Z0-9_]{2,32}$/.test(code) ? code : "DB_CONNECT_ERROR",
+        },
+        "PostgreSQL connection attempt failed",
       );
       const isLastAttempt = attempt === attempts;
       if (!isLastAttempt && baseDelayMs > 0) {
