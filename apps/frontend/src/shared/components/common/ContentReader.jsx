@@ -169,25 +169,28 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
       role="dialog"
       aria-modal="true"
       aria-label={contentData?.title || "Study material reader"}
-      className="fixed inset-0 bg-gray-50 dark:bg-gray-900 z-[99999] overflow-y-auto animate-fade-in"
+      className="fixed inset-0 z-[99999] overflow-y-auto overscroll-contain bg-gray-50 dark:bg-gray-900 animate-fade-in"
     >
       {/* Header */}
-      <div className="sticky top-0 bg-white border-b border-gray-200 shadow-sm z-10">
-        <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
+      <div className="sticky top-0 z-10 border-b border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-900">
+        <div className="mx-auto flex max-w-3xl items-center justify-between px-3 py-2 sm:px-5 sm:py-3">
           <button
             type="button"
             onClick={onClose}
-            className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
             aria-label="Close reader"
           >
-            <X className="w-5 h-5 text-gray-600" aria-hidden="true" />
+            <X
+              className="w-5 h-5 text-gray-600 dark:text-gray-300"
+              aria-hidden="true"
+            />
           </button>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleShare}
-              className={`p-2 hover:bg-gray-100 rounded-lg transition-colors ${shareSuccess ? "text-green-600" : "text-gray-600"}`}
+              className={`p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors ${shareSuccess ? "text-green-600" : "text-gray-600 dark:text-gray-300"}`}
               title={shareSuccess ? "Link copied!" : "Share"}
               aria-label={shareSuccess ? "Link copied" : "Share"}
             >
@@ -201,7 +204,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
               type="button"
               onClick={handleBookmark}
               disabled={bookmarkLoading}
-              className={`p-2 hover:bg-gray-100 rounded-lg transition-colors ${isBookmarked ? "text-brand-start" : "text-gray-600"}`}
+              className={`p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors ${isBookmarked ? "text-brand-start" : "text-gray-600 dark:text-gray-300"}`}
               title={isBookmarked ? "Remove bookmark" : "Bookmark"}
               aria-label={isBookmarked ? "Remove bookmark" : "Bookmark"}
               aria-pressed={isBookmarked}
@@ -217,12 +220,12 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
       </div>
 
       {/* Content */}
-      <div className="max-w-4xl mx-auto px-4 py-8">
+      <div className="mx-auto min-w-0 max-w-3xl px-3 py-4 sm:px-5 sm:py-8">
         {/* Article Header */}
-        <article className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+        <article className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
           {/* Featured Image */}
           {contentData?.featuredImage && (
-            <div className="w-full h-80 bg-gray-100">
+            <div className="aspect-[16/7] max-h-80 w-full bg-gray-100 dark:bg-gray-700">
               <img
                 loading="lazy"
                 decoding="async"
@@ -233,7 +236,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
             </div>
           )}
 
-          <div className="p-4 sm:p-6">
+          <div className="min-w-0 p-4 sm:p-8">
             {/* Category Badge */}
             {contentData?.category && (
               <div className="mb-4">
@@ -245,7 +248,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
             )}
 
             {/* Title */}
-            <h1 className="text-xl sm:text-2xl lg:text-4xl font-bold text-gray-900 dark:text-white mb-6">
+            <h1 className="mb-4 break-words text-xl font-bold text-gray-900 dark:text-white sm:mb-6 sm:text-3xl">
               {contentData?.title && String(contentData.title).trim() ? (
                 contentData.title
               ) : (
@@ -254,43 +257,40 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
             </h1>
 
             {/* Meta Information */}
-            <div className="flex flex-wrap items-center gap-4 text-sm text-gray-500 mb-8 pb-8 border-b border-gray-200">
-              {contentData?.author && (
-                <div className="flex items-center gap-2">
-                  <User className="w-4 h-4" />
-                  <span>{contentData.author}</span>
-                </div>
-              )}
-              {contentData?.date && (
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4" />
-                  <span>{new Date(contentData.date).toLocaleDateString()}</span>
-                </div>
-              )}
-              {contentData?.readTime && (
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4" />
-                  <span>{contentData.readTime} min read</span>
-                </div>
-              )}
-            </div>
+            {(contentData?.author ||
+              contentData?.date ||
+              contentData?.readTime) && (
+              <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-gray-200 pb-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-300 sm:mb-6 sm:pb-5">
+                {contentData?.author && (
+                  <div className="flex items-center gap-2">
+                    <User className="w-4 h-4" />
+                    <span>{contentData.author}</span>
+                  </div>
+                )}
+                {contentData?.date && (
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4" />
+                    <span>
+                      {new Date(contentData.date).toLocaleDateString()}
+                    </span>
+                  </div>
+                )}
+                {contentData?.readTime && (
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4" />
+                    <span>{contentData.readTime} min read</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Content Body */}
             <div
-              className="prose prose-lg max-w-none
-                prose-headings:font-bold prose-headings:text-gray-900
-                prose-h1:text-xl sm:text-2xl lg:text-3xl prose-h2:text-2xl prose-h3:text-xl
-                prose-p:text-gray-700 prose-p:leading-relaxed prose-p:mb-4
-                prose-a:text-brand-start prose-a:no-underline hover:prose-a:underline
-                prose-strong:text-gray-900 prose-strong:font-semibold
-                prose-ul:list-disc prose-ul:ml-6 prose-ul:mb-4
-                prose-ol:list-decimal prose-ol:ml-6 prose-ol:mb-4
-                prose-li:text-gray-700 prose-li:mb-2
-                prose-blockquote:border-l-4 prose-blockquote:border-brand-start 
-                prose-blockquote:pl-4 prose-blockquote:italic prose-blockquote:text-gray-600
-                prose-code:bg-gray-100 prose-code:px-1 prose-code:py-0.5 prose-code:rounded
-                prose-pre:bg-gray-900 prose-pre:text-gray-100 prose-pre:p-4 prose-pre:rounded-lg
-                prose-img:rounded-lg prose-img:shadow-md prose-img:my-6"
+              className="prose prose-base mx-auto max-w-prose min-w-0 [overflow-wrap:anywhere] dark:prose-invert sm:prose-lg
+                prose-p:leading-relaxed prose-img:h-auto prose-img:max-w-full prose-img:rounded-lg
+                prose-pre:overflow-x-auto prose-pre:[overflow-wrap:normal]
+                [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto
+                [&_table]:[overflow-wrap:normal]"
               dangerouslySetInnerHTML={{
                 __html: safeContent,
               }}
@@ -298,8 +298,8 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
 
             {/* Tags */}
             {contentData?.tags && contentData.tags.length > 0 && (
-              <div className="mt-12 pt-8 border-t border-gray-200">
-                <h2 className="text-sm font-semibold text-gray-900 mb-3">
+              <div className="mt-12 pt-8 border-t border-gray-200 dark:border-gray-700">
+                <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">
                   Tags
                 </h2>
                 <div className="flex flex-wrap gap-2">
@@ -308,7 +308,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
                       key={
                         typeof tag === "string" ? tag : (tag?.id ?? tag?.title)
                       }
-                      className="px-3 py-1 bg-gray-100 text-gray-700 text-sm rounded-full hover:bg-gray-200 transition-colors cursor-pointer"
+                      className="px-3 py-1 bg-gray-100 text-gray-700 text-sm rounded-full hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 transition-colors cursor-pointer"
                     >
                       #{tag}
                     </span>
@@ -319,20 +319,22 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
 
             {/* Related Content */}
             {contentData?.related && contentData.related.length > 0 && (
-              <div className="mt-12 pt-8 border-t border-gray-200">
-                <h3 className="text-lg font-bold text-gray-900 mb-4">
+              <div className="mt-12 pt-8 border-t border-gray-200 dark:border-gray-700">
+                <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
                   Related Content
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {contentData.related.map((item) => (
                     <div
                       key={item.id || item._id || item.title}
-                      className="p-4 border border-gray-200 rounded-lg hover:border-brand-start transition-colors cursor-pointer"
+                      className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:border-brand-start transition-colors cursor-pointer"
                     >
-                      <h4 className="font-semibold text-gray-900 mb-1">
+                      <h4 className="font-semibold text-gray-900 dark:text-white mb-1">
                         {item.title}
                       </h4>
-                      <p className="text-sm text-gray-600">{item.excerpt}</p>
+                      <p className="text-sm text-gray-600 dark:text-gray-300">
+                        {item.excerpt}
+                      </p>
                     </div>
                   ))}
                 </div>
@@ -343,9 +345,11 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
 
         {/* Discussion Section */}
         {contentData?.allowComments && (
-          <div className="mt-8 bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
-            <h3 className="text-xl font-bold text-gray-900 mb-6">Discussion</h3>
-            <p className="text-gray-500 text-center py-8">
+          <div className="mt-8 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800 sm:p-8">
+            <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6">
+              Discussion
+            </h3>
+            <p className="text-gray-600 dark:text-gray-300 text-center py-8">
               Join the discussion
             </p>
             <div className="mt-4">

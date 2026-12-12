@@ -2338,7 +2338,7 @@ function TestsManager() {
               ),
             }
           : {}),
-        ...(data.tags
+        ...(typeof data.tags === "string"
           ? {
               tags: data.tags
                 .split(",")

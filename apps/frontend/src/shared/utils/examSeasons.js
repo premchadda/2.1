@@ -102,7 +102,7 @@ const safeLink = (...values) => {
 const isExamEvent = (event) => /exam|tier|cbe|cbt/i.test(event ?? "") &&
   !/result|notification|notice|admit|application|registration/i.test(event);
 
-const meaningfulExamDate = (value) =>
+export const hasPublishedExamDate = (value) =>
   typeof value === "string" && value.trim() !== "" &&
   !/^(tba|tbd|n\/a|not announced|to be announced|to be notified|coming soon)\b/i.test(value.trim());
 
@@ -134,9 +134,15 @@ export function getPublishedExamContent(exam, cycle) {
   const eligibility = asRecord(row.eligibility ?? metadata.eligibility);
   const selectedDate = normalizeImportantDates(row.importantDates ?? row.important_dates ??
     metadata.importantDates ?? metadata.important_dates)
-    .find((item) => isExamEvent(item.event) && meaningfulExamDate(item.date));
+    .find((item) => isExamEvent(item.event) && hasPublishedExamDate(item.date));
   return {
-    overview: firstText(row.description, metadata.description, identity.description),
+    overview: firstText(
+      cycleRow.description,
+      asRecord(cycleRow.metadata).description,
+      matchingIdentity.description,
+      asRecord(matchingIdentity.metadata).description,
+      identity.year == null ? identity.description : undefined,
+    ),
     conductingBody: firstText(identity.conductingBody, identity.conducting_body, identityMetadata.conductingBody),
     examFrequency: firstText(identity.examFrequency, identity.exam_frequency, identityMetadata.examFrequency),
     examLevel: firstText(identity.examLevel, identity.exam_level, identityMetadata.examLevel),
@@ -145,10 +151,12 @@ export function getPublishedExamContent(exam, cycle) {
     ageRelaxation: firstText(row.ageRelaxation, row.age_relaxation, metadata.ageRelaxation, eligibility.ageRelaxation),
     selectionProcess: firstText(row.selectionProcess, row.selection_process, metadata.selectionProcess, metadata.selection_process),
     syllabus: resolveSyllabus(row.syllabus ?? metadata.syllabus),
+    generalSyllabusText:
+      identity.year == null ? firstText(identity.syllabus) : undefined,
     pattern: row.examPattern ?? row.exam_pattern ?? metadata.examPattern ?? metadata.exam_pattern,
     posts: firstList(row.posts, row.post_details, metadata.posts, metadata.post_details),
     preparation: asRecord(identityMetadata.preparation),
-    examDate: selectedDate?.date ?? [row.tier1ExamDate, row.exam_date].find(meaningfulExamDate),
+    examDate: selectedDate?.date ?? [row.tier1ExamDate, row.exam_date].find(hasPublishedExamDate),
     examDateLabel: firstText(row.examDateLabel, metadata.examDateLabel, metadata.exam_date_label, selectedDate?.event) || "Exam date",
     notificationUrl: safeLink(row.notificationUrl, row.notification_url, row.notificationPdf, metadata.notificationUrl, metadata.notification_url),
     applicationUrl: safeLink(row.applicationUrl, row.application_url, row.applyOnline, metadata.applicationUrl, metadata.application_url),
@@ -192,8 +200,8 @@ export function getPublishedExamDates(cycle, exam) {
     ["Result", row.resultDate, /result/i, null],
   ];
   for (const [event, date, sameEvent, source] of datesToAdd) {
-    if (meaningfulExamDate(date) &&
-      !items.some((item) => sameEvent.test(item.event) && meaningfulExamDate(item.date))) {
+    if (hasPublishedExamDate(date) &&
+      !items.some((item) => sameEvent.test(item.event) && hasPublishedExamDate(item.date))) {
       items.push({ event, date, source });
     }
   }

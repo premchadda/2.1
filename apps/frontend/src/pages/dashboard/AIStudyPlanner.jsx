@@ -269,7 +269,7 @@ function AIStudyPlanner() {
     date.getFullYear() === today.getFullYear();
 
   const { data: recommendations = [], isLoading: loadingRecs } = useQuery({
-    queryKey: ["intelligence-recommendations"],
+    queryKey: ["intelligence-recommendations", "planner", 10],
     queryFn: async () => {
       const res = await api.get("/api/intelligence/recommendations?limit=10");
       const rawData = res.data?.data;
@@ -295,7 +295,7 @@ function AIStudyPlanner() {
   });
 
   const { data: weakTopics = [] } = useQuery({
-    queryKey: ["intelligence-weak-topics"],
+    queryKey: ["intelligence-weak-topics", 3, 5],
     queryFn: async () => {
       const res = await api.get(
         "/api/intelligence/weak-topics?minAttempts=3&limit=5",

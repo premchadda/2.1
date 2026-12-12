@@ -83,6 +83,27 @@ describe("ExamInfo Syllabus tab", () => {
     expect(
       screen.queryByText(/syllabus has not been published yet/i),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("Unscoped syllabus to ignore")).not.toBeInTheDocument();
+  });
+
+  it("labels syllabus text from a yearless public record as a general reference", async () => {
+    const user = userEvent.setup();
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1 },
+    ]);
+    api.get.mockResolvedValue({
+      data: { data: { id: 1, title: "SSC CGL", year: null, syllabus: "Study topic: Analogies" } },
+    });
+    getExamYearlyData.mockResolvedValue({
+      data: { data: { 2026: {} } },
+    });
+
+    renderExam();
+    await openSyllabusTab(user);
+
+    expect(await screen.findByRole("heading", { name: "General syllabus reference" })).toBeInTheDocument();
+    expect(screen.getByText("Study topic: Analogies")).toBeInTheDocument();
+    expect(screen.getByText(/cycle-specific syllabus has not been published yet/i)).toBeInTheDocument();
   });
 
   it("does not invent a syllabus when the database syllabus is empty", async () => {
@@ -122,5 +143,56 @@ describe("ExamInfo Syllabus tab", () => {
     expect(
       await screen.findByText(/syllabus has not been published yet/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("ExamInfo Overview guide", () => {
+  it("shows published paragraphs, cycle milestones, and their source link", async () => {
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1 },
+    ]);
+    getExamYearlyData.mockResolvedValue({
+      data: {
+        data: {
+          2026: {
+            description: "First published paragraph.\r\n\r\nSecond published paragraph.",
+            importantDates: [
+              {
+                event: "Final application date",
+                date: "2026-07-01",
+                status: "Revised",
+                source: "https://ssc.gov.in/example-notice",
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    renderExam();
+
+    const guide = await screen.findByRole("article", { name: "About This Exam" });
+    expect(guide).toHaveTextContent("First published paragraph.");
+    expect(guide).toHaveTextContent("Second published paragraph.");
+    expect(guide).toHaveTextContent("2026 recruitment timeline");
+    expect(guide).toHaveTextContent(/1 Jul 2026\s*\(Revised\)/);
+    expect(screen.getByRole("link", { name: "Source for Final application date" })).toHaveAttribute(
+      "href",
+      "https://ssc.gov.in/example-notice",
+    );
+  });
+
+  it("does not show a dated description in a different recruitment year", async () => {
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1, year: 2025, description: "2025 cycle details" },
+    ]);
+    getExamYearlyData.mockResolvedValue({ data: { data: { 2026: { vacancy: 500 } } } });
+
+    renderExam();
+
+    const guide = await screen.findByRole("article", { name: "About This Exam" });
+    expect(guide).toHaveTextContent("Exam overview is not published yet.");
+    expect(guide).not.toHaveTextContent("2025 cycle details");
+    expect(guide).not.toHaveTextContent("recruitment timeline");
   });
 });

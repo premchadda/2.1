@@ -12,11 +12,13 @@ const accessibleUrl = (url) =>
     : null;
 
 async function readIdentityGraph(db, questionId) {
+  const emptyGraph = { families: [], variants: [] };
   try {
     const { rows: available } = await db.query(
       "SELECT to_regclass('public.official_question_occurrence_revisions') IS NOT NULL AS enabled",
     );
-    if (!available[0]?.enabled) return { families: [], variants: [] };
+    if (!available[0]?.enabled)
+      return { ...emptyGraph, identityGraphStatus: "not_configured" };
 
     const { rows } = await db.query(
       `SELECT family.id AS "familyId", family.title AS "familyTitle",
@@ -35,6 +37,7 @@ async function readIdentityGraph(db, questionId) {
       [questionId],
     );
     return {
+      identityGraphStatus: "ready",
       families: rows.length
         ? [{ id: rows[0].familyId, title: rows[0].familyTitle }]
         : [],
@@ -43,7 +46,9 @@ async function readIdentityGraph(db, questionId) {
       ),
     };
   } catch {
-    return { families: [], variants: [] };
+    // Keep origin, taxonomy and placements usable, without reporting a failed
+    // family lookup as proof that no connections exist.
+    return { ...emptyGraph, identityGraphStatus: "unavailable" };
   }
 }
 

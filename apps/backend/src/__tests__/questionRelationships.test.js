@@ -108,6 +108,7 @@ it("reports stored provenance, placement visibility, asset integrity, and anonym
   });
   expect(result).toMatchObject({
     questionId: 8,
+    identityGraphStatus: "ready",
     occurrence: {
       officialPaperId: "paper-2026",
       officialQuestionId: "q-18",
@@ -146,6 +147,7 @@ it("keeps unaffiliated question relationships empty and skips unlinked asset loo
   await expect(readQuestionRelationships(db, { id: 8 })).resolves.toMatchObject(
     {
       questionId: 8,
+      identityGraphStatus: "not_configured",
       occurrence: null,
       classification: {
         subject: null,
@@ -160,5 +162,26 @@ it("keeps unaffiliated question relationships empty and skips unlinked asset loo
   );
   expect(db.query.mock.calls.some(([sql]) => sql.includes("FROM assets"))).toBe(
     false,
+  );
+});
+
+it("does not present failed identity reads as absent family connections", async () => {
+  const db = {
+    query: jest.fn(async (sql) => {
+      if (sql.includes("to_regclass")) return { rows: [{ enabled: true }] };
+      if (sql.includes("FROM public.question_variants own"))
+        throw new Error("Identity query unavailable");
+      if (sql.includes("LEFT JOIN subject_subtopics"))
+        return { rows: [{ subject_id: 2, subject_title: "Reasoning" }] };
+      return { rows: [] };
+    }),
+  };
+  await expect(readQuestionRelationships(db, { id: 8 })).resolves.toMatchObject(
+    {
+      identityGraphStatus: "unavailable",
+      families: [],
+      variants: [],
+      classification: { subject: { id: 2, title: "Reasoning" } },
+    },
   );
 });

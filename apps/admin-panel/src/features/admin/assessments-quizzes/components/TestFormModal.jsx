@@ -693,19 +693,23 @@ export default function TestFormModal({
                             nextSeries,
                             stages,
                           );
-                          setFormData((previous) => {
-                            const keepStage =
-                              !previous.stageId ||
-                              nextStageOptions.some((stage) =>
-                                idsEqual(getEntityId(stage), previous.stageId),
-                              );
-                            return {
-                              ...previous,
-                              testSeriesId: nextSeriesId,
-                              stageId: keepStage ? previous.stageId : "",
-                              stageIds: keepStage ? previous.stageIds : "",
-                            };
-                          });
+                          const isStageAvailable = (id) =>
+                            nextStageOptions.some((stage) =>
+                              idsEqual(getEntityId(stage), id),
+                            );
+                          setFormData((previous) => ({
+                            ...previous,
+                            testSeriesId: nextSeriesId,
+                            stageId: isStageAvailable(previous.stageId)
+                              ? previous.stageId
+                              : "",
+                            stageIds: getTestStageIds(
+                              previous.stageId,
+                              previous.stageIds,
+                            )
+                              .filter(isStageAvailable)
+                              .join(", "),
+                          }));
                         }}
                         className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
                       >

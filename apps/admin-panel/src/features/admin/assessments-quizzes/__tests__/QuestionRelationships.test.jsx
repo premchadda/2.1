@@ -61,3 +61,32 @@ it("loads origin, uses and revision history only when opened", async () => {
   expect(screen.getByText("Variant question 9")).toBeTruthy();
   expect(screen.getByText("2026-corrected")).toBeTruthy();
 });
+
+it.each([
+  ["unavailable", "Question families could not be loaded."],
+  ["not_configured", "Question family data is not configured"],
+])(
+  "distinguishes %s graphs from absent family records",
+  async (status, message) => {
+    get.mockResolvedValueOnce({
+      data: {
+        data: {
+          classification: { subject: { id: 1, title: "Arithmetic" } },
+          placements: [],
+          assets: [],
+          revisions: [],
+          identityGraphStatus: status,
+          families: [],
+          variants: [],
+        },
+      },
+    });
+    render(<QuestionRelationships questionId="q-01" />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Question relationships" }),
+    );
+    expect(await screen.findByText(new RegExp(message))).toBeTruthy();
+    expect(screen.getByText("Arithmetic")).toBeTruthy();
+    expect(screen.queryByText("No question family recorded.")).toBeNull();
+  },
+);

@@ -47,6 +47,8 @@ function normalizeOptions(options) {
 function Flashcard({ card, onKnow, onNeedsReview, index }) {
   const [flipped, setFlipped] = useState(false);
   const [answered, setAnswered] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const responsePending = useRef(false);
   const [result, setResult] = useState(null);
 
   // Reset flip state when card changes
@@ -57,22 +59,36 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
   }, [card?.id, card?.question_id]);
 
   const handleFlip = useCallback(() => {
-    if (!answered) setFlipped((prev) => !prev);
+    if (!answered && !responsePending.current) setFlipped((prev) => !prev);
   }, [answered]);
 
-  const handleKnow = useCallback(() => {
-    if (answered) return;
-    setAnswered(true);
-    setResult("known");
-    onKnow(card);
-  }, [answered, card, onKnow]);
+  const recordResponse = useCallback(
+    async (record, nextResult) => {
+      if (answered || responsePending.current) return;
+      responsePending.current = true;
+      setSaving(true);
+      try {
+        if (await record(card)) {
+          setAnswered(true);
+          setResult(nextResult);
+          return;
+        }
+        responsePending.current = false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [answered, card],
+  );
 
-  const handleNeedsReview = useCallback(() => {
-    if (answered) return;
-    setAnswered(true);
-    setResult("needs_review");
-    onNeedsReview(card);
-  }, [answered, card, onNeedsReview]);
+  const handleKnow = useCallback(
+    () => recordResponse(onKnow, "known"),
+    [onKnow, recordResponse],
+  );
+  const handleNeedsReview = useCallback(
+    () => recordResponse(onNeedsReview, "needs_review"),
+    [onNeedsReview, recordResponse],
+  );
 
   // Keyboard navigation shortcuts
   useEffect(() => {
@@ -209,7 +225,7 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
             <button
               type="button"
               onClick={handleFlip}
-              disabled={answered}
+              disabled={answered || saving}
               className="w-full min-h-[44px] py-3 px-4 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl sm:rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md hover:shadow-indigo-500/20 transition-all motion-reduce:transition-none cursor-pointer group active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800 disabled:opacity-50"
             >
               <RotateCw
@@ -283,7 +299,7 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
               <button
                 type="button"
                 onClick={handleNeedsReview}
-                disabled={answered}
+                disabled={answered || saving}
                 className="min-h-[44px] py-3 px-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition motion-reduce:transition-none flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
               >
                 <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -296,7 +312,7 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
               <button
                 type="button"
                 onClick={handleKnow}
-                disabled={answered}
+                disabled={answered || saving}
                 className="min-h-[44px] py-3 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl sm:rounded-2xl transition motion-reduce:transition-none flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-800"
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -509,7 +525,7 @@ export default function SpacedRepetition() {
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  const fetchDueRevisions = useCallback(async (signal) => {
+  const fetchDueRevisions = useCallback(async (signal = signalRef.current) => {
     try {
       setLoading(true);
       signalRef.current = signal;
@@ -555,13 +571,16 @@ export default function SpacedRepetition() {
 
   const handleKnow = useCallback(
     async (card) => {
+      const signal = signalRef.current;
       try {
         await aiAPI.completeRevision(card.question_id, true);
-        if (signalRef.current?.aborted) return;
+        if (signal?.aborted) return false;
         setSessionStats((prev) => ({ ...prev, known: prev.known + 1 }));
         timerRef.current = setTimeout(moveToNext, 600);
+        return true;
       } catch {
-        toast.error("Failed to record response");
+        if (!signal?.aborted) toast.error("Failed to record response");
+        return false;
       }
     },
     [moveToNext],
@@ -569,13 +588,16 @@ export default function SpacedRepetition() {
 
   const handleNeedsReview = useCallback(
     async (card) => {
+      const signal = signalRef.current;
       try {
         await aiAPI.completeRevision(card.question_id, false);
-        if (signalRef.current?.aborted) return;
+        if (signal?.aborted) return false;
         setSessionStats((prev) => ({ ...prev, review: prev.review + 1 }));
         timerRef.current = setTimeout(moveToNext, 600);
+        return true;
       } catch {
-        toast.error("Failed to record response");
+        if (!signal?.aborted) toast.error("Failed to record response");
+        return false;
       }
     },
     [moveToNext],

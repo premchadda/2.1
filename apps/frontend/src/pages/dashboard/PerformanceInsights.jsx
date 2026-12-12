@@ -85,7 +85,7 @@ function PerformanceInsights() {
     isError: errorWeak = false,
     isLoading: loadingWeak,
   } = useQuery({
-    queryKey: ["intelligence-weak-topics"],
+    queryKey: ["intelligence-weak-topics", 3, 10],
     queryFn: async () => {
       const res = await api.get(
         "/api/intelligence/weak-topics?minAttempts=3&limit=10",
@@ -101,7 +101,7 @@ function PerformanceInsights() {
     isError: errorRecs = false,
     isLoading: loadingRecs,
   } = useQuery({
-    queryKey: ["intelligence-recommendations"],
+    queryKey: ["intelligence-recommendations", "insights", 6],
     queryFn: async () => {
       const res = await api.get("/api/intelligence/recommendations?limit=6");
       return res.data?.data || [];
