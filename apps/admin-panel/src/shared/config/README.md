@@ -73,3 +73,9 @@ plus `ALL_EMOJIS`. Every map has a `'default'` fallback key.
 | Add an exam or section preset | `sectionPresets.js` | Use the official cycle notice and keep section clocks in seconds. Applying a preset does not change existing rows. |
 | Gate a page behind coming-soon / maintenance | `comingSoonConfig.js` (`COMING_SOON_PAGES` / `SITE_CONFIG`) | Or toggle via backend sync (`updatePageComingSoonStatus`)                                                                                |
 | Add an image/thumbnail helper                | **Don't** — use `packages/shared-config/src/index.js`       | `assetConfig.js` here is a deprecated shim                                                                                               |
+
+## Exam schemes and syllabus references
+
+Select the notice cycle and the correct paper, qualification level, discipline or post. These are **section creation templates**, not an automatic update to saved tests, an exam-info syllabus import, or a simulator for typing, physical and medical stages. The official notice and syllabus reference in the preview are the authority for scope and accommodations.
+
+For a shared-clock paper, set the test duration to the paper duration and leave sectional timing off. Legacy section rows still need positive durations; do not sum those repeated durations. An official indicative question split is not a quota guarantee. Railway negative marks retain the existing two-decimal representation (0.33 for one third).

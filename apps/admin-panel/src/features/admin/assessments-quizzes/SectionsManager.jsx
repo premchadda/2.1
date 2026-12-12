@@ -169,16 +169,20 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
       </div>
 
       {/* Summary bar */}
-      <div className="px-4 py-2 bg-indigo-50/50 border-b border-indigo-100 flex items-center gap-4 text-xs text-indigo-700">
+      <div className="px-4 py-2 bg-indigo-50/50 border-b border-indigo-100 flex flex-wrap items-center gap-4 text-xs text-indigo-700">
         <span className="font-semibold">{preset.label}</span>
         <span className="text-indigo-400">|</span>
         <span>{presetSections.length} sections total</span>
         {totalNewQs > 0 && <span>{totalNewQs} new questions</span>}
         {totalNewMarks > 0 && <span>{totalNewMarks} new marks</span>}
-        {totalNewTime > 0 && (
-          <span>
-            {Math.round(totalNewTime / 60)} min across new section clocks
-          </span>
+        {preset.timingMode === "shared" ? (
+          <span>{preset.paperDurationMinutes} min shared paper clock</span>
+        ) : (
+          totalNewTime > 0 && (
+            <span>
+              {Math.round(totalNewTime / 60)} min across new section clocks
+            </span>
+          )
         )}
         {preset.source && (
           <a
@@ -190,6 +194,7 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
             Official notice
           </a>
         )}
+        {preset.syllabusReference && <span>{preset.syllabusReference}</span>}
       </div>
 
       {/* Sections list */}
@@ -252,7 +257,7 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
                       -{section.negative_marks} neg •{" "}
                     </span>
                   )}
-                  {section.time_limit > 0 && (
+                  {preset.timingMode !== "shared" && section.time_limit > 0 && (
                     <span>{Math.round(section.time_limit / 60)} min</span>
                   )}
                 </span>

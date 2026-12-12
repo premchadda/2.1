@@ -98,3 +98,91 @@ describe("shared section preset catalog", () => {
     expect(preset("rrb-alp-cbt-2-part-b").sections[0].is_qualifying).toBe(true);
   });
 });
+
+describe("cycle and paper coverage", () => {
+  it("keeps the four CGL schemes separate, with the official Paper I split", () => {
+    const cgl = SECTION_PRESETS.filter((entry) => entry.exam === "CGL");
+    expect(cgl.map((entry) => entry.id)).toEqual([
+      "ssc-cgl-tier-1",
+      "ssc-cgl-tier-2-paper-1",
+      "ssc-cgl-tier-2-paper-2",
+      "ssc-cgl-tier-2-paper-3",
+    ]);
+    expect(
+      cgl.every((entry) => entry.cycleYear === 2026 && entry.syllabusReference),
+    ).toBe(true);
+    expect(
+      cgl[1].sections.map((section) => section.expected_questions),
+    ).toEqual([30, 30, 45, 25, 20, 0]);
+  });
+
+  it("separates the three Selection Post levels with identical clocks but distinct syllabus references", () => {
+    const entries = SECTION_PRESETS.filter(
+      (entry) => entry.exam === "Selection Post",
+    );
+    expect(entries.map((entry) => entry.variant)).toEqual([
+      "matriculation",
+      "higher-secondary",
+      "graduate",
+    ]);
+    expect(new Set(entries.map((entry) => entry.syllabusReference)).size).toBe(
+      3,
+    );
+    for (const entry of entries) {
+      expect(entry.sections.map((section) => section.time_limit)).toEqual([
+        900, 900, 900, 900,
+      ]);
+      expect(total(entry.sections, "expected_questions")).toBe(100);
+      expect(total(entry.sections, "total_marks")).toBe(200);
+      expect(
+        entry.sections.every((section) => section.negative_marks === 0.5),
+      ).toBe(true);
+    }
+  });
+
+  it("separates JE disciplines, Technician grades and police posts", () => {
+    const je = SECTION_PRESETS.filter(
+      (entry) => entry.exam_category === "RRB" && entry.exam === "JE",
+    );
+    expect(je).toHaveLength(6);
+    expect(je[0].sections.map((section) => section.expected_questions)).toEqual(
+      [30, 25, 15, 30],
+    );
+    for (const entry of je.slice(1)) {
+      expect(entry.timingMode).toBe("shared");
+      expect(entry.paperDurationMinutes).toBe(120);
+      expect(
+        entry.sections.map((section) => section.expected_questions),
+      ).toEqual([15, 15, 10, 10, 100]);
+      expect(entry.sections[4].name).toContain(entry.label.split(" — ")[1]);
+    }
+    const questions = (id) =>
+      preset(id).sections.map((section) => section.expected_questions);
+    expect(questions("rrb-technician-cen-02-2025-grade-1")).toEqual([
+      10, 15, 20, 20, 35,
+    ]);
+    expect(questions("rrb-technician-cen-02-2025-grade-3")).toEqual([
+      25, 25, 40, 10,
+    ]);
+    expect(questions("delhi-police-hc-awo-tpo-2025-cbe")).toEqual([
+      20, 25, 25, 20, 10,
+    ]);
+    expect(questions("delhi-police-hc-ministerial-2025-cbe")).toEqual([
+      20, 20, 25, 25, 10,
+    ]);
+    expect(preset("rpf-constable-si").source).not.toBe(
+      preset("rpf-constable-2024-cbt").source,
+    );
+  });
+
+  it("keeps official references in admin metadata, not the section write payload", () => {
+    const entry = preset("rrb-technician-cen-02-2025-grade-1");
+    const [section] = buildSectionPresetPayload(entry, 5);
+    expect(section.display_order).toBe(6);
+    expect(entry.syllabusReference).toBeTruthy();
+    expect(entry.source).toMatch(/^https:/);
+    expect(section.instructions).toBe(entry.description);
+    expect(section).not.toHaveProperty("timingMode");
+    expect(section).not.toHaveProperty("cycleYear");
+  });
+});
