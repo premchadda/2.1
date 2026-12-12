@@ -72,3 +72,59 @@ describe("boot migrations", () => {
     expect(client.release).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("production database readiness", () => {
+  afterEach(() => jest.useRealTimers());
+
+  it("returns quickly on a blocked checkout without stacking probes", async () => {
+    const { createDatabaseReadiness } =
+      await import("../infrastructure/database/readiness.js");
+    jest.useFakeTimers();
+    let finish;
+    const testQuery = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const read = createDatabaseReadiness(testQuery, {
+      deadlineMs: 100,
+      successTtlMs: 1000,
+    });
+    const first = read();
+    const second = read();
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    const third = read();
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(third).resolves.toBe(false);
+    expect(testQuery).toHaveBeenCalledTimes(1);
+    finish();
+    await Promise.resolve();
+    await expect(read()).resolves.toBe(true);
+    expect(testQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches only a brief healthy reading and retries degraded probes", async () => {
+    const { createDatabaseReadiness } =
+      await import("../infrastructure/database/readiness.js");
+    let clock = 0;
+    const probe = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("DB unavailable"))
+      .mockResolvedValueOnce(null);
+    const read = createDatabaseReadiness(probe, {
+      now: () => clock,
+      successTtlMs: 1000,
+    });
+    await expect(read()).resolves.toBe(true);
+    await expect(read()).resolves.toBe(true);
+    expect(probe).toHaveBeenCalledTimes(1);
+    clock = 1000;
+    await expect(read()).resolves.toBe(false);
+    await expect(read()).resolves.toBe(true);
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+});
