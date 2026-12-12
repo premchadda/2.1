@@ -554,6 +554,9 @@ export default function VideoDetail() {
       try {
         setLoading(true);
         setError(null);
+        setChapters([]);
+        setAllSubjectVideos([]);
+        setSubjectTitle("");
 
         // Try the public video endpoint first
         try {
@@ -579,63 +582,62 @@ export default function VideoDetail() {
               navigate(canonicalUrl, { replace: true });
             }
 
-            // Fetch related videos from the same subject
-            if (videoData.subjectId || videoData.studyMaterialId) {
-              try {
-                const hierResponse = await api.get(
-                  "/api/study/videos/hierarchical",
-                  { signal: controller.signal },
-                );
-                if (controller.signal.aborted) return;
-                if (hierResponse.data.success) {
-                  const subjects = hierResponse.data.data;
-                  // First try matching subject by ID or slug
-                  let foundSubject = subjects.find(
-                    (s) =>
-                      (videoData.subjectId &&
-                        String(s.id ?? s._id) ===
+            // Playback shouldn't wait for the optional playlist. Keep these
+            // requests under the same abort controller when the video changes.
+            setShowPlayer(true);
+            setLoading(false);
+            if (
+              videoData.subjectId ||
+              videoData.studyMaterialId ||
+              _subjectSlug
+            ) {
+              const scope =
+                videoData.subjectSlug || videoData.subjectId || _subjectSlug;
+              void (async () => {
+                try {
+                  const response = await api.get(
+                    "/api/study/videos/hierarchical",
+                    {
+                      signal: controller.signal,
+                      params: scope ? { subject: scope } : undefined,
+                    },
+                  );
+                  if (controller.signal.aborted || !response.data?.success)
+                    return;
+                  const subjects = response.data.data || [];
+                  const foundSubject = subjects.find(
+                    (subject) =>
+                      (videoData.subjectId != null &&
+                        String(subject.id ?? subject._id) ===
                           String(videoData.subjectId)) ||
                       (videoData.subjectSlug &&
-                        s.slug === videoData.subjectSlug) ||
-                      (_subjectSlug && s.slug === _subjectSlug),
+                        subject.slug === videoData.subjectSlug) ||
+                      (_subjectSlug && subject.slug === _subjectSlug) ||
+                      subject.chapters?.some(
+                        (chapter) =>
+                          (chapter.videos || []).some(matchesVideo) ||
+                          chapter.topics?.some((topic) =>
+                            (topic.videos || []).some(matchesVideo),
+                          ),
+                      ),
                   );
-                  // Otherwise search by matching video
-                  if (!foundSubject) {
-                    foundSubject = subjects.find((s) => {
-                      const allVids =
-                        s.chapters?.flatMap((ch) => [
-                          ...(ch.videos || []),
-                          ...(ch.topics?.flatMap((t) => t.videos || []) || []),
-                        ]) || [];
-                      return allVids.some(matchesVideo);
-                    });
-                  }
-
-                  if (foundSubject) {
-                    setChapters(foundSubject.chapters || []);
-                    if (foundSubject.title) setSubjectTitle(foundSubject.title);
-                    const allVids =
-                      foundSubject.chapters?.flatMap((ch) => [
-                        ...(ch.videos || []),
-                        ...(ch.topics?.flatMap((t) => t.videos || []) || []),
-                      ]) || [];
-                    setAllSubjectVideos(allVids);
-                  } else if (allSubjectVideos.length === 0) {
-                    const flatVideos = subjects.flatMap(
-                      (s) =>
-                        s.chapters?.flatMap((ch) => [
-                          ...(ch.videos || []),
-                          ...(ch.topics?.flatMap((t) => t.videos || []) || []),
-                        ]) || [],
-                    );
-                    setAllSubjectVideos(flatVideos);
-                  }
+                  if (!foundSubject) return;
+                  const nextChapters = foundSubject.chapters || [];
+                  setChapters(nextChapters);
+                  if (foundSubject.title) setSubjectTitle(foundSubject.title);
+                  setAllSubjectVideos(
+                    nextChapters.flatMap((chapter) => [
+                      ...(chapter.videos || []),
+                      ...(chapter.topics?.flatMap(
+                        (topic) => topic.videos || [],
+                      ) || []),
+                    ]),
+                  );
+                } catch {
+                  // The selected video is already visible.
                 }
-              } catch {
-                // Hierarchical fetch failed, continue without playlist
-              }
+              })();
             }
-            setShowPlayer(true);
             return;
           }
         } catch {
@@ -990,7 +992,7 @@ export default function VideoDetail() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               onClick={() => setTheaterMode((prev) => !prev)}
               title="Toggle Theater View"
@@ -1011,7 +1013,7 @@ export default function VideoDetail() {
         >
           {/* Main Content / Video Stage */}
           <div
-            className={`${theaterMode ? "w-full" : "lg:col-span-2"} space-y-4`}
+            className={`${theaterMode ? "w-full" : "lg:col-span-2"} min-w-0 space-y-4`}
           >
             {/* Video Title, Status & Interactive Action Ribbon */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-100 dark:border-slate-800 p-3 sm:p-4 shadow-sm space-y-2">
@@ -1038,12 +1040,12 @@ export default function VideoDetail() {
                       )}
                     </div>
                   )}
-                  <h1 className="text-base sm:text-xl font-bold tracking-tight text-gray-900 dark:text-white text-balance leading-snug">
+                  <h1 className="text-base sm:text-xl font-bold tracking-tight text-gray-900 dark:text-white text-balance leading-snug break-words">
                     {video.title}
                   </h1>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {video.isEncrypted && (
                     <SecurityBadge
                       isEncrypted={video.isEncrypted}
@@ -1615,7 +1617,9 @@ export default function VideoDetail() {
           </div>
 
           {/* Sidebar Area */}
-          <div className={`${theaterMode ? "w-full" : "lg:col-span-1"}`}>
+          <div
+            className={`min-w-0 ${theaterMode ? "w-full" : "lg:col-span-1"}`}
+          >
             <div className="lg:sticky lg:top-20 space-y-4">
               <PlaylistSidebar
                 chapters={chapters}

@@ -8,9 +8,12 @@ export const studyAPI = {
     return apiClient.get(`/api/study/${slug}`)
   },
 
-  getById: (slugOrId) => {
-    if (!slugOrId) throw new ValidationError('Study material slug or ID is required')
-    return apiClient.get(`/api/study/${slugOrId}`)
+  getById: (slugOrId, { chapter } = {}) => {
+    if (!slugOrId)
+      throw new ValidationError("Study material slug or ID is required");
+    return apiClient.get(`/api/study/${encodeURIComponent(slugOrId)}`, {
+      params: chapter == null ? undefined : { chapter },
+    });
   },
 
   getChaptersBySlug: (slug) => {

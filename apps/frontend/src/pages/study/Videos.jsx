@@ -247,7 +247,7 @@ const TrendingCard = ({ video, progress = null }) => {
 
 // ── Loading Skeleton ────────────────────────────────────────
 const VideoSkeleton = () => (
-  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+  <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
     {[...Array(8)].map((_, i) => (
       <div
         key={i}
@@ -692,7 +692,7 @@ function Videos() {
         <div className="flex flex-col lg:flex-row gap-6">
           {/* LEFT: Subject sidebar */}
           <div className="lg:w-60 flex-shrink-0">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden sticky top-4 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden lg:sticky lg:top-4 shadow-sm">
               <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                 <h2 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-rose-500" /> Subjects
@@ -958,7 +958,7 @@ function Videos() {
 
                   {filteredVideos.length > 0 ? (
                     viewMode === "grid" ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                      <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
                         {filteredVideos.map((video, idx) => (
                           <VideoCard
                             key={video._id || idx}
