@@ -151,6 +151,8 @@ export function getPublishedExamContent(exam, cycle) {
     ageRelaxation: firstText(row.ageRelaxation, row.age_relaxation, metadata.ageRelaxation, eligibility.ageRelaxation),
     selectionProcess: firstText(row.selectionProcess, row.selection_process, metadata.selectionProcess, metadata.selection_process),
     syllabus: resolveSyllabus(row.syllabus ?? metadata.syllabus),
+    generalSyllabusText:
+      identity.year == null ? firstText(identity.syllabus) : undefined,
     pattern: row.examPattern ?? row.exam_pattern ?? metadata.examPattern ?? metadata.exam_pattern,
     posts: firstList(row.posts, row.post_details, metadata.posts, metadata.post_details),
     preparation: asRecord(identityMetadata.preparation),

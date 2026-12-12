@@ -1024,10 +1024,23 @@ function ExamInfoNew() {
                 {!publishedContent?.syllabus?.text &&
                   !publishedContent?.syllabus?.tier1 &&
                   !publishedContent?.syllabus?.tier2 && (
-                    <p className="rounded-2xl border border-gray-100 p-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-400">
-                      The syllabus has not been published yet. Check the
-                      official exam notification for the latest details.
-                    </p>
+                    <div className="rounded-2xl border border-gray-100 bg-white p-4 text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 sm:p-6">
+                      {publishedContent.generalSyllabusText && (
+                        <h2 className="mb-2 text-xl font-bold text-gray-900 dark:text-white">
+                          General syllabus reference
+                        </h2>
+                      )}
+                      <p>
+                        The cycle-specific syllabus has not been published yet.
+                        Check the official exam notification for the latest
+                        topics, marks and timings.
+                      </p>
+                      {publishedContent.generalSyllabusText && (
+                        <p className="mt-4 whitespace-pre-wrap break-words leading-relaxed">
+                          {publishedContent.generalSyllabusText}
+                        </p>
+                      )}
+                    </div>
                   )}
                 {publishedContent?.syllabus?.tier1 && (
                   <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-4 sm:p-6">

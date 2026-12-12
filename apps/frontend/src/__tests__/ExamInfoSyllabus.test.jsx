@@ -83,6 +83,27 @@ describe("ExamInfo Syllabus tab", () => {
     expect(
       screen.queryByText(/syllabus has not been published yet/i),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("Unscoped syllabus to ignore")).not.toBeInTheDocument();
+  });
+
+  it("labels syllabus text from a yearless public record as a general reference", async () => {
+    const user = userEvent.setup();
+    getExams.mockReset().mockResolvedValue([
+      { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1 },
+    ]);
+    api.get.mockResolvedValue({
+      data: { data: { id: 1, title: "SSC CGL", year: null, syllabus: "Study topic: Analogies" } },
+    });
+    getExamYearlyData.mockResolvedValue({
+      data: { data: { 2026: {} } },
+    });
+
+    renderExam();
+    await openSyllabusTab(user);
+
+    expect(await screen.findByRole("heading", { name: "General syllabus reference" })).toBeInTheDocument();
+    expect(screen.getByText("Study topic: Analogies")).toBeInTheDocument();
+    expect(screen.getByText(/cycle-specific syllabus has not been published yet/i)).toBeInTheDocument();
   });
 
   it("does not invent a syllabus when the database syllabus is empty", async () => {
