@@ -1604,7 +1604,6 @@ router.post(
       }
     };
     try {
-      client = await dbHelpers.pool.connect();
       const test = await findTestByIdentifier(req.params.testId, dbHelpers);
       if (!test) {
         return res
@@ -1619,6 +1618,8 @@ router.post(
       }
       const internalAttemptId = getInternalId(located);
 
+      // Finish both pool-backed lookups before reserving the write client.
+      client = await dbHelpers.pool.connect();
       await client.query("BEGIN");
       await applyIdentityGucs(client).catch(() => {});
       const { rows } = await client.query(

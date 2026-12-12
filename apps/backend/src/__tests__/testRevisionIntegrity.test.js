@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 const mockFindTest = jest.fn();
 const mockEnsureInitialRevision = jest.fn();
 const mockGetTestRevisionById = jest.fn();
-const mockFindAttemptByIdentifier = jest.fn();
+const mockFindEntityByIdentifier = jest.fn();
 const mockPublishEvent = jest.fn();
 
 const mockClientQuery = jest.fn();
@@ -20,24 +20,18 @@ const mockDbFind = jest.fn();
 const mockDbInsertOne = jest.fn();
 const mockDbUpdateById = jest.fn();
 
+const mockClient = { query: mockClientQuery, release: mockClientRelease };
+const mockPool = {
+  query: mockPoolQuery,
+  connect: jest.fn(async () => mockClient),
+};
+
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    pool: {
-      query: (...args) => mockPoolQuery(...args),
-      connect: jest.fn(async () => ({
-        query: (...args) => mockClientQuery(...args),
-        release: mockClientRelease,
-      })),
-    },
+    pool: mockPool,
     dbHelpers: {
-      pool: {
-        query: (...args) => mockPoolQuery(...args),
-        connect: jest.fn(async () => ({
-          query: (...args) => mockClientQuery(...args),
-          release: mockClientRelease,
-        })),
-      },
+      pool: mockPool,
       find: (...args) => mockDbFind(...args),
       insertOne: (...args) => mockDbInsertOne(...args),
       updateById: (...args) => mockDbUpdateById(...args),
@@ -121,7 +115,7 @@ jest.unstable_mockModule("../infrastructure/events/eventBus.js", () => ({
 }));
 
 jest.unstable_mockModule("../shared/utils/identifier-utils.js", () => ({
-  findEntityByIdentifier: (...args) => mockFindAttemptByIdentifier(...args),
+  findEntityByIdentifier: (...args) => mockFindEntityByIdentifier(...args),
   getInternalId: (entity) => entity?._id ?? entity?.id ?? null,
 }));
 
@@ -420,7 +414,7 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
       duration: 90,
       isActive: true,
     });
-    mockFindAttemptByIdentifier.mockResolvedValue({
+    mockFindEntityByIdentifier.mockResolvedValue({
       id: 777,
       userId: 42,
       testId: 14,
@@ -470,7 +464,7 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
   });
 });
 
-describe("Answer save receipts", () => {
+describe("Answer save receipts and section transactions", () => {
   const lastSavedAt = "2026-12-12T05:00:00.000Z";
   const row = () => ({
     id: 200,
@@ -490,7 +484,7 @@ describe("Answer save receipts", () => {
       isActive: true,
       timingConfig: { mode: "overall" },
     });
-    mockFindAttemptByIdentifier.mockImplementation(async (_db, collection) =>
+    mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
       collection === "attempts" ? row() : null,
     );
     mockClientQuery.mockImplementation(async (sql) => ({
@@ -513,6 +507,102 @@ describe("Answer save receipts", () => {
         ...overrides,
       },
     });
+
+  it("finishes the pool-backed section lookups before reserving the write client", async () => {
+    const result = await invokeFinalHandler(
+      testRouter,
+      "post",
+      "/:testId/attempts/:attemptId/sections/:sectionKey/start",
+      { params: { testId: "10", attemptId: "200", sectionKey: "501" } },
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.sectionKey).toBe("501");
+    expect(mockPool.connect).toHaveBeenCalledTimes(1);
+    const [checkout] = mockPool.connect.mock.invocationCallOrder;
+    for (const lookup of [mockFindTest, mockFindEntityByIdentifier]) {
+      expect(lookup.mock.invocationCallOrder[0]).toBeLessThan(checkout);
+    }
+    expect(mockClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("FOR UPDATE"),
+      [200],
+    );
+    expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves numeric answers without per-question reads or a second client for pinned sections", async () => {
+    const answers = [
+      { questionId: 701, questionIndex: 0, selectedOption: 0 },
+      { questionId: 702, questionIndex: 1, selectedOption: [1, 2] },
+    ];
+    const attempt = {
+      ...row(),
+      test_revision_id: REV_ID,
+      metadata: { questionSnapshotCount: answers.length },
+    };
+    mockGetTestRevisionById.mockResolvedValue({
+      id: REV_ID,
+      snapshot: {
+        test: { timing_config: { mode: "sectional" }, duration: 60 },
+        sections: [{ id: 501, name: "Math", time_limit: 600 }],
+      },
+    });
+    mockClientQuery.mockImplementation(async (sql) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [attempt] };
+      if (sql.includes("FROM attempt_question_snapshots")) {
+        return {
+          rows: answers.map(({ questionId }) => ({
+            question_id: questionId,
+            section_id: 501,
+            metadata: { snapshotFormat: 2 },
+          })),
+        };
+      }
+      return { rows: [] };
+    });
+
+    const result = await save({ answers, sectionTimers: { 501: 2 } });
+    expect(result.statusCode).toBe(200);
+    expect(mockFindEntityByIdentifier).toHaveBeenCalledTimes(1);
+    expect(mockFindEntityByIdentifier.mock.calls[0][1]).toBe("attempts");
+    expect(mockPool.connect).toHaveBeenCalledTimes(1);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    expect(mockGetTestRevisionById).toHaveBeenCalledWith(mockClient, REV_ID);
+    expect(mockClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("FROM attempt_question_snapshots"),
+      [200],
+    );
+    expect(mockDbUpdateById).toHaveBeenCalledWith(
+      "attempts",
+      200,
+      expect.objectContaining({ answers, sectionTimers: { 501: 2 } }),
+      mockClient,
+    );
+    expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps string alias resolution and preserves unmatched answer IDs", async () => {
+    mockFindEntityByIdentifier.mockImplementation(
+      async (_db, collection, id) => {
+        if (collection === "attempts") return row();
+        return id === "007" ? { id: 7 } : null;
+      },
+    );
+    const answers = [
+      { questionId: "007", selectedOption: 1 },
+      { questionId: "008", textAnswer: "unchanged" },
+    ];
+    const result = await save({ answers });
+    expect(result.statusCode).toBe(200);
+    expect(
+      mockFindEntityByIdentifier.mock.invocationCallOrder.at(-1),
+    ).toBeLessThan(mockPool.connect.mock.invocationCallOrder[0]);
+    expect(mockDbUpdateById.mock.calls[0][2].answers).toEqual([
+      { ...answers[0], questionId: 7 },
+      answers[1],
+    ]);
+  });
 
   it("acknowledges the new revision and records the answer timestamp only after commit", async () => {
     const result = await save();

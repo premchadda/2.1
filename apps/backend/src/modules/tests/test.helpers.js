@@ -1088,6 +1088,12 @@ export const normalizeSubmittedAnswers = async (answers, questions = null) => {
         return entry;
       }
 
+      // Autosave sends internal integer IDs. A lookup would return the same
+      // ID on a hit and keep it on a miss. String aliases still need resolving.
+      if (!questions && Number.isSafeInteger(rawQuestionId)) {
+        return { ...entry };
+      }
+
       const cacheKey = String(rawQuestionId);
       if (questions) {
         return { ...entry, questionId: cache.get(cacheKey) ?? rawQuestionId };
