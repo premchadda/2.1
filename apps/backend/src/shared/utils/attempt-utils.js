@@ -15,6 +15,120 @@ export const isCompletedAttempt = (attempt) => {
   );
 };
 
+const dailyTimeZone = "Asia/Kolkata";
+const istDate = new Intl.DateTimeFormat("en", {
+  timeZone: dailyTimeZone,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function submissionDay(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = Object.fromEntries(
+    istDate.formatToParts(date).map(({ type, value: part }) => [type, part]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+const numericRecord = (value) => {
+  if (
+    value == null ||
+    typeof value === "boolean" ||
+    String(value).trim() === ""
+  )
+    return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+// Aggregate already-loaded attempt headers, not current question keys or the
+// capped recent-test list. Only actual submission timestamps assign a day.
+export function buildDailyAttemptActivity(attempts, now = new Date()) {
+  const lastDay = Date.parse(`${submissionDay(now)}T00:00:00Z`);
+  const dayMs = 86_400_000;
+  const byDay = new Map(
+    Array.from({ length: 30 }, (_, index) => {
+      const date = new Date(lastDay - (29 - index) * dayMs)
+        .toISOString()
+        .slice(0, 10);
+      return [
+        date,
+        {
+          date,
+          attempts: 0,
+          questions: 0,
+          timeSeconds: 0,
+          timedAttempts: 0,
+          scoredAttempts: 0,
+          scoreSum: 0,
+        },
+      ];
+    }),
+  );
+
+  for (const attempt of attempts) {
+    if (
+      attempt.isDeleted === true ||
+      attempt.is_deleted === true ||
+      ["abandoned", "expired", "revoked", "in_progress"].includes(
+        String(attempt.status ?? "").toLowerCase(),
+      ) ||
+      !isCompletedAttempt({
+        ...attempt,
+        isCompleted: attempt.isCompleted ?? attempt.is_completed,
+      })
+    )
+      continue;
+    const day = byDay.get(
+      submissionDay(attempt.submittedAt ?? attempt.submitted_at),
+    );
+    if (!day) continue;
+
+    day.attempts += 1;
+    day.questions +=
+      Math.max(
+        0,
+        numericRecord(
+          attempt.correct ?? attempt.correctAnswers ?? attempt.correct_answers,
+        ) ?? 0,
+      ) +
+      Math.max(
+        0,
+        numericRecord(
+          attempt.wrong ?? attempt.wrongAnswers ?? attempt.wrong_answers,
+        ) ?? 0,
+      );
+
+    const seconds = [
+      attempt.timeSpent ?? attempt.time_spent,
+      attempt.totalTimeSpent ?? attempt.total_time_spent,
+    ]
+      .map(numericRecord)
+      .find((value) => value !== null && value > 0);
+    if (seconds !== undefined) {
+      day.timeSeconds += seconds;
+      day.timedAttempts += 1;
+    }
+    const score = numericRecord(attempt.score);
+    const marks = numericRecord(attempt.totalMarks ?? attempt.total_marks);
+    if (score !== null && marks > 0) {
+      day.scoreSum += (score / marks) * 100;
+      day.scoredAttempts += 1;
+    }
+  }
+
+  return [...byDay.values()].map(({ scoreSum, ...day }) => ({
+    ...day,
+    timeSeconds: day.attempts && !day.timedAttempts ? null : day.timeSeconds,
+    scorePercent: day.scoredAttempts
+      ? Math.round((scoreSum / day.scoredAttempts) * 10) / 10
+      : null,
+  }));
+}
+
 /**
  * Fetches and filters attempts for a user
  * @param {string|number} userId

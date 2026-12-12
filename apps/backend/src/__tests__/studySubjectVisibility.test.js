@@ -191,3 +191,92 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
     ["Physics", "General Science", 1],
   ]);
 });
+
+it("returns one enriched chapter and preserves ordered sibling navigation in the compact view", async () => {
+  mockFindById.mockImplementation(async (collection, id) =>
+    collection === "subjects" && Number(id) === 5
+      ? { id: 5, name: "Math", slug: "math", isActive: true }
+      : null,
+  );
+  mockFind.mockImplementation(async (collection, query) => {
+    if (collection === "chapters" && query.subjectId === 5)
+      return [
+        { id: 11, title: "First", slug: "first", orderIndex: 1 },
+        { id: 12, title: "Second", slug: "second", orderIndex: 2 },
+      ];
+    if (collection === "topics")
+      return [
+        { id: 101, chapterId: 11, name: "Intro" },
+        { id: 102, chapterId: 12, name: "Advanced" },
+      ];
+    if (
+      collection === "subjectVideos" &&
+      query.studyMaterialId?.$in?.includes("5")
+    )
+      return [
+        {
+          id: 50,
+          chapterId: 12,
+          isPro: true,
+          videoUrl: "https://example.test/pro.mp4",
+        },
+        { id: 51, isPro: false, videoUrl: "https://example.test/extra.mp4" },
+      ];
+    return [];
+  });
+  const full = (await (await fetch(`${base}/5`)).json()).data;
+  const compact = (await (await fetch(`${base}/5?chapter=second`)).json()).data;
+  expect(compact.chapters.map((chapter) => chapter.id)).toEqual([
+    11,
+    12,
+    "general",
+  ]);
+  expect(compact.chapters[1]).toEqual(full.chapters[1]);
+  expect(compact.chapters[1].videosList[0]).toMatchObject({
+    isLocked: true,
+    videoUrl: null,
+  });
+  expect(compact.chapters[0].topics).toBeUndefined();
+  expect(compact.chapters[2].videosList).toBeUndefined();
+  expect(compact.parts).toBeUndefined();
+  const extra = (await (await fetch(`${base}/5?chapter=general`)).json()).data;
+  expect(extra.chapters[2]).toEqual(full.chapters[2]);
+});
+
+it("passes only the selected video subject to the hierarchy query and still redacts Pro URLs", async () => {
+  mockPoolQuery.mockResolvedValue({
+    rows: [
+      {
+        data: [
+          {
+            id: 5,
+            slug: "math",
+            chapters: [
+              {
+                id: 11,
+                videos: [
+                  {
+                    id: 50,
+                    isPro: true,
+                    videoUrl: "https://example.test/paid.mp4",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const response = await fetch(`${base}/videos/hierarchical?subject=math`);
+  expect(response.status).toBe(200);
+  expect(mockPoolQuery).toHaveBeenCalledWith(
+    expect.stringContaining("active_subjects"),
+    ["math"],
+  );
+  const { data } = await response.json();
+  expect(data[0].chapters[0].videos[0]).toMatchObject({
+    isLocked: true,
+    videoUrl: null,
+  });
+});

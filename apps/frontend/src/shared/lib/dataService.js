@@ -264,17 +264,18 @@ class DataService {
   }
 
   async getUserAnalytics(options = {}) {
-    const { userId } = options;
+    const { userId, includeDaily, ...cacheOptions } = options;
+    const params = includeDaily ? { daily: true } : undefined;
     // httpOnly cookie auth: no localStorage token lookup — the httpOnly cookie
     // is sent automatically via withCredentials. We attempt the fetch and let
     // the 401 handler return null for anonymous visitors instead of gating on
     // a non-existent `token` key.
-    const key = this.cache.generateUserKey(userId || "me", "/users/analytics");
+    const key = this.cache.generateUserKey(userId || "me", "/users/analytics", params);
     return this.fetchWithCache(
       key,
       async () => {
         try {
-          const response = await userAPI.getAnalytics();
+          const response = await userAPI.getAnalytics(params ? { params } : undefined);
           return response.data?.data || response.data || null;
         } catch (err) {
           if (getErrorStatus(err) === 401) return null;
@@ -283,7 +284,7 @@ class DataService {
       },
       {
         ttl: 60000,
-        ...options,
+        ...cacheOptions,
       },
     );
   }
@@ -501,16 +502,17 @@ class DataService {
   async getStudyMaterialById(id, options = {}) {
     if (!id) throw new ValidationError("Study material ID is required");
 
-    const key = this.cache.generateKey(`/study/${id}`);
+    const { chapter, ...cacheOptions } = options;
+    const key = this.cache.generateKey(`/study/${id}`, { chapter });
     return this.fetchWithCache(
       key,
       async () => {
-        const response = await studyAPI.getById(id);
+        const response = await studyAPI.getById(id, { chapter });
         return response.data?.data || response.data || null;
       },
       {
         ttl: this.cache.defaultTTL,
-        ...options,
+        ...cacheOptions,
       },
     );
   }

@@ -1423,6 +1423,7 @@ router.post("/:testId/start", protect, async (req, res) => {
           ).toISOString(),
           duration: responseTest.duration ?? test.duration,
           timeSpent: attempt.timeSpent || 0,
+          ...getAnswerSaveReceipt(attempt),
           answers: attempt.answers || [],
           markedForReview: attempt.markedForReview || [],
           sectionTimers: attempt.sectionTimers || {},
@@ -1567,6 +1568,23 @@ const parseAttemptMeta = (attempt) => {
   }
   return meta && typeof meta === "object" ? meta : {};
 };
+const MAX_CLIENT_SEQ = 2_147_483_647;
+const isClientSeq = (value) =>
+  Number.isInteger(value) && value >= 0 && value <= MAX_CLIENT_SEQ;
+
+function getAnswerSaveReceipt(attempt) {
+  const stored = Number(attempt?.client_seq ?? attempt?.clientSeq ?? 0);
+  const clientSeq = isClientSeq(stored) ? stored : 0;
+  const timestamp =
+    parseAttemptMeta(attempt).answerSave?.savedAt ??
+    (clientSeq > 0 ? (attempt?.updated_at ?? attempt?.updatedAt) : null);
+  const ms = timestamp == null ? NaN : new Date(timestamp).getTime();
+  return {
+    clientSeq,
+    savedAt: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+  };
+}
+
 // @route   POST /api/tests/:testId/attempts/:attemptId/sections/:sectionKey/start
 // @desc    Record a server-side section start (timing authority + navigation gate)
 // @access  Private
@@ -1892,7 +1910,6 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     }
   };
   try {
-    client = await dbHelpers.pool.connect();
     const {
       attemptId,
       answers,
@@ -1901,6 +1918,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       sectionTimers,
       currentSection,
       clientSeq,
+      baseClientSeq,
     } = req.body;
     if (!attemptId) {
       return res
@@ -1920,11 +1938,36 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       });
     }
 
+    const hasBase = baseClientSeq !== undefined;
+    const incomingClientSeq = clientSeq == null ? null : clientSeq;
+    if (
+      (incomingClientSeq !== null &&
+        (!isClientSeq(incomingClientSeq) || incomingClientSeq === 0)) ||
+      (hasBase &&
+        (!isClientSeq(baseClientSeq) ||
+          incomingClientSeq === null ||
+          incomingClientSeq <= baseClientSeq))
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_ANSWER_SAVE_REVISION",
+        message: "Invalid answer save revision",
+      });
+    }
+
     const located = await findAttemptByIdentifier(attemptId);
     if (!located) {
       return res
         .status(404)
         .json({ success: false, message: "Attempt not found" });
+    }
+    if (
+      !idsMatch(located.user_id ?? located.userId, req.user.id) &&
+      req.user.role !== "admin"
+    ) {
+      return res
+        .status(403)
+        .json({ success: false, message: "Not authorized" });
     }
     const internalAttemptId = getInternalId(located);
     const test = await findTestByIdentifier(req.params.testId, dbHelpers);
@@ -1934,6 +1977,10 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         .json({ success: false, message: "Test not found" });
     }
 
+    // Resolve legacy question aliases before taking the write connection.
+    // The section checks below still use the pinned attempt inside the lock.
+    const normalizedAnswers = await normalizeSubmittedAnswers(answers);
+    client = await dbHelpers.pool.connect();
     await client.query("BEGIN");
     await applyIdentityGucs(client).catch(() => {});
     // Row lock serializes concurrent autosaves / multiple tabs: the
@@ -1958,10 +2005,19 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         .status(403)
         .json({ success: false, message: "Not authorized" });
     }
+    if (!idsMatch(attempt.test_id ?? attempt.testId, getInternalId(test))) {
+      await settle(false);
+      return res
+        .status(404)
+        .json({ success: false, message: "Attempt not found" });
+    }
     if (
       attempt.is_completed ||
       attempt.isCompleted ||
-      attempt.status === "completed"
+      attempt.is_deleted ||
+      ["completed", "submitted", "abandoned", "expired", "revoked"].includes(
+        String(attempt.status ?? "").toLowerCase(),
+      )
     ) {
       await settle(false);
       return res
@@ -2064,23 +2120,23 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       }
     }
 
-    // Monotonic clientSeq guard (evaluated under the row lock).
-    const incomingClientSeq =
-      Number.isInteger(clientSeq) && clientSeq > 0 ? clientSeq : null;
-    const storedClientSeq =
-      Number(attempt.client_seq ?? attempt.clientSeq ?? 0) || 0;
-    if (incomingClientSeq !== null && incomingClientSeq < storedClientSeq) {
+    // The base revision prevents a second tab from overwriting answers saved
+    // after it last loaded, even when it proposes a larger next sequence.
+    const receipt = getAnswerSaveReceipt(attempt);
+    if (
+      (hasBase && baseClientSeq !== receipt.clientSeq) ||
+      (incomingClientSeq !== null && incomingClientSeq <= receipt.clientSeq)
+    ) {
       await settle(false);
-      return res.json({ success: true, skipped: "stale_autosave" });
+      return res.json({ success: true, skipped: "stale_autosave", ...receipt });
     }
 
-    const normalizedAnswers = await normalizeSubmittedAnswers(answers);
     if (
       isSectionalTiming(policy) ||
       policy?.navigationMode === "forward_only" ||
       policy?.navigationMode === "locked"
     ) {
-      const pinnedQs = await fetchPinnedAttemptQuestions(attempt);
+      const pinnedQs = await fetchPinnedAttemptQuestions(attempt, client);
       const qList = pinnedQs.length
         ? pinnedQs
         : ctx.revision
@@ -2135,7 +2191,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
             : {},
         currentSection:
           typeof currentSection === "string" ? currentSection : null,
-        metadata: nextMeta,
+        metadata: { ...nextMeta, answerSave: { savedAt: nowIso } },
         ...(incomingClientSeq !== null
           ? { clientSeq: incomingClientSeq, client_seq: incomingClientSeq }
           : {}),
@@ -2148,9 +2204,22 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       },
       client,
     );
+    if (!updated) {
+      await settle(false);
+      return res.status(409).json({
+        success: false,
+        code: "ANSWER_SAVE_NOT_CONFIRMED",
+        message: "Answer save was not confirmed",
+      });
+    }
     await settle(true);
 
-    res.json({ success: true, data: updated });
+    res.json({
+      success: true,
+      data: updated,
+      clientSeq: incomingClientSeq ?? receipt.clientSeq,
+      savedAt: nowIso,
+    });
   } catch (error) {
     await settle(false).catch(() => {});
     res

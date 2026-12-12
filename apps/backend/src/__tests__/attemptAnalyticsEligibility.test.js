@@ -92,3 +92,103 @@ describe("Attempt analytics eligibility (#76)", () => {
     expect(mockPoolConnect).not.toHaveBeenCalled();
   });
 });
+
+describe("Daily attempt activity", () => {
+  it("aggregates all completed attempts by IST submission day, not just the recent page", async () => {
+    const { buildDailyAttemptActivity } =
+      await import("../shared/utils/attempt-utils.js");
+    const valid = {
+      status: "completed",
+      submittedAt: "2026-12-11T18:30:00Z",
+      correct: 4,
+      wrong: 2,
+      skipped: 8,
+      timeSpent: 90,
+      score: 3,
+      totalMarks: 10,
+    };
+    const rows = Array.from({ length: 51 }, () => ({ ...valid }));
+    rows.push(
+      {
+        ...valid,
+        submittedAt: "2026-12-11T18:29:59Z",
+        score: 1,
+        totalMarks: 2,
+        timeSpent: 0,
+        total_time_spent: 21,
+      },
+      {
+        ...valid,
+        submittedAt: "2026-12-11T19:00:00Z",
+        score: 1,
+        totalMarks: 2,
+        timeSpent: 0,
+      },
+      { ...valid, status: "revoked", isCompleted: true },
+      { ...valid, is_deleted: true },
+      { ...valid, status: "in_progress", isCompleted: true },
+      { ...valid, submittedAt: null, createdAt: "2026-12-11T19:00:00Z" },
+      { ...valid, submittedAt: "2026-11-01T17:00:00Z" },
+    );
+    const days = buildDailyAttemptActivity(
+      rows,
+      new Date("2026-12-11T20:00:00Z"),
+    );
+    expect(days).toHaveLength(30);
+    expect(days[0].date).toBe("2026-11-13");
+    expect(days.at(-1)).toEqual({
+      date: "2026-12-12",
+      attempts: 52,
+      questions: 312,
+      timeSeconds: 4590,
+      timedAttempts: 51,
+      scoredAttempts: 52,
+      scorePercent: 30.4,
+    });
+    expect(days.at(-2)).toMatchObject({
+      date: "2026-12-11",
+      attempts: 1,
+      questions: 6,
+      timeSeconds: 21,
+      scorePercent: 50,
+    });
+  });
+
+  it("keeps unrecorded time and scores distinct from zero activity and accepts a negative score", async () => {
+    const { buildDailyAttemptActivity } =
+      await import("../shared/utils/attempt-utils.js");
+    const days = buildDailyAttemptActivity(
+      [
+        {
+          status: "submitted",
+          submitted_at: "2026-12-10T12:00:00Z",
+          score: -1,
+          total_marks: 10,
+        },
+        {
+          is_completed: true,
+          submitted_at: "2026-12-11T12:00:00Z",
+          score: null,
+          total_marks: 100,
+          time_spent: 0,
+        },
+      ],
+      new Date("2026-12-12T12:00:00Z"),
+    );
+    expect(days.at(-3)).toMatchObject({
+      attempts: 1,
+      scorePercent: -10,
+      timeSeconds: null,
+    });
+    expect(days.at(-2)).toMatchObject({
+      attempts: 1,
+      scorePercent: null,
+      timeSeconds: null,
+    });
+    expect(days.at(-1)).toMatchObject({
+      attempts: 0,
+      scorePercent: null,
+      timeSeconds: 0,
+    });
+  });
+});

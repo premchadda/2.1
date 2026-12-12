@@ -818,15 +818,21 @@ async function loadSubjectMediaBundle(
   }
 
   // Fetch media for all matching IDs in parallel, then dedupe
-  const fetchForId = async (id) => {
+  const fetchForIds = async (ids) => {
     try {
       const [vids, pdfs, tests] = await Promise.all([
         dbHelpers.find("subjectVideos", {
-          studyMaterialId: id,
+          studyMaterialId: { $in: ids },
           isActive: true,
         }),
-        dbHelpers.find("subjectPdfs", { studyMaterialId: id, isActive: true }),
-        dbHelpers.find("topicTests", { studyMaterialId: id, isActive: true }),
+        dbHelpers.find("subjectPdfs", {
+          studyMaterialId: { $in: ids },
+          isActive: true,
+        }),
+        dbHelpers.find("topicTests", {
+          studyMaterialId: { $in: ids },
+          isActive: true,
+        }),
       ]);
       return { vids, pdfs, tests };
     } catch {
@@ -855,16 +861,9 @@ async function loadSubjectMediaBundle(
     }
   };
 
-  if (idsToSearch.size > 0) {
-    const results = await Promise.all([...idsToSearch].map(fetchForId));
-    for (const { vids, pdfs, tests } of results) {
-      allVideos.push(...vids);
-      allPdfs.push(...pdfs);
-      allTests.push(...tests);
-    }
-  }
-
+  const ids = [...new Set([...idsToSearch].map(String))];
   const linkResults = await Promise.all([
+    ...(ids.length > 0 ? [fetchForIds(ids)] : []),
     fetchByLink("chapterId", chapterIds),
     fetchByLink("topicId", topicIds),
   ]);
@@ -1252,6 +1251,38 @@ router.get(
 
       const gatedMaterial = redactStudyMaterialForUser(material, canAccessPro);
 
+      // Opt-in compact chapter representation. Keep the same resolver, access
+      // decisions and sibling order as the legacy subject endpoint.
+      if (
+        typeof req.query.chapter === "string" &&
+        req.query.chapter.length <= 180
+      ) {
+        const requested = req.query.chapter;
+        const chapterIndex = finalChapters.findIndex((chapter, index) =>
+          [chapter.slug, chapter._id, chapter.id, index].some(
+            (identifier) =>
+              identifier != null && String(identifier) === requested,
+          ),
+        );
+        return res.json({
+          success: true,
+          data: {
+            ...gatedMaterial,
+            title: gatedMaterial.name || gatedMaterial.title,
+            chapters: finalChapters.map((chapter, index) =>
+              index === chapterIndex
+                ? chapter
+                : {
+                    ...mapChapterSummary(chapter),
+                    slug: chapter.slug,
+                    isCompleted: chapter.isCompleted,
+                    isExtra: chapter.isExtra,
+                  },
+            ),
+          },
+        });
+      }
+
       res.json({
         success: true,
         data: {
@@ -1306,11 +1337,21 @@ router.get(
   async (req, res) => {
     try {
       const canAccessPro = EntitlementService.isPro(req.user);
-      // Use a single SQL query with CTEs to fetch everything in one round-trip
-      const { rows: hierarchicalData } = await pool.query(`
+      const scope = req.query.subject;
+      if (
+        scope !== undefined &&
+        (typeof scope !== "string" || !scope.trim() || scope.length > 180)
+      ) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid subject filter" });
+      }
+      const { rows: hierarchicalData } = await pool.query(
+        `
       WITH active_subjects AS (
         SELECT id, name, slug, icon, color, description, sort_order
         FROM subjects WHERE is_active = true AND (is_deleted IS NOT TRUE)
+          AND ($1::text IS NULL OR slug = $1 OR id::text = $1)
       ),
       active_chapters AS (
         SELECT c.id, c.title, c.slug, c.description,
@@ -1319,16 +1360,21 @@ router.get(
         FROM subject_chapters c
         LEFT JOIN study_materials sm ON sm.id = c.study_material_id
         WHERE c.is_active = true AND (c.is_deleted IS NOT TRUE)
+          AND ($1 IS NULL OR COALESCE(c.subject_id, sm.subject_id) IN (SELECT id FROM active_subjects))
       ),
       active_topics AS (
         SELECT id, name, slug, description, subject_id, chapter_id, order_index
         FROM subject_topics WHERE is_active = true AND (is_deleted IS NOT TRUE)
+          AND ($1 IS NULL OR chapter_id IN (SELECT id FROM active_chapters)
+            OR subject_id IN (SELECT id FROM active_subjects))
       ),
       active_videos AS (
         SELECT id, title, slug, description, video_url, thumbnail, duration,
                order_index, is_pro, chapter_id, topic_id, created_at, public_id,
                fortspy_id, is_encrypted, encryption_type
         FROM subject_videos WHERE is_active = true AND (is_deleted IS NOT TRUE)
+          AND ($1 IS NULL OR chapter_id IN (SELECT id FROM active_chapters)
+            OR topic_id IN (SELECT id FROM active_topics))
       ),
       subject_stats AS (
         SELECT s.id AS subject_id, s.name, s.slug, s.icon, s.color, s.description, s.sort_order,
@@ -1437,7 +1483,9 @@ router.get(
       FROM subject_stats ss
       LEFT JOIN chapter_data cd ON cd.subject_id = ss.subject_id
       LEFT JOIN unassigned_data ud ON ud.subject_id = ss.subject_id
-    `);
+    `,
+        [scope?.trim() || null],
+      );
 
       const rawResult = hierarchicalData[0]?.data || [];
       const gateVideos = (list) =>

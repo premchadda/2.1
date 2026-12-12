@@ -9,7 +9,6 @@ import FeatureGate from "../../shared/components/common/FeatureGate";
 import {
   BarChart2,
   BookOpen,
-  TrendingUp,
   Target,
   Clock,
   ChevronRight,
@@ -27,7 +26,7 @@ import {
 } from "lucide-react";
 import { checkFeatureAccess } from "../../shared/utils/pass-helpers";
 import InsightsTab from "./components/InsightsTab";
-import ScoreSparkline from "./components/ScoreSparkline";
+import DailyActivityChart from "./components/ScoreSparkline";
 
 const getSubjectIcon = (name = "") => {
   const n = String(name).toLowerCase();
@@ -73,7 +72,7 @@ function Analysis() {
 
     const load = async () => {
       const [summary, history] = await Promise.allSettled([
-        getUserAnalytics({ userId }),
+        getUserAnalytics({ userId, includeDaily: true }),
         userAPI.getAttempts(),
       ]);
       if (!active) return;
@@ -412,40 +411,8 @@ function Analysis() {
 
   const difficultyBreakdown = effectiveAnalytics.difficultyBreakdown;
 
-  // Score trend over recent tests
-  const scoreTrend = useMemo(() => {
-    if (
-      effectiveAnalytics.recentTests &&
-      effectiveAnalytics.recentTests.length > 0
-    ) {
-      return effectiveAnalytics.recentTests
-        .slice(0, 10)
-        .map((t) => Number(t.score) || 0);
-    }
-    return [];
-  }, [effectiveAnalytics]);
-
-  // Consistency tracker: last 7 days activity
-  const consistencyData = useMemo(() => {
-    const days = [];
-    const today = new Date();
-    for (let i = 6; i >= 0; i--) {
-      const date = new Date(today);
-      date.setDate(today.getDate() - i);
-      const dateStr = date.toDateString();
-      const testsOnDay =
-        effectiveAnalytics.recentTests?.filter((t) => {
-          const d = t.rawDate ? new Date(t.rawDate) : null;
-          return d && d.toDateString() === dateStr;
-        }) || [];
-      days.push({
-        date,
-        count: testsOnDay.length,
-        label: date.toLocaleDateString("en-IN", { weekday: "short" })[0],
-      });
-    }
-    return days;
-  }, [effectiveAnalytics]);
+  // Use the same dated source as the activity chart, not the ten-row Recent Tests list.
+  const consistencyData = (serverAnalytics?.dailyActivity ?? []).slice(-7);
 
   // Attempt pattern per subject
   const attemptPattern = useMemo(
@@ -842,54 +809,7 @@ function Analysis() {
           <div className="space-y-4 sm:space-y-6 animate-fade-in">
             {/* Score Trend & Consistency Row */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
-              {/* Score Trend Card */}
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 lg:col-span-2">
-                <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-center">
-                      <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    </div>
-                    <div>
-                      <h2 className="text-sm font-bold text-gray-900 dark:text-white">
-                        Score Trajectory
-                      </h2>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                        Score progression over recent mock tests
-                      </p>
-                    </div>
-                  </div>
-                  {scoreTrend.length > 1 && (
-                    <span
-                      className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                        scoreTrend[scoreTrend.length - 1] >= scoreTrend[0]
-                          ? "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800"
-                          : "text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800"
-                      }`}
-                    >
-                      {scoreTrend[scoreTrend.length - 1] >= scoreTrend[0]
-                        ? "↗"
-                        : "↘"}{" "}
-                      {Math.abs(
-                        scoreTrend[scoreTrend.length - 1] - scoreTrend[0],
-                      )}{" "}
-                      pts
-                    </span>
-                  )}
-                </div>
-                {scoreTrend.length > 0 ? (
-                  <div className="pt-2">
-                    <ScoreSparkline data={scoreTrend} />
-                  </div>
-                ) : (
-                  <p className="text-xs text-gray-400 dark:text-gray-500 py-8 text-center">
-                    No tests attempted yet
-                  </p>
-                )}
-                <div className="flex justify-between text-[10px] font-semibold text-gray-400 dark:text-gray-500 mt-2 pt-1 border-t border-gray-100 dark:border-gray-700/60">
-                  <span>Earliest Mock</span>
-                  <span>Latest Mock →</span>
-                </div>
-              </div>
+              <DailyActivityChart days={serverAnalytics?.dailyActivity} />
 
               {/* Consistency Tracker (7-day heatmap) */}
               <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 flex flex-col justify-between">
@@ -908,23 +828,30 @@ function Analysis() {
                     </div>
                   </div>
                   <div className="flex justify-between gap-1.5 my-3">
-                    {consistencyData.map((day, i) => (
+                    {consistencyData.map((day) => (
                       <div
-                        key={i}
+                        key={day.date}
                         className="flex flex-col items-center gap-1.5 flex-1"
                       >
                         <div
                           className={`w-full aspect-square rounded-xl flex items-center justify-center text-[11px] font-bold transition-all ${
-                            day.count > 0
+                            day.attempts > 0
                               ? "bg-gradient-to-br from-orange-500 to-rose-500 text-white shadow-sm"
                               : "bg-gray-100 dark:bg-gray-750 text-gray-400 dark:text-gray-500 border border-gray-200/60 dark:border-gray-700"
                           }`}
-                          title={`${day.date.toLocaleDateString("en-IN", { weekday: "long" })} — ${day.count} test${day.count !== 1 ? "s" : ""}`}
+                          title={`${new Date(`${day.date}T12:00:00Z`).toLocaleDateString("en-IN", { weekday: "long", timeZone: "Asia/Kolkata" })} — ${day.attempts} test${day.attempts !== 1 ? "s" : ""}`}
                         >
-                          {day.count > 0 ? day.count : ""}
+                          {day.attempts > 0 ? day.attempts : ""}
                         </div>
                         <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">
-                          {day.label}
+                          {
+                            new Date(
+                              `${day.date}T12:00:00Z`,
+                            ).toLocaleDateString("en-IN", {
+                              weekday: "short",
+                              timeZone: "Asia/Kolkata",
+                            })[0]
+                          }
                         </span>
                       </div>
                     ))}
@@ -935,7 +862,9 @@ function Analysis() {
                     Total This Week
                   </span>
                   <span className="text-sm font-black text-orange-600 dark:text-orange-400">
-                    {consistencyData.reduce((acc, d) => acc + d.count, 0)} tests
+                    {consistencyData.length
+                      ? `${consistencyData.reduce((acc, d) => acc + d.attempts, 0)} tests`
+                      : "Unavailable"}
                   </span>
                 </div>
               </div>

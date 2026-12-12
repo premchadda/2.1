@@ -547,7 +547,7 @@ export default function StudyMaterialsManager() {
         </div>
 
         {/* Highlighted Pill Tab Navigation */}
-        <div className="bg-white/90 dark:bg-gray-900/90 backdrop-blur-md p-1 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+        <div className="bg-white/90 dark:bg-gray-900/90 backdrop-blur-md p-1 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs flex flex-wrap items-center gap-1.5">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -555,7 +555,8 @@ export default function StudyMaterialsManager() {
               <button
                 key={tab.id}
                 onClick={() => handleTabChange(tab.id)}
-                className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm transition-all duration-200 whitespace-nowrap tap-feedback ${
+                aria-pressed={isActive}
+                className={`flex min-h-11 min-w-0 items-center gap-2 px-2.5 sm:px-4 py-2 rounded-xl font-bold text-xs sm:text-sm transition-all duration-200 tap-feedback ${
                   isActive
                     ? "bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-600 text-white shadow-sm shadow-indigo-500/25"
                     : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800/60"

@@ -14,7 +14,12 @@ import {
   lazy,
 } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useParams, useNavigate, useLocation } from "react-router-dom";
+import {
+  useParams,
+  useNavigate,
+  useLocation,
+  useNavigationType,
+} from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Helmet } from "react-helmet-async";
 import { toast } from "react-hot-toast";
@@ -55,6 +60,27 @@ import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
 // Local offline buffer key for in-progress answers. Uses the URL param testId
 // so it is stable and available at restore time (before numeric DB id resolves).
 const ANSWERS_KEY = (id) => `trstprep_answers_${id}`;
+const offlineScope = (owner, attempt) =>
+  owner != null && attempt != null
+    ? `v2:${encodeURIComponent(String(owner))}:${encodeURIComponent(String(attempt))}`
+    : null;
+const saveSeq = (value) =>
+  Number.isSafeInteger(value) && value >= 0 ? value : null;
+const timestampMs = (value) =>
+  typeof value === "number" ? value : Date.parse(value ?? "");
+const sameSnapshot = (a, b) => {
+  if (!a?.answers || !b?.answers) return false;
+  const keys = new Set([...Object.keys(a.answers), ...Object.keys(b.answers)]);
+  return (
+    [...keys].every(
+      (key) =>
+        JSON.stringify(a.answers[key] ?? null) ===
+        JSON.stringify(b.answers[key] ?? null),
+    ) &&
+    JSON.stringify([...(a.markedForReview || [])].sort()) ===
+      JSON.stringify([...(b.markedForReview || [])].sort())
+  );
+};
 const OFFLINE_BUFFER_TTL_MS = 24 * 60 * 60 * 1000; // 24h — stale buffers are discarded
 
 // Persist the current answer buffer to localStorage. Guarded so quota /
@@ -259,6 +285,7 @@ function TestInterface() {
   const seriesId = routeParams.seriesSlug || routeParams.seriesId;
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const queryClient = useQueryClient();
   const { user, refreshUser } = useAuth();
   // Auto-detect /review route or explicit reviewMode in state
@@ -607,6 +634,8 @@ function TestInterface() {
   const autosaveSeqRef = useRef(0);
   const autosaveInFlightRef = useRef(false);
   const autosaveDirtyRef = useRef(false);
+  const autosaveSessionRef = useRef(null);
+  const accountKey = user?.id ?? user?._id ?? null;
 
   // Derived state for sections in proper configured order directly from normalized questions
   const sections = useMemo(() => {
@@ -823,10 +852,18 @@ function TestInterface() {
         );
         let attemptData = preloadedAttemptData;
         const requestTestId = testData._id || testData.id || testId;
-        if (!attemptData?.attemptId) {
+        const preloadId = attemptData?.attemptId;
+        const navigationEntry =
+          window.performance?.getEntriesByType?.("navigation")?.[0];
+        const isReload =
+          navigationType === "POP" && navigationEntry?.type === "reload";
+        const buffered =
+          preloadId != null &&
+          readLocalAnswers(offlineScope(accountKey, preloadId));
+        if (!preloadId || isReload || buffered) {
           const response = await apiClient.post(
             `/api/tests/${requestTestId}/start`,
-            { isReattempt },
+            { isReattempt: isReattempt && !preloadId && !isReload },
             { signal: controller.signal },
           );
           attemptData = response.data?.data;
@@ -836,8 +873,11 @@ function TestInterface() {
         }
         if (controller.signal.aborted) return;
 
-        let finalQuestions = initialQuestions;
-        let questionsPinned = preloadedQuestionsPinned === true;
+        const reuseQuestions =
+          !preloadId || String(preloadId) === String(attemptData.attemptId);
+        let finalQuestions = reuseQuestions ? initialQuestions : [];
+        let questionsPinned =
+          reuseQuestions && preloadedQuestionsPinned === true;
         if (finalQuestions.length === 0) {
           const questionSet = await getAttemptQuestions(
             requestTestId,
@@ -913,12 +953,16 @@ function TestInterface() {
           setCurrentSection(finalQuestions[0].section);
         }
 
-        if (isReattempt) clearLocalAnswers(testId);
+        const scope = offlineScope(accountKey, attemptData.attemptId);
+        const revision = saveSeq(attemptData.clientSeq);
+        const session = { scope, revision, conflict: false, pending: null };
+        autosaveSessionRef.current = session;
+        autosaveSeqRef.current = revision ?? 0;
         setAttemptId(attemptData.attemptId);
         questionStartTimeRef.current = Date.now();
 
-        // Resume previous progress from autosave only if NOT a reattempt
-        if (!isReattempt) {
+        // Restore the actual attempt returned by the server, even for a resumed retake.
+        {
           if (attemptData.serverEndTime) {
             const endMs = new Date(attemptData.serverEndTime).getTime();
             const remainingFromEnd = Math.max(
@@ -935,107 +979,94 @@ function TestInterface() {
             setTimeLeft(calculatedLeft);
             endTimeRef.current = Date.now() + calculatedLeft * 1000;
           }
-          if (attemptData.answers && attemptData.answers.length > 0) {
-            const restoredAnswers = {};
-            const visited = new Set([0]);
-            attemptData.answers.forEach((a) => {
-              // Only indices that still exist in the loaded question set
-              // count as visited. A stale attempt (or a question set
-              // reordered by a re-import) can return indices past the end;
-              // admitting them inflated visitedQuestions.size beyond
-              // questions.length and rendered a negative "not visited".
-              const idx = Number(a.questionIndex);
-              if (
-                Number.isInteger(idx) &&
-                idx >= 0 &&
-                idx < finalQuestions.length
-              ) {
-                restoredAnswers[idx] = a.selectedOption;
-                visited.add(idx);
-              }
-            });
-            setAnswers(restoredAnswers);
-            setVisitedQuestions(visited);
+          const serverAnswers = {};
+          const validIndex = (index) =>
+            Number.isInteger(index) &&
+            index >= 0 &&
+            index < finalQuestions.length;
+          for (const answer of Array.isArray(attemptData.answers)
+            ? attemptData.answers
+            : []) {
+            const index = Number(answer.questionIndex);
+            if (validIndex(index) && answer.selectedOption != null)
+              serverAnswers[index] = answer.selectedOption;
           }
+          const server = {
+            answers: serverAnswers,
+            markedForReview: (Array.isArray(attemptData.markedForReview)
+              ? attemptData.markedForReview
+              : []
+            )
+              .map(Number)
+              .filter(validIndex),
+            currentSection: attemptData.currentSection,
+          };
+          let buffer = scope ? readLocalAnswers(scope) : null;
+          const legacy =
+            scope && !buffer && !isReattempt ? readLocalAnswers(testId) : null;
           if (
-            attemptData.markedForReview &&
-            attemptData.markedForReview.length > 0
+            legacy &&
+            String(legacy.attemptId) === String(attemptData.attemptId) &&
+            (timestampMs(legacy.savedAt) >
+              timestampMs(attemptData.savedAt ?? attemptData.updatedAt) ||
+              ((revision === null || revision === 0) &&
+                !attemptData.savedAt &&
+                !Object.keys(server.answers).length &&
+                !server.markedForReview.length))
           ) {
-            setMarkedForReview(new Set(attemptData.markedForReview));
+            buffer = { ...legacy, base: revision };
           }
-          if (attemptData.currentSection) {
-            setCurrentSection(attemptData.currentSection);
-          }
-
-          // Offline fallback: hydrate from a local buffer when it is newer
-          // than the server's last autosave, or when the server has no
-          // answers at all. We compare `savedAt` timestamps so answers typed
-          // after the last server autosave are never lost. If the server
-          // exposes no timestamp, the original behaviour is preserved
-          // (server wins only when it actually has answers).
-          const localBuffer = readLocalAnswers(testId);
+          let resume = server;
           if (
-            localBuffer &&
-            (String(localBuffer.attemptId) === String(attemptData.attemptId) ||
-              (!localBuffer.attemptId && !questionsPinned))
+            buffer &&
+            String(buffer.attemptId) === String(attemptData.attemptId) &&
+            buffer.answers &&
+            !Array.isArray(buffer.answers)
           ) {
-            const serverHasAnswers =
-              attemptData.answers && attemptData.answers.length > 0;
-            const serverHasReview =
-              attemptData.markedForReview &&
-              attemptData.markedForReview.length > 0;
-            const serverSavedAt =
-              attemptData.savedAt ||
-              attemptData.updatedAt ||
-              attemptData.lastSavedAt ||
-              null;
-            const localSavedAt = localBuffer.savedAt || null;
-            let localIsNewer;
-            if (serverSavedAt !== null && localSavedAt !== null) {
-              localIsNewer = localSavedAt >= serverSavedAt;
+            const ownUnconfirmedSend = [
+              buffer.sent,
+              ...(Array.isArray(buffer.sentHistory) ? buffer.sentHistory : []),
+            ].some(
+              (entry) => entry?.seq === revision && sameSnapshot(entry, server),
+            );
+            if (buffer.base === revision || ownUnconfirmedSend) {
+              resume = {
+                answers: Object.fromEntries(
+                  Object.entries(buffer.answers).filter(
+                    ([key, val]) => validIndex(Number(key)) && val != null,
+                  ),
+                ),
+                markedForReview: (Array.isArray(buffer.markedForReview)
+                  ? buffer.markedForReview
+                  : []
+                )
+                  .map(Number)
+                  .filter(validIndex),
+                currentSection: buffer.currentSection ?? server.currentSection,
+              };
+              if (!sameSnapshot(resume, server)) {
+                session.pending = {
+                  ...resume,
+                  attemptId: attemptData.attemptId,
+                  base: revision,
+                };
+                persistLocalAnswers(scope, session.pending);
+              } else clearLocalAnswers(scope);
+              if (legacy) clearLocalAnswers(testId);
             } else {
-              // No server timestamp to compare against: only treat the local
-              // buffer as authoritative when the server has nothing saved.
-              localIsNewer = !serverHasAnswers && localSavedAt !== null;
-            }
-
-            if (
-              localBuffer.answers &&
-              Object.keys(localBuffer.answers).length > 0 &&
-              (!serverHasAnswers || localIsNewer)
-            ) {
-              const restoredAnswers = {};
-              const visited = new Set([0]);
-              Object.entries(localBuffer.answers).forEach(
-                ([idx, selectedOption]) => {
-                  const index = Number(idx);
-                  if (
-                    Number.isInteger(index) &&
-                    index >= 0 &&
-                    index < finalQuestions.length
-                  ) {
-                    restoredAnswers[index] = selectedOption;
-                    visited.add(index);
-                  }
-                },
+              persistLocalAnswers(`${scope}:previous-conflict`, buffer);
+              clearLocalAnswers(scope);
+              toast.error(
+                "Loaded the newer server save. Conflicting local changes were kept separately on this device.",
               );
-              setAnswers(restoredAnswers);
-              setVisitedQuestions(visited);
-            }
-            if (
-              Array.isArray(localBuffer.markedForReview) &&
-              localBuffer.markedForReview.length > 0 &&
-              (!serverHasReview || localIsNewer)
-            ) {
-              setMarkedForReview(new Set(localBuffer.markedForReview));
-            }
-            if (
-              localBuffer.currentSection &&
-              (!attemptData.currentSection || localIsNewer)
-            ) {
-              setCurrentSection(localBuffer.currentSection);
             }
           }
+          setAnswers(resume.answers);
+          setVisitedQuestions(
+            new Set([0, ...Object.keys(resume.answers).map(Number)]),
+          );
+          setMarkedForReview(new Set(resume.markedForReview));
+          if (resume.currentSection) setCurrentSection(resume.currentSection);
         }
         if (
           attemptData.sectionTimers &&
@@ -1123,6 +1154,8 @@ function TestInterface() {
     reviewMode,
     reviewResultData,
     sectionalTimerParam,
+    accountKey,
+    navigationType,
   ]);
 
   // Timer
@@ -1131,9 +1164,6 @@ function TestInterface() {
   // timeLeft is derived from Date.now() each tick rather than decrementing
   // a mutable counter, so it stays accurate even when the tab is hidden.
   const endTimeRef = useRef(Date.now() + (test?.duration || 60) * 60 * 1000);
-  useEffect(() => {
-    endTimeRef.current = Date.now() + (test?.duration || 60) * 60 * 1000;
-  }, [test?.duration]);
 
   useEffect(() => {
     if (
@@ -1255,229 +1285,194 @@ function TestInterface() {
       attemptId,
       computeSectionTimers,
       currentSection,
+      sectionalTimerEnabled,
+      accountKey,
     };
   });
 
-  // Single-flight autosave dispatcher shared by the 30s interval autosave and
-  // `saveQuestionProgress` (navigation / pause / visibility change).
-  //
-  // Without a guard those two paths overlap: a slow earlier PUT can land AFTER a
-  // faster later one and the backend blindly overwrites the row, permanently
-  // losing answers. Two layers protect us:
-  //   1. a single-flight latch — a call arriving while one is in flight marks
-  //      state dirty and returns; when the in-flight request settles we re-fire
-  //      exactly once with the latest state.
-  //   2. a monotonic `clientSeq` stamped on every dispatch, so even if two
-  //      requests do end up racing the server can reject the strictly-stale one.
-  const dispatchAutosave = useCallback(async (collectPayload) => {
+  const buildAutosave = useCallback(() => {
+    const state = autosaveStateRef.current;
+    const session = autosaveSessionRef.current;
+    if (
+      !session ||
+      session.conflict ||
+      !state.attemptId ||
+      !state.test ||
+      session.scope !== offlineScope(state.accountKey, state.attemptId) ||
+      submitGuardRef.current
+    )
+      return null;
+    let actualTestId = state.test.id || state.test._id || state.testId;
+    if (
+      typeof actualTestId === "string" &&
+      actualTestId.includes("-") &&
+      typeof state.test._id === "number"
+    )
+      actualTestId = state.test._id;
+    const snapshot = {
+      answers: state.answers,
+      markedForReview: Array.from(state.markedForReview),
+    };
+    return {
+      session,
+      snapshot,
+      testId: actualTestId,
+      body: {
+        attemptId: state.attemptId,
+        answers: serializeAttemptAnswers(state.questions, snapshot.answers),
+        timeSpent: Math.max(
+          0,
+          (state.test.duration || 60) * 60 - state.timeLeft,
+        ),
+        markedForReview: snapshot.markedForReview,
+        currentSection: state.currentSection,
+        sectionalTimerEnabled: state.sectionalTimerEnabled,
+        sectionTimers: state.computeSectionTimers(),
+        clientSeq: ++autosaveSeqRef.current,
+        ...(session.revision === null
+          ? {}
+          : { baseClientSeq: session.revision }),
+      },
+    };
+  }, []);
+
+  const noteAutosaveSent = useCallback(({ session, snapshot, body }) => {
+    if (!session.pending || !session.scope) return;
+    const { sent, sentHistory = [] } = session.pending;
+    session.pending = {
+      ...session.pending,
+      sent: { ...snapshot, seq: body.clientSeq },
+      sentHistory: [sent, ...sentHistory].filter(Boolean).slice(0, 3),
+    };
+    persistLocalAnswers(session.scope, session.pending);
+  }, []);
+
+  const dispatchAutosave = useCallback(async () => {
     if (autosaveInFlightRef.current) {
       autosaveDirtyRef.current = true;
       return;
     }
-
     autosaveInFlightRef.current = true;
     try {
       do {
         autosaveDirtyRef.current = false;
-        const payload = collectPayload();
-        if (!payload) return;
-        await apiClient.put(
-          `/api/tests/${payload.testId}/autosave`,
-          payload.body,
+        const request = buildAutosave();
+        if (!request) return;
+        const { session, snapshot, body } = request;
+        noteAutosaveSent(request);
+        const result = await apiClient.put(
+          `/api/tests/${request.testId}/autosave`,
+          body,
         );
+        if (session !== autosaveSessionRef.current) return;
+        const ack = result.data;
+        if (ack?.skipped === "stale_autosave") {
+          session.conflict = true;
+          toast.error(
+            "Another save is newer. Reload this test before continuing. Your local changes were kept.",
+          );
+          return;
+        }
+        if (
+          ack?.success !== true ||
+          ack.clientSeq !== body.clientSeq ||
+          ack.skipped
+        )
+          return;
+        session.revision = ack.clientSeq;
+        if (session.pending && sameSnapshot(session.pending, snapshot)) {
+          session.pending = null;
+          if (session.scope) clearLocalAnswers(session.scope);
+        } else if (session.pending && session.scope) {
+          session.pending = {
+            ...session.pending,
+            base: session.revision,
+            sent: null,
+            sentHistory: [],
+          };
+          persistLocalAnswers(session.scope, session.pending);
+        }
       } while (autosaveDirtyRef.current);
     } catch {
-      // autosave failed silently — the local buffer already holds latest answers
+      // Keep the unconfirmed local snapshot for the next online flush/resume.
     } finally {
       autosaveInFlightRef.current = false;
     }
-  }, []);
+  }, [buildAutosave, noteAutosaveSent]);
 
+  const autosaveEnabled =
+    !reviewMode &&
+    !!attemptId &&
+    !isSubmitting &&
+    timeLeft > 0 &&
+    !loading &&
+    !isPaused;
   useEffect(() => {
-    if (
-      reviewMode ||
-      !attemptId ||
-      isSubmitting ||
-      timeLeft <= 0 ||
-      loading ||
-      isPaused
-    )
-      return;
-
-    const autosave = () =>
-      dispatchAutosave(() => {
-        const s = autosaveStateRef.current;
-        const currentAnswers = s.questions
-          .map((question, index) => {
-            const selectedOption = s.answers[index];
-            if (selectedOption === undefined || selectedOption === null)
-              return null;
-            return {
-              questionId: question.id || question._id,
-              questionIndex: index,
-              selectedOption,
-            };
-          })
-          .filter(Boolean);
-
-        // Persist to a local offline buffer first so answers are never lost
-        // even if the network call below fails (e.g. offline / tab closing).
-        const localAnswersMap = {};
-        Object.entries(s.answers).forEach(([idx, selectedOption]) => {
-          if (selectedOption !== undefined && selectedOption !== null) {
-            localAnswersMap[idx] = selectedOption;
-          }
-        });
-        persistLocalAnswers(s.testId, {
-          attemptId: s.attemptId,
-          answers: localAnswersMap,
-          markedForReview: Array.from(s.markedForReview),
-          currentSection: s.currentSection,
-        });
-
-        let actualTestId = s.test?.id || s.test?._id || s.testId;
-        if (typeof actualTestId === "string" && actualTestId.includes("-")) {
-          if (typeof s.test?.id === "number") actualTestId = s.test.id;
-          else if (typeof s.test?._id === "number") actualTestId = s.test._id;
-        }
-
-        return {
-          testId: actualTestId,
-          body: {
-            attemptId: s.attemptId,
-            timeSpent: (s.test?.duration || 60) * 60 - s.timeLeft,
-            answers: currentAnswers,
-            markedForReview: Array.from(s.markedForReview),
-            sectionTimers: s.computeSectionTimers(),
-            currentSection: s.currentSection,
-            clientSeq: (autosaveSeqRef.current += 1),
-          },
-        };
-      });
-
-    const interval = setInterval(autosave, 30000); // autosave every 30 seconds
-
-    // Flush the offline buffer to the server as soon as connectivity returns.
-    const handleOnline = () => {
-      autosave();
+    if (!autosaveEnabled) return;
+    const autosave = () => {
+      void dispatchAutosave();
     };
-    window.addEventListener("online", handleOnline);
-
-    // Best-effort flush when the tab is hidden and immediate resync on visible
+    const interval = setInterval(autosave, 30000);
     const handleVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        autosave();
-      } else if (document.visibilityState === "visible") {
-        if (endTimeRef.current) {
-          const remaining = Math.max(
-            0,
-            Math.ceil((endTimeRef.current - Date.now()) / 1000),
-          );
-          setTimeLeft(remaining);
-        }
-      }
+      if (document.visibilityState === "hidden") autosave();
+      else if (endTimeRef.current)
+        setTimeLeft(
+          Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
+        );
     };
-    window.addEventListener("visibilitychange", handleVisibility);
-
-    // Best-effort flush on tab close / unload. We persist to the local buffer
-    // first, then fire a keepalive request so it survives the page teardown.
     const handleBeforeUnload = () => {
       try {
-        const s = autosaveStateRef.current;
-        const localAnswersMap = {};
-        Object.entries(s.answers).forEach(([idx, selectedOption]) => {
-          if (selectedOption !== undefined && selectedOption !== null) {
-            localAnswersMap[idx] = selectedOption;
-          }
-        });
-        persistLocalAnswers(s.testId, {
-          attemptId: s.attemptId,
-          answers: localAnswersMap,
-          markedForReview: Array.from(s.markedForReview),
-          currentSection: s.currentSection,
-        });
-
-        let actualTestId = s.test?.id || s.test?._id || s.testId;
-        if (typeof actualTestId === "string" && actualTestId.includes("-")) {
-          if (typeof s.test?.id === "number") actualTestId = s.test.id;
-          else if (typeof s.test?._id === "number") actualTestId = s.test._id;
-        }
-
-        const unloadAnswers = s.questions
-          .map((question, index) => {
-            const selectedOption = s.answers[index];
-            if (selectedOption === undefined || selectedOption === null)
-              return null;
-            return {
-              questionId: question.id || question._id,
-              questionIndex: index,
-              selectedOption,
-            };
-          })
-          .filter(Boolean);
-
-        const payload = {
-          attemptId: s.attemptId,
-          timeSpent: (s.test?.duration || 60) * 60 - s.timeLeft,
-          answers: unloadAnswers,
-          markedForReview: Array.from(s.markedForReview),
-          sectionTimers: s.computeSectionTimers(),
-          currentSection: s.currentSection,
-          // Same monotonic guard as the normal autosave path, so a keepalive
-          // flush that lands after a newer PUT cannot resurrect stale answers.
-          clientSeq: (autosaveSeqRef.current += 1),
-        };
-
-        sendAutosaveBeacon(actualTestId, payload);
+        if (autosaveInFlightRef.current || !autosaveSessionRef.current?.pending)
+          return;
+        const request = buildAutosave();
+        if (!request) return;
+        noteAutosaveSent(request);
+        sendAutosaveBeacon(request.testId, request.body);
       } catch {
-        // best-effort flush failed — local buffer already persisted above
+        /* Explicit edits are already in the local buffer. */
       }
     };
+    if (autosaveSessionRef.current?.pending) autosave();
+    window.addEventListener("online", autosave);
+    document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("beforeunload", handleBeforeUnload);
-
     return () => {
       clearInterval(interval);
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("online", autosave);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [reviewMode, attemptId, isSubmitting, timeLeft <= 0, loading, isPaused]);
-
-  // Persist answers to the local offline buffer on every change (debounced),
-  // independent of the 30s server autosave. This guarantees a crash, offline
-  // event, or abrupt tab close *within* the 30s window still leaves a
-  // recoverable local copy. The timeout is cleared on each change so we never
-  // leak timers or trigger per-second re-renders.
-  useEffect(() => {
-    if (reviewMode || !testId || !attemptId || loading) return;
-    const t = setTimeout(() => {
-      try {
-        const localAnswersMap = {};
-        Object.entries(answers).forEach(([idx, selectedOption]) => {
-          if (selectedOption !== undefined && selectedOption !== null) {
-            localAnswersMap[idx] = selectedOption;
-          }
-        });
-        persistLocalAnswers(testId, {
-          attemptId,
-          answers: localAnswersMap,
-          markedForReview: Array.from(markedForReview),
-          currentSection,
-        });
-      } catch {
-        // storage unavailable — silently skip
-      }
-    }, 1000);
-    return () => clearTimeout(t);
   }, [
-    answers,
-    markedForReview,
-    currentSection,
-    testId,
-    reviewMode,
+    autosaveEnabled,
     attemptId,
-    loading,
+    dispatchAutosave,
+    buildAutosave,
+    noteAutosaveSent,
   ]);
+
+  const queueLocalEdit = (nextAnswers, nextReview) => {
+    const state = autosaveStateRef.current;
+    const session = autosaveSessionRef.current;
+    if (
+      !state.attemptId ||
+      !session ||
+      session.scope !== offlineScope(accountKey, state.attemptId)
+    )
+      return;
+    state.answers = nextAnswers;
+    state.markedForReview = nextReview;
+    session.pending = {
+      attemptId: state.attemptId,
+      answers: nextAnswers,
+      markedForReview: Array.from(nextReview),
+      currentSection: state.currentSection,
+      base: session.revision,
+      sent: session.pending?.sent ?? null,
+      sentHistory: session.pending?.sentHistory ?? [],
+    };
+    if (session.scope) persistLocalAnswers(session.scope, session.pending);
+    if (autosaveInFlightRef.current) autosaveDirtyRef.current = true;
+  };
 
   // Question status
   const getQuestionStatus = (index) => {
@@ -1513,57 +1508,11 @@ function TestInterface() {
     return spent;
   }, []);
 
-  // Persist the whole answers map (the autosave endpoint always receives the full
-  // set). A `questionIndex` parameter used to be accepted here but was never
-  // read, and the single call site passed `currentQuestion - 1` — an off-by-one
-  // that is -1 on the first question — which made the call read like per-question
-  // persistence it never performed. Removed rather than implemented.
   const saveQuestionProgress = useCallback(async () => {
     if (reviewMode || !attemptId) return;
-
-    // Shares the single-flight latch + clientSeq with the interval autosave so
-    // navigation/pause saves cannot race the 30s save and clobber newer answers.
-    await dispatchAutosave(() => {
-      let actualTestId = test?.id || test?._id || testId;
-      if (typeof actualTestId === "string" && actualTestId.includes("-")) {
-        if (typeof test?.id === "number") actualTestId = test.id;
-        else if (typeof test?._id === "number") actualTestId = test._id;
-      }
-
-      const normalizedAnswers = Object.entries(answers).map(([qId, ans]) => ({
-        questionId: questions[qId]?.id || questions[qId]?._id || qId,
-        questionIndex: parseInt(qId),
-        selectedOption: ans,
-      }));
-
-      lastSaveRef.current = Date.now();
-
-      return {
-        testId: actualTestId,
-        body: {
-          attemptId,
-          answers: normalizedAnswers,
-          timeSpent: (test.duration || 60) * 60 - timeLeft,
-          markedForReview: Array.from(markedForReview),
-          sectionTimers: computeSectionTimers(),
-          sectionalTimerEnabled,
-          currentSection,
-          clientSeq: (autosaveSeqRef.current += 1),
-        },
-      };
-    });
-  }, [
-    attemptId,
-    answers,
-    timeLeft,
-    test,
-    testId,
-    questions,
-    markedForReview,
-    computeSectionTimers,
-    currentSection,
-    dispatchAutosave,
-  ]);
+    lastSaveRef.current = Date.now();
+    await dispatchAutosave();
+  }, [reviewMode, attemptId, dispatchAutosave]);
 
   // Log anti-cheat event
   const logAntiCheatEvent = useCallback(
@@ -2265,37 +2214,32 @@ function TestInterface() {
       }));
       return;
     }
-    setAnswers((previous) => {
-      const next = { ...previous };
-      if (isAttemptAnswerBlank(questions[currentQuestion], optionIndex)) {
-        delete next[currentQuestion];
-      } else {
-        next[currentQuestion] = optionIndex;
-      }
-      return next;
-    });
+    const latest = autosaveStateRef.current;
+    const next = { ...latest.answers };
+    if (isAttemptAnswerBlank(questions[currentQuestion], optionIndex))
+      delete next[currentQuestion];
+    else next[currentQuestion] = optionIndex;
+    queueLocalEdit(next, latest.markedForReview);
+    setAnswers(next);
   };
 
   const toggleReview = () => {
     if (reviewMode) return;
-    setMarkedForReview((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(currentQuestion)) {
-        newSet.delete(currentQuestion);
-      } else {
-        newSet.add(currentQuestion);
-      }
-      return newSet;
-    });
+    const latest = autosaveStateRef.current;
+    const next = new Set(latest.markedForReview);
+    if (next.has(currentQuestion)) next.delete(currentQuestion);
+    else next.add(currentQuestion);
+    queueLocalEdit(latest.answers, next);
+    setMarkedForReview(next);
   };
 
   const clearResponse = () => {
     if (reviewMode) return;
-    setAnswers((prev) => {
-      const newAnswers = { ...prev };
-      delete newAnswers[currentQuestion];
-      return newAnswers;
-    });
+    const latest = autosaveStateRef.current;
+    const next = { ...latest.answers };
+    delete next[currentQuestion];
+    queueLocalEdit(next, latest.markedForReview);
+    setAnswers(next);
   };
 
   const nextQuestion = () => {
@@ -2362,6 +2306,13 @@ function TestInterface() {
 
   async function handleSubmit() {
     if (submitGuardRef.current) return;
+    if (autosaveSessionRef.current?.conflict) {
+      if (timeLeft > 0)
+        toast.error(
+          "Reload the test before submitting so you don't overwrite a newer save.",
+        );
+      return;
+    }
     submitGuardRef.current = true;
 
     if (isSubmitting) {
@@ -2371,7 +2322,10 @@ function TestInterface() {
 
     setIsSubmitting(true);
     try {
-      const submittedAnswers = serializeAttemptAnswers(questions, answers);
+      const submittedAnswers = serializeAttemptAnswers(
+        questions,
+        autosaveStateRef.current.answers ?? answers,
+      );
 
       // Use test.id or test._id (actual database ID) instead of URL param testId
       // The URL param testId might be a slug or different identifier. Every
@@ -2408,7 +2362,9 @@ function TestInterface() {
           attemptId,
           timeSpent: calculatedTimeSpent,
           answers: submittedAnswers,
-          markedForReview: Array.from(markedForReview),
+          markedForReview: Array.from(
+            autosaveStateRef.current.markedForReview ?? markedForReview,
+          ),
           sectionTimers: sectionTimersData,
           currentSection,
           disableNegativeMarking: false,
@@ -2457,7 +2413,8 @@ function TestInterface() {
       });
 
       // Clear the local offline buffer now that the server has the submission.
-      clearLocalAnswers(testId);
+      if (autosaveSessionRef.current?.scope)
+        clearLocalAnswers(autosaveSessionRef.current.scope);
 
       const submittedAttemptId = response.data?.data?.attemptId || attemptId;
       const targetSeriesSlug = test?.seriesSlug || seriesId || "pyp";

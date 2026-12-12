@@ -452,6 +452,56 @@ describe("Groups 3/4/5 Wave 2B Remediation Regressions", () => {
     expect(res.body.message).toMatch(/at least 1 question/i);
   });
 
+  it("returns ordered quiz membership and never rewrites it on a rename", async () => {
+    const base = await startServer("/api/admin", adminCatalogRouter);
+    const quiz = {
+      id: 7,
+      title: "Original",
+      version: 2,
+      status: "active",
+      is_active: true,
+      question_ids: [51, 32],
+      total_questions: 2,
+    };
+    mockFindById.mockResolvedValue(quiz);
+    mockUpdateById.mockImplementation(async (_collection, id, changes) => ({
+      ...quiz,
+      ...changes,
+      id,
+    }));
+    const membership = await reqJson(`${base}/quizzes/7/membership`);
+    expect(membership.body.data).toEqual({ questionIds: [51, 32], version: 2 });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ version: 2 }] });
+    const rename = () =>
+      reqJson(`${base}/quizzes/7`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title: "Renamed",
+          totalQuestions: 0,
+          expectedVersion: 2,
+        }),
+      });
+    const saved = await rename();
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toMatchObject({
+      title: "Renamed",
+      version: 3,
+      question_ids: [51, 32],
+      total_questions: 2,
+    });
+    expect(mockPoolQuery).toHaveBeenCalledTimes(1);
+    expect(mockUpdateById.mock.calls[0][2]).not.toHaveProperty("question_ids");
+    expect(mockUpdateById.mock.calls[0][2]).not.toHaveProperty(
+      "total_questions",
+    );
+
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ version: 3 }] });
+    const conflict = await rename();
+    expect(conflict.status).toBe(409);
+    expect(conflict.body.code).toBe("VERSION_CONFLICT");
+    expect(mockUpdateById).toHaveBeenCalledTimes(1);
+  });
+
   it("admin-curriculum.js: implements Passages CRUD with 409 guard when referenced by active questions", async () => {
     const base = await startServer("/api/admin", adminCurriculumRouter);
 
