@@ -177,7 +177,7 @@ export default function CurrentAffairs() {
               type="button"
               onClick={() => changeDate(-1)}
               aria-label="Previous day"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="min-w-11 min-h-11 flex items-center justify-center rounded-lg text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <ChevronLeft className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -200,7 +200,7 @@ export default function CurrentAffairs() {
               onClick={() => changeDate(1)}
               aria-label="Next day"
               disabled={isTodaySelected}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="min-w-11 min-h-11 flex items-center justify-center rounded-lg text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <ChevronRight className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -239,7 +239,7 @@ export default function CurrentAffairs() {
         <div
           role="group"
           aria-label="Filter articles by category"
-          className="flex flex-nowrap sm:flex-wrap gap-2 mb-6 overflow-x-auto pb-1 scrollbar-hide"
+          className="flex flex-wrap gap-2 mb-6 pb-1"
         >
           {categories.map((cat) => (
             <button
@@ -323,7 +323,7 @@ export default function CurrentAffairs() {
             </div>
 
             {/* Current Affairs Card Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+            <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-6">
               {[1, 2, 3, 4, 5, 6].map((item) => (
                 <div
                   key={`ca-skel-${item}`}
@@ -366,7 +366,7 @@ export default function CurrentAffairs() {
             </div>
           </div>
         ) : filteredArticles.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-6">
             {filteredArticles.map((article, idx) => (
               <div
                 key={article.id || article._id || idx}

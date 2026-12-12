@@ -169,7 +169,7 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
 
               {card.topic_name && (
                 <span
-                  className="px-2.5 py-1 text-[10px] sm:text-xs font-semibold rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 truncate max-w-[10rem] sm:max-w-[14rem]"
+                  className="px-2.5 py-1 text-xs font-semibold rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 truncate max-w-[10rem] sm:max-w-[14rem]"
                   title={card.topic_name}
                 >
                   {card.topic_name}
@@ -350,7 +350,7 @@ function StatsBar({ stats }) {
   ];
 
   return (
-    <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
+    <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-3 sm:gap-3.5">
       {items.map((item, idx) => (
         <div
           key={item.label}
@@ -538,12 +538,8 @@ export default function SpacedRepetition() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const run = async () => {
-      await fetchDueRevisions(controller.signal);
-      if (controller.signal.aborted) return;
-      await fetchStats(controller.signal);
-    };
-    run();
+    void fetchDueRevisions(controller.signal);
+    void fetchStats(controller.signal);
     return () => controller.abort();
   }, [fetchDueRevisions, fetchStats]);
 

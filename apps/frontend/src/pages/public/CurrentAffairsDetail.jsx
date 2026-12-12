@@ -376,7 +376,7 @@ const CurrentAffairsDetail = () => {
               {/* Quiz Button */}
               <div className="ca-detail-quiz-section">
                 {quizUnavailable ? (
-                  <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-sm font-medium text-gray-600 dark:text-gray-300">
+                  <div className="inline-flex max-w-full flex-wrap items-center gap-2 px-3 sm:px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-sm font-medium text-gray-600 dark:text-gray-300">
                     <span>No quiz is available for this article yet.</span>
                   </div>
                 ) : (

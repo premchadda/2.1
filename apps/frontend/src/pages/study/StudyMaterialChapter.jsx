@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import { toast } from "react-hot-toast";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import {
   ArrowLeft,
   BarChartBig,
@@ -49,6 +54,31 @@ import {
   matchesChapterIdentifier,
   recordChapterVisit,
 } from "./studyMaterialUtils";
+
+function useNearViewport(scope, enabled) {
+  const ref = useRef(null);
+  const [seen, setSeen] = useState(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || !enabled) return;
+    if (typeof IntersectionObserver !== "function") {
+      setSeen(scope);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setSeen(scope);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scope, enabled]);
+  return [ref, seen === scope];
+}
 
 const formatDuration = (value, fallback = "") => {
   if (value === undefined || value === null || value === "") return fallback;
@@ -118,7 +148,7 @@ export default function StudyMaterialChapter() {
   const { subjectId, chapterId } = useParams();
   const navigate = useNavigate();
   const { confirm, ConfirmDialog } = useConfirm();
-  const [subject, setSubject] = useState(null);
+  const [loaded, setLoaded] = useState(null);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [showAllChapters, setShowAllChapters] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -134,7 +164,19 @@ export default function StudyMaterialChapter() {
     title: "",
     kind: "video",
   });
-  const [activeTab, setActiveTab] = useState("overview");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const setActiveTab = (tab) => {
+    if (tab === requestedTab) return;
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        next.set("tab", tab);
+        return next;
+      },
+      { preventScrollReset: true },
+    );
+  };
   const [activeTopicIndex, setActiveTopicIndex] = useState(0);
   const [discussions, setDiscussions] = useState([]);
   const [newDiscussion, setNewDiscussion] = useState("");
@@ -151,11 +193,25 @@ export default function StudyMaterialChapter() {
   const resumeTimerRef = useRef(null);
   const _mainContentRef = useRef(null);
 
+  const scope = `${subjectId}/${chapterId}`;
+  const subject = loaded?.scope === scope ? loaded.subject : null;
   const chapters = subject?.chapters || [];
   const chapterIndex = chapters.findIndex((item, index) =>
     matchesChapterIdentifier(item, chapterId, chapters, index),
   );
   const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : null;
+  const [forumRef, forumNear] = useNearViewport(
+    scope,
+    Boolean(chapter) && !loading,
+  );
+  const [relatedRef, relatedNear] = useNearViewport(
+    scope,
+    Boolean(chapter) && !loading,
+  );
+  const [analyticsRef, analyticsNear] = useNearViewport(
+    scope,
+    Boolean(chapter) && !loading,
+  );
   const chapterIdKey = chapter
     ? getAccountStorageKey(
         `chapter-scroll-${chapter._id || chapter.id || chapterId}`,
@@ -217,6 +273,11 @@ export default function StudyMaterialChapter() {
   const chapterTopics = chapter?.topics || [];
 
   const subjectLocked = Boolean(subject?.isLocked);
+  const activeTab = ["overview", "videos", "notes", "tests"].includes(
+    requestedTab,
+  )
+    ? requestedTab
+    : getPreferredTab(chapter, subjectLocked);
   const chapterVideos = getChapterResources(chapter, "video", subjectLocked);
   const chapterPdfs = getChapterResources(chapter, "pdf", subjectLocked);
   const chapterTests = getChapterResources(chapter, "test", subjectLocked);
@@ -232,7 +293,6 @@ export default function StudyMaterialChapter() {
 
   useEffect(() => {
     if (!chapter) return;
-    setActiveTab(getPreferredTab(chapter, subjectLocked));
     setActiveTopicIndex(0);
   }, [chapter, subjectLocked]);
 
@@ -242,9 +302,11 @@ export default function StudyMaterialChapter() {
       try {
         setLoading(true);
         setError(null);
-        const subjectData = await getStudyMaterialById(subjectId);
+        const subjectData = await getStudyMaterialById(subjectId, {
+          chapter: chapterId,
+        });
         if (controller.signal.aborted) return;
-        setSubject(subjectData);
+        setLoaded({ scope, subject: subjectData });
       } catch (err) {
         if (err.name !== "AbortError") {
           logger.error("Failed to fetch subject content:", err?.message ?? err);
@@ -259,12 +321,12 @@ export default function StudyMaterialChapter() {
       fetchSubjectContent();
     }
     return () => controller.abort();
-  }, [subjectId]);
+  }, [subjectId, chapterId, scope]);
 
   useEffect(() => {
     const controller = new AbortController();
     const fetchDiscussions = async () => {
-      if (!chapter) return;
+      if (!chapter || !forumNear) return;
       try {
         // Find discussions/doubts related to this subject/chapter
         const res = await apiClient.get("/api/doubts", {
@@ -286,13 +348,14 @@ export default function StudyMaterialChapter() {
       fetchDiscussions();
     }
     return () => controller.abort();
-  }, [chapter?._id, chapter?.id, subject?.title]);
+  }, [chapter?._id, chapter?.id, subject?.title, forumNear]);
 
   // #20 FIX: initialize bookmark state from server when chapter changes
   useEffect(() => {
     const controller = new AbortController();
     const itemId = chapter?._id || chapter?.id || chapterId;
-    if (!itemId) return;
+    setIsBookmarked(false);
+    if (!itemId || !currentUser) return;
     const check = async () => {
       try {
         const res = await apiClient.get(
@@ -307,10 +370,11 @@ export default function StudyMaterialChapter() {
     };
     check();
     return () => controller.abort();
-  }, [chapter?._id, chapter?.id, chapterId]);
+  }, [chapter?._id, chapter?.id, chapterId, currentUser]);
 
   useEffect(() => {
     const controller = new AbortController();
+    if (!currentUser || !analyticsNear) return;
     const fetchAnalytics = async () => {
       try {
         const res = await apiClient.get("/api/users/analytics", {
@@ -325,11 +389,11 @@ export default function StudyMaterialChapter() {
     };
     fetchAnalytics();
     return () => controller.abort();
-  }, []);
+  }, [currentUser, analyticsNear]);
 
   useEffect(() => {
     const controller = new AbortController();
-    if (!subject) return;
+    if (!subject || !relatedNear) return;
     const fetchRelatedTests = async () => {
       try {
         const allSeries = await getTestSeries();
@@ -358,7 +422,7 @@ export default function StudyMaterialChapter() {
     };
     fetchRelatedTests();
     return () => controller.abort();
-  }, [subject]);
+  }, [subject, relatedNear]);
 
   useEffect(() => {
     if (!subject || !chapter) return;
@@ -783,9 +847,9 @@ export default function StudyMaterialChapter() {
 
         {/* Reading Body + Sidebar Index */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 sm:gap-8">
             {/* Chapter Reading Body (3/4) */}
-            <div className="lg:col-span-3 space-y-6">
+            <div className="min-w-0 lg:col-span-3 space-y-6">
               <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden">
                 <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between">
                   <div
@@ -853,7 +917,10 @@ export default function StudyMaterialChapter() {
             </div>
 
             {/* Sidebar Index (1/4) */}
-            <aside className="lg:col-span-1 space-y-6">
+            <aside
+              ref={analyticsRef}
+              className="min-w-0 lg:col-span-1 space-y-6"
+            >
               <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm p-4 space-y-3">
                 <div
                   className="h-4 w-32 rounded skeleton-enhanced"
@@ -1231,9 +1298,9 @@ export default function StudyMaterialChapter() {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 sm:gap-8">
           {/* Main Content Area (3/4 on desktop) */}
-          <div className="lg:col-span-3 space-y-6">
+          <div className="min-w-0 lg:col-span-3 space-y-6">
             {subject?.isLocked && (
               <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
                 <div className="flex items-start gap-3">
@@ -1267,7 +1334,7 @@ export default function StudyMaterialChapter() {
             <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden flex flex-col">
               {/* TOP: Topic No & Name */}
               {chapterTopics.length > 0 && (
-                <div className="px-6 py-4 border-b border-gray-50 dark:border-gray-700 bg-indigo-50/30 dark:bg-indigo-900/30 flex items-center justify-between">
+                <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-gray-50 dark:border-gray-700 bg-indigo-50/30 dark:bg-indigo-900/30 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <div className="px-3 py-1.5 rounded-xl border border-indigo-100 dark:border-indigo-800/60 bg-white dark:bg-gray-800 shadow-sm flex items-center gap-3">
                       <Layers
@@ -1278,7 +1345,7 @@ export default function StudyMaterialChapter() {
                         Topic {String(activeTopicIndex + 1).padStart(2, "0")}
                       </span>
                       <span className="h-4 w-px bg-indigo-100 dark:bg-indigo-900/30"></span>
-                      <h3 className="font-extrabold text-gray-900 dark:text-white text-sm sm:text-base italic leading-none pb-0.5">
+                      <h3 className="font-extrabold text-gray-900 dark:text-white text-sm sm:text-base italic leading-snug break-words pb-0.5">
                         {chapterTopics[activeTopicIndex]?.name ||
                           chapterTopics[activeTopicIndex]?.title ||
                           "Core Concepts"}
@@ -1295,12 +1362,13 @@ export default function StudyMaterialChapter() {
 
               {/* Tabs Integration */}
               <div className="p-2 pb-0">
-                <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 gap-1.5 bg-gray-50/50 dark:bg-gray-800/50 p-1.5 rounded-2xl border border-gray-100 dark:border-gray-700">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-gray-50/50 dark:bg-gray-800/50 p-1.5 rounded-2xl border border-gray-100 dark:border-gray-700">
                   {tabs.map((tab) => (
                     <button
                       key={tab.id}
                       onClick={() => setActiveTab(tab.id)}
-                      className={`flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-2 sm:py-2.5 rounded-xl font-black transition-all whitespace-nowrap min-w-max sm:min-w-0 flex-1 ${
+                      aria-pressed={activeTab === tab.id}
+                      className={`flex items-center justify-center gap-1.5 sm:gap-2 min-h-11 min-w-0 flex-wrap px-1.5 py-2 sm:px-2.5 rounded-xl font-black transition-all ${
                         activeTab === tab.id
                           ? "bg-indigo-600 text-white shadow-lg shadow-indigo-100"
                           : "text-gray-400 dark:text-gray-500 hover:bg-white dark:hover:bg-gray-700 hover:text-indigo-600 dark:hover:text-indigo-400 hover:shadow-sm"
@@ -1309,7 +1377,7 @@ export default function StudyMaterialChapter() {
                       <tab.icon
                         className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${activeTab === tab.id ? "text-white" : tab.color}`}
                       />
-                      <span className="uppercase tracking-tighter sm:tracking-widest text-[9px] sm:text-xs">
+                      <span className="text-[11px] sm:text-xs break-words">
                         {tab.label}
                       </span>
                       {tab.count > 0 && (
@@ -2251,6 +2319,7 @@ export default function StudyMaterialChapter() {
               </div>
             )}
 
+            <div ref={relatedRef} aria-hidden="true" />
             {relatedTests.length > 0 && (
               <section className="bg-gradient-to-br from-purple-50 to-indigo-50 dark:from-purple-900/30 dark:to-indigo-900/30 rounded-3xl border border-purple-100 dark:border-purple-800/60 p-6 mt-8">
                 <div className="flex items-center gap-3 mb-4">
@@ -2301,10 +2370,13 @@ export default function StudyMaterialChapter() {
             )}
 
             {/* Discussion Forum */}
-            <section className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden mt-8">
-              <div className="p-6 border-b border-gray-50 dark:border-gray-700 bg-gradient-to-r from-white to-amber-50/30 dark:from-gray-800 dark:to-amber-900/30">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
+            <section
+              ref={forumRef}
+              className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden mt-8"
+            >
+              <div className="p-3 sm:p-6 border-b border-gray-50 dark:border-gray-700 bg-gradient-to-r from-white to-amber-50/30 dark:from-gray-800 dark:to-amber-900/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="p-2.5 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-xl">
                       <MessageSquare className="w-5 h-5" />
                     </div>
@@ -2332,7 +2404,7 @@ export default function StudyMaterialChapter() {
                 </div>
               </div>
 
-              <div className="p-6">
+              <div className="p-3 sm:p-6">
                 {chapter.description && (
                   <div className="mb-8 bg-amber-50/50 dark:bg-amber-900/20 rounded-2xl p-5 border border-amber-100 dark:border-amber-800/60">
                     <h3 className="text-[10px] font-black text-amber-900 dark:text-amber-200 uppercase tracking-widest flex items-center gap-2 mb-2">
@@ -2718,8 +2790,8 @@ export default function StudyMaterialChapter() {
               </h3>
 
               <div className="space-y-4 relative z-10">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                       <Clock className="w-4 h-4" />
                     </div>
@@ -2733,8 +2805,8 @@ export default function StudyMaterialChapter() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400 flex items-center justify-center">
                       <CheckCircle className="w-4 h-4" />
                     </div>
@@ -2747,8 +2819,8 @@ export default function StudyMaterialChapter() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                       <BarChartBig className="w-4 h-4" />
                     </div>

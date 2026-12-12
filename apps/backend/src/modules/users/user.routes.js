@@ -46,6 +46,7 @@ import {
   isPiiEncryptionEnabled,
 } from "../../shared/utils/piiCrypto.js";
 import {
+  buildDailyAttemptActivity,
   getUserAttempts,
   isCompletedAttempt,
   getAttemptedTestsPayload,
@@ -1041,6 +1042,7 @@ router.get(
   responseCache("user-analytics", 60),
   async (req, res) => {
     try {
+      const includeDaily = req.query.daily === "true";
       const ANALYTICS_ATTEMPT_COLUMNS = [
         "id",
         "public_id",
@@ -1048,6 +1050,7 @@ router.get(
         "status",
         "is_completed",
         "score",
+        ...(includeDaily ? ["total_marks"] : []),
         "correct",
         "wrong",
         "unattempted",
@@ -1277,6 +1280,7 @@ router.get(
       const streak = await analyticsService.getStudyStreak(req.user.id);
 
       const analytics = {
+        ...(includeDaily ? { dailyActivity: buildDailyAttemptActivity(userAttempts) } : {}),
         totalTests,
         totalQuestions,
         totalHours: Math.round(totalTimeSpent / 3600), // Convert seconds to hours

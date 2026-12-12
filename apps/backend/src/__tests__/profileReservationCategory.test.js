@@ -55,6 +55,7 @@ jest.unstable_mockModule("../shared/utils/user-utils.js", () => ({
   mapEnrolledSeriesIdsForResponse: async () => [],
 }));
 jest.unstable_mockModule("../shared/utils/attempt-utils.js", () => ({
+  buildDailyAttemptActivity: jest.fn(),
   getUserAttempts: jest.fn(),
   isCompletedAttempt: jest.fn(),
   getAttemptedTestsPayload: async () => ({
