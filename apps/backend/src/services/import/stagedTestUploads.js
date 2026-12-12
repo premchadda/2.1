@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,9 +11,7 @@ const maxBytes = 50 * 1024 * 1024;
 const idleMs = 60 * 60 * 1000;
 const uuid = "[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}";
 const sessionIdPattern = new RegExp(`^${uuid}$`);
-const stageName = new RegExp(`^([a-f0-9]{64})_(${uuid})\\.json\\.gz$`);
-const ownerKey = (ownerId) =>
-  createHash("sha256").update(String(ownerId)).digest("hex");
+const stageName = new RegExp(`^(${uuid})\\.json\\.gz$`);
 
 const entriesIn = async (root) => {
   try {
@@ -54,29 +53,54 @@ export function getStagingTests(json) {
 export function createTestUploadStaging(
   root = path.resolve(".staged-test-imports"),
 ) {
-  async function lookup(ownerId, sessionId) {
+  async function lookup(sessionId) {
     if (typeof sessionId !== "string" || !sessionIdPattern.test(sessionId)) {
       return null;
     }
-    const owner = ownerKey(ownerId);
     for (const entry of await entriesIn(root)) {
       if (!entry.isFile()) continue;
       const match = stageName.exec(entry.name);
       // Request identifiers are used only for equality, never as path inputs.
-      if (match?.[1] === owner && match[2] === sessionId) {
+      if (match?.[1] === sessionId) {
         return path.join(root, entry.name);
       }
     }
     return null;
   }
 
+  async function readOwned(file, ownerId, { refresh = false } = {}) {
+    let handle;
+    try {
+      // Inspect, read and touch the same open file, not separate path lookups.
+      handle = await fs.open(
+        file,
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+      );
+      const stat = await handle.stat();
+      const now = new Date();
+      if (!stat.isFile() || stat.mtimeMs < now.getTime() - idleMs) return null;
+      const output = await decompress(await handle.readFile(), {
+        maxOutputLength: maxBytes,
+      });
+      const payload = JSON.parse(output.toString("utf8"));
+      if (payload?.owner !== String(ownerId)) return null;
+      if (refresh) await handle.utimes(now, now);
+      return getStagingTests(payload);
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ELOOP") return null;
+      throw error;
+    } finally {
+      await handle?.close();
+    }
+  }
+
   return {
     async stage(ownerId, json) {
-      if (!getStagingTests(json))
-        throw new TypeError("Invalid full-test batch");
+      const tests = getStagingTests(json);
+      if (!tests) throw new TypeError("Invalid full-test batch");
       // Storage accepts only parsed test data. The original network payload,
       // filename and ZIP entries are never written to disk.
-      const serialized = JSON.stringify(json);
+      const serialized = JSON.stringify({ owner: String(ownerId), tests });
       if (Buffer.byteLength(serialized, "utf8") > maxBytes) {
         const error = new RangeError("The staged test batch exceeds 50 MiB");
         error.code = "IMPORT_BATCH_TOO_LARGE";
@@ -94,31 +118,22 @@ export function createTestUploadStaging(
         }
       }
       const id = randomUUID();
-      const file = path.join(root, `${ownerKey(ownerId)}_${id}.json.gz`);
+      const file = path.join(root, `${id}.json.gz`);
       await fs.writeFile(file, encoded, { flag: "wx", mode: 0o600 });
       return id;
     },
 
     async read(ownerId, id) {
-      const file = await lookup(ownerId, id);
+      const file = await lookup(id);
       if (file === null) return null;
-      try {
-        const { mtimeMs } = await fs.stat(file);
-        const now = new Date();
-        if (mtimeMs < now.getTime() - idleMs) return null;
-        await fs.utimes(file, now, now);
-        const input = await fs.readFile(file);
-        const output = await decompress(input, { maxOutputLength: maxBytes });
-        return getStagingTests(JSON.parse(output.toString("utf8")));
-      } catch (error) {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      }
+      return readOwned(file, ownerId, { refresh: true });
     },
 
     async finish(ownerId, id) {
-      const file = await lookup(ownerId, id);
-      if (file !== null) await fs.rm(file, { force: true });
+      const file = await lookup(id);
+      if (file !== null && (await readOwned(file, ownerId))) {
+        await fs.rm(file, { force: true });
+      }
     },
   };
 }
