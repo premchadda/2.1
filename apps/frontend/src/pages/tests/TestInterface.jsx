@@ -81,6 +81,7 @@ const sameSnapshot = (a, b) => {
       JSON.stringify([...(b.markedForReview || [])].sort())
   );
 };
+const AUTOSAVE_EDIT_DELAY_MS = 1200;
 const OFFLINE_BUFFER_TTL_MS = 24 * 60 * 60 * 1000; // 24h — stale buffers are discarded
 
 // Persist the current answer buffer to localStorage. Guarded so quota /
@@ -599,7 +600,7 @@ function TestInterface() {
   const [questionTimers, setQuestionTimers] = useState({});
   const [sectionTimers, setSectionTimers] = useState({});
   const questionStartTimeRef = useRef(null);
-  const submitFrozenTimeSpentRef = useRef(null);
+  const expiredAutoSubmitRef = useRef(null);
   const lastSaveRef = useRef(Date.now());
 
   const configuredSectionalTimer = Boolean(
@@ -635,6 +636,7 @@ function TestInterface() {
   const autosaveInFlightRef = useRef(false);
   const autosaveDirtyRef = useRef(false);
   const autosaveSessionRef = useRef(null);
+  const autosaveEditTimerRef = useRef(null);
   const accountKey = user?.id ?? user?._id ?? null;
 
   // Derived state for sections in proper configured order directly from normalized questions
@@ -1166,17 +1168,9 @@ function TestInterface() {
   const endTimeRef = useRef(Date.now() + (test?.duration || 60) * 60 * 1000);
 
   useEffect(() => {
-    if (
-      reviewMode ||
-      loading ||
-      !test ||
-      isPaused ||
-      showPauseModal ||
-      showSubmitSummary
-    )
-      return;
+    if (reviewMode || loading || !test || isPaused || showPauseModal) return;
 
-    // Re-sync absolute deadline upon resumption so elapsed pause/summary time is not counted
+    // Only a real pause suspends the timer; the submit summary does not.
     endTimeRef.current = Date.now() + timeLeft * 1000;
 
     const tick = () => {
@@ -1188,7 +1182,7 @@ function TestInterface() {
     const interval = setInterval(tick, 1000);
 
     return () => clearInterval(interval);
-  }, [reviewMode, loading, test, isPaused, showPauseModal, showSubmitSummary]);
+  }, [reviewMode, loading, test, isPaused, showPauseModal]);
 
   // Auto-submit once the clock hits zero (cheap guard effect; runs on each tick
   // but does no work unless time has actually elapsed).
@@ -1200,9 +1194,11 @@ function TestInterface() {
       test &&
       !isPaused &&
       !showPauseModal &&
-      !showSubmitSummary &&
+      attemptId &&
+      expiredAutoSubmitRef.current !== attemptId &&
       !isSubmitting
     ) {
+      expiredAutoSubmitRef.current = attemptId;
       handleSubmit();
     }
   }, [
@@ -1212,7 +1208,7 @@ function TestInterface() {
     test,
     isPaused,
     showPauseModal,
-    showSubmitSummary,
+    attemptId,
     isSubmitting,
     handleSubmit,
   ]);
@@ -1347,7 +1343,13 @@ function TestInterface() {
     persistLocalAnswers(session.scope, session.pending);
   }, []);
 
+  const cancelQueuedAutosave = useCallback(() => {
+    clearTimeout(autosaveEditTimerRef.current);
+    autosaveEditTimerRef.current = null;
+  }, []);
+
   const dispatchAutosave = useCallback(async () => {
+    cancelQueuedAutosave();
     if (autosaveInFlightRef.current) {
       autosaveDirtyRef.current = true;
       return;
@@ -1398,7 +1400,7 @@ function TestInterface() {
     } finally {
       autosaveInFlightRef.current = false;
     }
-  }, [buildAutosave, noteAutosaveSent]);
+  }, [buildAutosave, cancelQueuedAutosave, noteAutosaveSent]);
 
   const autosaveEnabled =
     !reviewMode &&
@@ -1438,13 +1440,16 @@ function TestInterface() {
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       clearInterval(interval);
+      cancelQueuedAutosave();
       window.removeEventListener("online", autosave);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
   }, [
     autosaveEnabled,
+    accountKey,
     attemptId,
+    cancelQueuedAutosave,
     dispatchAutosave,
     buildAutosave,
     noteAutosaveSent,
@@ -1471,7 +1476,27 @@ function TestInterface() {
       sentHistory: session.pending?.sentHistory ?? [],
     };
     if (session.scope) persistLocalAnswers(session.scope, session.pending);
-    if (autosaveInFlightRef.current) autosaveDirtyRef.current = true;
+    if (autosaveInFlightRef.current) {
+      autosaveDirtyRef.current = true;
+    } else if (
+      autosaveEnabled &&
+      !session.conflict &&
+      autosaveEditTimerRef.current === null
+    ) {
+      // Bound the wait from the first edit; quick changes share one write.
+      // Navigation/visibility/reconnect can flush sooner and cancel this timer.
+      autosaveEditTimerRef.current = setTimeout(() => {
+        autosaveEditTimerRef.current = null;
+        if (
+          session === autosaveSessionRef.current &&
+          session.pending &&
+          navigator.onLine !== false &&
+          document.visibilityState !== "hidden"
+        ) {
+          void dispatchAutosave();
+        }
+      }, AUTOSAVE_EDIT_DELAY_MS);
+    }
   };
 
   // Question status
@@ -2296,11 +2321,6 @@ function TestInterface() {
       }));
       questionStartTimeRef.current = null;
     }
-    // Freeze the exact time spent when submit is initiated
-    submitFrozenTimeSpentRef.current = Math.max(
-      0,
-      (test?.duration || 60) * 60 - timeLeft,
-    );
     setShowSubmitSummary(true);
   };
 
@@ -2345,16 +2365,13 @@ function TestInterface() {
       }
 
       const sectionTimersData = computeSectionTimers();
-      const sumSectionTime = Object.values(sectionTimersData).reduce(
-        (sum, t) => sum + (Number(t) || 0),
+      // Section dwell is not the attempt clock (for example, while the
+      // confirmation is open). Submit the same elapsed time the summary shows.
+      const calculatedTimeSpent = Math.max(
         0,
+        (test?.duration || 60) * 60 -
+          Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
       );
-      const calculatedTimeSpent =
-        sumSectionTime > 0
-          ? sumSectionTime
-          : submitFrozenTimeSpentRef.current !== null
-            ? submitFrozenTimeSpentRef.current
-            : Math.max(0, (test?.duration || 60) * 60 - timeLeft);
 
       const response = await apiClient.put(
         `/api/tests/${actualTestId}/submit`,
@@ -2370,11 +2387,6 @@ function TestInterface() {
           disableNegativeMarking: false,
         },
       );
-
-      // Refresh user data to update attemptedTestsIds
-      if (refreshUser) {
-        await refreshUser();
-      }
 
       // Clear client-side dashboard cache & invalidate queries so dashboard, test series, and analytics update immediately
       clearDashboardCache();
@@ -2422,6 +2434,13 @@ function TestInterface() {
       navigate(`/${targetSeriesSlug}/tests/${targetTestId}/result`, {
         state: { attemptId: submittedAttemptId },
       });
+      // Profile metadata is not part of the confirmed result. Keep it fresh
+      // without holding navigation or changing a saved submission into an error.
+      if (refreshUser) {
+        void Promise.resolve()
+          .then(() => refreshUser())
+          .catch(() => {});
+      }
     } catch (error) {
       toast.error(
         error?.details?.message ||
@@ -2893,7 +2912,6 @@ function TestInterface() {
       <SubmitSummaryModal
         isOpen={showSubmitSummary}
         onClose={() => {
-          submitFrozenTimeSpentRef.current = null;
           setShowSubmitSummary(false);
           questionStartTimeRef.current = Date.now();
         }}

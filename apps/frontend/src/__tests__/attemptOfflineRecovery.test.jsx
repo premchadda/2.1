@@ -1,6 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import TestInterface from "../pages/tests/TestInterface";
@@ -51,6 +57,10 @@ vi.mock("../shared/lib/telemetry", () => ({
 }));
 
 const key = "trstprep_answers_v2:42:200";
+function ResultFixture() {
+  const { state } = useLocation();
+  return <div>Result for attempt {state?.attemptId}</div>;
+}
 const mount = (state) =>
   render(
     <HelmetProvider>
@@ -62,6 +72,10 @@ const mount = (state) =>
             <Route
               path="/:seriesSlug/tests/:testId"
               element={<TestInterface />}
+            />
+            <Route
+              path="/:seriesSlug/tests/:testId/result"
+              element={<ResultFixture />}
             />
           </Routes>
         </MemoryRouter>
@@ -87,6 +101,8 @@ const setLocal = (body) =>
 describe("Standard attempt recovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.refresh.mockReset();
+    mocks.put.mockReset();
     localStorage.clear();
     mocks.user = { id: 42, name: "Learner" };
     mocks.get.mockResolvedValue({ data: { data: {} } });
@@ -94,6 +110,137 @@ describe("Standard attempt recovery", () => {
     mocks.put.mockImplementation(async (_url, payload) => ({
       data: { success: true, clientSeq: payload.clientSeq },
     }));
+  });
+
+  it("saves a local answer to the server without changing questions", async () => {
+    const listener = vi.spyOn(window, "addEventListener");
+    const attempt = mount();
+    const option = await screen.findByText("Alpha");
+    await waitFor(() =>
+      expect(
+        listener.mock.calls.some(
+          ([event, fn]) => event === "online" && fn?.name === "autosave",
+        ),
+      ).toBe(true),
+    );
+    listener.mockRestore();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(option);
+      expect(localStorage.getItem(key)).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1199));
+      expect(mocks.put).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(mocks.put).toHaveBeenCalledTimes(1);
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/api/tests/10/autosave",
+        expect.objectContaining({
+          attemptId: 200,
+          answers: [expect.objectContaining({ selectedOption: 0 })],
+          baseClientSeq: 12,
+          clientSeq: 13,
+        }),
+      );
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      attempt.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens the confirmed result without waiting for profile refresh", async () => {
+    let finishRefresh;
+    mocks.refresh.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    mocks.put.mockImplementation(async (url, body) =>
+      url.endsWith("/submit")
+        ? { data: { success: true, data: { attemptId: 200 } } }
+        : { data: { success: true, clientSeq: body.clientSeq } },
+    );
+    const attempt = mount();
+    try {
+      fireEvent.click(await screen.findByText("Alpha"));
+      fireEvent.click(await screen.findByText("Submit Test"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Confirm & Submit" }),
+      );
+      expect(
+        await screen.findByText("Result for attempt 200"),
+      ).toBeInTheDocument();
+      expect(mocks.refresh).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      finishRefresh?.();
+      attempt.unmount();
+    }
+  });
+
+  it("keeps the attempt clock running on the submit summary", async () => {
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    const attempt = mount({
+      preloadedAttemptData: prior({
+        serverEndTime: new Date(started + (3600 - 26) * 1000).toISOString(),
+      }),
+    });
+    try {
+      fireEvent.click(await screen.findByText("Submit Test"));
+      expect(screen.getAllByText("00m 26s").length).toBeGreaterThan(0);
+
+      // Waiting on the confirmation must not pause the displayed test clock.
+      now.mockReturnValue(started + 32_000);
+      await waitFor(
+        () => expect(screen.getAllByText("00m 58s").length).toBeGreaterThan(0),
+        { timeout: 2500 },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Confirm & Submit" }));
+      await waitFor(() =>
+        expect(mocks.put).toHaveBeenCalledWith(
+          "/api/tests/10/submit",
+          expect.objectContaining({ timeSpent: 58 }),
+        ),
+      );
+    } finally {
+      attempt.unmount();
+      now.mockRestore();
+    }
+  });
+
+  it("submits if the overall deadline expires with the summary open", async () => {
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    mocks.put.mockResolvedValue({
+      data: { success: true, data: { attemptId: 200 } },
+    });
+    const attempt = mount({
+      preloadedAttemptData: prior({
+        serverEndTime: new Date(started + 2_000).toISOString(),
+      }),
+    });
+    try {
+      fireEvent.click(await screen.findByText("Submit Test"));
+      expect(
+        screen.getByRole("button", { name: "Confirm & Submit" }),
+      ).toBeVisible();
+      now.mockReturnValue(started + 2_000);
+      await waitFor(
+        () =>
+          expect(
+            screen.getByText("Result for attempt 200"),
+          ).toBeInTheDocument(),
+        { timeout: 2500 },
+      );
+      expect(
+        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit"),
+      ).toHaveLength(1);
+    } finally {
+      attempt.unmount();
+      now.mockRestore();
+    }
   });
 
   it("replays a queued clear and removed review flag against the confirmed revision", async () => {
