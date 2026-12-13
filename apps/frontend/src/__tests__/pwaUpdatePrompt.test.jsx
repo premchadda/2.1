@@ -1,4 +1,10 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PwaUpdatePrompt from "../shared/components/pwa/PwaUpdatePrompt";
@@ -9,7 +15,11 @@ const fixture = vi.hoisted(() => ({
   loading: false,
 }));
 vi.mock("../shared/hooks/usePwaUpdate", () => ({
-  default: () => ({ needRefresh: true, applyUpdate: fixture.apply, cancelUpdate: fixture.cancel }),
+  default: () => ({
+    needRefresh: true,
+    applyUpdate: fixture.apply,
+    cancelUpdate: fixture.cancel,
+  }),
 }));
 vi.mock("../shared/providers/useAuth", () => ({
   useAuth: () => ({ loading: fixture.loading, authResolved: !fixture.loading }),
@@ -44,13 +54,16 @@ describe("learner update card", () => {
     expect(fixture.apply.mock.calls[0][0]()).toBe(true);
   });
 
-  it.each(["/login", "/signup", "/reset-password", "/cgl/tests/8", "/live-tests/9"])(
-    "defers the card on sensitive route %s",
-    (path) => {
-      show(path);
-      expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
-    },
-  );
+  it.each([
+    "/login",
+    "/signup",
+    "/reset-password",
+    "/cgl/tests/8",
+    "/live-tests/9",
+  ])("defers the card on sensitive route %s", (path) => {
+    show(path);
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+  });
 
   it("defers the card while auth is resolving", () => {
     fixture.loading = true;
@@ -63,6 +76,16 @@ describe("learner update card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update now" }));
     sessionStorage.setItem("trstprep_active_test", "true");
     expect(fixture.apply.mock.calls[0][0]()).toBe(false);
+  });
+
+  it("gives retry guidance, not a form warning, when the update times out", () => {
+    vi.useFakeTimers();
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(fixture.cancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/close all Trstprep tabs/i)).toBeInTheDocument();
+    expect(screen.queryByText(/finish any open form/i)).toBeNull();
   });
 
   it("refuses activation while a modal is open", () => {

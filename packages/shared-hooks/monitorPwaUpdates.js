@@ -20,11 +20,37 @@ export function monitorPwaUpdates(
   let disposed = false;
   let controllerChanged = false;
   let approvedReload = null;
+  let waitingWorker;
+
+  const finishActivation = () => {
+    controllerChanged = true;
+    onAvailable();
+    // Activation in another tab is never consent to reload this tab.
+    const reload = approvedReload;
+    approvedReload = null;
+    reload?.();
+  };
+
+  const onWaitingState = () => {
+    // An open tab without a controller may never get controllerchange.
+    // Wait for this exact worker to become the registration's activated worker.
+    if (!waitingWorker || waitingWorker.state !== "activated") return;
+    if (registration.active === waitingWorker) finishActivation();
+  };
+
+  const watchWaiting = (worker) => {
+    if (worker === waitingWorker) return;
+    waitingWorker?.removeEventListener?.("statechange", onWaitingState);
+    waitingWorker = worker;
+    waitingWorker?.addEventListener?.("statechange", onWaitingState);
+  };
 
   const reportWaiting = () => {
     if (disposed) return;
-    if (registration.waiting && (currentController || registration.active))
+    if (registration.waiting && (currentController || registration.active)) {
+      watchWaiting(registration.waiting);
       onAvailable();
+    }
   };
 
   const watchInstalling = () => {
@@ -37,14 +63,9 @@ export function monitorPwaUpdates(
   const onControllerChange = () => {
     const previous = currentController;
     currentController = serviceWorker.controller;
-    if (!previous || !currentController || previous === currentController)
-      return;
-    controllerChanged = true;
-    onAvailable();
-    // Activation in another tab is never consent to reload this tab.
-    const reload = approvedReload;
-    approvedReload = null;
-    reload?.();
+    if (!currentController || previous === currentController) return;
+    if (!previous && currentController !== waitingWorker) return;
+    finishActivation();
   };
 
   const check = (resume = false) => {
@@ -88,11 +109,13 @@ export function monitorPwaUpdates(
         reload();
         return;
       }
-      if (!registration.waiting) throw new Error("No waiting update found");
+      const waiting = registration.waiting;
+      if (!waiting) throw new Error("No waiting update found");
+      watchWaiting(waiting);
       approvedReload = reload;
       try {
         // Workbox's generated worker accepts this message in prompt mode.
-        registration.waiting.postMessage({ type: "SKIP_WAITING" });
+        waiting.postMessage({ type: "SKIP_WAITING" });
       } catch (error) {
         approvedReload = null;
         throw error;
@@ -105,6 +128,7 @@ export function monitorPwaUpdates(
       disposed = true;
       approvedReload = null;
       win.clearInterval(timer);
+      watchWaiting(undefined);
       registration.removeEventListener("updatefound", watchInstalling);
       installing?.removeEventListener("statechange", reportWaiting);
       serviceWorker.removeEventListener("controllerchange", onControllerChange);

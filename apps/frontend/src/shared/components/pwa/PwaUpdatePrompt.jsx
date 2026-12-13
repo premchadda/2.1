@@ -22,6 +22,9 @@ const CELEBRATION_MS = 6000;
 // If the reload never happens (no waiting worker / offline race), stop showing
 // the overlay and let the user retry instead of leaving a fake spinner.
 const APPLY_TIMEOUT_MS = 15000;
+const UPDATE_RETRY_MESSAGE =
+  "Update didn’t finish. Try again while online, or close all Trstprep tabs and reopen the app.";
+const EDITING_MESSAGE = "Finish any open form and try again.";
 
 function useDocumentVisible() {
   const [visible, setVisible] = useState(
@@ -47,7 +50,7 @@ export default function PwaUpdatePrompt() {
   const docVisible = useDocumentVisible();
 
   const [isApplying, setIsApplying] = useState(false);
-  const [applyFailed, setApplyFailed] = useState(false);
+  const [applyError, setApplyError] = useState("");
   const [snoozed, setSnoozed] = useState(false);
   const [wasDeferred, setWasDeferred] = useState(false);
   const [showCelebration, setShowCelebration] = useState(false);
@@ -82,29 +85,40 @@ export default function PwaUpdatePrompt() {
   }, [snoozed]);
 
   const promptVisible =
-    needRefresh && docVisible && !isInActiveTest && !authBusy && !snoozed && !isApplying;
+    needRefresh &&
+    docVisible &&
+    !isInActiveTest &&
+    !authBusy &&
+    !snoozed &&
+    !isApplying;
 
   const canReload = useCallback(() => {
     const { pathname: latestPath, authBusy: latestAuthBusy } = guard.current;
-    return document.visibilityState !== "hidden" &&
-      !latestAuthBusy && !isActiveTestPath(latestPath) && !isUserEditing();
+    return (
+      document.visibilityState !== "hidden" &&
+      !latestAuthBusy &&
+      !isActiveTestPath(latestPath) &&
+      !isUserEditing()
+    );
   }, []);
 
   const handleApply = useCallback(() => {
     if (!canReload()) {
-      setApplyFailed(true);
+      if (isUserEditing()) setApplyError(EDITING_MESSAGE);
       return;
     }
     setIsApplying(true);
-    setApplyFailed(false);
-    const reportFailure = () => {
+    setApplyError("");
+    const reportFailure = (message) => {
       setIsApplying(false);
-      setApplyFailed(true);
+      setApplyError(message);
     };
     try {
-      applyUpdate(canReload, reportFailure);
+      applyUpdate(canReload, () => {
+        reportFailure(isUserEditing() ? EDITING_MESSAGE : "");
+      });
     } catch {
-      reportFailure();
+      reportFailure(UPDATE_RETRY_MESSAGE);
     }
   }, [applyUpdate, canReload]);
 
@@ -114,7 +128,7 @@ export default function PwaUpdatePrompt() {
     const timer = setTimeout(() => {
       cancelUpdate();
       setIsApplying(false);
-      setApplyFailed(true);
+      setApplyError(UPDATE_RETRY_MESSAGE);
     }, APPLY_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [cancelUpdate, isApplying]);
@@ -214,9 +228,12 @@ export default function PwaUpdatePrompt() {
                 </button>
               </div>
 
-              {applyFailed && (
-                <p role="status" className="mt-3 text-xs text-gray-600 dark:text-gray-300">
-                  Could not update yet. Finish any open form and try again.
+              {applyError && (
+                <p
+                  role="status"
+                  className="mt-3 text-xs text-gray-600 dark:text-gray-300"
+                >
+                  {applyError}
                 </p>
               )}
 

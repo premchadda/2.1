@@ -19,11 +19,20 @@ function setup({ controller = {}, waiting = null } = {}) {
   let online = true;
   const onAvailable = vi.fn();
   const monitor = monitorPwaUpdates(registration, serviceWorker, onAvailable, {
-    doc, win, isOnline: () => online,
+    doc,
+    win,
+    isOnline: () => online,
   });
   return {
-    doc, win, registration, serviceWorker, onAvailable, monitor,
-    setOnline(value) { online = value; },
+    doc,
+    win,
+    registration,
+    serviceWorker,
+    onAvailable,
+    monitor,
+    setOnline(value) {
+      online = value;
+    },
   };
 }
 
@@ -108,6 +117,54 @@ describe("native PWA update monitor", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     serviceWorker.controller = {};
     serviceWorker.dispatchEvent(new Event("controllerchange"));
+    expect(reload).toHaveBeenCalledTimes(1);
+    monitor.dispose();
+  });
+
+  it.each([false, true])(
+    "applies a waiting update in an uncontrolled tab (claims tab: %s)",
+    (claimsTab) => {
+      const waiting = Object.assign(new EventTarget(), {
+        state: "installed",
+        postMessage: vi.fn(),
+      });
+      const { monitor, registration, serviceWorker } = setup({
+        controller: null,
+        waiting,
+      });
+      registration.active = {};
+      const reload = vi.fn();
+      monitor.apply(reload);
+      expect(reload).not.toHaveBeenCalled();
+
+      registration.waiting = null;
+      registration.active = waiting;
+      if (claimsTab) {
+        serviceWorker.controller = waiting;
+        serviceWorker.dispatchEvent(new Event("controllerchange"));
+      }
+      waiting.state = "activated";
+      waiting.dispatchEvent(new Event("statechange"));
+      expect(reload).toHaveBeenCalledTimes(1);
+      monitor.dispose();
+    },
+  );
+
+  it("does not reload after approval is withdrawn while the worker activates", () => {
+    const waiting = Object.assign(new EventTarget(), {
+      state: "installed",
+      postMessage: vi.fn(),
+    });
+    const { monitor, registration } = setup({ waiting });
+    const reload = vi.fn();
+    monitor.apply(reload);
+    monitor.cancel();
+    registration.waiting = null;
+    registration.active = waiting;
+    waiting.state = "activated";
+    waiting.dispatchEvent(new Event("statechange"));
+    expect(reload).not.toHaveBeenCalled();
+    monitor.apply(reload);
     expect(reload).toHaveBeenCalledTimes(1);
     monitor.dispose();
   });
