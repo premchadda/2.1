@@ -30,7 +30,9 @@ const ACTIVE_TEST_PATTERNS = [
  * sessionStorage.trstprep_active_test = "true" for extra safety.
  */
 export function isActiveTestPath(pathname = "") {
-  if (ACTIVE_TEST_PATTERNS.some((pattern) => pattern.test(pathname.toLowerCase()))) {
+  if (
+    ACTIVE_TEST_PATTERNS.some((pattern) => pattern.test(pathname.toLowerCase()))
+  ) {
     return true;
   }
   try {
@@ -61,8 +63,11 @@ export function isUserEditing() {
   ) {
     return true;
   }
-  return Boolean(
-    document.querySelector('[role="dialog"], [aria-modal="true"]'),
+  const dialogs = document.querySelectorAll(
+    '[role="dialog"], [aria-modal="true"]',
+  );
+  return Array.from(dialogs).some(
+    (dialog) => !dialog.closest('[hidden], [inert], [aria-hidden="true"]'),
   );
 }
 
