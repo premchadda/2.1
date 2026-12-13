@@ -2248,6 +2248,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
     const {
       answers,
       timeSpent,
+      answeringTimeSeconds,
       attemptId,
       markedForReview,
       sectionTimers,
@@ -2774,6 +2775,14 @@ router.put("/:testId/submit", protect, async (req, res) => {
         attemptData.timeSpent = Number(
           authoritativeTimeSpent ?? clampedTimeSpent ?? 0,
         );
+        // Client-reported, display-only. Ranking, deadlines and analytics
+        // continue using the authoritative timeSpent above.
+        attemptData.metadata.answeringTimeSeconds =
+          Number.isSafeInteger(answeringTimeSeconds) &&
+          answeringTimeSeconds >= 0 &&
+          answeringTimeSeconds <= attemptData.timeSpent
+            ? answeringTimeSeconds
+            : null;
         result = await dbHelpers.updateById(
           "attempts",
           existingAttempt.id,

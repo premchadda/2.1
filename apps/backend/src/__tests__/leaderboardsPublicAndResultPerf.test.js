@@ -692,6 +692,34 @@ describe("test.helpers result performance helpers", () => {
     expect(rank2.totalParticipants).toBe(2);
   });
 
+  it.each([
+    [26, 26],
+    [0, 0],
+    [undefined, null],
+  ])(
+    "keeps display-only answering time %s separate from ranking time",
+    (saved, expected) => {
+      const payload = buildResultPayload(
+        { id: 42 },
+        {
+          id: 9,
+          testId: 42,
+          timeSpent: 58,
+          metadata: { answeringTimeSeconds: saved },
+        },
+        [],
+        42,
+        { rank: 2 },
+      );
+
+      expect(payload).toMatchObject({
+        timeSpent: 58,
+        answeringTimeSeconds: expected,
+        rank: 2,
+      });
+    },
+  );
+
   it("buildResultPayload preserves topic/chapter tags and comparisonStats/rankPredictor", () => {
     const payload = buildResultPayload(
       { id: 42, title: "SSC Mock", totalMarks: 200 },
