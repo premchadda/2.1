@@ -33,8 +33,7 @@ export default function SubmitSummaryModal({
   onSubmit,
   isSubmitting,
   testTitle = "Test Paper",
-  testDuration = 60,
-  timeLeft = 0,
+  answeringTimeSeconds = 0,
   questions = [],
   sections = [],
   answers = {},
@@ -104,11 +103,6 @@ export default function SubmitSummaryModal({
       first.focus();
     }
   };
-
-  const timeElapsedSeconds = Math.max(
-    0,
-    Number(testDuration || 60) * 60 - Number(timeLeft || 0),
-  );
 
   const sectionStats = useMemo(() => {
     const secList =
@@ -256,10 +250,10 @@ export default function SubmitSummaryModal({
                 </div>
                 <div>
                   <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    Time Elapsed
+                    Answering Time
                   </div>
                   <div className="text-sm md:text-base font-bold text-gray-900 dark:text-gray-100 font-mono">
-                    {formatDuration(timeElapsedSeconds)}
+                    {formatDuration(answeringTimeSeconds)}
                   </div>
                 </div>
               </div>
@@ -270,10 +264,10 @@ export default function SubmitSummaryModal({
                 </div>
                 <div>
                   <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    Time Remaining
+                    Deadline still applies
                   </div>
-                  <div className="text-sm md:text-base font-bold text-amber-600 dark:text-amber-400 font-mono">
-                    {formatDuration(timeLeft)}
+                  <div className="text-sm md:text-base font-bold text-amber-700 dark:text-amber-400">
+                    The test will auto-submit when time runs out.
                   </div>
                 </div>
               </div>
@@ -444,7 +438,7 @@ export default function SubmitSummaryModal({
                         {overallTotals.totalMarked}
                       </td>
                       <td className="py-3 px-4 text-right font-mono">
-                        {formatDuration(timeElapsedSeconds)}
+                        {formatDuration(answeringTimeSeconds)}
                       </td>
                     </tr>
                   </tfoot>

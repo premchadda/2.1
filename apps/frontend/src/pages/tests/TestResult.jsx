@@ -1506,21 +1506,33 @@ function TestResult() {
                     >
                       <p
                         className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
-                        title="Time Taken"
+                        title={
+                          result.answeringTimeSeconds != null
+                            ? "Answering time, excluding the submit summary"
+                            : "Time Taken"
+                        }
                       >
                         <Clock
                           className="w-3 h-3 text-blue-500"
                           aria-hidden="true"
                         />
-                        Time Taken
+                        {result.answeringTimeSeconds != null
+                          ? "Answering Time"
+                          : "Time Taken"}
                       </p>
                       <p
                         className="text-sm sm:text-lg md:text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 truncate tabular-nums"
                         title={formatDuration(
-                          result.timeSpent || result.timeTaken,
+                          result.answeringTimeSeconds ??
+                            result.timeSpent ??
+                            result.timeTaken,
                         )}
                       >
-                        {formatDuration(result.timeSpent || result.timeTaken)}
+                        {formatDuration(
+                          result.answeringTimeSeconds ??
+                            result.timeSpent ??
+                            result.timeTaken,
+                        )}
                       </p>
                     </div>
                   </div>

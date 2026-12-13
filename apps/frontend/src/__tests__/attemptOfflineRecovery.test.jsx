@@ -179,7 +179,7 @@ describe("Standard attempt recovery", () => {
     }
   });
 
-  it("keeps the attempt clock running on the submit summary", async () => {
+  it("freezes answering time on the summary without extending the deadline", async () => {
     const started = Date.now();
     const now = vi.spyOn(Date, "now").mockReturnValue(started);
     const attempt = mount({
@@ -191,17 +191,43 @@ describe("Standard attempt recovery", () => {
       fireEvent.click(await screen.findByText("Submit Test"));
       expect(screen.getAllByText("00m 26s").length).toBeGreaterThan(0);
 
-      // Waiting on the confirmation must not pause the displayed test clock.
+      // Move the clock forward without spending time answering.
       now.mockReturnValue(started + 32_000);
-      await waitFor(
-        () => expect(screen.getAllByText("00m 58s").length).toBeGreaterThan(0),
-        { timeout: 2500 },
-      );
+      expect(screen.queryByText("00m 58s")).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Confirm & Submit" }));
       await waitFor(() =>
         expect(mocks.put).toHaveBeenCalledWith(
           "/api/tests/10/submit",
-          expect.objectContaining({ timeSpent: 58 }),
+          expect.objectContaining({ timeSpent: 58, answeringTimeSeconds: 26 }),
+        ),
+      );
+    } finally {
+      attempt.unmount();
+      now.mockRestore();
+    }
+  });
+
+  it("resumes answering time on return without counting either summary visit", async () => {
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    const attempt = mount({
+      preloadedAttemptData: prior({
+        serverEndTime: new Date(started + (3600 - 26) * 1000).toISOString(),
+      }),
+    });
+    try {
+      fireEvent.click(await screen.findByText("Submit Test"));
+      now.mockReturnValue(started + 10_000);
+      fireEvent.click(screen.getByRole("button", { name: "Return to Test" }));
+      now.mockReturnValue(started + 14_000);
+      fireEvent.click(screen.getByText("Submit Test"));
+      expect(screen.getAllByText("00m 30s").length).toBeGreaterThan(0);
+      now.mockReturnValue(started + 19_000);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm & Submit" }));
+      await waitFor(() =>
+        expect(mocks.put).toHaveBeenCalledWith(
+          "/api/tests/10/submit",
+          expect.objectContaining({ timeSpent: 45, answeringTimeSeconds: 30 }),
         ),
       );
     } finally {
@@ -237,6 +263,13 @@ describe("Standard attempt recovery", () => {
       expect(
         mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit"),
       ).toHaveLength(1);
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/api/tests/10/submit",
+        expect.objectContaining({
+          timeSpent: 3600,
+          answeringTimeSeconds: 3598,
+        }),
+      );
     } finally {
       attempt.unmount();
       now.mockRestore();

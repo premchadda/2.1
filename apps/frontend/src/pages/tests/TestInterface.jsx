@@ -488,6 +488,8 @@ function TestInterface() {
   }, [currentQuestion]);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [showSubmitSummary, setShowSubmitSummary] = useState(false);
+  const [summaryAnsweringSeconds, setSummaryAnsweringSeconds] = useState(0);
+  const summaryTimeRef = useRef(null);
   const pauseDialogRef = useRef(null);
   const submitDialogRef = useRef(null);
   const [showNotes, setShowNotes] = useState(false);
@@ -2303,8 +2305,49 @@ function TestInterface() {
     }
   };
 
+  const getAnsweringSeconds = (now, summary) => {
+    const durationMs = (test?.duration || 60) * 60_000;
+    const deadline = endTimeRef.current;
+    const elapsedMs = durationMs - Math.max(0, deadline - now);
+    const openMs =
+      summary.openedAt === null
+        ? 0
+        : Math.max(0, Math.min(now, deadline) - summary.openedAt);
+    return Math.max(
+      0,
+      Math.floor((elapsedMs - summary.closedSummaryMs - openMs) / 1000),
+    );
+  };
+
+  const closeSubmitSummary = useCallback(() => {
+    const summary = summaryTimeRef.current;
+    if (
+      summary &&
+      summary.attemptId === attemptId &&
+      summary.openedAt !== null
+    ) {
+      const now = Date.now();
+      summary.closedSummaryMs += Math.max(
+        0,
+        Math.min(now, endTimeRef.current) - summary.openedAt,
+      );
+      summary.openedAt = null;
+      questionStartTimeRef.current = now;
+    }
+    setShowSubmitSummary(false);
+  }, [attemptId]);
+
   const confirmSubmit = () => {
-    if (reviewMode) return;
+    if (reviewMode || submitGuardRef.current) return;
+    let summary = summaryTimeRef.current;
+    if (!summary || summary.attemptId !== attemptId) {
+      summary = { attemptId, openedAt: null, closedSummaryMs: 0 };
+      summaryTimeRef.current = summary;
+    }
+    if (summary.openedAt !== null) return;
+    const now = Date.now();
+    summary.openedAt = now;
+    setSummaryAnsweringSeconds(getAnsweringSeconds(now, summary));
     // Save current active question time so far
     if (questionStartTimeRef.current) {
       const spent = Math.floor(
@@ -2365,12 +2408,14 @@ function TestInterface() {
       }
 
       const sectionTimersData = computeSectionTimers();
-      // Section dwell is not the attempt clock (for example, while the
-      // confirmation is open). Submit the same elapsed time the summary shows.
+      // Keep the exam clock authoritative. The separate display metric
+      // excludes time spent in confirmation and never affects the deadline.
+      const now = Date.now();
+      const summary = summaryTimeRef.current;
       const calculatedTimeSpent = Math.max(
         0,
         (test?.duration || 60) * 60 -
-          Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
+          Math.max(0, Math.ceil((endTimeRef.current - now) / 1000)),
       );
 
       const response = await apiClient.put(
@@ -2378,6 +2423,9 @@ function TestInterface() {
         {
           attemptId,
           timeSpent: calculatedTimeSpent,
+          ...(summary && summary.attemptId === attemptId
+            ? { answeringTimeSeconds: getAnsweringSeconds(now, summary) }
+            : {}),
           answers: submittedAnswers,
           markedForReview: Array.from(
             autosaveStateRef.current.markedForReview ?? markedForReview,
@@ -2911,15 +2959,11 @@ function TestInterface() {
       {/* Submit Summary Modal */}
       <SubmitSummaryModal
         isOpen={showSubmitSummary}
-        onClose={() => {
-          setShowSubmitSummary(false);
-          questionStartTimeRef.current = Date.now();
-        }}
+        onClose={closeSubmitSummary}
         onSubmit={handleSubmit}
         isSubmitting={isSubmitting}
         testTitle={test?.title || "Test Paper"}
-        testDuration={test?.duration || 60}
-        timeLeft={timeLeft}
+        answeringTimeSeconds={summaryAnsweringSeconds}
         questions={questions}
         sections={sections}
         answers={answers}

@@ -2067,6 +2067,11 @@ export const buildResultPayload = (
     unattempted,
     accuracy: Number.isFinite(accuracy) ? accuracy : 0,
     timeSpent: Number(attempt?.timeSpent ?? 0),
+    answeringTimeSeconds: Number.isSafeInteger(
+      attempt?.metadata?.answeringTimeSeconds,
+    )
+      ? attempt.metadata.answeringTimeSeconds
+      : null,
     totalTime:
       Number(test?.duration ?? attempt?.duration ?? 60) > 300
         ? Number(test?.duration ?? attempt?.duration ?? 60)
