@@ -429,12 +429,35 @@ export const fetchAttemptSnapshotQuestions = async (
        ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`,
       [attemptId],
     );
-    const passageSnapshotRes = await db.query(
-      `SELECT passage_key, passage_id, passage_version_id, title, content, content_hi
-       FROM attempt_passage_snapshots WHERE attempt_id = $1`,
-      [attemptId],
-    );
-    const passageSnapshotRows = passageSnapshotRes?.rows ?? [];
+    const parseMeta = (raw) => {
+      if (typeof raw !== "string") return raw || {};
+      try {
+        return JSON.parse(raw) || {};
+      } catch {
+        return {};
+      }
+    };
+    // For modern standalone MCQs the snapshot has explicit passage identity.
+    // Avoid the extra read on those attempts; legacy snapshots still use the
+    // existing fallback because their provenance can be incomplete.
+    const needsPassageSnapshots = (rows || []).some((row) => {
+      const meta = parseMeta(row.metadata);
+      return (
+        meta.snapshotFormat !== 2 ||
+        meta.passageKey != null ||
+        meta.passageId != null ||
+        row.passage_id != null
+      );
+    });
+    const passageSnapshotRows = needsPassageSnapshots
+      ? ((
+          await db.query(
+            `SELECT passage_key, passage_id, passage_version_id, title, content, content_hi
+           FROM attempt_passage_snapshots WHERE attempt_id = $1`,
+            [attemptId],
+          )
+        ).rows ?? [])
+      : [];
     const passageSnapshots = new Map(
       passageSnapshotRows.map((p) => [p.passage_key, p]),
     );
@@ -444,16 +467,6 @@ export const fetchAttemptSnapshotQuestions = async (
     // the snapshot instead of silently serving today's edited content.
     const reconstructedPassages = new Map();
     {
-      const parseMeta = (raw) => {
-        if (typeof raw === "string") {
-          try {
-            return JSON.parse(raw);
-          } catch {
-            return {};
-          }
-        }
-        return raw || {};
-      };
       const earliestByPassage = new Map();
       for (const row of rows || []) {
         const m = parseMeta(row.metadata);

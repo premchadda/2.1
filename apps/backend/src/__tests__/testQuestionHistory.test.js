@@ -45,6 +45,35 @@ const {
 } = await import("../modules/tests/test.helpers.js");
 
 describe("test question history", () => {
+  it("reads standalone pinned questions in one query but keeps frozen passages", async () => {
+    const standalone = {
+      id: 7,
+      question_id: 13,
+      metadata: { snapshotFormat: 2 },
+    };
+    const db = {
+      query: jest.fn().mockResolvedValueOnce({ rows: [standalone] }),
+    };
+    await expect(fetchAttemptSnapshotQuestions(10, db)).resolves.toMatchObject([
+      { id: 13 },
+    ]);
+    expect(db.query).toHaveBeenCalledTimes(1);
+
+    const withPassage = {
+      ...standalone,
+      metadata: { snapshotFormat: 2, passageKey: "t:fixture" },
+    };
+    db.query
+      .mockResolvedValueOnce({ rows: [withPassage] })
+      .mockResolvedValueOnce({
+        rows: [{ passage_key: "t:fixture", content: "Frozen passage" }],
+      });
+    await expect(fetchAttemptSnapshotQuestions(10, db)).resolves.toMatchObject([
+      { id: 13, passage: "Frozen passage", passageProvenance: "pinned" },
+    ]);
+    expect(db.query).toHaveBeenCalledTimes(3);
+  });
+
   it("uses the frozen asset reference to sign a fresh URL and omits storage metadata from delivery", async () => {
     const asset = {
       id: 99,

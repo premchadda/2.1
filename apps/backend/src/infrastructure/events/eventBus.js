@@ -132,9 +132,9 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
   }
 
   const queueTargets = EVENT_QUEUE_MAP[eventName] || [];
-  let queuedJobs = 0;
-
-  for (const target of queueTargets) {
+  // Test submission targets are separate queues with independent workers.
+  // Preserve acknowledgement and per-target failures without serial waits.
+  const enqueue = async (target) => {
     try {
       // Idempotent replay: outbox poller passes jobId=`outbox-${row.id}` so
       // BullMQ dedups redeliveries of the same outbox row.
@@ -145,14 +145,22 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
         // BullMQ custom job IDs cannot contain ":" - use "-" separators
         jobId,
       });
-      queuedJobs += 1;
+      return 1;
     } catch (err) {
       // Queue outage must never fail the user flow — local listeners already
       // received the event above; degrade to local-emit only.
       logger.warn(
         `[EventBus] addJob failed for ${target.queue}/${target.jobName}: ${err.message}`,
       );
+      return 0;
     }
+  };
+  let queuedJobs = 0;
+  if (eventName === "test_submitted") {
+    const counts = await Promise.all(queueTargets.map(enqueue));
+    queuedJobs = counts.reduce((sum, value) => sum + value, 0);
+  } else {
+    for (const target of queueTargets) queuedJobs += await enqueue(target);
   }
 
   return {
