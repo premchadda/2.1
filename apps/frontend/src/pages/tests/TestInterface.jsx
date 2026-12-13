@@ -81,6 +81,7 @@ const sameSnapshot = (a, b) => {
       JSON.stringify([...(b.markedForReview || [])].sort())
   );
 };
+const AUTOSAVE_EDIT_DELAY_MS = 1200;
 const OFFLINE_BUFFER_TTL_MS = 24 * 60 * 60 * 1000; // 24h — stale buffers are discarded
 
 // Persist the current answer buffer to localStorage. Guarded so quota /
@@ -635,6 +636,7 @@ function TestInterface() {
   const autosaveInFlightRef = useRef(false);
   const autosaveDirtyRef = useRef(false);
   const autosaveSessionRef = useRef(null);
+  const autosaveEditTimerRef = useRef(null);
   const accountKey = user?.id ?? user?._id ?? null;
 
   // Derived state for sections in proper configured order directly from normalized questions
@@ -1347,7 +1349,13 @@ function TestInterface() {
     persistLocalAnswers(session.scope, session.pending);
   }, []);
 
+  const cancelQueuedAutosave = useCallback(() => {
+    clearTimeout(autosaveEditTimerRef.current);
+    autosaveEditTimerRef.current = null;
+  }, []);
+
   const dispatchAutosave = useCallback(async () => {
+    cancelQueuedAutosave();
     if (autosaveInFlightRef.current) {
       autosaveDirtyRef.current = true;
       return;
@@ -1398,7 +1406,7 @@ function TestInterface() {
     } finally {
       autosaveInFlightRef.current = false;
     }
-  }, [buildAutosave, noteAutosaveSent]);
+  }, [buildAutosave, cancelQueuedAutosave, noteAutosaveSent]);
 
   const autosaveEnabled =
     !reviewMode &&
@@ -1438,13 +1446,16 @@ function TestInterface() {
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       clearInterval(interval);
+      cancelQueuedAutosave();
       window.removeEventListener("online", autosave);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
   }, [
     autosaveEnabled,
+    accountKey,
     attemptId,
+    cancelQueuedAutosave,
     dispatchAutosave,
     buildAutosave,
     noteAutosaveSent,
@@ -1471,7 +1482,27 @@ function TestInterface() {
       sentHistory: session.pending?.sentHistory ?? [],
     };
     if (session.scope) persistLocalAnswers(session.scope, session.pending);
-    if (autosaveInFlightRef.current) autosaveDirtyRef.current = true;
+    if (autosaveInFlightRef.current) {
+      autosaveDirtyRef.current = true;
+    } else if (
+      autosaveEnabled &&
+      !session.conflict &&
+      autosaveEditTimerRef.current === null
+    ) {
+      // Bound the wait from the first edit; quick changes share one write.
+      // Navigation/visibility/reconnect can flush sooner and cancel this timer.
+      autosaveEditTimerRef.current = setTimeout(() => {
+        autosaveEditTimerRef.current = null;
+        if (
+          session === autosaveSessionRef.current &&
+          session.pending &&
+          navigator.onLine !== false &&
+          document.visibilityState !== "hidden"
+        ) {
+          void dispatchAutosave();
+        }
+      }, AUTOSAVE_EDIT_DELAY_MS);
+    }
   };
 
   // Question status
@@ -2371,11 +2402,6 @@ function TestInterface() {
         },
       );
 
-      // Refresh user data to update attemptedTestsIds
-      if (refreshUser) {
-        await refreshUser();
-      }
-
       // Clear client-side dashboard cache & invalidate queries so dashboard, test series, and analytics update immediately
       clearDashboardCache();
       queryClient.invalidateQueries({ queryKey: ["user-attempts"] });
@@ -2422,6 +2448,13 @@ function TestInterface() {
       navigate(`/${targetSeriesSlug}/tests/${targetTestId}/result`, {
         state: { attemptId: submittedAttemptId },
       });
+      // Profile metadata is not part of the confirmed result. Keep it fresh
+      // without holding navigation or changing a saved submission into an error.
+      if (refreshUser) {
+        void Promise.resolve()
+          .then(() => refreshUser())
+          .catch(() => {});
+      }
     } catch (error) {
       toast.error(
         error?.details?.message ||

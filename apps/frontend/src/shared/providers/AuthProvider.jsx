@@ -386,8 +386,12 @@ export function AuthProvider({ children }) {
   }, [user, authResolved]);
 
   const fetchCurrentUser = useCallback(async () => {
+    const sequenceAtStart = authSequenceRef.current;
     try {
       const response = await api.get("/api/auth/me");
+      if (authSequenceRef.current !== sequenceAtStart) {
+        return { success: false, stale: true };
+      }
       const userData = response.data.data;
       const frontendUser = mapUserToFrontend(userData);
       setUser(frontendUser);
