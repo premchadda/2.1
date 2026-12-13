@@ -2235,6 +2235,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
 // @desc    Submit test answers
 // @access  Private
 router.put("/:testId/submit", protect, async (req, res) => {
+  const receivedAtMs = Date.now();
   try {
     const {
       answers,
@@ -2738,7 +2739,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
           const serverWallClockSeconds = Math.max(
             0,
             Math.floor(
-              (Date.now() - new Date(attemptStartTime).getTime()) / 1000,
+              (receivedAtMs - new Date(attemptStartTime).getTime()) / 1000,
             ),
           );
           const pausedSeconds = Number(
@@ -2756,12 +2757,16 @@ router.put("/:testId/submit", protect, async (req, res) => {
           );
         }
 
+        // Use the saved attempt duration in the submit receipt and linked
+        // results row too. Don't count the server's grading/transaction time.
+        attemptData.timeSpent = Number(
+          authoritativeTimeSpent ?? clampedTimeSpent ?? 0,
+        );
         result = await dbHelpers.updateById(
           "attempts",
           existingAttempt.id,
           {
             ...attemptData,
-            timeSpent: Number(authoritativeTimeSpent ?? clampedTimeSpent ?? 0),
             sectionTimers:
               Object.keys(attemptData.sectionTimers).length > 0
                 ? attemptData.sectionTimers

@@ -508,6 +508,55 @@ describe("Answer save receipts and section transactions", () => {
       },
     });
 
+  it("uses the same submit receipt time for attempt, result row and response", async () => {
+    const receivedAt = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(receivedAt);
+    const attempt = {
+      ...row(),
+      userId: 42,
+      testId: 10,
+      started_at: new Date(receivedAt - 58_000).toISOString(),
+    };
+    mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
+      collection === "attempts" ? attempt : null,
+    );
+    mockFindTest.mockImplementationOnce(async () => {
+      clock.mockReturnValue(receivedAt + 20_000);
+      return { id: 10, duration: 60, isActive: true, totalQuestions: 1 };
+    });
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE") ? [attempt] : [],
+    }));
+    mockPoolQuery.mockResolvedValue({ rows: [] });
+    try {
+      const result = await invokeFinalHandler(
+        testRouter,
+        "put",
+        "/:testId/submit",
+        {
+          params: { testId: 10 },
+          body: { attemptId: 200, answers: [], timeSpent: 26 },
+        },
+      );
+      expect(result.body).toMatchObject({
+        success: true,
+        data: { timeSpent: 58 },
+      });
+      expect(mockDbUpdateById).toHaveBeenCalledWith(
+        "attempts",
+        200,
+        expect.objectContaining({ timeSpent: 58 }),
+        mockClient,
+      );
+      expect(mockClientQuery).toHaveBeenCalledWith(
+        expect.stringContaining("INSERT INTO results"),
+        [200, 42, 10, null, 0, expect.any(Number), 0, 58],
+      );
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("finishes the pool-backed section lookups before reserving the write client", async () => {
     const result = await invokeFinalHandler(
       testRouter,

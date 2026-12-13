@@ -600,7 +600,7 @@ function TestInterface() {
   const [questionTimers, setQuestionTimers] = useState({});
   const [sectionTimers, setSectionTimers] = useState({});
   const questionStartTimeRef = useRef(null);
-  const submitFrozenTimeSpentRef = useRef(null);
+  const expiredAutoSubmitRef = useRef(null);
   const lastSaveRef = useRef(Date.now());
 
   const configuredSectionalTimer = Boolean(
@@ -1168,17 +1168,9 @@ function TestInterface() {
   const endTimeRef = useRef(Date.now() + (test?.duration || 60) * 60 * 1000);
 
   useEffect(() => {
-    if (
-      reviewMode ||
-      loading ||
-      !test ||
-      isPaused ||
-      showPauseModal ||
-      showSubmitSummary
-    )
-      return;
+    if (reviewMode || loading || !test || isPaused || showPauseModal) return;
 
-    // Re-sync absolute deadline upon resumption so elapsed pause/summary time is not counted
+    // Only a real pause suspends the timer; the submit summary does not.
     endTimeRef.current = Date.now() + timeLeft * 1000;
 
     const tick = () => {
@@ -1190,7 +1182,7 @@ function TestInterface() {
     const interval = setInterval(tick, 1000);
 
     return () => clearInterval(interval);
-  }, [reviewMode, loading, test, isPaused, showPauseModal, showSubmitSummary]);
+  }, [reviewMode, loading, test, isPaused, showPauseModal]);
 
   // Auto-submit once the clock hits zero (cheap guard effect; runs on each tick
   // but does no work unless time has actually elapsed).
@@ -1202,9 +1194,11 @@ function TestInterface() {
       test &&
       !isPaused &&
       !showPauseModal &&
-      !showSubmitSummary &&
+      attemptId &&
+      expiredAutoSubmitRef.current !== attemptId &&
       !isSubmitting
     ) {
+      expiredAutoSubmitRef.current = attemptId;
       handleSubmit();
     }
   }, [
@@ -1214,7 +1208,7 @@ function TestInterface() {
     test,
     isPaused,
     showPauseModal,
-    showSubmitSummary,
+    attemptId,
     isSubmitting,
     handleSubmit,
   ]);
@@ -2327,11 +2321,6 @@ function TestInterface() {
       }));
       questionStartTimeRef.current = null;
     }
-    // Freeze the exact time spent when submit is initiated
-    submitFrozenTimeSpentRef.current = Math.max(
-      0,
-      (test?.duration || 60) * 60 - timeLeft,
-    );
     setShowSubmitSummary(true);
   };
 
@@ -2376,16 +2365,13 @@ function TestInterface() {
       }
 
       const sectionTimersData = computeSectionTimers();
-      const sumSectionTime = Object.values(sectionTimersData).reduce(
-        (sum, t) => sum + (Number(t) || 0),
+      // Section dwell is not the attempt clock (for example, while the
+      // confirmation is open). Submit the same elapsed time the summary shows.
+      const calculatedTimeSpent = Math.max(
         0,
+        (test?.duration || 60) * 60 -
+          Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
       );
-      const calculatedTimeSpent =
-        sumSectionTime > 0
-          ? sumSectionTime
-          : submitFrozenTimeSpentRef.current !== null
-            ? submitFrozenTimeSpentRef.current
-            : Math.max(0, (test?.duration || 60) * 60 - timeLeft);
 
       const response = await apiClient.put(
         `/api/tests/${actualTestId}/submit`,
@@ -2926,7 +2912,6 @@ function TestInterface() {
       <SubmitSummaryModal
         isOpen={showSubmitSummary}
         onClose={() => {
-          submitFrozenTimeSpentRef.current = null;
           setShowSubmitSummary(false);
           questionStartTimeRef.current = Date.now();
         }}

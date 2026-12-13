@@ -179,6 +179,70 @@ describe("Standard attempt recovery", () => {
     }
   });
 
+  it("keeps the attempt clock running on the submit summary", async () => {
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    const attempt = mount({
+      preloadedAttemptData: prior({
+        serverEndTime: new Date(started + (3600 - 26) * 1000).toISOString(),
+      }),
+    });
+    try {
+      fireEvent.click(await screen.findByText("Submit Test"));
+      expect(screen.getAllByText("00m 26s").length).toBeGreaterThan(0);
+
+      // Waiting on the confirmation must not pause the displayed test clock.
+      now.mockReturnValue(started + 32_000);
+      await waitFor(
+        () => expect(screen.getAllByText("00m 58s").length).toBeGreaterThan(0),
+        { timeout: 2500 },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Confirm & Submit" }));
+      await waitFor(() =>
+        expect(mocks.put).toHaveBeenCalledWith(
+          "/api/tests/10/submit",
+          expect.objectContaining({ timeSpent: 58 }),
+        ),
+      );
+    } finally {
+      attempt.unmount();
+      now.mockRestore();
+    }
+  });
+
+  it("submits if the overall deadline expires with the summary open", async () => {
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    mocks.put.mockResolvedValue({
+      data: { success: true, data: { attemptId: 200 } },
+    });
+    const attempt = mount({
+      preloadedAttemptData: prior({
+        serverEndTime: new Date(started + 2_000).toISOString(),
+      }),
+    });
+    try {
+      fireEvent.click(await screen.findByText("Submit Test"));
+      expect(
+        screen.getByRole("button", { name: "Confirm & Submit" }),
+      ).toBeVisible();
+      now.mockReturnValue(started + 2_000);
+      await waitFor(
+        () =>
+          expect(
+            screen.getByText("Result for attempt 200"),
+          ).toBeInTheDocument(),
+        { timeout: 2500 },
+      );
+      expect(
+        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit"),
+      ).toHaveLength(1);
+    } finally {
+      attempt.unmount();
+      now.mockRestore();
+    }
+  });
+
   it("replays a queued clear and removed review flag against the confirmed revision", async () => {
     setLocal({ base: 12, answers: {}, markedForReview: [] });
     mount();
