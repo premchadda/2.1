@@ -88,6 +88,28 @@ describe("learner update card", () => {
     expect(screen.queryByText(/finish any open form/i)).toBeNull();
   });
 
+  it("ignores the closed mobile menu but protects it if opened before reload", () => {
+    show();
+    const drawer = document.createElement("div");
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-modal", "true");
+    drawer.setAttribute("aria-hidden", "true");
+    drawer.setAttribute("inert", "");
+    document.body.append(drawer);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+      expect(fixture.apply).toHaveBeenCalledTimes(1);
+      const [canReload] = fixture.apply.mock.calls[0];
+      expect(canReload()).toBe(true);
+
+      drawer.removeAttribute("inert");
+      drawer.setAttribute("aria-hidden", "false");
+      expect(canReload()).toBe(false);
+    } finally {
+      drawer.remove();
+    }
+  });
+
   it("refuses activation while a modal is open", () => {
     show();
     const dialog = document.createElement("div");
