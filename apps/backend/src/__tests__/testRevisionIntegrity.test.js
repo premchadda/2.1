@@ -527,7 +527,18 @@ describe("Answer save receipts and section transactions", () => {
     mockClientQuery.mockImplementation(async (sql) => ({
       rows: sql.includes("FOR UPDATE") ? [attempt] : [],
     }));
-    mockPoolQuery.mockResolvedValue({ rows: [] });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FROM attempt_question_snapshots")
+        ? [
+            {
+              id: 1,
+              question_id: 9,
+              metadata: { snapshotFormat: 2 },
+              options: ["A", "B"],
+            },
+          ]
+        : [],
+    }));
     try {
       const result = await invokeFinalHandler(
         testRouter,
@@ -551,6 +562,16 @@ describe("Answer save receipts and section transactions", () => {
       expect(mockClientQuery).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO results"),
         [200, 42, 10, null, 0, expect.any(Number), 0, 58],
+      );
+      expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("SELECT id FROM results"),
+        ]),
+      );
+      expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("FROM attempt_question_snapshots"),
+        ]),
       );
     } finally {
       clock.mockRestore();

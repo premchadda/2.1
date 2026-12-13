@@ -117,20 +117,19 @@ export const publishTestRevision = async (
   );
   if (!testRows[0]) return null;
 
-  const [{ rows: sections }, { rows: placements }, { rows: versionRows }] =
-    await Promise.all([
-      client.query(
-        `SELECT * FROM test_sections WHERE test_id = $1
-         ORDER BY display_order NULLS LAST, id`,
-        [testId],
-      ),
-      client.query(PLACEMENT_SELECT, [testId]),
-      client.query(
-        `SELECT COALESCE(MAX(version_number), 0) + 1 AS next
-         FROM test_revisions WHERE test_id = $1`,
-        [testId],
-      ),
-    ]);
+  // This is one checked-out PostgreSQL client. Parallel promises would only
+  // queue these queries internally and pg 9 removes that API behavior.
+  const { rows: sections } = await client.query(
+    `SELECT * FROM test_sections WHERE test_id = $1
+     ORDER BY display_order NULLS LAST, id`,
+    [testId],
+  );
+  const { rows: placements } = await client.query(PLACEMENT_SELECT, [testId]);
+  const { rows: versionRows } = await client.query(
+    `SELECT COALESCE(MAX(version_number), 0) + 1 AS next
+     FROM test_revisions WHERE test_id = $1`,
+    [testId],
+  );
 
   const snapshot = buildTestRevisionSnapshot({
     test: testRows[0],

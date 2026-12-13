@@ -2236,6 +2236,14 @@ router.put("/:testId/autosave", protect, async (req, res) => {
 // @access  Private
 router.put("/:testId/submit", protect, async (req, res) => {
   const receivedAtMs = Date.now();
+  const submittedRequestStart = performance.now();
+  let lastPhaseAt = submittedRequestStart;
+  const submitPhases = {};
+  const markSubmitPhase = (phase) => {
+    const now = performance.now();
+    submitPhases[phase] = Math.round(now - lastPhaseAt);
+    lastPhaseAt = now;
+  };
   try {
     const {
       answers,
@@ -2447,6 +2455,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       }
     }
 
+    markSubmitPhase("attemptAndTimingMs");
     const frozen = await fetchPinnedAttemptQuestions(resolved.attempt);
     const questions = frozen.length
       ? frozen
@@ -2487,6 +2496,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       }
     }
 
+    markSubmitPhase("questionsAndAnswersMs");
     let correct = 0;
     let wrong = 0;
     let unattempted = 0;
@@ -2645,11 +2655,13 @@ router.put("/:testId/submit", protect, async (req, res) => {
       updatedAt: new Date().toISOString(),
     };
 
+    markSubmitPhase("gradingMs");
     let result;
     let existingAttempt;
     let client;
     try {
       client = await dbHelpers.pool.connect();
+      markSubmitPhase("poolWaitMs");
       await client.query("BEGIN");
       // RLS identity for this request's transaction (no-op outside requests).
       await applyIdentityGucs(client);
@@ -2779,7 +2791,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       }
 
       const targetAttemptId = result?.id || existingAttempt?.id;
-      if (targetAttemptId) {
+      if (targetAttemptId && !areAttemptQuestionsPinned(frozen)) {
         await persistAttemptSnapshot(
           client,
           targetAttemptId,
@@ -2807,40 +2819,34 @@ router.put("/:testId/submit", protect, async (req, res) => {
             : 0;
 
         if (resolvedAttemptDbId) {
-          const existingResult = await client.query(
-            "SELECT id FROM results WHERE attempt_id = $1",
-            [resolvedAttemptDbId],
+          // The attempt row lock serializes submits for this ID. Keep the
+          // update-or-insert behavior (no UNIQUE on results.attempt_id) in one
+          // round trip, including updating every legacy matching result.
+          await client.query(
+            `WITH existing AS (
+               UPDATE results
+               SET score = $5, total_marks = $6, percentage = $7,
+                   time_taken = $8, submitted_at = NOW()
+               WHERE attempt_id = $1
+               RETURNING id
+             )
+             INSERT INTO results (
+               attempt_id, user_id, test_id, series_id, score, total_marks,
+               percentage, time_taken, submitted_at, created_at
+             )
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
+             WHERE NOT EXISTS (SELECT 1 FROM existing)`,
+            [
+              resolvedAttemptDbId,
+              req.user.id,
+              test._id || test.id,
+              test.seriesId || test.series_id || null,
+              attemptData.score,
+              attemptData.totalMarks,
+              percentageScore,
+              attemptData.timeSpent,
+            ],
           );
-          if (existingResult.rows.length > 0) {
-            await client.query(
-              `UPDATE results SET
-                score = $1, total_marks = $2, percentage = $3, time_taken = $4, submitted_at = NOW()
-               WHERE attempt_id = $5`,
-              [
-                attemptData.score,
-                attemptData.totalMarks,
-                percentageScore,
-                attemptData.timeSpent,
-                resolvedAttemptDbId,
-              ],
-            );
-          } else {
-            await client.query(
-              `INSERT INTO results (
-                attempt_id, user_id, test_id, series_id, score, total_marks, percentage, time_taken, submitted_at, created_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
-              [
-                resolvedAttemptDbId,
-                req.user.id,
-                test._id || test.id,
-                test.seriesId || test.series_id || null,
-                attemptData.score,
-                attemptData.totalMarks,
-                percentageScore,
-                attemptData.timeSpent,
-              ],
-            );
-          }
         }
         await client.query("RELEASE SAVEPOINT results_persist");
       } catch (resErr) {
@@ -2863,6 +2869,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       client?.release();
     }
 
+    markSubmitPhase("writeAndCommitMs");
     await publishEvent("test_submitted", {
       source: "tests",
       userId: req.user.id,
@@ -2871,6 +2878,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
       score: attemptData.score,
       totalMarks: attemptData.totalMarks,
     });
+
+    markSubmitPhase("eventDispatchMs");
 
     // The user just completed a test — drop the cached /api/auth/me (which
     // carries attemptedTests/attemptedTestIds used by TestCard to render the
@@ -2919,6 +2928,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
         );
       }
     }
+
+    markSubmitPhase("synchronousFallbackMs");
 
     // Anti-cheat evaluation
     let antiCheat = { tabSwitches: 0, windowBlurs: 0, flagged: false };
@@ -2979,6 +2990,17 @@ router.put("/:testId/submit", protect, async (req, res) => {
     } catch (e) {
       // Adaptive is non-critical
       logger.error("Adaptive recommendation error:", e.message);
+    }
+
+    markSubmitPhase("postCommitReadMs");
+    const submitHandlerMs = Math.round(
+      performance.now() - submittedRequestStart,
+    );
+    if (submitHandlerMs >= 1000) {
+      logger.info(
+        { submitHandlerMs, ...submitPhases },
+        "[tests.submit] Slow submit phases",
+      );
     }
 
     res.json({
