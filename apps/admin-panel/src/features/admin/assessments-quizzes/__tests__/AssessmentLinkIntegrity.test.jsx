@@ -1,5 +1,7 @@
+import { MemoryRouter } from "react-router-dom";
+import SectionsManager from "../SectionsManager";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import QuestionForm from "../components/QuestionForm.jsx";
 import { sectionChangesForSave } from "../components/testSectionChanges.js";
 
@@ -170,4 +172,69 @@ describe("Assessment link integrity", () => {
       sectionIds: [12],
     });
   });
+});
+
+const { get, put, getSections, getSectionAliases } = vi.hoisted(() => ({
+  get: vi.fn(),
+  put: vi.fn(),
+  getSections: vi.fn(),
+  getSectionAliases: vi.fn(),
+}));
+vi.mock("../../../../shared/lib/dataService", () => ({
+  apiClient: { get, put },
+  adminAPI: { getSections, getSectionAliases },
+}));
+
+it("keeps Section editor actions outside the scrolling fields and submits to the saved section", async () => {
+  get.mockResolvedValue({ data: { data: {} } });
+  getSectionAliases.mockResolvedValue({ data: { success: true, data: [] } });
+  getSections.mockResolvedValue({
+    data: {
+      success: true,
+      data: [
+        {
+          id: 93,
+          name: "Computer Knowledge",
+          display_order: 1,
+          marks_per_question: 3,
+          negative_marks: 1,
+          question_count: 1,
+          is_active: true,
+          time_limit: 900,
+          expected_questions: 1,
+          total_marks: 3,
+        },
+      ],
+    },
+  });
+  put.mockResolvedValue({ data: { success: true } });
+
+  const { container } = render(
+    <MemoryRouter>
+      <SectionsManager />
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit section Computer Knowledge",
+    }),
+  );
+  const modal = screen.getByRole("dialog", { name: "Edit Section" });
+  expect(container).not.toContainElement(modal);
+  const ui = within(modal);
+  const name = ui.getByLabelText(/Section Name/);
+  expect(name).toHaveValue("Computer Knowledge");
+  fireEvent.change(name, { target: { value: "Computer Knowledge II" } });
+  const save = ui.getByRole("button", { name: "Update Section" });
+  const form = modal.querySelector("form");
+  expect(form).not.toContainElement(save);
+  expect(save).toHaveAttribute("form", form.id);
+  fireEvent.click(save);
+  await screen.findByRole("button", {
+    name: "Edit section Computer Knowledge",
+  });
+  expect(put).toHaveBeenCalledWith(
+    "/admin/sections/93",
+    expect.objectContaining({ name: "Computer Knowledge II" }),
+  );
 });

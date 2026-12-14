@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, memo } from "react";
+import { createPortal } from "react-dom";
 import { logger } from "@trstprep/shared-config";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -347,6 +348,13 @@ function SectionPreview({ existingSections, preset, seriesName, stageName }) {
         </div>
       )}
     </div>
+  );
+}
+
+function SectionEditorOverlay({ children, className }) {
+  return createPortal(
+    <div className={className}>{children}</div>,
+    document.body,
   );
 }
 
@@ -2620,17 +2628,25 @@ function SectionsManager({ testId: propTestId } = {}) {
 
       {/* Form Modal */}
       {showForm && (
-        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-sm">
-          <div className="relative w-full max-w-3xl sm:my-8 bg-white dark:bg-gray-800 shadow-2xl rounded-2xl ring-1 ring-slate-900/5 max-h-[min(94vh,94dvh)] flex flex-col overflow-hidden">
+        <SectionEditorOverlay className="fixed inset-0 z-[10000] flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="section-editor-title"
+            className="relative w-full max-w-3xl sm:my-8 bg-white dark:bg-gray-800 shadow-2xl rounded-2xl ring-1 ring-slate-900/5 max-h-[min(94vh,94dvh)] flex flex-col overflow-hidden"
+          >
             {/* Header */}
-            <div className="relative px-3.5 py-3 sm:px-6 sm:py-5 border-b border-slate-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600">
+            <div className="relative shrink-0 px-3.5 py-3 sm:px-6 sm:py-5 border-b border-slate-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="flex items-center justify-center w-10 h-10 bg-white dark:bg-gray-800/15 backdrop-blur-sm rounded-xl ring-1 ring-white/20">
                     <Layers className="w-5 h-5 text-white" />
                   </div>
                   <div>
-                    <h2 className="text-lg font-semibold text-white">
+                    <h2
+                      id="section-editor-title"
+                      className="text-lg font-semibold text-white"
+                    >
                       {editingId ? "Edit Section" : "Create Section"}
                     </h2>
                     <p className="text-xs text-indigo-100/90 mt-0.5">
@@ -2640,7 +2656,8 @@ function SectionsManager({ testId: propTestId } = {}) {
                 </div>
                 <button
                   onClick={closeForm}
-                  className="p-1.5 text-white/80 hover:text-white hover:bg-white/15 rounded-lg transition-colors"
+                  disabled={saving}
+                  className="min-h-10 min-w-10 shrink-0 p-1.5 text-white/80 hover:text-white hover:bg-white/15 rounded-lg transition-colors"
                   aria-label="Close"
                 >
                   <X className="w-5 h-5" />
@@ -2649,7 +2666,7 @@ function SectionsManager({ testId: propTestId } = {}) {
             </div>
 
             {/* Form Tabs */}
-            <div className="px-3.5 sm:px-6 bg-slate-50 border-b border-slate-200">
+            <div className="shrink-0 px-3.5 sm:px-6 bg-slate-50 border-b border-slate-200">
               <div className="flex flex-wrap gap-1">
                 {[
                   { id: "basic", label: "Basic Config", icon: Settings },
@@ -2672,8 +2689,9 @@ function SectionsManager({ testId: propTestId } = {}) {
             </div>
 
             <form
+              id="section-editor-form"
               onSubmit={handleSubmit}
-              className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-6 space-y-4 sm:space-y-5"
             >
               {formTab === "basic" && (
                 <>
@@ -3469,37 +3487,38 @@ function SectionsManager({ testId: propTestId } = {}) {
                   </div>
                 </div>
               )}
-
-              {/* Submit Buttons */}
-              <div className="grid grid-cols-2 gap-2 pt-3 mt-2 border-t border-slate-200 sm:gap-3 sm:pt-5 [&>button]:min-h-10 [&>button]:min-w-0">
-                <button
-                  type="button"
-                  onClick={closeForm}
-                  className="flex-1 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:bg-slate-50 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/20 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-gradient-to-r from-indigo-600 to-violet-600 rounded-lg shadow-sm shadow-indigo-500/30 hover:from-indigo-700 hover:to-violet-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
-                >
-                  {saving ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Saving...
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-4 h-4" />
-                      {editingId ? "Update Section" : "Create Section"}
-                    </>
-                  )}
-                </button>
-              </div>
             </form>
+            {/* Keep actions visible when the keyboard reduces the viewport. */}
+            <div className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 bg-white px-3.5 py-2.5 dark:border-gray-700 dark:bg-gray-800 sm:gap-3 sm:px-6 [&>button]:min-h-11 [&>button]:min-w-0">
+              <button
+                type="button"
+                onClick={closeForm}
+                disabled={saving}
+                className="flex-1 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:bg-slate-50 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/20 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="section-editor-form"
+                disabled={saving}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-gradient-to-r from-indigo-600 to-violet-600 rounded-lg shadow-sm shadow-indigo-500/30 hover:from-indigo-700 hover:to-violet-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
+              >
+                {saving ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    {editingId ? "Update Section" : "Create Section"}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-        </div>
+        </SectionEditorOverlay>
       )}
 
       {/* Section Aliases Modal */}
