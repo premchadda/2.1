@@ -425,6 +425,39 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
   });
 
   // ===== GROUP 4 =====
+  it("does not promote a secondary stage to primary on a test title update", async () => {
+    const base = await startTestApp();
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 8,
+      title: "Old title",
+      status: "in_review",
+      version: 7,
+      stageId: null,
+      stageIds: [42],
+      testCategoryId: 12,
+    });
+    mockUpdateById.mockResolvedValueOnce({
+      id: 8,
+      title: "New title",
+      status: "in_review",
+      version: 8,
+    });
+    const response = await fetch(`${base}/api/admin/tests/8`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "New title" }),
+    });
+    expect(response.status).toBe(200);
+    const update = mockUpdateById.mock.calls[0][2];
+    expect(update).toMatchObject({
+      title: "New title",
+      status: "in_review",
+      stage_id: null,
+      stage_ids: [42],
+    });
+    expect(update).not.toHaveProperty("test_category_id");
+  });
+
   it("admin-tests: preserves draft status on PUT, keeps is_active=true on bulk draft, clones foreign sections, and invalidates caches", async () => {
     const base = await startTestApp();
 
@@ -478,7 +511,9 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     });
     expect(bulkStatusRes.status).toBe(200);
     const bulkSqlCall = mockPoolQuery.mock.calls.find((c) =>
-      String(c[0]).includes("UPDATE tests SET status = $1::varchar, is_active = $2"),
+      String(c[0]).includes(
+        "UPDATE tests SET status = $1::varchar, is_active = $2",
+      ),
     );
     expect(bulkSqlCall[0]).toContain("CASE WHEN $1::varchar = 'draft'");
     expect(bulkSqlCall[1]).toEqual(["draft", true, [1, 2]]);
@@ -686,6 +721,41 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(orphanUpdateCall[0]).toContain("status = 'draft'");
     expect(mockInvalidateCache).toHaveBeenCalledWith("admin-tests-orphaned");
     expect(mockInvalidateCache).toHaveBeenCalledWith("tests-list-v2");
+  });
+
+  it("clears an explicitly unlinked passage without rewriting question placements", async () => {
+    const base = await startTestApp();
+    mockFindById.mockResolvedValueOnce({
+      id: 303,
+      passage_id: 87,
+      questionNumber: 4,
+    });
+    mockUpdateById.mockResolvedValueOnce({
+      id: 303,
+      passage_id: null,
+      questionNumber: 4,
+    });
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: String(sql).includes("as next_version") ? [{ next_version: 1 }] : [],
+    }));
+    const response = await fetch(`${base}/api/admin/questions/303`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passageId: null, questionText: "Updated stem" }),
+    });
+    expect(response.status).toBe(200);
+    const patch = mockUpdateById.mock.calls[0][2];
+    expect(patch).toMatchObject({
+      passageId: null,
+      question_text: "Updated stem",
+      question_number: 4,
+    });
+    expect(patch).not.toHaveProperty("testId");
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        /UPDATE test_questions/.test(String(sql)),
+      ),
+    ).toBe(false);
   });
 
   it("admin-questions & questionBuilder & bulkRowMappers: retires old test_questions on testId change, restores Hindi text properly, and honors bulk subject", async () => {

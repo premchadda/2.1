@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import QuestionForm from "../components/QuestionForm.jsx";
 import { sectionChangesForSave } from "../components/testSectionChanges.js";
 
@@ -7,6 +7,8 @@ vi.mock("../components/SubtopicSelect.jsx", () => ({
   default: ({ topicId }) => <div data-testid="subtopic-parent">{topicId}</div>,
 }));
 vi.mock("../components/RichQuestionField", () => ({ default: () => null }));
+
+import { questionLinkAndPlacementPatch } from "../components/assessmentEditorState.js";
 
 const formData = {
   questionText: "Remainder when 987654321 is divided by 9?",
@@ -61,6 +63,76 @@ describe("Assessment link integrity", () => {
     expect(props.setFormData).not.toHaveBeenCalled();
     rerender(<QuestionForm {...props} />);
     expect(screen.getByLabelText("Topic")).toHaveValue("572");
+  });
+
+  it("uses the saved section ID when different sections have the same title", () => {
+    const setFormData = vi.fn();
+    render(
+      <QuestionForm
+        {...props}
+        setFormData={setFormData}
+        formData={{
+          ...formData,
+          testId: 7,
+          sectionId: 13,
+          section: "Reasoning",
+        }}
+        sections={[
+          { id: 12, test_id: 7, name: "Reasoning" },
+          { id: 13, testId: 7, name: "Reasoning" },
+          { id: 14, test_id: 8, name: "Reasoning" },
+        ]}
+      />,
+    );
+    const select = screen.getByLabelText("Section");
+    expect(select).toHaveValue("13");
+    expect(select.querySelector('option[value="14"]')).toBeNull();
+    fireEvent.change(select, { target: { value: "12" } });
+    expect(setFormData).toHaveBeenCalledWith(
+      expect.objectContaining({ sectionId: 12, section: "Reasoning" }),
+    );
+  });
+
+  it("shows missing saved sections and passages rather than falsely implying no link", () => {
+    render(
+      <QuestionForm
+        {...props}
+        formData={{ ...formData, sectionId: 25, passageId: 85 }}
+      />,
+    );
+    expect(screen.getByLabelText("Section")).toHaveValue("25");
+    fireEvent.click(screen.getByRole("tab", { name: "Metadata" }));
+    expect(screen.getByLabelText("Passage")).toHaveValue("85");
+  });
+
+  it("omits untouched links and placement overrides, but retains explicit clears", () => {
+    const before = {
+      ...formData,
+      sectionId: 5,
+      passageId: 9,
+      testId: 10,
+      marks: 3,
+      negativeMarks: 1,
+    };
+    const after = { ...before, questionText: "New stem" };
+    expect(questionLinkAndPlacementPatch(after, before, after)).toEqual({
+      questionText: "New stem",
+      options: before.options,
+      correctOption: 0,
+      type: "mcq",
+    });
+    expect(
+      questionLinkAndPlacementPatch(
+        { ...after, sectionId: null, passageId: null, subtopicId: null },
+        before,
+        { ...after, sectionId: null, passageId: null, subtopicId: null },
+      ),
+    ).toMatchObject({
+      sectionId: null,
+      passageId: null,
+      subtopicId: null,
+      topicId: 572,
+    });
   });
 
   it("does not replace an existing test's section links on an unrelated edit", () => {

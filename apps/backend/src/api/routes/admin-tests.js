@@ -1428,7 +1428,7 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
           ? stageIds.length === 1
             ? stageIds[0]
             : null
-          : stageIds.length === 1
+          : req.body.tier && stageIds.length === 1
             ? stageIds[0]
             : (test.stageId ?? test.stage_id ?? null);
 
@@ -2079,10 +2079,13 @@ const getPublicationValidation = async (
         code: error.code,
       });
       return {
-        errors: [{
-          field: "contentPath",
-          message: "Cannot read the saved JSON. Check storage before publishing.",
-        }],
+        errors: [
+          {
+            field: "contentPath",
+            message:
+              "Cannot read the saved JSON. Check storage before publishing.",
+          },
+        ],
         questionCount: 0,
       };
     }

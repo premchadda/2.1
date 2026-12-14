@@ -1,0 +1,177 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import TestsManager from "../TestsManager";
+
+const mocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
+const catalog = vi.hoisted(() => ({
+  categories: [],
+  exams: [],
+  examInfo: [],
+  loading: false,
+  getExamsByCategory: () => [],
+}));
+
+vi.mock("../../../../shared/hooks/useExamCategories", () => ({
+  useExamCategories: () => catalog,
+}));
+vi.mock("../../../../shared/lib/dataService", () => ({
+  adminAPI: {
+    apiClient: { get: mocks.get },
+    updateTest: mocks.update,
+  },
+}));
+
+const testRow = {
+  id: 90,
+  title: "Stored Test",
+  slug: "stored-test",
+  type: "Free",
+  status: "in_review",
+  duration: 60,
+  version: 7,
+  testSeriesId: 500,
+  stageId: null,
+  stageIds: [42],
+  testCategoryId: 700,
+};
+
+describe("Assessment editor persistence", () => {
+  beforeEach(() => {
+    mocks.get.mockReset();
+    mocks.update.mockReset();
+    mocks.get.mockImplementation(async (path) => ({
+      data: {
+        success: true,
+        data:
+          path === "/admin/tests"
+            ? [testRow]
+            : path === "/admin/test-series"
+              ? [
+                  {
+                    id: 501,
+                    title: "Target Series",
+                    examId: "target-exam",
+                    category: "target-category",
+                    stages: [43],
+                  },
+                ]
+              : path === "/admin/stages"
+                ? [{ id: 43, name: "Tier II" }]
+                : [],
+      },
+    }));
+  });
+
+  async function openEditor() {
+    render(
+      <MemoryRouter initialEntries={["/admin/tests?testId=90&edit=true"]}>
+        <TestsManager />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { name: "Edit Test" });
+    return within(await screen.findByRole("dialog"));
+  }
+
+  it("keeps saved links visible and sends no relational, URL or lifecycle changes on a title edit", async () => {
+    mocks.update.mockResolvedValue({
+      data: { data: { ...testRow, title: "Retitled test", version: 8 } },
+    });
+    const editor = await openEditor();
+    expect(editor.getByLabelText(/Test Series/)).toHaveValue("500");
+    expect(
+      editor.getByRole("option", { name: /Saved series #500/ }),
+    ).toBeInTheDocument();
+    expect(editor.getAllByText(/Saved category #700/).length).toBeGreaterThan(
+      0,
+    );
+    fireEvent.change(
+      editor.getByPlaceholderText("e.g. SSC CGL Tier-I Full Mock Test 1"),
+      { target: { value: "Retitled test" } },
+    );
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    const [id, patch] = mocks.update.mock.calls[0];
+    expect(id).toBe(90);
+    expect(patch).toMatchObject({ title: "Retitled test", expectedVersion: 7 });
+    for (const key of [
+      "testSeriesId",
+      "examId",
+      "category",
+      "testCategoryId",
+      "subCategory",
+      "stageId",
+      "stageIds",
+      "sectionIds",
+      "slug",
+      "type",
+      "status",
+    ]) {
+      expect(patch).not.toHaveProperty(key);
+    }
+  });
+
+  it("sends only deliberate relinking and clearing of placement fields", async () => {
+    mocks.update.mockResolvedValue({
+      data: {
+        data: {
+          ...testRow,
+          testSeriesId: 501,
+          stageId: 43,
+          testCategoryId: null,
+        },
+      },
+    });
+    const editor = await openEditor();
+    fireEvent.change(editor.getByLabelText(/Test Series/), {
+      target: { value: "501" },
+    });
+    fireEvent.change(editor.getByLabelText("Stage"), {
+      target: { value: "43" },
+    });
+    fireEvent.click(
+      editor.getByRole("button", { name: "Clear saved category" }),
+    );
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][1]).toMatchObject({
+      testSeriesId: "501",
+      stageId: "43",
+      stageIds: [43],
+      testCategoryId: null,
+      examId: "target-exam",
+      category: "target-category",
+    });
+  });
+
+  it("keeps the draft open and shows server validation issues in the editor", async () => {
+    mocks.update.mockRejectedValue({
+      response: {
+        data: {
+          errors: [
+            {
+              field: "category",
+              message: "Select a category linked to this series.",
+            },
+          ],
+        },
+      },
+    });
+    const editor = await openEditor();
+    const title = editor.getByPlaceholderText(
+      "e.g. SSC CGL Tier-I Full Mock Test 1",
+    );
+    fireEvent.change(title, { target: { value: "Still in the editor" } });
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    expect(
+      await editor.findByRole("alert", { name: "Test save issues" }),
+    ).toHaveTextContent("category: Select a category linked to this series.");
+    expect(title).toHaveValue("Still in the editor");
+  });
+});
