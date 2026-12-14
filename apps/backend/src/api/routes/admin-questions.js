@@ -1990,6 +1990,8 @@ router.put("/questions/:id", async (req, res) => {
       "section_id",
       "testId",
       "test_id",
+      "passageId",
+      "passage_id",
       "categoryId",
       "category_id",
       "chapterId",

@@ -1,3 +1,4 @@
+import { testLinkChanges } from "./assessmentEditorState.js";
 import {
   AssessmentDetailsFields,
   AssessmentDifficultyField,
@@ -496,6 +497,8 @@ export default function TestFormModal({
   editingId,
   contextLabel,
   saving,
+  saveIssues = [],
+  savedEditorForm,
   relationshipSummary,
   availableSections,
   sectionsLoading = false,
@@ -531,12 +534,15 @@ export default function TestFormModal({
     ],
   );
 
-  const seriesId = formData.testSeriesId || getSeriesId(selectedSeries);
+  const seriesId =
+    formData.testSeriesId || (!editingId ? getSeriesId(selectedSeries) : null);
+  const savedSeriesMissing =
+    Boolean(seriesId) &&
+    !seriesList.some((entry) => idsEqual(getSeriesId(entry), seriesId));
   const seriesRecord = useMemo(
     () =>
       seriesList.find((entry) => idsEqual(getSeriesId(entry), seriesId)) ||
-      selectedSeries ||
-      null,
+      (idsEqual(getSeriesId(selectedSeries), seriesId) ? selectedSeries : null),
     [seriesList, selectedSeries, seriesId],
   );
   const stageOptions = useMemo(
@@ -584,6 +590,11 @@ export default function TestFormModal({
     flatTestCategories,
   );
 
+  const changes = testLinkChanges(savedEditorForm, formData);
+  const linksChanged = changes.series || changes.stages || changes.category;
+  const blockCategory =
+    invalidCategory && (!editingId || !savedEditorForm || linksChanged);
+
   const clearCategory = () =>
     setFormData((previous) => ({
       ...previous,
@@ -597,23 +608,26 @@ export default function TestFormModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !saving) onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, saving]);
 
   if (!isOpen) return null;
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    if (!invalidCategory) onSubmit(formData);
+    if (!blockCategory) onSubmit(formData);
   };
 
   const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="test-form-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!saving && e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in"
     >
@@ -623,7 +637,10 @@ export default function TestFormModal({
         <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75 shrink-0">
           <div className="min-w-0 pr-2">
             <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
+              <h2
+                id="test-form-title"
+                className="text-base sm:text-lg font-bold text-gray-900 dark:text-white"
+              >
                 {editingId ? "Edit Test" : "Create Test"}
               </h2>
               {editingId && formData.expectedVersion != null && (
@@ -666,7 +683,7 @@ export default function TestFormModal({
                 className={`${editingId && relationshipSummary ? "md:col-span-2" : ""} space-y-4 sm:space-y-5`}
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                  {seriesList.length > 0 && (
+                  {(seriesList.length > 0 || savedSeriesMissing) && (
                     <div className="sm:col-span-2">
                       <label
                         htmlFor="test-series"
@@ -676,13 +693,8 @@ export default function TestFormModal({
                       </label>
                       <select
                         id="test-series"
-                        required
-                        value={
-                          formData.testSeriesId ||
-                          (selectedSeries
-                            ? String(getSeriesId(selectedSeries))
-                            : "")
-                        }
+                        required={!editingId}
+                        value={seriesId || ""}
                         onChange={(e) => {
                           const nextSeriesId = e.target.value;
                           const nextSeries =
@@ -713,7 +725,19 @@ export default function TestFormModal({
                         }}
                         className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all text-xs sm:text-sm bg-white dark:bg-gray-900 dark:text-white min-h-[40px] sm:min-h-0"
                       >
-                        <option value="">Select Test Series...</option>
+                        <option
+                          value=""
+                          disabled={Boolean(editingId && seriesId)}
+                        >
+                          {editingId
+                            ? "No saved test series"
+                            : "Select Test Series..."}
+                        </option>
+                        {savedSeriesMissing && (
+                          <option value={seriesId}>
+                            Saved series #{seriesId} (unavailable)
+                          </option>
+                        )}
                         {seriesList.map((s) => (
                           <option key={getSeriesId(s)} value={getSeriesId(s)}>
                             {s.title || s.name || s.slug}
@@ -764,7 +788,9 @@ export default function TestFormModal({
                           className="mt-1 text-xs text-amber-600 dark:text-amber-400"
                         >
                           This stage is not linked to the selected test series.
-                          Choose a valid stage or clear it before saving.
+                          {editingId && savedEditorForm && !linksChanged
+                            ? " The saved link will stay unchanged unless you edit it."
+                            : " Choose a valid stage or clear it before saving."}
                         </p>
                       )}
                     </div>
@@ -777,9 +803,10 @@ export default function TestFormModal({
                     onTitle={(title) =>
                       setFormData((previous) => {
                         const isAutoSlug =
-                          !previous.isCustomSlug ||
-                          !previous.slug ||
-                          previous.slug === normalizeKey(previous.title);
+                          !editingId &&
+                          (!previous.isCustomSlug ||
+                            !previous.slug ||
+                            previous.slug === normalizeKey(previous.title));
                         return {
                           ...previous,
                           title,
@@ -922,6 +949,20 @@ export default function TestFormModal({
                           stage.
                         </p>
                       )}
+                    {editingId && formData.testCategoryId && !category && (
+                      <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        Saved category #{formData.testCategoryId} is unavailable
+                        in this list. It stays linked until you replace or clear
+                        it.
+                        <button
+                          type="button"
+                          className="ml-2 underline"
+                          onClick={clearCategory}
+                        >
+                          Clear saved category
+                        </button>
+                      </p>
+                    )}
                     {invalidCategory && (
                       <p
                         role="alert"
@@ -929,6 +970,8 @@ export default function TestFormModal({
                       >
                         This category is unavailable for the selected series and
                         stages.
+                        {!blockCategory &&
+                          " The saved link will stay unchanged on this edit."}
                         {formData.testCategoryId && (
                           <button
                             type="button"
@@ -1355,17 +1398,29 @@ export default function TestFormModal({
             </div>
           </div>
 
+          {saveIssues.length > 0 && (
+            <ul
+              role="alert"
+              aria-label="Test save issues"
+              className="max-h-24 list-disc overflow-auto bg-amber-50 py-2 pl-8 pr-4 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+            >
+              {saveIssues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          )}
           <div className="px-3.5 py-3 sm:px-6 bg-white/95 dark:bg-gray-800/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-700 flex flex-row sm:justify-end gap-2.5 sm:gap-3 shrink-0 sticky bottom-0 z-10">
             <button
               type="button"
               onClick={onClose}
+              disabled={saving}
               className="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300 text-center"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving || invalidCategory}
+              disabled={saving || blockCategory}
               className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-all text-xs sm:text-sm font-bold shadow-xs text-center"
             >
               <Save className="w-4 h-4" />

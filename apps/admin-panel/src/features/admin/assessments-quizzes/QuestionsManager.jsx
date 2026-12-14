@@ -86,6 +86,11 @@ import {
   seriesMatchesTestCategory,
 } from "./components/questionHelpers";
 
+import {
+  editorErrorMessages,
+  questionLinkAndPlacementPatch,
+} from "./components/assessmentEditorState.js";
+
 const DEFAULT_FORM_DATA = {
   questionText: "",
   questionTextHi: "",
@@ -145,6 +150,8 @@ function QuestionsManager() {
   const [stages, setStages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [saveIssues, setSaveIssues] = useState([]);
+  const savedQuestionForm = useRef(null);
 
   const [activeCategory, setActiveCategory] = useState(
     searchParams.get("tab") || "mock-tests",
@@ -446,6 +453,7 @@ function QuestionsManager() {
   };
 
   const resetForm = useCallback(() => {
+    setSaveIssues([]);
     setFormData({
       ...DEFAULT_FORM_DATA,
       category: activeCategory,
@@ -1381,7 +1389,8 @@ function QuestionsManager() {
     const testId = normalizedQ.testId || normalizedQ.test_id || null;
     const testSeriesId =
       normalizedQ.testSeriesId || normalizedQ.test_series_id || null;
-    setFormData({
+    setSaveIssues([]);
+    const initialForm = {
       ...DEFAULT_FORM_DATA,
       ...normalizedQ,
       questionTextHi: normalizedQ.questionTextHi || "",
@@ -1423,12 +1432,15 @@ function QuestionsManager() {
       questionNumber: normalizedQ.questionNumber || null,
       testId: testId,
       testSeriesId: testSeriesId,
-    });
+    };
+    savedQuestionForm.current = initialForm;
+    setFormData(initialForm);
     setEditingId(normalizedQ._id || normalizedQ.id);
     setShowForm(true);
   };
 
   const handleSubmit = async (data) => {
+    setSaveIssues([]);
     try {
       setSaving(true);
       const rawSubjectVal = String(data.subjectId ?? data.subject ?? "").trim();
@@ -1450,13 +1462,14 @@ function QuestionsManager() {
         matchedSubject?.name || matchedSubject?.label || data.subject || "";
 
       const resolvedSectionName =
-        data.section || (selectedSection !== "all" ? selectedSection : "");
-      const matchedSection = sections.find(
-        (s) =>
-          (data.sectionId != null &&
-            String(s.id ?? s._id) === String(data.sectionId)) ||
-          String(s.name || s.title || "").toLowerCase() ===
-            String(resolvedSectionName).toLowerCase(),
+        data.section ||
+        (!editingId && selectedSection !== "all" ? selectedSection : "");
+      const matchedSection = sections.find((s) =>
+        data.sectionId != null
+          ? idsEqual(s.id ?? s._id, data.sectionId)
+          : !editingId &&
+            resolvedSectionName &&
+            idsEqual(s.name || s.title, resolvedSectionName),
       );
       const resolvedSectionId =
         data.sectionId ??
@@ -1557,17 +1570,10 @@ function QuestionsManager() {
         return;
       }
 
-      // If editing, preserve existing test association from form data
-      if (editingId) {
-        if (data.testId) {
-          payload.testId = data.testId;
-        }
-        if (data.testSeriesId) {
-          payload.testSeriesId = data.testSeriesId;
-        }
-      }
-      // If creating from a test drill-down view, associate with that test (+ series for reporting) (Q2)
-      else if (selectedTest) {
+      // Edit has no reassignment control. A bank edit must not write the
+      // source test/series or implicitly change any linked placements.
+      // Creating from a test drill-down still attaches the new question.
+      if (!editingId && selectedTest) {
         const testId = getTestId(selectedTest);
         payload.testId = testId;
         const sid =
@@ -1581,25 +1587,44 @@ function QuestionsManager() {
       }
 
       if (editingId) {
-        await adminAPI.updateQuestion(editingId, payload);
+        const patch = questionLinkAndPlacementPatch(
+          payload,
+          savedQuestionForm.current,
+          data,
+        );
+        const result = await adminAPI.updateQuestion(editingId, patch);
+        const updated = result.data?.data;
+        if (updated)
+          setQuestions((previous) =>
+            previous.map((row) =>
+              idsEqual(row._id ?? row.id, editingId)
+                ? normalizeQuestion({ ...row, ...updated })
+                : row,
+            ),
+          );
         toast.success("Question updated successfully!");
       } else {
         await adminAPI.createQuestion(payload);
         toast.success("Question created successfully!");
       }
 
-      if (selectedTest) {
-        await reloadSelectedTestQuestions();
-        await refreshTests();
-      } else {
-        await fetchQuestionsPage(page, searchTerm);
-      }
-
       setShowForm(false);
       setEditingId(null);
       setFormData(DEFAULT_FORM_DATA);
+      const refresh = selectedTest
+        ? Promise.all([reloadSelectedTestQuestions(), refreshTests()])
+        : fetchQuestionsPage(page, searchTerm);
+      void Promise.resolve(refresh).catch(() =>
+        toast.error("Question saved. Refresh to see the latest list."),
+      );
     } catch (error) {
       logger.error("Failed to save question:", error);
+      setSaveIssues(
+        editorErrorMessages(
+          error,
+          "Could not save the question. Your edits are still here.",
+        ),
+      );
       if (
         error.response?.status === 409 ||
         error.response?.data?.code === "VERSION_CONFLICT"
@@ -2501,6 +2526,7 @@ function QuestionsManager() {
           passages={passages}
           sections={sections}
           saving={saving}
+          saveIssues={saveIssues}
           onOpenPassages={() => setShowPassagesModal(true)}
         />
 

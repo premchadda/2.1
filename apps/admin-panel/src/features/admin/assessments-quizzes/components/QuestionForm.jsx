@@ -63,6 +63,7 @@ export default function QuestionForm({
   passages,
   sections = [],
   saving,
+  saveIssues = [],
   onOpenPassages,
   practice = false,
 }) {
@@ -81,9 +82,9 @@ export default function QuestionForm({
 
   const handleKeyDown = useCallback(
     (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !saving) onClose();
     },
-    [onClose],
+    [onClose, saving],
   );
 
   useEffect(() => {
@@ -168,22 +169,44 @@ export default function QuestionForm({
     formData.topicId,
     formData.topic,
   );
-  const sectionOptions = sections.filter((section) => {
+  const sectionOptions = sections.filter((entry) => {
+    const sectionId = getSectionId(entry);
+    if (sectionId == null) return false;
     if (!formData.testId) return true;
     return (
-      String(section.test_id || "") === String(formData.testId) ||
-      sectionValueMatches(section, formData.section)
+      String(entry.test_id ?? entry.testId ?? "") === String(formData.testId) ||
+      (formData.sectionId != null &&
+        String(sectionId) === String(formData.sectionId))
     );
   });
-  const selectedSection = sectionOptions.find(
-    (section) =>
-      (formData.sectionId != null &&
-        String(getSectionId(section)) === String(formData.sectionId)) ||
-      sectionValueMatches(section, formData.section),
-  );
-  const selectedSectionValue = selectedSection
-    ? getSectionName(selectedSection)
-    : formData.section || "";
+  const savedSection =
+    formData.sectionId != null ? String(formData.sectionId) : "";
+  const legacyMatches =
+    !savedSection && formData.section
+      ? sectionOptions.filter((entry) =>
+          sectionValueMatches(entry, formData.section),
+        )
+      : [];
+  const selectedSectionValue =
+    savedSection ||
+    (legacyMatches.length === 1
+      ? String(getSectionId(legacyMatches[0]))
+      : formData.section
+        ? "__saved_section_label"
+        : "");
+  const sectionMissing =
+    selectedSectionValue &&
+    !sectionOptions.some(
+      (entry) => String(getSectionId(entry)) === selectedSectionValue,
+    );
+  const savedPassage = formData.passageId;
+  const passageOptions = passages ?? [];
+  const passageMissing =
+    savedPassage != null &&
+    savedPassage !== "" &&
+    !passageOptions.some(
+      (entry) => String(entry._id ?? entry.id) === String(savedPassage),
+    );
 
   const modalContent = (
     <div
@@ -191,7 +214,7 @@ export default function QuestionForm({
       role="dialog"
       aria-modal="true"
       aria-labelledby="question-form-title"
-      onClick={onClose}
+      onClick={saving ? undefined : onClose}
     >
       <div
         ref={modalRef}
@@ -473,36 +496,31 @@ export default function QuestionForm({
                           id="section"
                           value={selectedSectionValue}
                           onChange={(e) => {
-                            const nameVal = e.target.value;
+                            const sectionId = e.target.value;
                             const matched = sectionOptions.find(
-                              (s) => getSectionName(s) === nameVal,
+                              (entry) =>
+                                String(getSectionId(entry)) === sectionId,
                             );
-                            const secId = matched
-                              ? getSectionId(matched)
-                              : null;
                             setFormData({
                               ...formData,
-                              section: nameVal,
-                              sectionId:
-                                secId != null && secId !== ""
-                                  ? /^\d+$/.test(String(secId))
-                                    ? Number(secId)
-                                    : secId
-                                  : null,
+                              section: matched ? getSectionName(matched) : "",
+                              sectionId: matched ? getSectionId(matched) : null,
                             });
                           }}
                           className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg focus:ring-2 focus:ring-indigo-500"
                         >
                           <option value="">Select Section</option>
-                          {selectedSectionValue && !selectedSection && (
+                          {sectionMissing && (
                             <option value={selectedSectionValue}>
-                              {selectedSectionValue}
+                              Saved:{" "}
+                              {formData.section || `Section #${savedSection}`}{" "}
+                              (not in this list)
                             </option>
                           )}
                           {sectionOptions.map((s) => (
                             <option
                               key={getSectionId(s)}
-                              value={getSectionName(s)}
+                              value={String(getSectionId(s))}
                             >
                               {getSectionName(s)}
                               {s.test_title ? ` - ${s.test_title}` : ""}
@@ -948,7 +966,12 @@ export default function QuestionForm({
                         <option value="">
                           No passage (standalone question)
                         </option>
-                        {passages?.map((p) => (
+                        {passageMissing && (
+                          <option value={savedPassage}>
+                            Saved passage #{savedPassage} (not in this list)
+                          </option>
+                        )}
+                        {passageOptions.map((p) => (
                           <option key={p._id || p.id} value={p._id || p.id}>
                             {p.title || p.name || `Passage #${p._id || p.id}`}
                           </option>
@@ -984,6 +1007,17 @@ export default function QuestionForm({
           </div>
         </form>
 
+        {saveIssues.length > 0 && (
+          <ul
+            role="alert"
+            aria-label="Question save issues"
+            className="max-h-24 list-disc overflow-auto bg-amber-50 py-2 pl-8 pr-4 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+          >
+            {saveIssues.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        )}
         {/* Footer */}
         <div className="px-4 sm:px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row justify-end gap-3">
           <button

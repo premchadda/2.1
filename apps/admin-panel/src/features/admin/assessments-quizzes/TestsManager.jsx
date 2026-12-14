@@ -90,6 +90,10 @@ const toIsoOrNull = (val) => {
   return Number.isNaN(d.getTime()) ? String(val).trim() : d.toISOString();
 };
 import TestFormModal from "./components/TestFormModal";
+import {
+  editorErrorMessages,
+  testLinkChanges,
+} from "./components/assessmentEditorState.js";
 import { sectionChangesForSave } from "./components/testSectionChanges.js";
 import { isStageInSeriesScope } from "./components/seriesStageScope.js";
 import TestRevisionsDrawer from "./components/TestRevisionsDrawer";
@@ -825,6 +829,9 @@ function TestsManager() {
     [subCategoryPath],
   );
   const [showForm, setShowForm] = useState(false);
+  const [saveIssues, setSaveIssues] = useState([]);
+  const [publicationIssue, setPublicationIssue] = useState(null);
+  const savedTestForm = useRef(null);
   const [revisionsTest, setRevisionsTest] = useState(null);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -1897,6 +1904,7 @@ function TestsManager() {
   ]);
 
   const closeForm = () => {
+    setSaveIssues([]);
     setShowForm(false);
     setEditingId(null);
     setEditingRelationshipSummary(null);
@@ -1999,6 +2007,7 @@ function TestsManager() {
   };
 
   const openEditForm = (test) => {
+    setSaveIssues([]);
     const linkedSeries = seriesList.find((item) =>
       idsEqual(getSeriesId(item), getTestSeriesId(test)),
     );
@@ -2015,7 +2024,11 @@ function TestsManager() {
           idsEqual(getEntityId(c) || c.categoryId, testCatId),
         ) || null;
     }
-    if (!linkedTestCategory && (test.sub_category || test.subCategory)) {
+    if (
+      !testCatId &&
+      !linkedTestCategory &&
+      (test.sub_category || test.subCategory)
+    ) {
       const subVal = test.sub_category || test.subCategory;
       linkedTestCategory =
         flatTestCategories.find((c) =>
@@ -2024,7 +2037,7 @@ function TestsManager() {
           ),
         ) || null;
     }
-    if (!linkedTestCategory && test.category) {
+    if (!testCatId && !linkedTestCategory && test.category) {
       linkedTestCategory =
         flatTestCategories.find((c) =>
           [c.id, c._id, c.categoryId, c.slug, c.name, c.label].some((v) =>
@@ -2049,14 +2062,12 @@ function TestsManager() {
       if (subPath.length >= 4) l4 = String(getEntityId(subPath[3]) || "");
     }
 
-    setFormData({
+    const initialForm = {
       ...DEFAULT_TEST_FORM,
       title: test.title || test.name || "",
       description: test.description || "",
       slug: test.slug || "",
-      testSeriesId:
-        getTestSeriesId(test) ||
-        (selectedSeries ? String(getSeriesId(selectedSeries)) : ""),
+      testSeriesId: getTestSeriesId(test) ?? "",
       stageId: getStageIdFromTest(test) ? String(getStageIdFromTest(test)) : "",
       testCategoryId: linkedTestCategory
         ? getEntityId(linkedTestCategory) || ""
@@ -2118,12 +2129,16 @@ function TestsManager() {
       sectionIds: "",
       sectionsLoaded: false,
       sectionsEdited: false,
-    });
+    };
+    savedTestForm.current = initialForm;
+    setFormData(initialForm);
 
     const categoryLabels = getCategoryRelationshipLabels(
       linkedTestCategory,
       flatTestCategories,
-      test.category || "Not linked",
+      testCatId
+        ? `Saved category #${testCatId} (unavailable)`
+        : test.category || "Not linked",
     );
 
     const resolvedSubCategoryLabel =
@@ -2161,6 +2176,19 @@ function TestsManager() {
   }, [pendingAssignTest]);
 
   const handleSubmit = async (data) => {
+    setSaveIssues([]);
+    const changes = testLinkChanges(
+      editingId ? savedTestForm.current : null,
+      data,
+    );
+    const scopeChanged = changes.series || changes.stages || changes.category;
+    const original = editingId ? savedTestForm.current : null;
+    const typeChanged =
+      !original ||
+      data.type !== original.type ||
+      data.isLive !== original.isLive;
+    const statusChanged = !original || data.status !== original.status;
+    const slugChanged = !original || data.slug !== original.slug;
     if (!data.title?.trim()) {
       toast.error("Test title is required");
       return;
@@ -2175,11 +2203,15 @@ function TestsManager() {
       passingMarks: Number(data.passingMarks) || 0,
       negativeMarking: Number(data.negativeMarking) || 0,
       difficulty: data.difficulty,
-      type: data.type,
-      status: data.status,
+      type: typeChanged ? data.type : undefined,
+      status: statusChanged ? data.status : undefined,
       isPro: Boolean(data.isPro),
     });
     if (!schemaCheck.success) {
+      const details = Object.entries(schemaCheck.errors).map(
+        ([field, messages]) => `${field}: ${messages.join(", ")}`,
+      );
+      setSaveIssues(details);
       const firstErr = Object.entries(schemaCheck.errors)[0];
       toast.error(
         firstErr
@@ -2194,7 +2226,7 @@ function TestsManager() {
       toast.error("Duration must be a positive number of minutes");
       return;
     }
-    if (data.slug && !/^[a-z0-9-]+$/.test(data.slug)) {
+    if (slugChanged && data.slug && !/^[a-z0-9-]+$/.test(data.slug)) {
       toast.error("Slug must be lowercase letters, numbers, and hyphens");
       return;
     }
@@ -2207,8 +2239,8 @@ function TestsManager() {
     }
     const targetSeriesId =
       data.testSeriesId ||
-      (editingTest
-        ? getTestSeriesId(editingTest)
+      (editingId
+        ? getTestSeriesId(editingTest ?? savedTestForm.current ?? {}) || null
         : selectedSeries
           ? getSeriesId(selectedSeries)
           : null);
@@ -2218,7 +2250,9 @@ function TestsManager() {
     }
     const currentSeries =
       seriesList.find((s) => idsEqual(getSeriesId(s), targetSeriesId)) ||
-      selectedSeries;
+      (idsEqual(getSeriesId(selectedSeries), targetSeriesId)
+        ? selectedSeries
+        : null);
     try {
       setSaving(true);
       const baseSlug = (data.title || "")
@@ -2229,7 +2263,7 @@ function TestsManager() {
         data.stageId !== undefined
           ? data.stageId || null
           : editingTest
-            ? getStageIdFromTest(editingTest) || activeStageId || null
+            ? getStageIdFromTest(editingTest ?? {}) || null
             : activeStageId || null;
       const stageScopeSeries =
         seriesList.find((s) => idsEqual(getSeriesId(s), targetSeriesId)) ||
@@ -2237,6 +2271,7 @@ function TestsManager() {
           ? selectedSeries
           : null);
       if (
+        scopeChanged &&
         targetStageId &&
         stageScopeSeries &&
         !isStageInSeriesScope(stageScopeSeries, targetStageId, stages)
@@ -2278,6 +2313,7 @@ function TestsManager() {
           flatTestCategories,
         );
       if (
+        scopeChanged &&
         !isTestCategoryEligible(
           chosenTestCategory,
           targetSeriesId,
@@ -2299,17 +2335,34 @@ function TestsManager() {
       const payload = {
         title: data.title.trim(),
         description: data.description ?? "",
-        slug:
-          data.slug || (editingId ? undefined : `${baseSlug}-${Date.now()}`),
-        testSeriesId: targetSeriesId,
-        stageId: targetStageId,
-        stageIds: chosenStageIds,
-        category:
-          getSeriesExamCategoryId(currentSeries) || activeExamCategoryId || "",
-        testCategoryId: resolvedTestCategoryId,
-        subCategory,
-        type: data.isLive ? "live-tests" : data.type || "mock-tests",
-        status: data.status || editingTest?.status || "draft",
+        ...(slugChanged
+          ? {
+              slug:
+                data.slug ||
+                (editingId ? undefined : `${baseSlug}-${Date.now()}`),
+            }
+          : {}),
+        ...(changes.series
+          ? {
+              testSeriesId: targetSeriesId,
+              category:
+                getSeriesExamCategoryId(currentSeries ?? {}) ||
+                (!editingId ? activeExamCategoryId : "") ||
+                "",
+            }
+          : {}),
+        ...(changes.stages
+          ? { stageId: targetStageId, stageIds: chosenStageIds }
+          : {}),
+        ...(changes.category
+          ? { testCategoryId: resolvedTestCategoryId, subCategory }
+          : {}),
+        ...(typeChanged
+          ? { type: data.isLive ? "live-tests" : data.type || "mock-tests" }
+          : {}),
+        ...(statusChanged
+          ? { status: data.status || editingTest?.status || "draft" }
+          : {}),
         duration: parsedDuration,
         passingMarks: Number(data.passingMarks) || 0,
         negativeMarking: Number(data.negativeMarking) || 0,
@@ -2349,10 +2402,10 @@ function TestsManager() {
       };
 
       // Only include examId if it has a valid value
-      const examId = getSeriesExamId(currentSeries) || activeExamId;
-      if (examId) {
-        payload.examId = examId;
-      }
+      const examId =
+        getSeriesExamId(currentSeries ?? {}) ||
+        (!editingId ? activeExamId : null);
+      if (changes.series && examId) payload.examId = examId;
 
       // Remove undefined and null values for optional ID and string fields to avoid validation errors
       // Preserve explicit null on edit for clearable relational fields (testCategoryId, subCategory, stageId, scheduledEnd)
@@ -2383,16 +2436,33 @@ function TestsManager() {
       });
 
       if (editingId) {
-        await adminAPI.updateTest(editingId, payload);
+        const result = await adminAPI.updateTest(editingId, payload);
+        const updated = result.data?.data;
+        if (updated)
+          setTests((prev) =>
+            prev.map((row) =>
+              idsEqual(getTestId(row), editingId)
+                ? { ...row, ...normalizeTest(updated) }
+                : row,
+            ),
+          );
         toast.success("Test updated successfully");
       } else {
         await adminAPI.createTest(payload);
         toast.success("Test created successfully");
       }
       closeForm();
-      await fetchData();
+      void fetchData().catch(() =>
+        toast.error("Test saved. Refresh to see the latest list."),
+      );
     } catch (error) {
       logger.error("Failed to save test:", error);
+      setSaveIssues(
+        editorErrorMessages(
+          error,
+          "Could not save the test. Your edits are still here.",
+        ),
+      );
       if (
         error.response?.status === 409 ||
         error.response?.data?.code === "VERSION_CONFLICT"
@@ -2554,14 +2624,9 @@ function TestsManager() {
 
   const handlePublish = async (test) => {
     const testId = getTestId(test);
-    const qCount = getTestQuestionsCount(test);
-    if (qCount === 0) {
-      toast.error(
-        "Cannot publish test with 0 questions. Please add questions first.",
-      );
-      return;
-    }
-
+    // The server checks the stored question source. List counters may be stale,
+    // particularly for tests saved as a JSON file.
+    setPublicationIssue(null);
     try {
       setActionBusyId(testId);
       const response = await adminAPI.publishTest(testId, {
@@ -2587,6 +2652,13 @@ function TestsManager() {
       toast.success("Test published successfully");
     } catch (error) {
       logger.error("Failed to publish test:", error);
+      setPublicationIssue({
+        title: test.title || "Test",
+        messages: editorErrorMessages(
+          error,
+          "Could not confirm publication. Refresh the test and try again.",
+        ),
+      });
       const backendErrors = error.response?.data?.errors;
       if (backendErrors && backendErrors.length > 0) {
         backendErrors.forEach((err) =>
@@ -2931,7 +3003,9 @@ function TestsManager() {
       toast.error(
         reason
           ? `Test #${first.testId}: ${reason} (${data.errors.length} affected)`
-          : data?.message || error.message || "Failed to publish selected tests",
+          : data?.message ||
+              error.message ||
+              "Failed to publish selected tests",
       );
     } finally {
       setBulkProcessing(false);
@@ -3121,6 +3195,28 @@ function TestsManager() {
 
   return (
     <div className="p-3 space-y-3.5 sm:space-y-4 pb-24 sm:pb-8">
+      {publicationIssue && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <strong>Publication not confirmed: {publicationIssue.title}</strong>
+            <button
+              type="button"
+              className="shrink-0 underline"
+              onClick={() => setPublicationIssue(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul className="mt-1 list-disc pl-5">
+            {publicationIssue.messages.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {/* Category Tabs Bar */}
       <div className="p-1 rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-xs flex items-center overflow-x-auto scrollbar-none gap-1 sm:gap-1.5">
         {TEST_CATEGORY_TABS.map((tab) => {
@@ -3221,7 +3317,8 @@ function TestsManager() {
           <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 sm:p-6 text-center">
             <p className="text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-200">
               No tests found. Select a test series above, then use “Create
-              Test”, “Bulk Create”, or “Import JSON or TRST” to add your first test.
+              Test”, “Bulk Create”, or “Import JSON or TRST” to add your first
+              test.
             </p>
           </div>
         </div>
@@ -4456,6 +4553,8 @@ function TestsManager() {
         editingId={editingId}
         contextLabel={contextLabel}
         saving={saving}
+        saveIssues={saveIssues}
+        savedEditorForm={editingId ? savedTestForm.current : null}
         relationshipSummary={editingRelationshipSummary}
         availableSections={scopedSections}
         sectionsLoading={scopedSectionsLoading}
