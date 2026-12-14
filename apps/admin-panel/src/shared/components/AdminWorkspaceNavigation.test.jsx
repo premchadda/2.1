@@ -161,6 +161,12 @@ describe("Admin workspace navigation", () => {
       drawer.getByRole("link", { name: "Test Series" }),
     ).toBeInTheDocument();
     expect(
+      drawer.getByRole("link", { name: "AI Test Builder" }),
+    ).toHaveAttribute("href", "/admin/ai-test-builder");
+    expect(
+      drawer.getByRole("link", { name: "Question Intelligence" }),
+    ).toHaveAttribute("href", "/admin/question-intelligence");
+    expect(
       drawer.queryByRole("link", { name: "Question Bank" }),
     ).not.toBeInTheDocument();
     expect(

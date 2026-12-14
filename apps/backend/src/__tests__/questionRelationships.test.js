@@ -56,7 +56,7 @@ it("reports stored provenance, placement visibility, asset integrity, and anonym
           ],
         };
       }
-      if (sql.includes("FROM question_assets")) {
+      if (sql.startsWith("SELECT id, asset_type")) {
         return { rows: [{ id: 3, url: "javascript:alert(1)" }] };
       }
       if (sql.includes("FROM question_versions")) {
@@ -184,4 +184,50 @@ it("does not present failed identity reads as absent family connections", async 
       classification: { subject: { id: 2, title: "Reasoning" } },
     },
   );
+});
+
+it("labels comparable rows without exposing comparison inputs, and caps the family sample", async () => {
+  const base = {
+    familyId: "f",
+    anchorText: "Find 5% of 20",
+    relatedText: "Find 5% of 20",
+    sameOptions: true,
+    sameType: true,
+    sameHindi: true,
+  };
+  const rows = [
+    { ...base, id: "anchor", isAnchor: true },
+    { ...base, id: "identical" },
+    { ...base, id: "numeric", relatedText: "Find 8% of 25" },
+    { ...base, id: "revision", sameOccurrence: true },
+    { ...base, id: "image", hasAssets: true },
+    ...Array.from({ length: 46 }, (_, index) => ({
+      ...base,
+      id: "extra-" + index,
+    })),
+  ];
+  const db = {
+    query: jest.fn(async (sql) => {
+      if (sql.includes("to_regclass")) return { rows: [{ enabled: true }] };
+      if (sql.includes("FROM public.question_variants own")) {
+        expect(sql).toContain("LIMIT 51");
+        return { rows };
+      }
+      return { rows: [] };
+    }),
+  };
+  const result = await readQuestionRelationships(db, { id: 8 });
+  expect(result.identityGraphTruncated).toBe(true);
+  expect(result.variants).toHaveLength(50);
+  expect(
+    result.variants.slice(0, 5).map((row) => row.relationshipType),
+  ).toEqual([
+    "anchor",
+    "content_match",
+    "numeric_variant_candidate",
+    "official_revision",
+    "family_variant",
+  ]);
+  expect(result.variants[1]).not.toHaveProperty("anchorText");
+  expect(result.variants[1]).not.toHaveProperty("sameOptions");
 });

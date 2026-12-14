@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import QuestionRelationships from "../components/QuestionRelationships";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -43,8 +44,15 @@ it("loads origin, uses and revision history only when opened", async () => {
       },
     },
   });
-  render(<QuestionRelationships questionId="q-01" />);
+  render(
+    <MemoryRouter>
+      <QuestionRelationships questionId="q-01" />
+    </MemoryRouter>,
+  );
   expect(get).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("link", { name: "Open in Question Intelligence" }),
+  ).toHaveAttribute("href", "/admin/question-intelligence?questionId=q-01");
   fireEvent.click(
     screen.getByRole("button", { name: "Question relationships" }),
   );
@@ -81,7 +89,11 @@ it.each([
         },
       },
     });
-    render(<QuestionRelationships questionId="q-01" />);
+    render(
+      <MemoryRouter>
+        <QuestionRelationships questionId="q-01" />
+      </MemoryRouter>,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Question relationships" }),
     );

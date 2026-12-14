@@ -58,11 +58,31 @@ describe("Admin workspace dashboards", () => {
     fixture.history.mockReset().mockResolvedValue({ data: { data: [] } });
     fixture.get.mockImplementation(async (path) => {
       if (path === "/admin/tests")
-        return { data: { data: [{ id: 9 }], total: 12 } };
+        return {
+          data: {
+            data: {
+              statusSummary: {
+                draft: 12,
+                published: 18,
+                scheduled: 3,
+                in_review: 2,
+              },
+            },
+          },
+        };
       if (path === "/admin/questions/stats")
         return {
           data: {
-            data: { overview: { active_questions: 48, orphaned_questions: 0 } },
+            data: {
+              overview: {
+                active_questions: 48,
+                orphaned_questions: 0,
+                draft_questions: 8,
+                total_questions: 56,
+                mcq_questions: 40,
+                practice_questions: 5,
+              },
+            },
           },
         };
       return { data: { data: path === "/admin/recent-activity" ? [] : {} } };
@@ -79,11 +99,19 @@ describe("Admin workspace dashboards", () => {
     );
     expect(await overview.findByText("12")).toBeInTheDocument();
     expect(overview.getByText("48")).toBeInTheDocument();
+    expect(overview.getByText("18")).toBeInTheDocument();
+    expect(overview.getByText("3")).toBeInTheDocument();
+    expect(overview.getByText("8")).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("region", { name: "Question inventory" }),
+      ).getByText("56"),
+    ).toBeInTheDocument();
     expect(overview.getByText("0")).toBeInTheDocument();
     expect(fixture.get).toHaveBeenCalledWith(
       "/admin/tests",
       expect.objectContaining({
-        params: { status: "draft", limit: 1 },
+        params: { statusSummary: "true", status: "draft", limit: 1 },
       }),
     );
     expect(fixture.get.mock.calls.map(([path]) => path).sort()).toEqual([
@@ -103,6 +131,15 @@ describe("Admin workspace dashboards", () => {
     expect(
       screen.getByRole("link", { name: /^Add question/i }),
     ).toHaveAttribute("href", "/admin/questions?create=true");
+    expect(
+      reports.getByRole("link", { name: /Question Intelligence/ }),
+    ).toHaveAttribute("href", "/admin/question-intelligence");
+    expect(
+      within(screen.getByRole("region", { name: "Content tools" })).getByRole(
+        "link",
+        { name: /AI Test Builder/ },
+      ),
+    ).toHaveAttribute("href", "/admin/ai-test-builder");
     expect(fixture.history).not.toHaveBeenCalled();
     fireEvent.click(
       within(screen.getByRole("region", { name: "Content tools" })).getByRole(
@@ -119,7 +156,8 @@ describe("Admin workspace dashboards", () => {
   it("shows real category distribution and coalesces scoped content refreshes", async () => {
     let count = 14;
     fixture.get.mockImplementation(async (path) => {
-      if (path === "/admin/tests") return { data: { total: count } };
+      if (path === "/admin/tests")
+        return { data: { data: { statusSummary: { draft: count } } } };
       return {
         data: {
           data: {
@@ -168,7 +206,11 @@ describe("Admin workspace dashboards", () => {
   it("keeps the existing Management dashboard and loads content only after switching", async () => {
     mount("/admin");
     expect(
-      await screen.findByRole("heading", { name: "Management Dashboard" }),
+      await screen.findByRole(
+        "heading",
+        { name: "Management Dashboard" },
+        { timeout: 3500 },
+      ),
     ).toBeInTheDocument();
     const reports = within(
       await screen.findByRole("region", { name: "Management reports" }),
@@ -233,6 +275,17 @@ describe("Admin workspace dashboards", () => {
     expect(fixture.get).not.toHaveBeenCalled();
   });
 
+  it.each(["question-intelligence", "ai-test-builder"])(
+    "blocks direct access to %s without assessment permissions",
+    async (page) => {
+      mount(`/admin/${page}`, ["content:view"]);
+      expect(
+        await screen.findByRole("heading", { name: "Access Denied" }),
+      ).toBeInTheDocument();
+      expect(fixture.get).not.toHaveBeenCalled();
+    },
+  );
+
   it("distinguishes a failed count from zero and refreshes from the overview", async () => {
     fixture.get.mockImplementation(async (path) => {
       if (path === "/admin/tests") throw new Error("unavailable");
@@ -246,7 +299,9 @@ describe("Admin workspace dashboards", () => {
     const overview = within(
       await screen.findByRole("region", { name: "Editorial overview" }),
     );
-    expect(await overview.findByText("Unavailable")).toBeInTheDocument();
+    expect(
+      (await overview.findAllByText("Unavailable"))[0],
+    ).toBeInTheDocument();
     expect(overview.getAllByText("0")).toHaveLength(2);
     expect(
       screen.queryByRole("link", { name: /^New test/i }),

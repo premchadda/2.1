@@ -458,6 +458,27 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(update).not.toHaveProperty("test_category_id");
   });
 
+  it("returns test status counts without fetching catalog records", async () => {
+    const endpoint = await startTestApp();
+    const counts = { draft: 8, in_review: 3, scheduled: 0, published: 21 };
+    mockPoolQuery.mockResolvedValueOnce({ rows: [counts] });
+
+    const response = await fetch(
+      `${endpoint}/api/admin/tests?statusSummary=true`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      success: true,
+      data: { statusSummary: counts },
+    });
+    expect(mockFind).not.toHaveBeenCalled();
+    expect(mockPoolQuery).toHaveBeenCalledTimes(1);
+    expect(mockPoolQuery.mock.calls[0][0]).toMatch(
+      /is_active = true AND COALESCE\(is_deleted, false\) = false/,
+    );
+  });
+
   it("admin-tests: preserves draft status on PUT, keeps is_active=true on bulk draft, clones foreign sections, and invalidates caches", async () => {
     const base = await startTestApp();
 
@@ -736,7 +757,9 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       questionNumber: 4,
     });
     mockPoolQuery.mockImplementation(async (sql) => ({
-      rows: String(sql).includes("as next_version") ? [{ next_version: 1 }] : [],
+      rows: String(sql).includes("as next_version")
+        ? [{ next_version: 1 }]
+        : [],
     }));
     const response = await fetch(`${base}/api/admin/questions/303`, {
       method: "PUT",

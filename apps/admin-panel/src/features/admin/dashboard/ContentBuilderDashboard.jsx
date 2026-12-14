@@ -13,6 +13,8 @@ import {
   FileText,
   Layers,
   FolderOpen,
+  Brain,
+  ClipboardList,
   RefreshCw,
 } from "lucide-react";
 import { formatNumber } from "@trstprep/shared-config";
@@ -33,6 +35,17 @@ const ImportHistoryModal = lazy(
 );
 
 const contentActions = [
+  {
+    name: "AI Test Builder",
+    path: "/admin/ai-test-builder",
+    create: true,
+    icon: Brain,
+    detail: "Assemble a full, mini, sectional or module test.",
+    cardBg:
+      "bg-indigo-50/80 border-indigo-100 hover:border-indigo-400 dark:bg-indigo-950/20 dark:border-indigo-900/30",
+    iconBg: "bg-indigo-500 text-white shadow-indigo-500/30",
+    textColor: "text-indigo-700 dark:text-indigo-300",
+  },
   {
     name: "New test",
     path: "/admin/tests?create=true",
@@ -90,6 +103,11 @@ const contentActions = [
 ];
 
 const contentReports = [
+  {
+    name: "Question Intelligence",
+    path: "/admin/question-intelligence",
+    detail: "Inspect question families and review suggested practice formats.",
+  },
   {
     name: "Diagnostic Health",
     path: "/admin/diagnostic-health",
@@ -201,6 +219,43 @@ function CategoryBreakdown({ rows }) {
   );
 }
 
+function BankInventory({ query, overview }) {
+  const counts = [
+    { name: "Question records", count: overview?.total_questions },
+    { name: "MCQ records", count: overview?.mcq_questions },
+    { name: "Practice-tagged records", count: overview?.practice_questions },
+  ];
+  return (
+    <section className={dashboardPanelClass} aria-label="Question inventory">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-extrabold sm:text-base">
+          Question inventory
+        </h2>
+        <ClipboardList
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 text-gray-400"
+        />
+      </div>
+      <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
+        Bank-wide counts from the same report. Groups may overlap.
+      </p>
+      <dl className="mt-3 space-y-2">
+        {counts.map(({ name, count }) => (
+          <div
+            key={name}
+            className="flex flex-wrap justify-between gap-x-2 rounded-xl border border-gray-100 bg-gray-50/80 px-3 py-2 text-xs dark:border-gray-800 dark:bg-gray-800/50"
+          >
+            <dt className="font-semibold">{name}</dt>
+            <dd className="font-bold tabular-nums">
+              {metricValue(query, count)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function EditorialReview({ items }) {
   return (
     <section className={dashboardPanelClass} aria-label="Editorial review">
@@ -256,11 +311,11 @@ export default function ContentBuilderDashboard() {
     ...refreshOptions,
     enabled: canReadBank,
   });
-  const draftTests = useQuery({
+  const testSummary = useQuery({
     queryKey: [
       "admin",
       "tests",
-      "content-dashboard-draft-count",
+      "content-dashboard-status-summary",
       user?.id ?? user?._id ?? null,
     ],
     ...refreshOptions,
@@ -269,14 +324,18 @@ export default function ContentBuilderDashboard() {
     queryFn: async ({ signal }) => {
       const response = await apiClient.get("/admin/tests", {
         signal,
-        params: { status: "draft", limit: 1 },
+        params: { statusSummary: "true", status: "draft", limit: 1 },
       });
-      return readCount(response.data?.total);
+      return (
+        response.data?.data?.statusSummary ?? {
+          draft: readCount(response.data?.total),
+        }
+      );
     },
   });
 
   const refreshQuestionStats = questionStats.refetch;
-  const refreshDraftTests = draftTests.refetch;
+  const refreshTestSummary = testSummary.refetch;
 
   useEffect(() => {
     if (!canReadBank && !canReadTests) return;
@@ -294,7 +353,7 @@ export default function ContentBuilderDashboard() {
           if (pending.has("questions"))
             void refreshQuestionStats({ cancelRefetch: false });
           if (pending.has("tests"))
-            void refreshDraftTests({ cancelRefetch: false });
+            void refreshTestSummary({ cancelRefetch: false });
         }
         pending.clear();
       }, 400);
@@ -304,7 +363,7 @@ export default function ContentBuilderDashboard() {
       window.removeEventListener("admin:cache-invalidate", queueRefresh);
       clearTimeout(timer);
     };
-  }, [canReadBank, canReadTests, refreshQuestionStats, refreshDraftTests]);
+  }, [canReadBank, canReadTests, refreshQuestionStats, refreshTestSummary]);
 
   const actions = contentActions
     .filter(
@@ -330,12 +389,39 @@ export default function ContentBuilderDashboard() {
       ? [
           {
             title: "Draft tests",
-            value: metricValue(draftTests, draftTests.data),
+            value: metricValue(testSummary, testSummary.data?.draft),
             detail: "In the active catalog.",
             link: "/admin/tests",
             icon: FileText,
             color:
               "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/50",
+          },
+          {
+            title: "Published tests",
+            value: metricValue(testSummary, testSummary.data?.published),
+            detail: "In the active catalog.",
+            link: "/admin/tests",
+            icon: FileText,
+            color:
+              "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-200/50",
+          },
+          {
+            title: "Scheduled tests",
+            value: metricValue(testSummary, testSummary.data?.scheduled),
+            detail: "Currently marked scheduled.",
+            link: "/admin/tests",
+            icon: Clock,
+            color:
+              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-200/50",
+          },
+          {
+            title: "Tests in review",
+            value: metricValue(testSummary, testSummary.data?.in_review),
+            detail: "Awaiting an editorial decision.",
+            link: "/admin/tests",
+            icon: ClipboardList,
+            color:
+              "bg-pink-500/10 text-pink-600 dark:text-pink-400 border-pink-200/50",
           },
         ]
       : []),
@@ -351,6 +437,15 @@ export default function ContentBuilderDashboard() {
               "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-200/50",
           },
           {
+            title: "Draft or inactive questions",
+            value: metricValue(questionStats, overview?.draft_questions),
+            detail: "Marked draft or inactive in the bank.",
+            link: "/admin/questions",
+            icon: ClipboardList,
+            color:
+              "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-200/50",
+          },
+          {
             title: "Flagged orphan questions",
             value: metricValue(questionStats, overview?.orphaned_questions),
             detail: "Already flagged by the bank.",
@@ -362,25 +457,30 @@ export default function ContentBuilderDashboard() {
         ]
       : []),
   ];
-  const reviewItems = metrics.filter(
-    ({ title }) => title !== "Active bank questions",
+  const reviewItems = metrics.filter(({ title }) =>
+    [
+      "Draft tests",
+      "Tests in review",
+      "Draft or inactive questions",
+      "Flagged orphan questions",
+    ].includes(title),
   );
   const lastUpdate = Math.max(
-    canReadTests && readCount(draftTests.data) !== null
-      ? draftTests.dataUpdatedAt
+    canReadTests && readCount(testSummary.data?.draft) !== null
+      ? testSummary.dataUpdatedAt
       : 0,
     canReadBank && readCount(overview?.active_questions) !== null
       ? questionStats.dataUpdatedAt
       : 0,
   );
   const refreshing =
-    (canReadTests && draftTests.isFetching) ||
+    (canReadTests && testSummary.isFetching) ||
     (canReadBank && questionStats.isFetching);
   const hasError =
-    (canReadTests && draftTests.isError) ||
+    (canReadTests && testSummary.isError) ||
     (canReadBank && questionStats.isError);
   const refresh = () => {
-    if (canReadTests) void draftTests.refetch();
+    if (canReadTests) void testSummary.refetch();
     if (canReadBank) void questionStats.refetch();
   };
 
@@ -467,6 +567,9 @@ export default function ContentBuilderDashboard() {
           <CategoryBreakdown rows={questionStats.data?.categories} />
         )}
         {reviewItems.length > 0 && <EditorialReview items={reviewItems} />}
+        {canReadBank && (
+          <BankInventory query={questionStats} overview={overview} />
+        )}
       </div>
       {!metrics.length && !actions.length && !reports.length && (
         <p className={dashboardPanelClass}>

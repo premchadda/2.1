@@ -1032,6 +1032,7 @@ router.get("/questions", async (req, res) => {
     );
     const totalCount = countResult.rows[0]?.c ?? 0;
 
+    const includeFamily = req.query.includeFamily === "true";
     const orderByClause = placement
       ? `${placement.order} NULLS LAST, q.id`
       : "q.id DESC";
@@ -1050,11 +1051,13 @@ router.get("/questions", async (req, res) => {
              `
                  : "t.id AS test_id,"
              }
+             ${includeFamily ? "qv.family_id AS family_id," : ""}
              s.name as subjectName,
              t.title as testTitle,
              a.url as imageUrl
       FROM questions q
       ${placement?.join ?? ""}
+      ${includeFamily ? "LEFT JOIN question_variants qv ON qv.question_id = q.id" : ""}
       LEFT JOIN subjects s ON (
         s.id = q.subject_id
         OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)

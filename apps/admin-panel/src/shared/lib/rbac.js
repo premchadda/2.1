@@ -25,6 +25,8 @@ export const SEGMENT_TO_RESOURCE = {
   "test-categories": "tests",
   questions: "tests",
   "question-builder": "tests",
+  "question-intelligence": "tests",
+  "ai-test-builder": "tests",
   "test-builder": "tests",
   "test-templates": "tests",
   quizzes: "tests",
