@@ -25,8 +25,6 @@ import {
   DollarSign,
   AlertTriangle,
   CheckCircle,
-  ArrowUp,
-  ArrowDown,
   ArrowRight,
   Gift,
   RefreshCw,
@@ -38,6 +36,12 @@ import {
   Download,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import {
+  DashboardMetricCard,
+  DashboardQuickActions,
+  DashboardReportLinks,
+  dashboardFrameClass,
+} from "./DashboardBlocks";
 
 import { useAuth } from "../../../shared/providers/AuthContext";
 import {
@@ -393,7 +397,7 @@ export default function AdminDashboard() {
   }
 
   return (
-    <div className="p-3 sm:p-4 space-y-3.5 sm:space-y-5">
+    <div className={dashboardFrameClass}>
       {error && (
         <div className="bg-red-50 dark:bg-red-500/10 border-l-4 border-red-500 p-3 sm:p-4 rounded-xl">
           <div className="flex items-start">
@@ -463,109 +467,19 @@ export default function AdminDashboard() {
 
       {/* Stats Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3">
-        {visibleStatCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <Link
-              key={card.title}
-              to={card.link}
-              className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-800 p-2.5 sm:p-3 hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-700 transition-all card-hover-transitive tap-feedback flex flex-col justify-between group"
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <p className="text-gray-500 dark:text-gray-400 text-[10px] font-extrabold uppercase tracking-wider truncate pr-1">
-                  {card.title}
-                </p>
-                <div
-                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-xl flex items-center justify-center border ${card.color} shrink-0 group-hover:scale-110 transition-transform shadow-xs`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </div>
-              </div>
-              <div className="flex items-end justify-between gap-2">
-                <p className="text-sm sm:text-base md:text-lg font-black text-gray-900 dark:text-white leading-tight">
-                  {card.value}
-                </p>
-                {card.trend &&
-                  (() => {
-                    const isDown = String(card.trend).trim().startsWith("-");
-                    const TrendIcon = isDown ? ArrowDown : ArrowUp;
-                    return (
-                      <span
-                        className={`flex items-center shrink-0 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md leading-none ${
-                          isDown
-                            ? "text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10"
-                            : "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10"
-                        }`}
-                      >
-                        <TrendIcon className="w-2.5 h-2.5 mr-0.5 shrink-0" />
-                        {card.trend}
-                      </span>
-                    );
-                  })()}
-              </div>
-            </Link>
-          );
-        })}
+        {visibleStatCards.map((card) => (
+          <DashboardMetricCard key={card.title} card={card} />
+        ))}
       </div>
 
-      {managementReports.length > 0 && (
-        <section
-          aria-label="Management reports"
-          className="rounded-2xl border border-gray-100 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900 sm:p-4"
-        >
-          <h2 className="mb-2 text-sm font-extrabold">Management reports</h2>
-          <div className="flex flex-wrap gap-2">
-            {managementReports.map(({ path, name }) => (
-              <Link
-                key={path}
-                to={path}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-indigo-50 px-3 text-xs font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300"
-              >
-                {name}
-                <ArrowRight aria-hidden="true" className="h-3 w-3" />
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Quick Actions */}
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-800 p-3.5 sm:p-4 md:p-5 transition-all">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-indigo-500" />
-            <h2 className="text-sm sm:text-base font-extrabold text-gray-900 dark:text-white">
-              Quick Actions & Shortcuts
-            </h2>
-          </div>
-          <span className="text-[11px] text-gray-400 font-bold hidden sm:inline">
-            Fast Admin Workflows
-          </span>
-        </div>
-        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2 sm:gap-2.5">
-          {visibleActions.map((action) => {
-            const Icon = action.icon;
-            return (
-              <Link
-                key={action.title}
-                to={action.link}
-                className={`flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-2xl border ${action.cardBg} hover:shadow-md transition-all card-hover-transitive tap-feedback group`}
-              >
-                <div
-                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center mb-1.5 ${action.iconBg} group-hover:scale-110 transition-transform shadow-xs`}
-                >
-                  <Icon className="w-4 h-4" />
-                </div>
-                <span
-                  className={`text-[10px] sm:text-xs text-center font-extrabold truncate w-full ${action.textColor}`}
-                >
-                  {action.title}
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
+      <DashboardReportLinks
+        title="Management reports"
+        entries={managementReports}
+      />
+      <DashboardQuickActions
+        entries={visibleActions}
+        label="Management tools"
+      />
 
       {/* Charts and Analytics */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-5">

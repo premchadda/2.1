@@ -105,7 +105,10 @@ describe("Admin workspace dashboards", () => {
     ).toHaveAttribute("href", "/admin/questions?create=true");
     expect(fixture.history).not.toHaveBeenCalled();
     fireEvent.click(
-      overview.getByRole("button", { name: "View import history" }),
+      within(screen.getByRole("region", { name: "Content tools" })).getByRole(
+        "button",
+        { name: "View import history" },
+      ),
     );
     expect(
       await screen.findByRole("heading", { name: "Import History" }),
@@ -179,6 +182,15 @@ describe("Admin workspace dashboards", () => {
       "/admin/recent-activity",
       "/admin/stats",
     ]);
+    const managementTools = screen.getByRole("region", {
+      name: "Management tools",
+    });
+    expect(
+      within(managementTools).getByRole("heading", {
+        name: "Quick Actions & Shortcuts",
+      }),
+    ).toBeInTheDocument();
+    const managementCardClass = managementTools.className;
     const switcher = within(
       screen.getByRole("group", { name: "Admin workspace" }),
     );
@@ -189,6 +201,16 @@ describe("Admin workspace dashboards", () => {
     expect(
       screen.queryByRole("region", { name: "Management reports" }),
     ).not.toBeInTheDocument();
+    const contentTools = screen.getByRole("region", { name: "Content tools" });
+    expect(contentTools).toHaveClass(managementCardClass);
+    expect(
+      within(contentTools).getByRole("heading", {
+        name: "Quick Actions & Shortcuts",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Editorial review" }),
+    ).toBeInTheDocument();
   });
 
   it("does not fetch test metrics or expose editing actions without access", async () => {
