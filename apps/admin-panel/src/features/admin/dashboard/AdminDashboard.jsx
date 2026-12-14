@@ -1,6 +1,6 @@
 import { getOverviewMetrics } from "../../../shared/utils/overviewMetrics";
 import { useState, useEffect, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import {
   BarChart,
   Bar,
@@ -28,7 +28,6 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowRight,
-  FileQuestion,
   Gift,
   RefreshCw,
   Server,
@@ -128,6 +127,7 @@ function CustomTooltip({ active, payload, label }) {
 }
 
 export default function AdminDashboard() {
+  const { canViewItem } = useOutletContext();
   const [timeRange, setTimeRange] = useState("7d");
   const [autoRefresh, _setAutoRefresh] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState(() => new Date());
@@ -286,24 +286,6 @@ export default function AdminDashboard() {
 
   const quickActions = [
     {
-      title: "New Test",
-      icon: FileText,
-      link: "/admin/tests",
-      cardBg:
-        "bg-pink-50/80 dark:bg-pink-950/20 border-pink-100 dark:border-pink-900/30 hover:border-pink-400",
-      iconBg: "bg-pink-500 text-white shadow-pink-500/30",
-      textColor: "text-pink-700 dark:text-pink-300",
-    },
-    {
-      title: "Add Question",
-      icon: FileQuestion,
-      link: "/admin/questions",
-      cardBg:
-        "bg-purple-50/80 dark:bg-purple-950/20 border-purple-100 dark:border-purple-900/30 hover:border-purple-400",
-      iconBg: "bg-purple-500 text-white shadow-purple-500/30",
-      textColor: "text-purple-700 dark:text-purple-300",
-    },
-    {
       title: "Manage Users",
       icon: Users,
       link: "/admin/users",
@@ -311,15 +293,6 @@ export default function AdminDashboard() {
         "bg-blue-50/80 dark:bg-blue-950/20 border-blue-100 dark:border-blue-900/30 hover:border-blue-400",
       iconBg: "bg-blue-500 text-white shadow-blue-500/30",
       textColor: "text-blue-700 dark:text-blue-300",
-    },
-    {
-      title: "Study Notes",
-      icon: BookOpen,
-      link: "/admin/study-materials",
-      cardBg:
-        "bg-amber-50/80 dark:bg-amber-950/20 border-amber-100 dark:border-amber-900/30 hover:border-amber-400",
-      iconBg: "bg-amber-500 text-white shadow-amber-500/30",
-      textColor: "text-amber-700 dark:text-amber-300",
     },
     {
       title: "New Promo",
@@ -394,6 +367,20 @@ export default function AdminDashboard() {
       textColor: "text-slate-700 dark:text-slate-300",
     },
   ];
+
+  const visibleStatCards = statCards.filter(({ link }) =>
+    canViewItem({ path: link }),
+  );
+  const visibleActions = quickActions.filter(({ link }) =>
+    canViewItem({ path: link }),
+  );
+  const managementReports = [
+    { name: "Platform analytics", path: "/admin/analytics" },
+    { name: "Test results", path: "/admin/results" },
+    { name: "Rankings", path: "/admin/leaderboards" },
+    { name: "Payments", path: "/admin/payments" },
+    { name: "System health", path: "/admin/system-health" },
+  ].filter(canViewItem);
 
   const chartData = (analytics?.dailyUsers || []).map((item) => ({
     day: item.day,
@@ -476,11 +463,11 @@ export default function AdminDashboard() {
 
       {/* Stats Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 md:gap-3">
-        {statCards.map((card, index) => {
+        {visibleStatCards.map((card) => {
           const Icon = card.icon;
           return (
             <Link
-              key={index}
+              key={card.title}
               to={card.link}
               className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-800 p-2.5 sm:p-3 hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-700 transition-all card-hover-transitive tap-feedback flex flex-col justify-between group"
             >
@@ -521,6 +508,27 @@ export default function AdminDashboard() {
         })}
       </div>
 
+      {managementReports.length > 0 && (
+        <section
+          aria-label="Management reports"
+          className="rounded-2xl border border-gray-100 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900 sm:p-4"
+        >
+          <h2 className="mb-2 text-sm font-extrabold">Management reports</h2>
+          <div className="flex flex-wrap gap-2">
+            {managementReports.map(({ path, name }) => (
+              <Link
+                key={path}
+                to={path}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-indigo-50 px-3 text-xs font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300"
+              >
+                {name}
+                <ArrowRight aria-hidden="true" className="h-3 w-3" />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Quick Actions */}
       <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-xs border border-gray-100 dark:border-gray-800 p-3.5 sm:p-4 md:p-5 transition-all">
         <div className="flex items-center justify-between mb-3">
@@ -535,11 +543,11 @@ export default function AdminDashboard() {
           </span>
         </div>
         <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2 sm:gap-2.5">
-          {quickActions.map((action, index) => {
+          {visibleActions.map((action) => {
             const Icon = action.icon;
             return (
               <Link
-                key={index}
+                key={action.title}
                 to={action.link}
                 className={`flex flex-col items-center justify-center p-2.5 sm:p-3 rounded-2xl border ${action.cardBg} hover:shadow-md transition-all card-hover-transitive tap-feedback group`}
               >

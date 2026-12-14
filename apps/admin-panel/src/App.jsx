@@ -5,6 +5,7 @@ import {
   Link,
   useLocation,
   useNavigate,
+  useOutletContext,
   useParams,
 } from "react-router-dom";
 import { useEffect, lazy, Suspense } from "react";
@@ -18,6 +19,15 @@ const Login = lazy(() => import("./features/admin/auth/Login"));
 const AdminDashboard = lazy(
   () => import("./features/admin/dashboard/AdminDashboard"),
 );
+
+const ContentBuilderDashboard = lazy(
+  () => import("./features/admin/dashboard/ContentBuilderDashboard"),
+);
+
+function AdminDashboardHome() {
+  const { isContentBuilder } = useOutletContext();
+  return isContentBuilder ? <ContentBuilderDashboard /> : <AdminDashboard />;
+}
 
 const TestSeriesManager = lazy(
   () => import("./features/admin/assessments-quizzes/TestSeriesManager"),
@@ -222,7 +232,7 @@ function App() {
               </ProtectedRoute>
             }
           >
-            <Route index element={<AdminDashboard />} />
+            <Route index element={<AdminDashboardHome />} />
 
             <Route path="test-series" element={<TestSeriesManager />} />
             <Route path="tests" element={<TestsManager />} />
