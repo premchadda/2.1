@@ -1,7 +1,8 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useOutletContext } from "react-router-dom";
 import {
+  Activity,
   ArrowRight,
   BookOpen,
   FileQuestion,
@@ -76,6 +77,14 @@ const contentReports = [
   },
 ];
 
+const AUTO_REFRESH_MS = 60_000;
+const refreshOptions = {
+  refetchInterval: AUTO_REFRESH_MS,
+  refetchIntervalInBackground: false,
+  refetchOnWindowFocus: true,
+  refetchOnReconnect: true,
+};
+
 const panelClass =
   "min-w-0 rounded-2xl border border-gray-100 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900 sm:p-4";
 const actionClass =
@@ -95,6 +104,61 @@ function metricValue(query, value) {
   const count = readCount(value);
   if (count !== null) return formatNumber(count);
   return query.isPending ? "Loading…" : "Unavailable";
+}
+
+function CategoryBreakdown({ rows }) {
+  const entries = Array.isArray(rows)
+    ? rows
+        .flatMap((entry) => {
+          const label = String(entry?.category_name ?? "").trim();
+          const count = readCount(entry?.count);
+          return label && count !== null && count > 0 ? [{ label, count }] : [];
+        })
+        .sort((left, right) => right.count - left.count)
+    : [];
+  const total = entries.reduce((sum, { count }) => sum + count, 0);
+  if (!total) return null;
+
+  return (
+    <section className={panelClass} aria-label="Question bank by category">
+      <h2 className="text-sm font-extrabold">Question bank by category</h2>
+      <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
+        Largest categories by active questions. Percentages use all categories
+        in the bank report.
+      </p>
+      <ul className="mt-3 grid gap-3 min-[1100px]:grid-cols-2">
+        {entries.slice(0, 5).map(({ label, count }) => {
+          const share = (count / total) * 100;
+          return (
+            <li
+              key={label}
+              className="min-w-0 rounded-xl border border-gray-100 bg-gray-50 p-2.5 dark:border-gray-800 dark:bg-gray-800/50"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
+                <span className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">
+                  {label}
+                </span>
+                <span className="shrink-0 tabular-nums text-gray-700 dark:text-gray-300">
+                  {formatNumber(count)} ·{" "}
+                  {share < 0.1 ? "<0.1" : share.toFixed(1)}%
+                </span>
+              </div>
+              <div
+                aria-hidden="true"
+                className="mt-2 h-1.5 overflow-hidden rounded-full bg-indigo-100 dark:bg-indigo-950"
+              >
+                <div
+                  key={share.toFixed(3)}
+                  className="editorial-share-fill h-full rounded-full bg-indigo-500 dark:bg-indigo-400"
+                  style={{ width: `${share}%` }}
+                />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }
 
 function DashboardLinks({ title, entries }) {
@@ -142,7 +206,10 @@ export default function ContentBuilderDashboard() {
     "tests:create",
   );
 
-  const questionStats = useAdminQuestionStats({ enabled: canReadBank });
+  const questionStats = useAdminQuestionStats({
+    ...refreshOptions,
+    enabled: canReadBank,
+  });
   const draftTests = useQuery({
     queryKey: [
       "admin",
@@ -150,8 +217,9 @@ export default function ContentBuilderDashboard() {
       "content-dashboard-draft-count",
       user?.id ?? user?._id ?? null,
     ],
+    ...refreshOptions,
     enabled: canReadTests,
-    staleTime: 60_000,
+    staleTime: 30_000,
     queryFn: async ({ signal }) => {
       const response = await apiClient.get("/admin/tests", {
         signal,
@@ -160,6 +228,37 @@ export default function ContentBuilderDashboard() {
       return readCount(response.data?.total);
     },
   });
+
+  const refreshQuestionStats = questionStats.refetch;
+  const refreshDraftTests = draftTests.refetch;
+
+  useEffect(() => {
+    if (!canReadBank && !canReadTests) return;
+    let timer;
+    const pending = new Set();
+    const queueRefresh = (event) => {
+      const scopes = event.detail?.scopes;
+      if (!Array.isArray(scopes)) return;
+      if (scopes.includes("questions") && canReadBank) pending.add("questions");
+      if (scopes.includes("tests") && canReadTests) pending.add("tests");
+      if (!pending.size) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (document.visibilityState !== "hidden") {
+          if (pending.has("questions"))
+            void refreshQuestionStats({ cancelRefetch: false });
+          if (pending.has("tests"))
+            void refreshDraftTests({ cancelRefetch: false });
+        }
+        pending.clear();
+      }, 400);
+    };
+    window.addEventListener("admin:cache-invalidate", queueRefresh);
+    return () => {
+      window.removeEventListener("admin:cache-invalidate", queueRefresh);
+      clearTimeout(timer);
+    };
+  }, [canReadBank, canReadTests, refreshQuestionStats, refreshDraftTests]);
 
   const actions = contentActions.filter(
     ({ path, accessPath, create }) =>
@@ -195,6 +294,14 @@ export default function ContentBuilderDashboard() {
         ]
       : []),
   ];
+  const lastUpdate = Math.max(
+    canReadTests && readCount(draftTests.data) !== null
+      ? draftTests.dataUpdatedAt
+      : 0,
+    canReadBank && readCount(overview?.active_questions) !== null
+      ? questionStats.dataUpdatedAt
+      : 0,
+  );
   const refreshing =
     (canReadTests && draftTests.isFetching) ||
     (canReadBank && questionStats.isFetching);
@@ -216,14 +323,36 @@ export default function ContentBuilderDashboard() {
       {(canReadTests || canReadBank) && (
         <section className={panelClass} aria-label="Editorial overview">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-extrabold">Editorial overview</h2>
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold">Editorial overview</h2>
+              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-600 dark:text-gray-400">
+                <Activity
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300"
+                />
+                Refreshes every minute while this tab is visible
+                {lastUpdate > 0 && (
+                  <time dateTime={new Date(lastUpdate).toISOString()}>
+                    Latest update:{" "}
+                    {new Date(lastUpdate).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                  </time>
+                )}
+              </p>
+            </div>
             <button
               type="button"
               className={actionClass}
               onClick={refresh}
               disabled={refreshing}
             >
-              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+              <RefreshCw
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 ${refreshing ? "motion-safe:animate-spin" : ""}`}
+              />
               {refreshing ? "Refreshing…" : "Refresh overview"}
             </button>
           </div>
@@ -246,7 +375,14 @@ export default function ContentBuilderDashboard() {
                 <p className="text-xs font-bold text-gray-600 dark:text-gray-300">
                   {title}
                 </p>
-                <p className="my-1.5 text-xl font-black tabular-nums">
+                <p
+                  key={value}
+                  className={`my-1.5 text-xl font-black tabular-nums ${
+                    value !== "Loading…" && value !== "Unavailable"
+                      ? "editorial-value-change"
+                      : ""
+                  }`}
+                >
                   {value}
                 </p>
                 <p className="text-xs text-gray-600 dark:text-gray-400">
@@ -265,6 +401,10 @@ export default function ContentBuilderDashboard() {
             </button>
           )}
         </section>
+      )}
+
+      {canReadBank && (
+        <CategoryBreakdown rows={questionStats.data?.categories} />
       )}
 
       {actions.length > 0 && (
