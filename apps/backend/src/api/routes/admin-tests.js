@@ -871,6 +871,19 @@ router.get(
   "/tests",
   responseCache("admin-tests-list", 30),
   asyncHandler(async (req, res) => {
+    if (req.query.statusSummary === "true") {
+      const { rows } = await pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'draft')::int AS draft,
+          COUNT(*) FILTER (WHERE status = 'in_review')::int AS in_review,
+          COUNT(*) FILTER (WHERE status = 'scheduled')::int AS scheduled,
+          COUNT(*) FILTER (WHERE status = 'published')::int AS published
+        FROM tests
+        WHERE is_active = true AND COALESCE(is_deleted, false) = false
+      `);
+      return res.json({ success: true, data: { statusSummary: rows[0] } });
+    }
+
     const rawLimit = Number(req.query.limit);
     const rawOffset = Number(req.query.offset);
     const limit = Math.min(
@@ -1704,7 +1717,11 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
         test,
         pool,
         {
-          checkAnswers: targetStatus === LIFECYCLE_STATES.PUBLISHED,
+          checkAnswers:
+            targetStatus === LIFECYCLE_STATES.PUBLISHED ||
+            (targetStatus === LIFECYCLE_STATES.SCHEDULED &&
+              (body.isLive ?? body.is_live ?? test.isLive ?? test.is_live) ===
+                true),
         },
       );
       if (detailedErrors.length > 0) {

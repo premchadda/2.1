@@ -209,6 +209,51 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
       "post",
     );
 
+    it("blocks scheduling a live draft when a correct answer is missing", async () => {
+      mockFindByIdentifier.mockResolvedValueOnce({
+        id: 1,
+        status: "in_review",
+        totalQuestions: 1,
+        totalMarks: 2,
+        duration: 15,
+        version: 1,
+      });
+      mockPoolQuery
+        .mockResolvedValueOnce({ rows: [{ c: 1 }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 12,
+              question_number: 1,
+              question_type: "mcq",
+              options: ["A", "B"],
+              correct_option: null,
+            },
+          ],
+        });
+      const req = {
+        params: { id: "1" },
+        user: { id: 1 },
+        body: {
+          status: "scheduled",
+          isLive: true,
+          expectedVersion: 1,
+          scheduledAt: "2090-01-01T09:00:00.000Z",
+        },
+      };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+      await lifecycleHandler(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errors: [expect.stringContaining("missing correct answer")],
+        }),
+      );
+      expect(mockUpdateById).not.toHaveBeenCalled();
+    });
+
     it("rejects unknown target states with 400", async () => {
       const req = {
         params: { id: "1" },

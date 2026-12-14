@@ -11,6 +11,8 @@ import {
 import { useEffect, lazy, Suspense } from "react";
 const AdminLayout = lazy(() => import("./shared/components/AdminLayout"));
 import ProtectedRoute from "./shared/components/ProtectedRoute";
+import { hasPermission } from "./shared/lib/rbac";
+import { useAuth } from "./shared/providers/AuthContext";
 import { GlobalConfirmHost } from "./shared/components/common/ConfirmModal";
 import ErrorBoundary from "./shared/components/common/ErrorBoundary";
 import { PageSkeleton } from "./shared/components/common/LoadingSkeleton";
@@ -35,6 +37,22 @@ const TestSeriesManager = lazy(
 const TestsManager = lazy(
   () => import("./features/admin/assessments-quizzes/TestsManager"),
 );
+const QuestionIntelligence = lazy(
+  () => import("./features/admin/assessments-quizzes/QuestionIntelligence"),
+);
+const GuidedTestBuilder = lazy(
+  () => import("./features/admin/assessments-quizzes/GuidedTestBuilder"),
+);
+function GuidedTestBuilderRoute() {
+  const { user } = useAuth();
+  const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  return (
+    <GuidedTestBuilder
+      canCreate={hasPermission(permissions, "tests:create")}
+      canSchedule={hasPermission(permissions, "tests:edit")}
+    />
+  );
+}
 const QuestionsManager = lazy(
   () => import("./features/admin/assessments-quizzes/QuestionsManager"),
 );
@@ -237,6 +255,14 @@ function App() {
             <Route path="test-series" element={<TestSeriesManager />} />
             <Route path="tests" element={<TestsManager />} />
             <Route path="questions" element={<QuestionsManager />} />
+            <Route
+              path="question-intelligence"
+              element={<QuestionIntelligence />}
+            />
+            <Route
+              path="ai-test-builder"
+              element={<GuidedTestBuilderRoute />}
+            />
             <Route path="sections" element={<SectionsManager />} />
             <Route
               path="section"

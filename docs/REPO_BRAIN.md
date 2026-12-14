@@ -35,7 +35,7 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 | **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">12010</span> nodes                | `graphify-out/graph.json`                             |
 | **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">27855</span> edges                | `graphify-out/graph.json`                             |
 | **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">606</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
-| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">737</span> source files     | `apps/backend/src` tree walk                          |
+| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">738</span> source files     | `apps/backend/src` tree walk                          |
 | **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">86</span> route files     | `apps/backend/src/api/routes`                         |
 | **Module Route Handlers** | Domain Micro-Routes           | <span data-brain="backend_module_route_files">33</span> files    | `apps/backend/src/modules/**/*.routes.js`             |
 | **Security & Middleware** | Composition Middlewares       | <span data-brain="backend_middleware">29</span> middleware files | `apps/backend/src/middleware`                         |
@@ -43,7 +43,7 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 | **Database Migrations**   | Shipped Schema Evolutions     | <span data-brain="migration_files">179</span> migration files    | `apps/backend/src/infrastructure/database/migrations` |
 | **Frontend Source Files** | Learner SPA Codebase          | <span data-brain="frontend_src_files">396</span> source files    | `apps/frontend/src` tree walk                         |
 | **Frontend Page Views**   | Routed Page Components        | <span data-brain="frontend_pages">124</span> page files          | `apps/frontend/src/pages/**/*.jsx`                    |
-| **Admin Source Files**    | Operations Console Codebase   | <span data-brain="admin_src_files">260</span> source files       | `apps/admin-panel/src` tree walk                      |
+| **Admin Source Files**    | Operations Console Codebase   | <span data-brain="admin_src_files">264</span> source files       | `apps/admin-panel/src` tree walk                      |
 | **Maintenance Scripts**   | CLI, Audits, Sync Tools       | <span data-brain="scripts_files">230</span> scripts              | `scripts/` directory                                  |
 | **Core God-Node: App**    | Composition Root Centrality   | <span data-brain="node_app_port5001">303</span> edges            | `apps/backend/src/app-port5001.js`                    |
 | **Core God-Node: DB**     | `dbHelpers` Utility Edges     | <span data-brain="node_dbhelpers">141</span> edges               | `infrastructure/database/postgres-helpers.js`         |
@@ -294,12 +294,14 @@ The Admin Panel is an enterprise operational control center organized into 13 do
 ```mermaid
 flowchart TD
     subgraph AdminConsole["Admin Operations Console (apps/admin-panel)"]
-        DASH["/admin (Executive KPI Dashboard)"]
+        DASH["/admin (Management or Content Builder dashboard)"]
 
         subgraph ModAssessments["1. Assessments & Question Bank"]
             M_TESTS["TestsManager (/admin/tests)"]
             M_SERIES["TestSeriesManager (/admin/test-series)"]
             M_QS["QuestionsManager (/admin/questions)"]
+            M_QI["Question Intelligence (/admin/question-intelligence)"]
+            M_AI["AI Test Builder (/admin/ai-test-builder)"]
             M_SECT["SectionsManager (/admin/sections)"]
             M_QUIZ["QuizzesManager (/admin/quizzes)"]
             M_PRACTICE["PracticeQuestionsManager (/admin/practice-questions)"]
@@ -351,6 +353,12 @@ flowchart TD
         DASH --> ModFinance
     end
 ```
+
+### Content Builder workspace
+
+- The dashboard shows test lifecycle totals and question-bank coverage from two bounded reports; it does not load test or question lists for the cards.
+- **Question Intelligence** reads the existing question family graph. Content matches, changed-data candidates, and recorded source occurrences stay separate from suggestions for new practice.
+- **AI Test Builder** previews a bank-based blueprint, optionally requests count-only AI feedback, saves it as a draft, and verifies the Live Arena session after explicit scheduling. The configured AI provider receives format and section counts, not question text, answers, or learner records.
 
 ### Comprehensive Manager Inventory:
 

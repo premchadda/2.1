@@ -11,6 +11,28 @@ const accessibleUrl = (url) =>
     ? url
     : null;
 
+const comparableText = (text) =>
+  typeof text === "string"
+    ? text.normalize("NFKC").replace(/\s+/g, " ").trim()
+    : "";
+
+function describeRelationship(row) {
+  if (row.isAnchor) return "anchor";
+  if (row.sameOccurrence) return "official_revision";
+  const anchor = comparableText(row.anchorText);
+  const related = comparableText(row.relatedText);
+  if (!anchor || !related || row.hasAssets) return "family_variant";
+  if (anchor === related && row.sameOptions && row.sameType && row.sameHindi)
+    return "content_match";
+  if (
+    anchor !== related &&
+    anchor.replace(/\p{Number}+/gu, "#") ===
+      related.replace(/\p{Number}+/gu, "#")
+  )
+    return "numeric_variant_candidate";
+  return "family_variant";
+}
+
 async function readIdentityGraph(db, questionId) {
   const emptyGraph = { families: [], variants: [] };
   try {
@@ -25,15 +47,32 @@ async function readIdentityGraph(db, questionId) {
               variant.id, variant.question_id AS "questionId",
               source.id AS "occurrenceId", source.paper_key AS "officialPaperId",
               source.question_key AS "officialQuestionId", history.revision AS "officialRevision",
-              history.test_id AS "testId", history.source_position AS "sourcePosition"
+              history.test_id AS "testId", history.source_position AS "sourcePosition",
+              (variant.id = own.id) AS "isAnchor",
+              (history.occurrence_id = own_history.occurrence_id) AS "sameOccurrence",
+              anchor.question_text AS "anchorText",
+              member.question_text AS "relatedText",
+              (anchor.options = member.options
+                AND anchor.options IS NOT NULL AND member.options IS NOT NULL) AS "sameOptions",
+              (anchor.type IS NOT DISTINCT FROM member.type) AS "sameType",
+              (anchor.question_text_hi IS NOT DISTINCT FROM member.question_text_hi
+                AND anchor.options_hi IS NOT DISTINCT FROM member.options_hi) AS "sameHindi",
+              (anchor.image_asset_id IS NOT NULL OR member.image_asset_id IS NOT NULL
+               OR anchor.passage_id IS NOT NULL OR member.passage_id IS NOT NULL
+               OR EXISTS (SELECT 1 FROM question_assets qa WHERE qa.question_id IN (anchor.id, member.id))) AS "hasAssets",
+              member.difficulty AS difficulty, t.title AS "testTitle"
        FROM public.question_variants own
        JOIN public.question_families family ON family.id = own.family_id
        JOIN public.question_variants variant ON variant.family_id = family.id
+       JOIN public.questions anchor ON anchor.id = own.question_id
+       LEFT JOIN public.questions member ON member.id = variant.question_id
+       LEFT JOIN public.official_question_occurrence_revisions own_history ON own_history.variant_id = own.id
        LEFT JOIN public.official_question_occurrence_revisions history ON history.variant_id = variant.id
        LEFT JOIN public.official_question_occurrences source ON source.id = history.occurrence_id
-       WHERE own.question_id = $1
+       LEFT JOIN public.tests t ON t.id = history.test_id
+       WHERE own.question_id = $1 AND (member.id IS NULL OR NOT COALESCE(member.is_deleted, false))
        ORDER BY (variant.id = own.id) DESC, history.revision DESC NULLS LAST, variant.id
-       LIMIT 50`,
+       LIMIT 51`,
       [questionId],
     );
     return {
@@ -41,9 +80,24 @@ async function readIdentityGraph(db, questionId) {
       families: rows.length
         ? [{ id: rows[0].familyId, title: rows[0].familyTitle }]
         : [],
-      variants: rows.map(
-        ({ familyTitle: _familyTitle, ...variant }) => variant,
-      ),
+      identityGraphTruncated: rows.length > 50,
+      variants: rows.slice(0, 50).map((row) => ({
+        id: row.id,
+        familyId: row.familyId,
+        questionId: row.questionId,
+        occurrenceId: row.occurrenceId,
+        officialPaperId: row.officialPaperId,
+        officialQuestionId: row.officialQuestionId,
+        officialRevision: row.officialRevision,
+        testId: row.testId,
+        testTitle: row.testTitle,
+        sourcePosition: row.sourcePosition,
+        difficulty: row.difficulty,
+        questionExcerpt: comparableText(row.relatedText)
+          .replace(/<[^>]*>/g, " ")
+          .slice(0, 240),
+        relationshipType: describeRelationship(row),
+      })),
     };
   } catch {
     // Keep origin, taxonomy and placements usable, without reporting a failed

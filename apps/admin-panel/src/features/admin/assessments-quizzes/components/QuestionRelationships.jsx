@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiClient } from "../../../../shared/lib/dataService.js";
 
 const taxonomy = ["subject", "chapter", "topic", "subtopic"];
@@ -298,6 +299,14 @@ export default function QuestionRelationships({ questionId }) {
       >
         Question relationships
       </button>
+      {questionId != null && (
+        <Link
+          to={`/admin/question-intelligence?questionId=${encodeURIComponent(questionId)}`}
+          className="ml-3 inline-flex min-h-9 items-center text-sm text-indigo-700 underline dark:text-indigo-300"
+        >
+          Open in Question Intelligence
+        </Link>
+      )}
       <div id="question-relationships" hidden={!expanded}>
         {expanded && <QuestionRelationshipData questionId={questionId} />}
       </div>

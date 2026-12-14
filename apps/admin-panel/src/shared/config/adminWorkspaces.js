@@ -42,8 +42,8 @@ const mobileShortcuts = {
         "sections",
       ],
     ],
-    ["Tests", ["tests", "test-series"]],
-    ["Bank", ["questions"]],
+    ["Tests", ["tests", "ai-test-builder", "test-series"]],
+    ["Bank", ["questions", "question-intelligence"]],
     [
       "Content",
       [

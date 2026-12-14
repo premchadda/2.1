@@ -1,4 +1,5 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
 import { normalizeFields } from "../../middleware/normalize-fields.js";
 import {
   restrictAdminOrigin,
@@ -13,9 +14,33 @@ import {
 } from "../../middleware/admin-permission.middleware.js";
 import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import testBuilderService from "./testBuilder.service.js";
+import {
+  AI_CONFIG,
+  FALLBACK_CONFIG,
+  callAIWithFallback,
+} from "../ai/aiClient.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+const blueprintFormats = new Set([
+  "full",
+  "mini",
+  "sectional",
+  "module",
+  "topic",
+  "custom",
+]);
+const blueprintAdviceLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `blueprint-admin-${req.user?.id}`,
+  message: {
+    success: false,
+    message: "AI review is limited to five requests per minute.",
+  },
+});
 
 // Enforce canonical admin security pipeline even when mounted standalone at /api/test-builder
 router.use(normalizeFields({ methods: ["POST", "PUT", "PATCH"] }));
@@ -43,6 +68,69 @@ router.get("/", protect, admin, async (req, res) => {
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+// Advisory only: share counts and the format with the configured provider.
+router.post("/blueprint-advice", blueprintAdviceLimiter, async (req, res) => {
+  const { format, sections } = req.body || {};
+  if (
+    !blueprintFormats.has(format) ||
+    !Array.isArray(sections) ||
+    sections.length < 1 ||
+    sections.length > 8 ||
+    sections.some(
+      (section) =>
+        !section ||
+        !Number.isInteger(section.requested) ||
+        section.requested < 1 ||
+        section.requested > 100 ||
+        !Number.isInteger(section.selected) ||
+        section.selected < 0 ||
+        section.selected > section.requested,
+    )
+  ) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid blueprint counts or format." });
+  }
+  if (!AI_CONFIG.apiKey && !FALLBACK_CONFIG.apiKey) {
+    return res.status(503).json({
+      success: false,
+      message:
+        "The AI provider is not configured. You can still review and save this draft.",
+    });
+  }
+  try {
+    const summary = sections.map(({ requested, selected }, index) => ({
+      section: index + 1,
+      requested,
+      selected,
+    }));
+    const result = await callAIWithFallback(
+      [
+        {
+          role: "system",
+          content:
+            "Review this exam-prep blueprint's counts only. In up to three short points, identify shortages or uneven section counts and suggest editorial checks. Do not claim alignment with an official exam or predict future questions. Do not suggest specific questions. Refer to sections by their number.",
+        },
+        {
+          role: "user",
+          content: JSON.stringify({ format, sections: summary }),
+        },
+      ],
+      { maxTokens: 220, temperature: 0.2 },
+    );
+    return res.json({
+      success: true,
+      data: { advice: result.text.slice(0, 1800) },
+    });
+  } catch {
+    return res.status(503).json({
+      success: false,
+      message:
+        "AI review is temporarily unavailable. You can still review and save this draft.",
+    });
   }
 });
 

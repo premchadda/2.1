@@ -122,7 +122,21 @@ const views = Object.fromEntries(
       FolderTree,
       "Group tests into packages",
     ],
-    ["tests", "Tests", "tests", CheckSquare, "Build full assessments"],
+    ["tests", "Tests", "tests", CheckSquare, "Manage assessments"],
+    [
+      "ai-test-builder",
+      "AI Test Builder",
+      "ai-test-builder",
+      Brain,
+      "Assemble a reviewable draft and prepare a live test",
+    ],
+    [
+      "question-intelligence",
+      "Question Intelligence",
+      "question-intelligence",
+      TrendingUp,
+      "Review question families, verified repeats, and practice suggestions",
+    ],
     [
       "questions",
       "Questions",
@@ -375,7 +389,9 @@ export const adminNavConfig = {
     group("assessments-quizzes", "Assessments", FileText, "#f472b6", [
       workspace("test-series", "Test Series"),
       workspace("tests", "Assessments", "quizzes"),
+      workspace("ai-test-builder", "AI Test Builder"),
       workspace("questions", "Question Bank", "practice-questions"),
+      workspace("question-intelligence", "Question Intelligence"),
       workspace("live-monitor", "Live Exam Control", "live-proctoring"),
     ]),
     group("study-materials", "Learning & Content", BookOpen, "#10b981", [
