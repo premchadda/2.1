@@ -4821,3 +4821,24 @@ div[style*="z-index: 9999999"] {
 }
 
 
+
+/* Animate confirmed dashboard values once, rather than running perpetual
+   activity effects or showing artificial intermediate counts. */
+@media (prefers-reduced-motion: no-preference) {
+  .editorial-value-change {
+    animation: editorial-value-in 220ms ease-out both;
+  }
+
+  .editorial-share-fill {
+    transform-origin: left center;
+    animation: editorial-share-in 460ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  }
+
+  @keyframes editorial-value-in {
+    from { opacity: 0.5; transform: translateY(0.2rem); }
+  }
+
+  @keyframes editorial-share-in {
+    from { transform: scaleX(0); }
+  }
+}

@@ -113,6 +113,55 @@ describe("Admin workspace dashboards", () => {
     expect(fixture.history).toHaveBeenCalledWith(20);
   });
 
+  it("shows real category distribution and coalesces scoped content refreshes", async () => {
+    let count = 14;
+    fixture.get.mockImplementation(async (path) => {
+      if (path === "/admin/tests") return { data: { total: count } };
+      return {
+        data: {
+          data: {
+            overview: { active_questions: 100, orphaned_questions: 4 },
+            categories: [
+              { category_name: "Mock tests", count: 65 },
+              { category_name: "Previous-year papers", count: 35 },
+            ],
+          },
+        },
+      };
+    });
+    mount("/admin?workspace=content-builder");
+    const overview = within(
+      await screen.findByRole("region", { name: "Editorial overview" }),
+    );
+    expect(await overview.findByText("14")).toBeInTheDocument();
+    expect(overview.getByText(/Latest update:/)).toHaveAttribute("datetime");
+    const breakdown = within(
+      await screen.findByRole("region", { name: "Question bank by category" }),
+    );
+    expect(breakdown.getByText("Mock tests")).toBeInTheDocument();
+    expect(breakdown.getByText("65 · 65.0%")).toBeInTheDocument();
+    expect(breakdown.getByText("35 · 35.0%")).toBeInTheDocument();
+
+    count = 15;
+    for (let event = 0; event < 4; event++) {
+      window.dispatchEvent(
+        new CustomEvent("admin:cache-invalidate", {
+          detail: { scopes: ["tests"] },
+        }),
+      );
+    }
+    expect(await overview.findByText("15")).toHaveClass(
+      "editorial-value-change",
+    );
+    const requestPaths = fixture.get.mock.calls.map(([path]) => path);
+    expect(requestPaths.filter((path) => path === "/admin/tests")).toHaveLength(
+      2,
+    );
+    expect(
+      requestPaths.filter((path) => path === "/admin/questions/stats"),
+    ).toHaveLength(1);
+  });
+
   it("keeps the existing Management dashboard and loads content only after switching", async () => {
     mount("/admin");
     expect(
