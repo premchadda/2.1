@@ -106,3 +106,11 @@ Run `node scripts/run-database-audit.js` before migrations or schema changes. Us
 - Container deployment and logging. [Compose configuration](docker-compose.yml) · [Logging setup](deploy/logging.md)
 
 Consult `graphify-out/GRAPH_REPORT.md` when the local graph is available. Run `graphify query "<question>"` to trace code relationships and `graphify update .` to refresh the code index.
+
+## License
+
+Trstprep's original software source code and associated software documentation are licensed under the [MIT License](LICENSE).
+
+This license does not grant rights to third-party materials, including exam papers, question banks, answer keys, explanations, imported datasets, images, or other educational content for which the project does not own or have authority to sublicense the copyright. Such materials remain subject to their respective rights and applicable terms. The `content-pipeline/` source materials and import data are not automatically covered by the software license. Original software tools in that directory remain covered by MIT unless otherwise noted.
+
+Third-party dependencies and separately licensed files retain their respective licenses and notices. The MIT License does not grant trademark rights in the Trstprep name or logos.
