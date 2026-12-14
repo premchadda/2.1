@@ -185,6 +185,10 @@ export default function AdminLayout() {
       }
     : primaryPage;
   const currentPageId = currentPage?.id;
+  const pageTitle =
+    currentPageId === "dashboard"
+      ? `${WORKSPACE_LABELS[workspaceMode]} Dashboard`
+      : currentPage?.name || "Admin Panel";
 
   useEffect(() => {
     const currentCategory = adminNavConfig.categories.find((category) =>
@@ -665,11 +669,8 @@ export default function AdminLayout() {
                   {currentPage?.icon && (
                     <currentPage.icon className="w-4 h-4 sm:w-5 sm:h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                   )}
-                  <span
-                    className="truncate"
-                    title={currentPage?.name || "Admin Panel"}
-                  >
-                    {currentPage?.name || "Admin Panel"}
+                  <span className="truncate" title={pageTitle}>
+                    {pageTitle}
                   </span>
                 </h1>
                 {currentPage?.description && (
@@ -1045,6 +1046,8 @@ export default function AdminLayout() {
               context={{
                 refreshKey,
                 isRefreshing,
+                isContentBuilder: workspaceMode === CONTENT_BUILDER,
+                canViewItem,
                 triggerRefresh: handlePageRefresh,
               }}
             />
