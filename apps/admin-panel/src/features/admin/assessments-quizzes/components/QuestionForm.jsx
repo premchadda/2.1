@@ -220,10 +220,10 @@ export default function QuestionForm({
         ref={modalRef}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-gray-900 rounded-xl w-full max-w-4xl max-h-[96vh] h-[96vh] overflow-hidden flex flex-col outline-none"
+        className="bg-white dark:bg-gray-900 rounded-xl w-full max-w-4xl max-h-[min(96vh,96dvh)] h-[96dvh] overflow-hidden flex flex-col outline-none"
       >
         {/* Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex shrink-0 items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
               <h2
@@ -255,7 +255,7 @@ export default function QuestionForm({
           role="tablist"
           aria-label="Question form sections"
         >
-          <div className="flex gap-1 overflow-x-auto">
+          <div className="flex min-w-0 flex-wrap gap-1">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
@@ -1019,7 +1019,7 @@ export default function QuestionForm({
           </ul>
         )}
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row justify-end gap-3">
+        <div className="px-3 sm:px-6 py-2.5 sm:py-4 border-t border-gray-200 dark:border-gray-700 flex shrink-0 flex-wrap justify-end gap-2 sm:gap-3 [&>button]:min-h-10">
           <button
             type="button"
             onClick={onClose}

@@ -84,7 +84,10 @@ export const OptionEditor = ({
         {options.map((option, index) => {
           const isCorrect = selections.includes(index);
           return (
-            <div key={index} className="flex items-center gap-2">
+            <div
+              key={index}
+              className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-xl border border-gray-100 p-2 dark:border-gray-800 sm:flex sm:border-0 sm:p-0"
+            >
               <button
                 type="button"
                 aria-label={`Mark Option ${labels[index]} as correct`}
@@ -98,7 +101,7 @@ export const OptionEditor = ({
                       : index,
                   )
                 }
-                className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
+                className={`h-10 w-10 rounded-full border-2 sm:h-6 sm:w-6 flex items-center justify-center flex-shrink-0 transition-colors ${
                   isCorrect
                     ? "bg-green-100 dark:bg-green-900/60 border-green-500 text-white"
                     : "border-gray-300 dark:border-gray-600 hover:border-indigo-400"
@@ -109,21 +112,23 @@ export const OptionEditor = ({
               <span className="text-sm font-medium text-gray-500 dark:text-gray-400 w-6">
                 {labels[index]}
               </span>
-              <RichQuestionField
-                compact
-                id={`option-${index}`}
-                label={`Option ${labels[index]}`}
-                ariaLabel={`Option ${labels[index]}`}
-                value={option}
-                placeholder={`Option ${labels[index]}`}
-                onChange={(value) => {
-                  const newOptions = [...options];
-                  newOptions[index] = value;
-                  onChange(newOptions);
-                }}
-              />
+              <div className="col-span-3 row-start-2 min-w-0 sm:flex-1">
+                <RichQuestionField
+                  compact
+                  id={`option-${index}`}
+                  label={`Option ${labels[index]}`}
+                  ariaLabel={`Option ${labels[index]}`}
+                  value={option}
+                  placeholder={`Option ${labels[index]}`}
+                  onChange={(value) => {
+                    const newOptions = [...options];
+                    newOptions[index] = value;
+                    onChange(newOptions);
+                  }}
+                />
+              </div>
               {canReorder && (
-                <div className="flex gap-1 text-gray-500">
+                <div className="col-start-3 row-start-1 flex shrink-0 flex-wrap gap-1 text-gray-500 [&>button]:grid [&>button]:h-10 [&>button]:w-10 [&>button]:place-items-center sm:[&>button]:h-7 sm:[&>button]:w-7">
                   <button
                     type="button"
                     aria-label={`Move Option ${labels[index]} up`}

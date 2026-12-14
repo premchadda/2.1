@@ -2016,6 +2016,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                         display: "flex",
                         gap: "0.5rem",
                         alignItems: "center",
+                        flexWrap: "wrap",
                         padding: "8px 12px",
                         backgroundColor: "#f8fafc",
                         borderRadius: "10px",
@@ -2066,11 +2067,22 @@ function SectionsManager({ testId: propTestId } = {}) {
                     </div>
                   )}
                   <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-                    <div className="overflow-x-auto">
-                      <table className="w-full">
-                        <thead className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
-                          <tr>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                    <div className="lg:overflow-x-auto">
+                      <table
+                        role="table"
+                        aria-label="Sections"
+                        className="w-full max-lg:block"
+                      >
+                        <thead
+                          role="rowgroup"
+                          className="max-lg:block bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700"
+                        >
+                          <tr role="row" className="max-lg:block">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               <input
                                 type="checkbox"
                                 aria-label="Select all sections"
@@ -2093,59 +2105,121 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   cursor: "pointer",
                                 }}
                               />
+                              <span className="ml-2 normal-case lg:hidden">
+                                Select all sections
+                              </span>
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Order
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Name
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Alias Name
                             </th>
                             {activeTab === "linking" && (
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                              <th
+                                role="columnheader"
+                                scope="col"
+                                className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                              >
                                 Series / Stage
                               </th>
                             )}
                             {!propTestId && activeTab !== "linking" && (
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                              <th
+                                role="columnheader"
+                                scope="col"
+                                className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                              >
                                 Exams Linked
                               </th>
                             )}
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Qs
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Plan
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Time
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Marks
                             </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Neg
                             </th>
-                            <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-center text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Locked
                             </th>
-                            <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-center text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Status
                             </th>
-                            <th className="px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                            <th
+                              role="columnheader"
+                              scope="col"
+                              className="max-lg:sr-only px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase"
+                            >
                               Actions
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-gray-200">
+                        <tbody
+                          role="rowgroup"
+                          className="divide-y divide-gray-200 max-lg:block dark:divide-gray-700"
+                        >
                           {filteredSections.map((section) => (
                             <tr
+                              role="row"
                               key={section.id}
-                              className="hover:bg-gray-50 dark:hover:bg-gray-700"
+                              className="hover:bg-gray-50 dark:hover:bg-gray-700 max-lg:grid max-lg:grid-cols-2 max-lg:gap-x-3 max-lg:gap-y-2 max-lg:px-3 max-lg:py-3"
                             >
-                              <td className="px-4 py-3">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:order-first max-lg:self-center px-4 py-3"
+                              >
                                 <input
                                   type="checkbox"
                                   aria-label={`Select section ${section.name || section.id}`}
@@ -2171,10 +2245,22 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   }}
                                 />
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3 text-sm text-gray-500 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Order
+                                </span>
                                 {section.display_order}
                               </td>
-                              <td className="px-4 py-3">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:order-[-1] max-lg:self-center px-4 py-3"
+                              >
                                 <div className="flex items-center gap-2">
                                   <p className="font-medium text-gray-900 dark:text-white">
                                     {section.name}
@@ -2190,7 +2276,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                     )}
                                 </div>
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:col-span-2 px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Alias
+                                </span>
                                 <div className="font-medium text-gray-900 dark:text-white">
                                   {section.exam_alias ? (
                                     section.exam_alias
@@ -2222,7 +2317,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                                           </button>
                                           {isOpen && (
                                             <div
-                                              className="absolute left-0 mt-2 w-80 bg-white dark:bg-gray-800 border border-slate-200 rounded-xl shadow-xl p-3 z-50 text-left font-normal"
+                                              className="absolute left-0 mt-2 w-[min(20rem,calc(100vw-3rem))] bg-white dark:bg-gray-800 border border-slate-200 rounded-xl shadow-xl p-3 z-50 text-left font-normal"
                                               onClick={(e) =>
                                                 e.stopPropagation()
                                               }
@@ -2263,7 +2358,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                 </div>
                               </td>
                               {activeTab === "linking" && (
-                                <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                                <td
+                                  role="cell"
+                                  className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:col-span-2 px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                  >
+                                    Series / stage
+                                  </span>
                                   <div className="font-medium text-gray-900 dark:text-white">
                                     {getSeriesName(section.test_series_id) ||
                                       "—"}
@@ -2275,7 +2379,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                 </td>
                               )}
                               {!propTestId && activeTab !== "linking" && (
-                                <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                                <td
+                                  role="cell"
+                                  className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:col-span-2 px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                  >
+                                    Linked exams / test
+                                  </span>
                                   {section.test_id ? (
                                     getTestName(section.test_id)
                                   ) : section.linked_exams ? (
@@ -2306,7 +2419,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                                           </button>
                                           {isOpen && (
                                             <div
-                                              className="absolute left-0 mt-2 w-96 bg-white dark:bg-gray-800 border border-slate-200 rounded-xl shadow-xl p-3 z-50 text-left font-normal"
+                                              className="absolute left-0 mt-2 w-[min(24rem,calc(100vw-3rem))] bg-white dark:bg-gray-800 border border-slate-200 rounded-xl shadow-xl p-3 z-50 text-left font-normal"
                                               onClick={(e) =>
                                                 e.stopPropagation()
                                               }
@@ -2346,7 +2459,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   )}
                                 </td>
                               )}
-                              <td className="px-4 py-3">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Linked questions
+                                </span>
                                 <span
                                   className={`text-sm font-medium ${(section.question_count || 0) > 0 ? "text-green-600" : "text-red-500"}`}
                                 >
@@ -2359,7 +2481,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   />
                                 )}
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Plan
+                                </span>
                                 <div>{section.expected_questions || 0} Q</div>
                                 <div className="text-xs text-gray-400 dark:text-gray-500">
                                   {section.total_marks || 0} marks
@@ -2370,16 +2501,52 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   </div>
                                 )}
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Time
+                                </span>
                                 {Math.floor((section.time_limit ?? 900) / 60)}m
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Marks per question
+                                </span>
                                 {section.marks_per_question ?? 2}
                               </td>
-                              <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0  px-4 py-3 text-sm text-gray-600 dark:text-gray-400"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Negative marks
+                                </span>
                                 {section.negative_marks || 0}
                               </td>
-                              <td className="px-4 py-3 text-center">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:text-left px-4 py-3 text-center"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Locked
+                                </span>
                                 {section.is_locked ? (
                                   <span className="px-2 py-1 text-xs bg-red-100 text-red-700 rounded-full">
                                     Yes
@@ -2390,7 +2557,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   </span>
                                 )}
                               </td>
-                              <td className="px-4 py-3 text-center">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:text-left px-4 py-3 text-center"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 lg:hidden"
+                                >
+                                  Status
+                                </span>
                                 {section.is_active ? (
                                   <span className="px-2 py-1 text-xs bg-green-100 text-green-700 rounded-full">
                                     Active
@@ -2401,12 +2577,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                                   </span>
                                 )}
                               </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="flex items-center justify-end gap-2">
+                              <td
+                                role="cell"
+                                className="max-lg:block max-lg:min-w-0 max-lg:[overflow-wrap:anywhere] max-lg:px-0 max-lg:py-0 max-lg:col-span-2 max-lg:border-t max-lg:border-gray-100 max-lg:pt-2 dark:max-lg:border-gray-700 px-4 py-3 text-right"
+                              >
+                                <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:min-h-10 [&>button]:min-w-10 lg:[&>button]:min-h-0 lg:[&>button]:min-w-0">
                                   <button
                                     onClick={() => openEditForm(section)}
                                     className="p-2 text-gray-400 dark:text-gray-500 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 rounded"
                                     title="Edit"
+                                    aria-label={`Edit section ${section.name || section.id}`}
                                   >
                                     <Edit className="w-4 h-4" />
                                   </button>
@@ -2415,6 +2595,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                                     disabled={deletingId === section.id}
                                     className="p-2 text-gray-400 dark:text-gray-500 hover:text-red-600 hover:bg-red-50 rounded disabled:opacity-50"
                                     title="Delete"
+                                    aria-label={`Delete section ${section.name || section.id}`}
                                   >
                                     {deletingId === section.id ? (
                                       <div className="w-4 h-4 border-2 border-red-400 border-t-transparent rounded-full animate-spin" />
@@ -2439,10 +2620,10 @@ function SectionsManager({ testId: propTestId } = {}) {
 
       {/* Form Modal */}
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-sm">
-          <div className="relative w-full max-w-3xl my-8 bg-white dark:bg-gray-800 shadow-2xl rounded-2xl ring-1 ring-slate-900/5 max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-3xl sm:my-8 bg-white dark:bg-gray-800 shadow-2xl rounded-2xl ring-1 ring-slate-900/5 max-h-[min(94vh,94dvh)] flex flex-col overflow-hidden">
             {/* Header */}
-            <div className="relative px-6 py-5 border-b border-slate-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600">
+            <div className="relative px-3.5 py-3 sm:px-6 sm:py-5 border-b border-slate-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="flex items-center justify-center w-10 h-10 bg-white dark:bg-gray-800/15 backdrop-blur-sm rounded-xl ring-1 ring-white/20">
@@ -2468,8 +2649,8 @@ function SectionsManager({ testId: propTestId } = {}) {
             </div>
 
             {/* Form Tabs */}
-            <div className="px-6 bg-slate-50 border-b border-slate-200">
-              <div className="flex gap-1">
+            <div className="px-3.5 sm:px-6 bg-slate-50 border-b border-slate-200">
+              <div className="flex flex-wrap gap-1">
                 {[
                   { id: "basic", label: "Basic Config", icon: Settings },
                   { id: "linking", label: "Linking", icon: GitBranch },
@@ -2478,7 +2659,7 @@ function SectionsManager({ testId: propTestId } = {}) {
                     key={tab.id}
                     type="button"
                     onClick={() => setFormTab(tab.id)}
-                    className={`relative flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${formTab === tab.id ? "text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
+                    className={`relative flex items-center gap-1.5 px-2 py-2.5 text-xs sm:gap-2 sm:px-4 sm:py-3 sm:text-sm font-medium transition-colors ${formTab === tab.id ? "text-indigo-600" : "text-slate-500 hover:text-slate-700"}`}
                   >
                     <tab.icon className="w-4 h-4" />
                     <span>{tab.label}</span>
@@ -2492,7 +2673,7 @@ function SectionsManager({ testId: propTestId } = {}) {
 
             <form
               onSubmit={handleSubmit}
-              className="flex-1 overflow-y-auto p-6 space-y-5"
+              className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5"
             >
               {formTab === "basic" && (
                 <>
@@ -3290,7 +3471,7 @@ function SectionsManager({ testId: propTestId } = {}) {
               )}
 
               {/* Submit Buttons */}
-              <div className="flex gap-3 pt-5 mt-2 border-t border-slate-200">
+              <div className="grid grid-cols-2 gap-2 pt-3 mt-2 border-t border-slate-200 sm:gap-3 sm:pt-5 [&>button]:min-h-10 [&>button]:min-w-0">
                 <button
                   type="button"
                   onClick={closeForm}
