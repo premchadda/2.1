@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useCallback,
+  useRef,
   lazy,
   Suspense,
 } from "react";
@@ -29,6 +30,16 @@ import adminNavConfig, {
   getSearchNavItems,
   matchesNavPath,
 } from "../config/adminNavConfig";
+import {
+  CONTENT_BUILDER,
+  MANAGEMENT,
+  WORKSPACE_LABELS,
+  categoriesForWorkspace,
+  mobileWorkspaceLinks,
+  workspaceCanRestore,
+  workspaceForLocation,
+  workspaceHome,
+} from "../config/adminWorkspaces";
 import { Logo, PageTransition } from "./index.jsx";
 // Heavy shell extras split out so the initial admin bundle stays lean:
 // CommandPalette (~search + nav index) and AdminBottomNav load on demand.
@@ -56,6 +67,9 @@ const MAIN_SITE_URL =
 export default function AdminLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMoreOnly, setMobileMoreOnly] = useState(false);
+  const dirtyEditors = useRef(new Set());
+  const mobileDrawer = useRef(null);
   const [expandedSections, setExpandedSections] = useState({});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -159,7 +173,17 @@ export default function AdminLayout() {
     };
   }, []);
 
-  const currentPage = getNavItemByPath(location.pathname);
+  const workspaceMode = workspaceForLocation(location);
+  const primaryPage = getNavItemByPath(location.pathname);
+  const currentPage = matchesNavPath(
+    "/admin/diagnostic-health",
+    location.pathname,
+  )
+    ? {
+        ...primaryPage?.views.find((view) => view.id === "diagnostic-health"),
+        views: [],
+      }
+    : primaryPage;
   const currentPageId = currentPage?.id;
 
   useEffect(() => {
@@ -214,16 +238,111 @@ export default function AdminLayout() {
     [canViewItem],
   );
 
+  const workspaceCategories = useMemo(
+    () => ({
+      [MANAGEMENT]: categoriesForWorkspace(accessibleCategories, MANAGEMENT),
+      [CONTENT_BUILDER]: categoriesForWorkspace(
+        accessibleCategories,
+        CONTENT_BUILDER,
+      ),
+    }),
+    [accessibleCategories],
+  );
+  const modeCategories = workspaceCategories[workspaceMode];
+  const mobileLinks = mobileWorkspaceLinks(modeCategories, workspaceMode);
+
+  const accountId = user?.id ?? user?._id;
+  const routeKeyPrefix =
+    accountId != null ? `trstprep.admin.workspace.${accountId}.` : null;
+  useEffect(() => {
+    const route = location.pathname + location.search + location.hash;
+    if (!routeKeyPrefix || !workspaceCanRestore(modeCategories, route)) return;
+    try {
+      sessionStorage.setItem(routeKeyPrefix + workspaceMode, route);
+    } catch {
+      // Storage may be disabled; canonical URLs still restore the active mode.
+    }
+  }, [
+    location.pathname,
+    location.search,
+    location.hash,
+    routeKeyPrefix,
+    modeCategories,
+    workspaceMode,
+  ]);
+
+  useEffect(() => {
+    const dirty = dirtyEditors.current;
+    dirty.clear();
+    const rememberEdit = (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!target.matches("input, textarea, select, [contenteditable=true]"))
+        return;
+      const editor = target.closest("form, [role=dialog], [aria-modal=true]");
+      if (editor) dirty.add(editor);
+    };
+    const clearReset = (event) => dirty.delete(event.target);
+    document.addEventListener("input", rememberEdit, true);
+    document.addEventListener("change", rememberEdit, true);
+    document.addEventListener("reset", clearReset, true);
+    return () => {
+      document.removeEventListener("input", rememberEdit, true);
+      document.removeEventListener("change", rememberEdit, true);
+      document.removeEventListener("reset", clearReset, true);
+      dirty.clear();
+    };
+  }, [location.pathname, accountId]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const opener = document.activeElement;
+    mobileDrawer.current?.querySelector("button")?.focus();
+    const close = (event) => {
+      if (event.key === "Escape") setMobileMenuOpen(false);
+    };
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [mobileMenuOpen]);
+
+  const switchWorkspace = (mode) => {
+    if (mode === workspaceMode) return;
+    const hasUnsavedEdits = [...dirtyEditors.current].some(
+      (editor) =>
+        editor.isConnected &&
+        !editor.closest("[hidden], [aria-hidden=true], [inert]"),
+    );
+    if (
+      hasUnsavedEdits &&
+      !window.confirm(
+        "You may have unsaved changes. Leave this page and switch workspaces?",
+      )
+    )
+      return;
+    let destination = workspaceHome(mode);
+    try {
+      const saved =
+        routeKeyPrefix && sessionStorage.getItem(routeKeyPrefix + mode);
+      if (saved && workspaceCanRestore(workspaceCategories[mode], saved))
+        destination = saved;
+    } catch {
+      // Use the dashboard instead when browser storage is unavailable.
+    }
+    setMobileMenuOpen(false);
+    navigate(destination);
+  };
+
   // Filter navigation based on permissions and search
   const filteredNav = useMemo(() => {
     const query = searchQuery.trim();
     if (!query) {
-      return accessibleCategories.filter(
-        (category) => category.items.length > 0,
-      );
+      return modeCategories.filter((category) => category.items.length > 0);
     }
 
-    return accessibleCategories
+    return modeCategories
       .map((category) => {
         const allowedItems = category.items;
         const rankedItems = filterAndRank(
@@ -243,7 +362,7 @@ export default function AdminLayout() {
         };
       })
       .filter((category) => category.items.length > 0);
-  }, [searchQuery, accessibleCategories]);
+  }, [searchQuery, modeCategories]);
 
   // Search results for top bar dropdown - fixed category field (was categoryName mismatch).
   // Gated on searchOpen so the (permission-filtered) ranking only runs when
@@ -279,7 +398,12 @@ export default function AdminLayout() {
     }));
   };
 
-  const workspaceViews = currentPage?.views.filter(canViewItem) ?? [];
+  const workspaceViews =
+    currentPage?.views.filter(
+      (view) =>
+        canViewItem(view) &&
+        workspaceForLocation({ pathname: view.path }) === workspaceMode,
+    ) ?? [];
 
   const renderNavItem = (item, _categoryColor) => {
     const active = item.id === currentPageId;
@@ -459,6 +583,10 @@ export default function AdminLayout() {
 
       {/* Sidebar - Mobile Drawer */}
       <aside
+        id="admin-mobile-navigation"
+        ref={mobileDrawer}
+        aria-hidden={!mobileMenuOpen}
+        inert={mobileMenuOpen ? undefined : ""}
         className={`
         fixed inset-y-0 left-0 z-50 w-72 sm:w-80 transform transition-transform duration-300 ease-out md:hidden border-r shadow-2xl
         bg-white text-gray-900 border-gray-200 dark:bg-gray-900 dark:text-white dark:border-gray-800 dot-matrix-surface flex flex-col
@@ -493,7 +621,18 @@ export default function AdminLayout() {
           className="flex-1 px-3 py-3 overflow-y-auto scrollbar-thin"
           aria-label="Mobile navigation drawer"
         >
-          {filteredNav.map((category) => renderCategory(category))}
+          {(mobileMoreOnly
+            ? filteredNav
+                .map((category) => ({
+                  ...category,
+                  items: category.items.filter(
+                    (item) =>
+                      !mobileLinks.some((shortcut) => shortcut.id === item.id),
+                  ),
+                }))
+                .filter((category) => category.items.length)
+            : filteredNav
+          ).map(renderCategory)}
         </nav>
       </aside>
 
@@ -507,7 +646,12 @@ export default function AdminLayout() {
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             {/* Mobile Menu Button */}
             <button
-              onClick={() => setMobileMenuOpen(true)}
+              onClick={() => {
+                setMobileMoreOnly(false);
+                setMobileMenuOpen(true);
+              }}
+              aria-controls="admin-mobile-navigation"
+              aria-expanded={mobileMenuOpen}
               className={`p-1.5 sm:p-2 rounded-lg md:hidden hover:bg-gray-100 dark:hover:bg-gray-800 tap-feedback`}
               aria-label="Open menu"
             >
@@ -832,11 +976,43 @@ export default function AdminLayout() {
             </div>
           </div>
         </header>
+        <div className="flex shrink-0 bg-white dark:bg-gray-900 items-center justify-center sm:justify-start border-b border-gray-200 px-3 py-1.5 sm:px-4 md:px-6 dark:border-gray-800">
+          <div
+            role="group"
+            aria-label="Admin workspace"
+            className="inline-flex gap-0.5 rounded-xl border border-gray-200 bg-gray-50 p-0.5 dark:border-gray-700 dark:bg-gray-800"
+          >
+            {Object.entries(WORKSPACE_LABELS).map(([mode, label]) => {
+              const active = mode === workspaceMode;
+              const available =
+                mode === MANAGEMENT ||
+                workspaceCategories[mode].some(
+                  ({ id }) => id !== "dashboard-main",
+                );
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={!available && !active}
+                  onClick={() => switchWorkspace(mode)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold motion-safe:transition-colors motion-safe:duration-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-50 ${
+                    active
+                      ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                      : "text-gray-600 hover:bg-white dark:text-gray-300 dark:hover:bg-gray-700"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Page Content with fluid transitive animations */}
         <main
           id="main-content"
-          className={`flex-1 overflow-y-auto pb-10 md:pb-6 bg-[#F5F7FB] dark:bg-slate-950 dot-matrix-surface`}
+          className={`flex-1 overflow-y-auto pb-[calc(env(safe-area-inset-bottom,0px)+4rem)] md:pb-6 bg-[#F5F7FB] dark:bg-slate-950 dot-matrix-surface`}
           tabIndex={-1}
         >
           {workspaceViews.length > 1 && (
@@ -879,9 +1055,18 @@ export default function AdminLayout() {
       <Suspense fallback={null}>
         <AdminBottomNav
           currentPageId={currentPageId}
-          workspaces={accessibleCategories.flatMap(
-            (category) => category.items,
-          )}
+          links={mobileLinks}
+          moreOpen={mobileMenuOpen && mobileMoreOnly}
+          onMore={
+            modeCategories
+              .flatMap(({ items }) => items)
+              .some((item) => !mobileLinks.some((link) => link.id === item.id))
+              ? () => {
+                  setMobileMoreOnly(true);
+                  setMobileMenuOpen((open) => !(open && mobileMoreOnly));
+                }
+              : undefined
+          }
         />
       </Suspense>
     </div>
