@@ -4234,7 +4234,7 @@ function TestsManager() {
                                       className="w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white"
                                     />
                                   </div>
-                                  <div className="grid grid-cols-3 gap-2">
+                                  <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-3 [&>div]:min-w-0">
                                     <div>
                                       <label className="block text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400 mb-1">
                                         Access
@@ -4311,7 +4311,7 @@ function TestsManager() {
                               ) : (
                                 <div
                                   onClick={() => openEditForm(test)}
-                                  className="cursor-pointer group/title"
+                                  className="group/title min-w-0 cursor-pointer [overflow-wrap:anywhere]"
                                 >
                                   <h4 className="text-sm font-extrabold leading-snug text-gray-900 dark:text-white group-hover/title:text-indigo-600 dark:group-hover/title:text-indigo-400 transition">
                                     {test.title || test.name || "Untitled Test"}
@@ -4358,8 +4358,8 @@ function TestsManager() {
                               </div>
 
                               {/* Single-Row Card Actions Footer */}
-                              <div className="pt-2.5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap">
+                              <div className="flex min-w-0 flex-col gap-2 border-t border-gray-100 pt-2.5 dark:border-gray-800 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 [&>a]:min-h-9 [&>button]:min-h-9 [&>select]:min-h-9 [&>select]:max-w-full">
                                   <Link
                                     to={`/admin/questions?testId=${testId}`}
                                     className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer shrink-0 bg-indigo-50/90 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25"
@@ -4448,7 +4448,7 @@ function TestsManager() {
                                 </div>
 
                                 {/* Right Icon Actions: Shuffle, Duplicate, Archive, Edit3 & Trash2 */}
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2 dark:border-gray-800 [&>button]:min-h-10 [&>button]:min-w-10 lg:border-0 lg:pt-0">
                                   <button
                                     type="button"
                                     onClick={() => setRevisionsTest(test)}

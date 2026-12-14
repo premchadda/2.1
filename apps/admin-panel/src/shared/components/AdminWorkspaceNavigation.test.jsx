@@ -104,7 +104,9 @@ describe("Admin workspace navigation", () => {
       "Reports",
       "Users",
       "Site",
+      "System",
     ]);
+    expect(bar.getByRole("button", { name: "More" })).toBeVisible();
 
     fireEvent.click(toggle("Content Builder"));
     expect(url()).toBe("/admin?workspace=content-builder");
@@ -118,9 +120,12 @@ describe("Admin workspace navigation", () => {
     expect(bar.getAllByRole("link").map((link) => link.textContent)).toEqual([
       "Home",
       "Exams",
-      "Assessments",
+      "Tests",
+      "Bank",
       "Content",
     ]);
+    expect(bar.getByRole("button", { name: "More" })).toBeVisible();
+    expect(bar.getAllByRole("link")).toHaveLength(5);
     expect(bar.getByRole("link", { name: "Home" })).toHaveAttribute(
       "href",
       "/admin?workspace=content-builder",
@@ -149,11 +154,14 @@ describe("Admin workspace navigation", () => {
     const drawer = within(
       screen.getByRole("navigation", { name: "Mobile navigation drawer" }),
     );
+    const assessments = drawer.getByRole("button", { name: "Assessments" });
+    if (assessments.getAttribute("aria-expanded") !== "true")
+      fireEvent.click(assessments);
     expect(
-      drawer.getByRole("link", { name: "Question Bank" }),
+      drawer.getByRole("link", { name: "Test Series" }),
     ).toBeInTheDocument();
     expect(
-      drawer.queryByRole("link", { name: "Assessments" }),
+      drawer.queryByRole("link", { name: "Question Bank" }),
     ).not.toBeInTheDocument();
     expect(
       drawer.queryByRole("button", { name: /Users & Access/i }),
@@ -199,7 +207,7 @@ describe("Admin workspace navigation", () => {
     expect(bar.queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
     fireEvent.click(toggle("Content Builder"));
     expect(url()).toBe("/admin?workspace=content-builder");
-    expect(bar.getByRole("link", { name: "Assessments" })).toHaveAttribute(
+    expect(bar.getByRole("link", { name: "Tests" })).toHaveAttribute(
       "href",
       "/admin/tests",
     );

@@ -632,7 +632,7 @@ export default function TestFormModal({
       className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in"
     >
       <div
-        className={`bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full ${editingId && relationshipSummary ? "max-w-5xl" : "max-w-3xl"} max-h-[94vh] sm:max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700`}
+        className={`bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full ${editingId && relationshipSummary ? "max-w-5xl" : "max-w-3xl"} max-h-[min(94vh,94dvh)] sm:max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700`}
       >
         <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75 shrink-0">
           <div className="min-w-0 pr-2">
@@ -671,7 +671,7 @@ export default function TestFormModal({
           onSubmit={handleSubmit}
           className="flex-1 flex flex-col min-h-0 overflow-hidden"
         >
-          <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 min-h-0 pb-16 sm:pb-6">
+          <div className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-6 min-h-0 pb-16 sm:pb-6">
             <div
               className={
                 editingId && relationshipSummary
@@ -859,7 +859,7 @@ export default function TestFormModal({
                     <label className="block text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-300 mb-1.5">
                       Test Category *
                     </label>
-                    <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1 flex-nowrap sm:flex-wrap">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 pb-1 [&>button]:min-h-9 [&>button]:max-w-full">
                       {TEST_CATEGORY_TABS.map((tab) => {
                         const isSelected = selectedTabId === tab.id;
                         const TabIcon = tab.icon;
@@ -1409,7 +1409,7 @@ export default function TestFormModal({
               ))}
             </ul>
           )}
-          <div className="px-3.5 py-3 sm:px-6 bg-white/95 dark:bg-gray-800/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-700 flex flex-row sm:justify-end gap-2.5 sm:gap-3 shrink-0 sticky bottom-0 z-10">
+          <div className="px-3.5 py-3 sm:px-6 bg-white/95 dark:bg-gray-800/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-700 grid grid-cols-2 sm:flex sm:justify-end gap-2.5 sm:gap-3 shrink-0 sticky bottom-0 z-10">
             <button
               type="button"
               onClick={onClose}

@@ -27,6 +27,7 @@ const mobileShortcuts = {
     ["Reports", ["analytics", "results"]],
     ["Users", ["users-permissions", "enrollments"]],
     ["Site", ["banners", "navigation", "faq"]],
+    ["System", ["system-health", "settings", "backups"]],
   ],
   [CONTENT_BUILDER]: [
     ["Home", ["dashboard"]],
@@ -41,7 +42,8 @@ const mobileShortcuts = {
         "sections",
       ],
     ],
-    ["Assessments", ["tests", "test-series", "questions"]],
+    ["Tests", ["tests", "test-series"]],
+    ["Bank", ["questions"]],
     [
       "Content",
       [
