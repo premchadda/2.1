@@ -15,6 +15,7 @@
     "build": "node scripts/build.mjs",
     "build:all": "turbo build",
     "test": "turbo test",
+    "test:tear": "pnpm --filter trstprep-backend run test:tear && pnpm --filter trstprep-frontend run test:tear",
     "lint": "turbo lint",
     "clean": "turbo clean",
     "format": "prettier --write \"**/*.{js,jsx,ts,tsx,json,md}\"",

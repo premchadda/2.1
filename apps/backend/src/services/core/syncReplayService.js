@@ -13,6 +13,35 @@ import {
  */
 const processedIdempotencyKeys = new Map();
 const MAX_IDEMPOTENCY_CACHE = 5000;
+const inFlightByAttempt = new Map();
+
+const runSerializedByAttempt = async (attemptId, fn) => {
+  const key = String(attemptId);
+  const previous = inFlightByAttempt.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => gate);
+  inFlightByAttempt.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inFlightByAttempt.get(key) === chained) {
+      inFlightByAttempt.delete(key);
+    }
+  }
+};
+
+const areOptionsEqual = (a, b) => {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => areOptionsEqual(v, b[i]));
+  }
+  return false;
+};
 
 export const clearIdempotencyCache = () => {
   processedIdempotencyKeys.clear();
@@ -36,7 +65,7 @@ export const resolveAnswerConflict = (serverAnswer, clientAnswer) => {
   // If server has a strictly newer timestamp and different selected option, server wins
   if (
     serverTime > clientTime &&
-    serverAnswer.selectedOption !== clientAnswer.selectedOption
+    !areOptionsEqual(serverAnswer.selectedOption, clientAnswer.selectedOption)
   ) {
     return { winner: "server", answer: serverAnswer, conflict: true };
   }
@@ -57,6 +86,12 @@ export const processSyncReplay = async (attemptId, userId, payload = {}) => {
     throw new Error("Attempt ID is required for sync replay");
   }
 
+  return runSerializedByAttempt(attemptId, () =>
+    executeSyncReplay(attemptId, userId, payload),
+  );
+};
+
+const executeSyncReplay = async (attemptId, userId, payload = {}) => {
   const { idempotencyKey, answers = [], sectionChanges = [] } = payload;
 
   // 1. Fetch Attempt FIRST (before idempotency cache lookup)

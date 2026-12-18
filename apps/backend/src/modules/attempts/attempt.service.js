@@ -358,6 +358,31 @@ export const attemptService = {
       await client.query("BEGIN");
 
       if (attemptId) {
+        const locked = await client.query(
+          `SELECT id, user_id, status, is_completed, expires_at
+           FROM attempts
+           WHERE id = $1
+           FOR UPDATE`,
+          [attemptId],
+        );
+        if (locked && Array.isArray(locked.rows)) {
+          const existing = locked.rows[0];
+          if (!existing) {
+            throw Object.assign(new Error("Attempt not found"), {
+              statusCode: 404,
+            });
+          }
+          const ownerId = existing.user_id ?? existing.userId;
+          if (ownerId != null && String(ownerId) !== String(userId)) {
+            throw Object.assign(
+              new Error("Forbidden: attempt belongs to another user"),
+              { statusCode: 403 },
+            );
+          }
+          assertAttemptOpen(existing, {
+            message: "Attempt is already closed or submitted",
+          });
+        }
         attempt = await repo.update(attemptId, attemptData, client);
       } else {
         attempt = await repo.insert(attemptData, client);

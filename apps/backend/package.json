@@ -12,6 +12,8 @@
     "seed": "node src/infrastructure/database/seeders/index.js",
     "build": "echo \"No build step required for Node.js backend\"",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:tear": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand src/__tests__/tear.",
+    "test:tear:mbt": "tear test tests/tear/attempt-lifecycle.tear.ts --runs 200",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
     "test:coverage": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "lint": "eslint src/**/*.js",
@@ -68,6 +70,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.4.0",
     "@eslint/js": "^9.39.2",
     "@jest/globals": "^30.4.1",
     "eslint": "^10.0.0",

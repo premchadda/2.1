@@ -237,3 +237,6 @@ __pycache__/
 # FortSpy encrypted video store
 fortspy-server/store/*
 !fortspy-server/store/.gitkeep
+
+# Tear property-based test failure artifacts (replay tokens are preserved in tear.pins.json / regression tests)
+.tear-failures/
