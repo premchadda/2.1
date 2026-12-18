@@ -75,13 +75,33 @@ async function readIdentityGraph(db, questionId) {
        LIMIT 51`,
       [questionId],
     );
+    const sampleRows = rows.slice(0, 50);
+    const familyMap = new Map();
+    for (const row of sampleRows) {
+      if (
+        row.isAnchor &&
+        row.familyId != null &&
+        !familyMap.has(row.familyId)
+      ) {
+        familyMap.set(row.familyId, {
+          id: row.familyId,
+          title: row.familyTitle,
+        });
+      }
+    }
+    for (const row of sampleRows) {
+      if (row.familyId != null && !familyMap.has(row.familyId)) {
+        familyMap.set(row.familyId, {
+          id: row.familyId,
+          title: row.familyTitle,
+        });
+      }
+    }
     return {
       identityGraphStatus: "ready",
-      families: rows.length
-        ? [{ id: rows[0].familyId, title: rows[0].familyTitle }]
-        : [],
+      families: Array.from(familyMap.values()),
       identityGraphTruncated: rows.length > 50,
-      variants: rows.slice(0, 50).map((row) => ({
+      variants: sampleRows.map((row) => ({
         id: row.id,
         familyId: row.familyId,
         questionId: row.questionId,

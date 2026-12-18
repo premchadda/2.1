@@ -126,6 +126,23 @@ function PypsLanding() {
     (s, e) => s + (e.totalAttempts || 0),
     0,
   );
+  const combinedYearRange = (() => {
+    const years = exams.flatMap((e) => {
+      if (!e?.yearRange) return [];
+      const matches = String(e.yearRange).match(/\d{4}/g);
+      return matches ? matches.map(Number) : [];
+    });
+    if (years.length === 0) return "";
+    const minY = Math.min(...years);
+    const maxY = Math.max(...years);
+    return minY === maxY ? String(minY) : `${minY}-${maxY}`;
+  })();
+  const formatAttempts = (count) => {
+    if (!count) return "0";
+    if (count >= 1000000) return `${(count / 1000000).toFixed(1)}M`;
+    if (count >= 1000) return `${(count / 1000).toFixed(1)}K`;
+    return count.toLocaleString();
+  };
 
   if (loadingCats && categories.length === 0) {
     return (
@@ -433,13 +450,13 @@ function PypsLanding() {
                         {exams.length} {exams.length === 1 ? "exam" : "exams"} ·{" "}
                         {totalExamsPapers}{" "}
                         {totalExamsPapers === 1 ? "paper" : "papers"}
-                        {exams[0]?.yearRange ? ` · ${exams[0].yearRange}` : ""}
+                        {combinedYearRange ? ` · ${combinedYearRange}` : ""}
                       </p>
                     </div>
                     {totalExamsAttempts > 0 && (
                       <div className="text-xs text-cyan-600 flex items-center gap-1 flex-shrink-0">
                         <Users className="w-3.5 h-3.5" />
-                        {exams[0]?.totalAttemptsFormatted || "0"} attempts
+                        {formatAttempts(totalExamsAttempts)} attempts
                       </div>
                     )}
                   </div>

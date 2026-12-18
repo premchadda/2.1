@@ -59,6 +59,7 @@ const PLAN_ALLOWED_FIELDS = new Set([
   "isPopular",
   "savings",
   "isActive",
+  "active",
   "sortOrder",
   "description",
   "trialDays",
@@ -102,6 +103,12 @@ const filterAllowed = (body, allowed) => {
   }
   if ("duration" in filtered && !("period" in filtered)) {
     filtered.period = filtered.duration;
+  }
+  if ("active" in filtered) {
+    if (!("isActive" in filtered)) {
+      filtered.isActive = filtered.active;
+    }
+    delete filtered.active;
   }
   return filtered;
 };
@@ -361,7 +368,10 @@ router.get(
   "/subscription-plans",
   asyncHandler(async (req, res) => {
     const { includeInactive } = req.query;
-    const query = includeInactive === "true" ? {} : { isActive: true };
+    const query =
+      includeInactive === "true"
+        ? { includeInactive: true }
+        : { isActive: true };
     const plans = await dbHelpers.find("subscriptionPlans", query);
     res.json({ success: true, data: plans });
   }),

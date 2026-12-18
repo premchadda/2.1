@@ -168,6 +168,43 @@ const sameOriginHost = (originUrl, requestHost, reqProtocol = "https") => {
   );
 };
 
+// Resolve canonical request host without blindly trusting client-supplied
+// x-forwarded-host (VULN-EDGE-02).
+const resolveRequestHost = (req) => {
+  const rawForwardedHost = req.headers && req.headers["x-forwarded-host"];
+  const canonicalHost = (
+    typeof req.get === "function"
+      ? req.get("host")
+      : (req.headers && req.headers["host"]) || ""
+  )
+    .toString()
+    .toLowerCase();
+  let requestHost = canonicalHost;
+
+  if (rawForwardedHost && typeof rawForwardedHost === "string") {
+    const baseHost = rawForwardedHost.split(",")[0].trim().toLowerCase();
+    if (
+      baseHost === "trstprep.com" ||
+      baseHost === "www.trstprep.com" ||
+      baseHost === "trstprep.vercel.app" ||
+      baseHost === "trstprep-admin.vercel.app" ||
+      baseHost === canonicalHost
+    ) {
+      requestHost = baseHost;
+    }
+  }
+
+  return requestHost || null;
+};
+
+const resolveRequestProtocol = (req) => {
+  const rawProto = req.headers && req.headers["x-forwarded-proto"];
+  if (rawProto && typeof rawProto === "string") {
+    return rawProto.split(",")[0].trim().toLowerCase() || "https";
+  }
+  return (req.protocol || "https").toLowerCase();
+};
+
 // Resolve origin with Referer fallback for browsers that suppress Origin on same-origin POST
 const getRequestOrigin = (req) => {
   const origin = req.headers.origin;
@@ -207,29 +244,8 @@ export const validateOrigin = (req, res, next) => {
   }
 
   // VULN-EDGE-02: Do NOT trust raw client-supplied x-forwarded-host. Validate against canonical allowlist.
-  const rawForwardedHost = req.headers && req.headers["x-forwarded-host"];
-  const canonicalHost = (
-    typeof req.get === "function"
-      ? req.get("host")
-      : (req.headers && req.headers["host"]) || ""
-  ).toLowerCase();
-  let requestHost = canonicalHost;
-
-  if (rawForwardedHost && typeof rawForwardedHost === "string") {
-    const baseHost = rawForwardedHost.split(",")[0].trim().toLowerCase();
-    if (
-      baseHost === "trstprep.com" ||
-      baseHost === "www.trstprep.com" ||
-      baseHost === "trstprep.vercel.app" ||
-      baseHost === "trstprep-admin.vercel.app" ||
-      baseHost === canonicalHost
-    ) {
-      requestHost = baseHost;
-    }
-  }
-
-  const reqProtocol =
-    req.headers["x-forwarded-proto"] || req.protocol || "https";
+  const requestHost = resolveRequestHost(req);
+  const reqProtocol = resolveRequestProtocol(req);
 
   if (sameOriginHost(origin, requestHost, reqProtocol)) return next();
 
@@ -321,29 +337,8 @@ export const restrictAdminOrigin = (req, res, next) => {
   }
 
   // VULN-EDGE-02: Do NOT trust raw client-supplied x-forwarded-host. Validate against canonical allowlist.
-  const rawForwardedHost = req.headers && req.headers["x-forwarded-host"];
-  const canonicalHost = (
-    typeof req.get === "function"
-      ? req.get("host")
-      : (req.headers && req.headers["host"]) || ""
-  ).toLowerCase();
-  let requestHost = canonicalHost;
-
-  if (rawForwardedHost && typeof rawForwardedHost === "string") {
-    const baseHost = rawForwardedHost.split(",")[0].trim().toLowerCase();
-    if (
-      baseHost === "trstprep.com" ||
-      baseHost === "www.trstprep.com" ||
-      baseHost === "trstprep.vercel.app" ||
-      baseHost === "trstprep-admin.vercel.app" ||
-      baseHost === canonicalHost
-    ) {
-      requestHost = baseHost;
-    }
-  }
-
-  const reqProtocol =
-    req.headers["x-forwarded-proto"] || req.protocol || "https";
+  const requestHost = resolveRequestHost(req);
+  const reqProtocol = resolveRequestProtocol(req);
 
   if (sameOriginHost(origin, requestHost, reqProtocol)) return next();
 
@@ -411,17 +406,20 @@ export const validateAdminApiKey = (req, res, next) => {
   if (secretsEqual(provided, configuredKey)) return next();
 
   // Allow verified browser requests originating from the admin panel to proceed to protect/admin checks
-  const origin = req.headers.origin || req.headers.referer || "";
-  if (origin) {
+  const rawOrigin = getRequestOrigin(req);
+  if (rawOrigin) {
     try {
-      const parsedOrigin = new URL(origin);
+      const parsedOrigin = new URL(rawOrigin);
+      const normalizedOrigin = parsedOrigin.origin;
       const originHost = parsedOrigin.host;
       const originHostname = parsedOrigin.hostname;
-      const requestHost =
-        req.headers["x-forwarded-host"] || req.headers.host || null;
+      const requestHost = resolveRequestHost(req);
+      const reqProtocol = resolveRequestProtocol(req);
 
-      if (sameOriginHost(originHost, requestHost)) return next();
-      if (ADMIN_VERCEL_ALLOWLIST.has(origin)) return next();
+      if (sameOriginHost(normalizedOrigin, requestHost, reqProtocol)) {
+        return next();
+      }
+      if (ADMIN_VERCEL_ALLOWLIST.has(normalizedOrigin)) return next();
 
       if (ADMIN_PANEL_URL) {
         try {
@@ -438,15 +436,29 @@ export const validateAdminApiKey = (req, res, next) => {
       )
         .split(",")
         .map((s) => s.trim())
-        .filter(Boolean);
-      if (adminOrigins.includes(origin)) return next();
+        .filter(Boolean)
+        .map((s) => {
+          try {
+            return new URL(s).origin;
+          } catch {
+            return s.replace(/\/+$/, "");
+          }
+        });
+      if (adminOrigins.includes(normalizedOrigin)) return next();
 
       const lanOrigins = (process.env.ALLOWED_LAN_HOSTS || "")
         .split(",")
         .map((h) => h.trim())
         .filter(Boolean)
-        .map((h) => (h.startsWith("http") ? h : `http://${h}`));
-      if (lanOrigins.includes(origin)) return next();
+        .map((h) => (h.startsWith("http") ? h : `http://${h}`))
+        .map((h) => {
+          try {
+            return new URL(h).origin;
+          } catch {
+            return h.replace(/\/+$/, "");
+          }
+        });
+      if (lanOrigins.includes(normalizedOrigin)) return next();
 
       if (
         process.env.NODE_ENV !== "production" &&
@@ -460,7 +472,7 @@ export const validateAdminApiKey = (req, res, next) => {
   }
 
   logger.warn(
-    `[ADMIN] Rejected state-changing request with invalid/missing admin API key from ${origin || "unknown origin"}`,
+    `[ADMIN] Rejected state-changing request with invalid/missing admin API key from ${rawOrigin || "unknown origin"}`,
   );
   return res.status(403).json({
     success: false,

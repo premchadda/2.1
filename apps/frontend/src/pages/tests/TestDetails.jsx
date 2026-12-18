@@ -641,7 +641,9 @@ function TestDetails() {
     [computedCategories, categoryPath],
   );
   const selectedRoot = computedCategories[categoryPath[0]];
-  const selectedBranch = selectedRoot?.children?.find((child) => child.key === categoryPath[1]);
+  const selectedBranch = selectedRoot?.children?.find(
+    (child) => child.key === categoryPath[1],
+  );
   const isFullPaperPypBranch =
     selectedRoot?.key === "pyps" && isFullPaperPypCategory(selectedBranch);
 
@@ -960,11 +962,13 @@ function TestDetails() {
     setUserStats(null);
 
     const loadOptional = (request, apply, description) =>
-      request.then((data) => {
-        if (current()) apply(data);
-      }).catch((error) => {
-        if (current()) logger.error(`Failed to fetch ${description}:`, error);
-      });
+      request
+        .then((data) => {
+          if (current()) apply(data);
+        })
+        .catch((error) => {
+          if (current()) logger.error(`Failed to fetch ${description}:`, error);
+        });
 
     void loadOptional(getExamCategories(), setCategories, "exam categories");
     void loadOptional(getExams(), setExams, "exams");
@@ -977,11 +981,15 @@ function TestDetails() {
       "stages",
     );
     if (user) {
-      void loadOptional(getUserAnalytics({ userId: user.id }), (analytics) => {
-        if (analytics && Object.keys(analytics).length) {
-          setUserStats(analytics.summary || analytics);
-        }
-      }, "user analytics");
+      void loadOptional(
+        getUserAnalytics({ userId: user.id }),
+        (analytics) => {
+          if (analytics && Object.keys(analytics).length) {
+            setUserStats(analytics.summary || analytics);
+          }
+        },
+        "user analytics",
+      );
     }
 
     const categoriesReady = getTestCategories().then(
@@ -993,10 +1001,14 @@ function TestDetails() {
         setRankingsLoading(false);
         return;
       }
-      void loadOptional(getTopPerformers(5, seriesId), (response) => {
-        const rows = response.data?.data || response.data || response || [];
-        setRankings(Array.isArray(rows) ? rows : []);
-      }, "rankings").finally(() => {
+      void loadOptional(
+        getTopPerformers(5, seriesId),
+        (response) => {
+          const rows = response.data?.data || response.data || response || [];
+          setRankings(Array.isArray(rows) ? rows : []);
+        },
+        "rankings",
+      ).finally(() => {
         if (current()) setRankingsLoading(false);
       });
     };
@@ -1081,49 +1093,62 @@ function TestDetails() {
         loadRankings(sid);
 
         const catalog = Promise.all([getTestsBySeriesId(sid), categoriesReady]);
-        const relatedRequest = allSeries.length ? Promise.resolve(allSeries) : getTestSeries();
-        void loadOptional(relatedRequest, (relatedSeries) => {
-          // Fetch suggested series (sorted by admin order, respecting pinning)
-          const targetSid = seriesData?._id || seriesData?.id || lookupId;
-          const related = relatedSeries
-            .filter(
-              (s) =>
-                s._id !== targetSid && s.id !== targetSid && s.slug !== targetSid,
-            )
-            .filter(
-              (s) => seriesData?.category && s.category === seriesData.category,
-            )
-            .sort((a, b) => {
-              // Pinned items always first
-              if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-              // Sort by admin order
-              return (a.order || 0) - (b.order || 0);
-            })
-            .slice(0, 5);
-
-          if (related.length < 5) {
-            const popular = relatedSeries
+        const relatedRequest = allSeries.length
+          ? Promise.resolve(allSeries)
+          : getTestSeries();
+        void loadOptional(
+          relatedRequest,
+          (relatedSeries) => {
+            // Fetch suggested series (sorted by admin order, respecting pinning)
+            const targetSid = seriesData?._id || seriesData?.id || lookupId;
+            const related = relatedSeries
               .filter(
                 (s) =>
-                  s._id !== seriesId &&
-                  s.id !== seriesId &&
-                  !related.find((r) => r._id === s._id),
+                  s._id !== targetSid &&
+                  s.id !== targetSid &&
+                  s.slug !== targetSid,
+              )
+              .filter(
+                (s) =>
+                  seriesData?.category && s.category === seriesData.category,
               )
               .sort((a, b) => {
                 // Pinned items always first
                 if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-                // Sort by admin order first
-                const orderDiff = (a.order || 0) - (b.order || 0);
-                if (orderDiff !== 0) return orderDiff;
-                // If same order, sort by popularity
-                return (b.users || 0) - (a.users || 0);
+                // Sort by admin order
+                return (a.order || 0) - (b.order || 0);
               })
-              .slice(0, 5 - related.length);
-            related.push(...popular);
-          }
+              .slice(0, 5);
 
-          setSuggestedSeries(related);
-        }, "suggested series");
+            if (related.length < 5) {
+              const popular = relatedSeries
+                .filter(
+                  (s) =>
+                    s._id !== targetSid &&
+                    s.id !== targetSid &&
+                    s.slug !== targetSid &&
+                    !related.find((r) => r._id === s._id),
+                )
+                .sort((a, b) => {
+                  // Pinned items always first
+                  if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+                  // Sort by admin order first
+                  const orderDiff = (a.order || 0) - (b.order || 0);
+                  if (orderDiff !== 0) return orderDiff;
+                  // If same order, sort by popularity
+                  return (
+                    (b.usersCount ?? b.enrollmentCount ?? 0) -
+                    (a.usersCount ?? a.enrollmentCount ?? 0)
+                  );
+                })
+                .slice(0, 5 - related.length);
+              related.push(...popular);
+            }
+
+            setSuggestedSeries(related);
+          },
+          "suggested series",
+        );
 
         const [testsData, categoryResult] = await catalog;
         if (!current()) return;
@@ -1133,7 +1158,9 @@ function TestDetails() {
         const uniqueTests = [];
         const seenIds = new Set();
         for (const test of Array.isArray(testsData) ? testsData : []) {
-          const id = String(test.id ?? test._id ?? test.public_id ?? test.slug ?? "");
+          const id = String(
+            test.id ?? test._id ?? test.public_id ?? test.slug ?? "",
+          );
           if (id && !seenIds.has(id)) {
             seenIds.add(id);
             uniqueTests.push(test);
@@ -1383,7 +1410,9 @@ function TestDetails() {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
         <div className="text-center" role="alert">
-          <h1 className="text-2xl font-bold mb-3">Couldn’t load this test series</h1>
+          <h1 className="text-2xl font-bold mb-3">
+            Couldn’t load this test series
+          </h1>
           <p className="mb-4">The catalog didn’t load. Try again.</p>
           <button
             type="button"
@@ -1596,7 +1625,7 @@ function TestDetails() {
                       series.users_count ??
                       (typeof series.users === "number"
                         ? series.users
-                        : parseInt(series.users) || 0)}
+                        : series.users || 0)}
                   </span>{" "}
                   <span>Users</span>
                 </div>

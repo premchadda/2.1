@@ -57,14 +57,16 @@ router.get("/users", async (req, res) => {
     // Multi-field search becomes ILIKE so search + filters + paging are all
     // evaluated by the DB (no more fetch-then-slice, which capped totals at
     // one page).
-    const conditions = [];
+    const conditions = ["COALESCE(is_deleted, false) = false"];
     const params = [];
     const addParam = (value) => {
       params.push(value);
       return `$${params.length}`;
     };
 
-    if (statusFilter === "inactive" || includeInactive) {
+    if (statusFilter === "inactive") {
+      conditions.push(`is_active = ${addParam(false)}`);
+    } else if (includeInactive) {
       // no is_active condition — include every row
     } else {
       conditions.push(`is_active = ${addParam(true)}`);
@@ -141,7 +143,11 @@ router.put("/users/:id/pro-pass", admin, async (req, res) => {
       req.body.is_pro ??
       req.body.isPro;
     const passType = req.body.pass_type ?? req.body.passType;
-    const proPassExpiry = req.body.pro_pass_expiry ?? req.body.proPassExpiry;
+    const proPassExpiry =
+      req.body.pro_expiry ??
+      req.body.proExpiry ??
+      req.body.pro_pass_expiry ??
+      req.body.proPassExpiry;
 
     const user = await dbHelpers.findById("users", req.params.id);
     if (!user) {
@@ -157,6 +163,8 @@ router.put("/users/:id/pro-pass", admin, async (req, res) => {
           );
     const expiry = isProBool
       ? proPassExpiry ||
+        user.pro_expiry ||
+        user.proExpiry ||
         user.pro_pass_expiry ||
         user.proPassExpiry ||
         new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
@@ -164,12 +172,14 @@ router.put("/users/:id/pro-pass", admin, async (req, res) => {
     const updated = await dbHelpers.updateById("users", req.params.id, {
       isProUser: isProBool,
       is_pro_user: isProBool,
+      pro_expiry: expiry,
       proPassExpiry: expiry,
       pro_pass_expiry: expiry,
       pass_type: isProBool
         ? passType || user.pass_type || user.passType || "pro_yearly"
         : "free",
     });
+    await invalidateUserCache(updated?.id ?? user.id);
     res.json({ success: true, data: sanitizeUser(updated) });
   } catch {
     res.status(500).json({ success: false, message: "Internal server error" });
@@ -182,26 +192,40 @@ router.get("/users/2fa-overview", async (req, res) => {
   try {
     const limit = Math.min(Math.max(1, parseInt(req.query.limit) || 50), 100);
     const search = (req.query.search || "").toLowerCase().trim();
-    const result = await pool.query(
-      `SELECT u.id, u.name, u.email, u.role, u.is_active,
-              t.enabled AS twofa_enabled,
-              t.enrolled_at AS twofa_enrolled_at,
-              COALESCE(jsonb_array_length(t.backup_codes), 0) AS backup_codes_count
-       FROM users u
-       LEFT JOIN two_factor_secrets t ON t.user_id = u.id
-       WHERE u.is_deleted IS NOT TRUE
-       ORDER BY t.enabled DESC NULLS LAST, u.created_at DESC
-       LIMIT $1`,
-      [limit],
-    );
-    let rows = result.rows;
+    const params = [];
+    const whereConditions = ["u.is_deleted IS NOT TRUE"];
     if (search) {
-      rows = rows.filter(
-        (r) =>
-          (r.name && r.name.toLowerCase().includes(search)) ||
-          (r.email && r.email.toLowerCase().includes(search)),
+      params.push(`%${search}%`);
+      whereConditions.push(
+        `(LOWER(COALESCE(u.name, '')) LIKE $${params.length} OR LOWER(COALESCE(u.email, '')) LIKE $${params.length})`,
       );
     }
+    const whereSql = whereConditions.join(" AND ");
+    const countParams = [...params];
+    params.push(limit);
+    const [result, summaryResult] = await Promise.all([
+      pool.query(
+        `SELECT u.id, u.name, u.email, u.role, u.is_active,
+                t.enabled AS twofa_enabled,
+                t.enrolled_at AS twofa_enrolled_at,
+                COALESCE(jsonb_array_length(t.backup_codes), 0) AS backup_codes_count
+         FROM users u
+         LEFT JOIN two_factor_secrets t ON t.user_id = u.id
+         WHERE ${whereSql}
+         ORDER BY t.enabled DESC NULLS LAST, u.created_at DESC
+         LIMIT $${params.length}`,
+        params,
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE t.enabled = true)::int AS enabled_count
+         FROM users u
+         LEFT JOIN two_factor_secrets t ON t.user_id = u.id
+         WHERE ${whereSql}`,
+        countParams,
+      ),
+    ]);
+    const rows = result.rows;
     const data = rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -212,14 +236,15 @@ router.get("/users/2fa-overview", async (req, res) => {
       twoFactorEnrolledAt: r.twofa_enrolled_at,
       backupCodesCount: Number(r.backup_codes_count) || 0,
     }));
-    const enabledCount = data.filter((d) => d.twoFactorEnabled).length;
+    const total = Number(summaryResult.rows[0]?.total) || 0;
+    const enabledCount = Number(summaryResult.rows[0]?.enabled_count) || 0;
     res.json({
       success: true,
       data,
       meta: {
-        total: data.length,
+        total,
         enabledCount,
-        disabledCount: data.length - enabledCount,
+        disabledCount: Math.max(0, total - enabledCount),
       },
     });
   } catch (error) {
@@ -407,6 +432,7 @@ router.get("/enrollments/user/:userId", async (req, res) => {
       data.push({
         id: `exam-${x.id}`,
         examId: x.id,
+        examName: x.name || `Exam #${x.id}`,
         seriesName: null,
         studyMaterialName: null,
         planName: null,
@@ -446,6 +472,16 @@ router.put("/users/:id/status", admin, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "User not found" });
+    }
+    if (
+      isActive === false &&
+      (String(req.user?.id) === String(req.params.id) ||
+        String(req.user?.id) === String(user.id))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot deactivate your own account",
+      });
     }
     const updated = await dbHelpers.updateById("users", req.params.id, {
       isActive,
@@ -673,17 +709,29 @@ router.put("/users/:userId/session-limit", async (req, res) => {
 
     const { sessionLimit, session_limit } = req.body;
     const rawLimit = sessionLimit !== undefined ? sessionLimit : session_limit;
-    const limit =
-      rawLimit !== undefined && rawLimit !== null && rawLimit !== ""
-        ? parseInt(rawLimit, 10)
-        : null;
+    let limit = null;
+    if (rawLimit !== undefined && rawLimit !== null && rawLimit !== "") {
+      const parsed =
+        typeof rawLimit === "number"
+          ? rawLimit
+          : typeof rawLimit === "string" && /^\d+$/.test(rawLimit.trim())
+            ? Number(rawLimit.trim())
+            : NaN;
+      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+        return res.status(400).json({
+          success: false,
+          message: "sessionLimit must be a non-negative integer or null",
+        });
+      }
+      limit = parsed;
+    }
 
     await pool.query(`UPDATE users SET session_limit = $1 WHERE id = $2`, [
       limit,
       userId,
     ]);
 
-    invalidateUserCache(Number(userId));
+    await invalidateUserCache(Number(userId));
 
     res.json({
       success: true,

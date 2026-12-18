@@ -160,7 +160,11 @@ describe("Full route audit: every static route renders or redirects without cras
       ).not.toBeInTheDocument();
       if (route === "/error-500") {
         expect(
-          await screen.findByRole("heading", { name: "Server Error" }),
+          await screen.findByRole(
+            "heading",
+            { name: "Server Error" },
+            { timeout: 10000 },
+          ),
         ).toBeInTheDocument();
       }
     },

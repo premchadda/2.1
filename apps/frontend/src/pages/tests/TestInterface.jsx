@@ -280,6 +280,100 @@ const normalizeReviewAnswer = (question, answer) => {
   return normalizeAnswerIndex(answer) ?? answer;
 };
 
+const normalizeInitialReviewFilter = (rawFilter) => {
+  if (!rawFilter) return ["all"];
+  const allowed = new Set([
+    "all",
+    "attempted",
+    "correct",
+    "wrong",
+    "skipped",
+    "unattempted",
+    "marked",
+  ]);
+  const list = Array.isArray(rawFilter) ? rawFilter : [rawFilter];
+  const normalized = list
+    .map((entry) => {
+      const value = String(entry ?? "")
+        .trim()
+        .toLowerCase();
+      if (value === "incorrect") return "wrong";
+      return value;
+    })
+    .filter((value) => allowed.has(value));
+  if (normalized.length === 0 || normalized.includes("all")) return ["all"];
+  return Array.from(new Set(normalized));
+};
+
+const resolveSectionalTiming = (
+  sourceTest,
+  questionList,
+  sectionalTimerParam,
+) => {
+  if (!sourceTest) {
+    return { sectionalTimerEnabled: false, sectionTimeLimits: {} };
+  }
+  const configuredSections = Array.isArray(sourceTest.sections)
+    ? sourceTest.sections
+    : [];
+  const questionSectionNames = [
+    ...new Set((questionList || []).map((q) => q.section || "General")),
+  ];
+  const timingPolicy = sourceTest.timingPolicy || null;
+  const policySectional =
+    timingPolicy &&
+    timingPolicy.mode !== "untimed" &&
+    Boolean(timingPolicy.hasSectionalTiming);
+  const useSectionalTimer =
+    sectionalTimerParam === "on" ||
+    (sectionalTimerParam !== "off" &&
+      (policySectional ||
+        Boolean(
+          sourceTest.hasSectionalTiming ||
+          sourceTest.has_sectional_timing ||
+          sourceTest.sectionalTiming ||
+          sourceTest.enableSectionalTiming,
+        )));
+  const sectionTimeLimits = {
+    ...(useSectionalTimer && timingPolicy?.sectionAllotments
+      ? timingPolicy.sectionAllotments
+      : {}),
+  };
+  if (useSectionalTimer) {
+    const testTotalMinutes = Number(sourceTest.duration) || 60;
+    const fallbackMinutes =
+      testTotalMinutes / Math.max(questionSectionNames.length, 1);
+    questionSectionNames.forEach((sectionName) => {
+      const config = configuredSections.find(
+        (section) =>
+          String(
+            section.name || section.title || section.subject || "",
+          ).toLowerCase() === String(sectionName).toLowerCase(),
+      );
+      const rawDuration = Number(config?.duration ?? config?.durationMinutes);
+      const rawLimit = Number(config?.timeLimit ?? config?.time_limit);
+      let secMinutes = null;
+      if (rawDuration > 0 && rawDuration <= testTotalMinutes) {
+        secMinutes = rawDuration;
+      } else if (rawDuration >= 60) {
+        secMinutes = Math.round(rawDuration / 60);
+      } else if (rawLimit > 0) {
+        secMinutes = rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
+      }
+      const finalMinutes =
+        secMinutes && secMinutes > 0 ? secMinutes : fallbackMinutes;
+      // Round to whole seconds so fractional fallbackMinutes never leak decimals.
+      if (sectionTimeLimits[sectionName] === undefined) {
+        sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
+      }
+    });
+  }
+  return {
+    sectionalTimerEnabled: useSectionalTimer,
+    sectionTimeLimits,
+  };
+};
+
 function TestInterface() {
   const routeParams = useParams();
   const testId = routeParams.testId;
@@ -329,72 +423,16 @@ function TestInterface() {
   // State
   const [test, setTest] = useState(() => {
     if (!reviewMode && preloadedTest) {
-      const configuredSections = Array.isArray(preloadedTest.sections)
-        ? preloadedTest.sections
-        : [];
-      const questionSectionNames = [
-        ...new Set(initialQuestions.map((q) => q.section || "General")),
-      ];
-      const timingPolicy = preloadedTest.timingPolicy || null;
-      const policySectional =
-        timingPolicy &&
-        timingPolicy.mode !== "untimed" &&
-        Boolean(timingPolicy.hasSectionalTiming);
-      const useSectionalTimer =
-        sectionalTimerParam === "on" ||
-        (sectionalTimerParam !== "off" &&
-          (policySectional ||
-            Boolean(
-              preloadedTest.hasSectionalTiming ||
-              preloadedTest.has_sectional_timing ||
-              preloadedTest.sectionalTiming ||
-              preloadedTest.enableSectionalTiming,
-            )));
-      const sectionTimeLimits = {
-        ...(useSectionalTimer && timingPolicy?.sectionAllotments
-          ? timingPolicy.sectionAllotments
-          : {}),
-      };
-      if (useSectionalTimer) {
-        const fallbackMinutes =
-          (Number(preloadedTest.duration) || 60) /
-          Math.max(questionSectionNames.length, 1);
-        questionSectionNames.forEach((sectionName) => {
-          const config = configuredSections.find(
-            (section) =>
-              String(
-                section.name || section.title || section.subject || "",
-              ).toLowerCase() === String(sectionName).toLowerCase(),
-          );
-          const testTotalMinutes = Number(preloadedTest?.duration) || 60;
-          const rawDuration = Number(
-            config?.duration ?? config?.durationMinutes,
-          );
-          const rawLimit = Number(config?.timeLimit ?? config?.time_limit);
-          let secMinutes = null;
-          if (rawDuration > 0 && rawDuration <= testTotalMinutes) {
-            secMinutes = rawDuration;
-          } else if (rawDuration >= 60) {
-            secMinutes = Math.round(rawDuration / 60);
-          } else if (rawLimit > 0) {
-            secMinutes = rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
-          }
-          const finalMinutes =
-            secMinutes && secMinutes > 0 ? secMinutes : fallbackMinutes;
-          // fallbackMinutes is an unrounded division (duration / sectionCount),
-          // so `finalMinutes * 60` can be fractional (e.g. 771.4285714) and the
-          // formatter would then render "12:51.428571428571". Round to whole
-          // seconds at the source. Policy allotments (already keyed by id and
-          // name) take precedence over the local fallback.
-          if (sectionTimeLimits[sectionName] === undefined) {
-            sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
-          }
-        });
-      }
+      const { sectionalTimerEnabled, sectionTimeLimits } =
+        resolveSectionalTiming(
+          preloadedTest,
+          initialQuestions,
+          sectionalTimerParam,
+        );
       return {
         ...preloadedTest,
         sectionTimeLimits,
-        sectionalTimerEnabled: useSectionalTimer,
+        sectionalTimerEnabled,
       };
     }
     return null;
@@ -450,7 +488,7 @@ function TestInterface() {
     if (!reviewMode && preloadedTest?.duration) {
       if (preloadedAttemptData?.timeSpent > 0) {
         return Math.max(
-          1,
+          0,
           (preloadedTest.duration || 60) * 60 - preloadedAttemptData.timeSpent,
         );
       }
@@ -459,7 +497,9 @@ function TestInterface() {
     return 0;
   });
   const [showPalette, setShowPalette] = useState(false);
-  const [reviewFilter, setReviewFilter] = useState(["all"]);
+  const [reviewFilter, setReviewFilter] = useState(() =>
+    normalizeInitialReviewFilter(location.state?.initialFilter),
+  );
   const [language, setLanguage] = useState(() => {
     const saved = localStorage.getItem("trstprep_language");
     const lang = saved === "hi" ? "hi" : "en";
@@ -489,6 +529,7 @@ function TestInterface() {
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [showSubmitSummary, setShowSubmitSummary] = useState(false);
   const [summaryAnsweringSeconds, setSummaryAnsweringSeconds] = useState(0);
+  const [summarySectionTimers, setSummarySectionTimers] = useState(null);
   const summaryTimeRef = useRef(null);
   const pauseDialogRef = useRef(null);
   const submitDialogRef = useRef(null);
@@ -598,12 +639,72 @@ function TestInterface() {
     }
   };
 
-  // Question time tracking
+  // Question time tracking (sub-second millisecond refs prevent Math.floor drift)
   const [questionTimers, setQuestionTimers] = useState({});
-  const [sectionTimers, setSectionTimers] = useState({});
+  const questionTimersMsRef = useRef({});
+  const sectionTimersMsRef = useRef({});
+  const activeQuestionIndexRef = useRef(0);
+  const pausedRemainingMsRef = useRef(null);
+  const serverDeadlineAnchoredRef = useRef(false);
   const questionStartTimeRef = useRef(null);
   const expiredAutoSubmitRef = useRef(null);
+  const openedAlreadyExpiredRef = useRef(false);
+  const lastTrackedVisitRef = useRef(null);
+  const prevQuestionIndexRef = useRef(null);
+  const lastExpiredSectionToastRef = useRef(null);
+  const failedSectionStartToastsRef = useRef(new Set());
+  const lastAttemptIdRef = useRef(preloadedAttemptData?.attemptId ?? null);
+  const lastRouteKeyRef = useRef(`${testId}:${reviewMode}`);
+  const mountedRef = useRef(true);
+  const autoSubmitRetryCountRef = useRef(0);
+  const autoSubmitRetryTimerRef = useRef(null);
+  const [autoSubmitFailed, setAutoSubmitFailed] = useState(false);
   const lastSaveRef = useRef(Date.now());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (autoSubmitRetryTimerRef.current) {
+        clearTimeout(autoSubmitRetryTimerRef.current);
+        autoSubmitRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset attempt-scoped refs on SPA navigation without unmount
+  useEffect(() => {
+    const nextRouteKey = `${testId}:${reviewMode}`;
+    if (lastRouteKeyRef.current === nextRouteKey) return;
+    lastRouteKeyRef.current = nextRouteKey;
+    serverDeadlineAnchoredRef.current = false;
+    pausedRemainingMsRef.current = null;
+    expiredAutoSubmitRef.current = null;
+    openedAlreadyExpiredRef.current = false;
+    questionTimersMsRef.current = {};
+    sectionTimersMsRef.current = {};
+    summaryTimeRef.current = null;
+    questionStartTimeRef.current = null;
+    activeQuestionIndexRef.current = 0;
+    lastTrackedVisitRef.current = null;
+    prevQuestionIndexRef.current = null;
+    lastExpiredSectionToastRef.current = null;
+    failedSectionStartToastsRef.current = new Set();
+    lastAttemptIdRef.current = null;
+    submitGuardRef.current = false;
+    autoSubmitRetryCountRef.current = 0;
+    if (autoSubmitRetryTimerRef.current) {
+      clearTimeout(autoSubmitRetryTimerRef.current);
+      autoSubmitRetryTimerRef.current = null;
+    }
+    setAutoSubmitFailed(false);
+    setQuestionTimers({});
+    setSummarySectionTimers(null);
+    setShowSubmitSummary(false);
+    setReviewFilter(
+      normalizeInitialReviewFilter(location.state?.initialFilter),
+    );
+  }, [testId, reviewMode, location.state?.initialFilter]);
 
   const configuredSectionalTimer = Boolean(
     test?.sectionalTimerEnabled ||
@@ -656,34 +757,88 @@ function TestInterface() {
   // Adaptive difficulty for the current question's topic
   const currentTopicId =
     questions[currentQuestion]?.topicId || questions[currentQuestion]?.topic_id;
-  const {
-    level: adaptiveLevel,
-    score: adaptiveScore,
-    submitPerformance,
-  } = useAdaptiveDifficulty(currentTopicId);
+  const { level: adaptiveLevel, score: adaptiveScore } =
+    useAdaptiveDifficulty(currentTopicId);
+
+  const flushActiveQuestionTime = useCallback(
+    (now = Date.now(), targetIdx = activeQuestionIndexRef.current) => {
+      const started = questionStartTimeRef.current;
+      if (!started || targetIdx < 0 || !questions[targetIdx]) return 0;
+      const deltaMs = Math.max(0, now - started);
+      const secName = questions[targetIdx]?.section || "General";
+      const nextQMs = (questionTimersMsRef.current[targetIdx] || 0) + deltaMs;
+      const nextSecMs = (sectionTimersMsRef.current[secName] || 0) + deltaMs;
+      questionTimersMsRef.current[targetIdx] = nextQMs;
+      sectionTimersMsRef.current[secName] = nextSecMs;
+      questionStartTimeRef.current = now;
+      setQuestionTimers((prev) => ({
+        ...prev,
+        [targetIdx]: Math.round(nextQMs / 1000),
+      }));
+      return deltaMs;
+    },
+    [questions],
+  );
 
   const computeSectionTimers = useCallback(
-    (timers = questionTimers) => {
-      const computed = {};
-      Object.entries(timers).forEach(([key, value]) => {
-        if (String(key).includes("_visits")) return;
-        const index = Number.parseInt(key, 10);
-        if (!Number.isInteger(index)) return;
-        const section = questions[index]?.section || "General";
-        computed[section] = (computed[section] || 0) + (Number(value) || 0);
-      });
-      // Add current active question's unsaved time to its section
-      if (questionStartTimeRef.current && questions[currentQuestion]) {
-        const activeSection = questions[currentQuestion].section || "General";
-        const elapsed = Math.floor(
-          (Date.now() - questionStartTimeRef.current) / 1000,
-        );
-        computed[activeSection] = (computed[activeSection] || 0) + elapsed;
+    (timers = null) => {
+      const computedMs = {};
+      if (timers !== null) {
+        Object.entries(timers).forEach(([key, value]) => {
+          if (String(key).includes("_visits")) return;
+          const index = Number.parseInt(key, 10);
+          if (!Number.isInteger(index)) return;
+          const section = questions[index]?.section || "General";
+          computedMs[section] =
+            (computedMs[section] || 0) + (Number(value) || 0) * 1000;
+        });
+      } else {
+        Object.entries(sectionTimersMsRef.current).forEach(([sec, ms]) => {
+          computedMs[sec] = Number(ms) || 0;
+        });
       }
+      // Add current active question's unsaved time in ms before rounding once
+      const activeIdx = activeQuestionIndexRef.current;
+      if (questionStartTimeRef.current && questions[activeIdx]) {
+        const activeSection = questions[activeIdx].section || "General";
+        const elapsedMs = Math.max(
+          0,
+          Date.now() - questionStartTimeRef.current,
+        );
+        computedMs[activeSection] =
+          (computedMs[activeSection] || 0) + elapsedMs;
+      }
+      const computed = {};
+      Object.entries(computedMs).forEach(([sec, ms]) => {
+        computed[sec] = Math.round(ms / 1000);
+      });
       return computed;
     },
-    [questionTimers, questions, currentQuestion],
+    [questions],
   );
+
+  const getRoundedQuestionTimers = useCallback(() => {
+    const snapshotMs = { ...questionTimersMsRef.current };
+    const activeIdx = activeQuestionIndexRef.current;
+    if (
+      questionStartTimeRef.current &&
+      activeIdx >= 0 &&
+      questions[activeIdx]
+    ) {
+      const elapsedMs = Math.max(0, Date.now() - questionStartTimeRef.current);
+      snapshotMs[activeIdx] = (Number(snapshotMs[activeIdx]) || 0) + elapsedMs;
+    }
+    const rounded = {};
+    Object.entries(snapshotMs).forEach(([key, ms]) => {
+      const idx = Number.parseInt(key, 10);
+      if (!Number.isInteger(idx) || idx < 0) return;
+      const numericMs = Number(ms);
+      if (Number.isFinite(numericMs) && numericMs >= 0) {
+        rounded[idx] = Math.round(numericMs / 1000);
+      }
+    });
+    return rounded;
+  }, [questions]);
 
   // Fetch test and questions from API
   useEffect(() => {
@@ -811,19 +966,6 @@ function TestInterface() {
                 (rawResultData.timeSpent || rawResultData.timeTaken || 0) / 60,
               ),
             });
-            const rawInitialIdx = Number(location.state?.initialQuestionIndex);
-            const startIdx =
-              Number.isInteger(rawInitialIdx) &&
-              rawInitialIdx >= 0 &&
-              rawInitialIdx < finalQuestions.length
-                ? rawInitialIdx
-                : 0;
-            setQuestions(finalQuestions);
-            setCurrentQuestion(startIdx);
-            setCurrentSection(finalQuestions[startIdx]?.section || "General");
-            setVisitedQuestions(
-              new Set(finalQuestions.map((_, index) => index)),
-            );
             const restoredAnswers = {};
             finalQuestions.forEach((question, index) => {
               if (!isAttemptAnswerBlank(question, question.userAnswer)) {
@@ -841,6 +983,49 @@ function TestInterface() {
               }
             });
             setMarkedForReview(markedSet);
+
+            const initialFilterList = normalizeInitialReviewFilter(
+              location.state?.initialFilter,
+            );
+            setReviewFilter(initialFilterList);
+            const rawInitialIdx = location.state?.initialQuestionIndex;
+            const hasExplicitIndex =
+              rawInitialIdx !== undefined &&
+              rawInitialIdx !== null &&
+              rawInitialIdx !== "" &&
+              Number.isInteger(Number(rawInitialIdx)) &&
+              Number(rawInitialIdx) >= 0 &&
+              Number(rawInitialIdx) < finalQuestions.length;
+            let startIdx = hasExplicitIndex ? Number(rawInitialIdx) : 0;
+            if (
+              !hasExplicitIndex &&
+              !initialFilterList.includes("all") &&
+              initialFilterList.length > 0
+            ) {
+              const matchedIdx = finalQuestions.findIndex((q, idx) => {
+                const ans = restoredAnswers[idx];
+                const isAns = !isAttemptAnswerBlank(q, ans);
+                const isRev = markedSet.has(idx) || Boolean(q?.isMarked);
+                const isCorr = isAns && isReviewAnswerCorrect(q, ans);
+                const isWr = isAns && !isCorr;
+                const isSkip = !isAns;
+                return initialFilterList.some((f) => {
+                  if (f === "attempted") return isAns;
+                  if (f === "correct") return isCorr;
+                  if (f === "wrong") return isWr;
+                  if (f === "skipped" || f === "unattempted") return isSkip;
+                  if (f === "marked") return isRev;
+                  return false;
+                });
+              });
+              if (matchedIdx !== -1) startIdx = matchedIdx;
+            }
+            setQuestions(finalQuestions);
+            setCurrentQuestion(startIdx);
+            setCurrentSection(finalQuestions[startIdx]?.section || "General");
+            setVisitedQuestions(
+              new Set(finalQuestions.map((_, index) => index)),
+            );
             setTimeLeft(0);
             questionStartTimeRef.current = null;
             return;
@@ -900,54 +1085,14 @@ function TestInterface() {
           }
           setTimeLeft((testData.duration || 60) * 60);
 
-          const useSectionalTimer =
-            sectionalTimerParam === "on" ||
-            (sectionalTimerParam !== "off" &&
-              Boolean(
-                testData.hasSectionalTiming ||
-                testData.has_sectional_timing ||
-                testData.sectionalTiming ||
-                testData.enableSectionalTiming,
-              ));
-          const configuredSections = Array.isArray(testData.sections)
-            ? testData.sections
-            : [];
-          const questionSectionNames = [
-            ...new Set(finalQuestions.map((q) => q.section || "General")),
-          ];
-          const sectionTimeLimits = {};
-          if (useSectionalTimer) {
-            const fallbackMinutes =
-              (Number(testData.duration) || 60) /
-              Math.max(questionSectionNames.length, 1);
-            questionSectionNames.forEach((sectionName) => {
-              const config = configuredSections.find(
-                (section) =>
-                  String(
-                    section.name || section.title || section.subject || "",
-                  ).toLowerCase() === String(sectionName).toLowerCase(),
-              );
-              const testTotalMinutes = Number(testData.duration) || 60;
-              const rawDuration = Number(
-                config?.duration ?? config?.durationMinutes,
-              );
-              const rawLimit = Number(config?.timeLimit ?? config?.time_limit);
-              let secMinutes = null;
-              if (rawDuration > 0 && rawDuration <= testTotalMinutes) {
-                secMinutes = rawDuration;
-              } else if (rawDuration >= 60) {
-                secMinutes = Math.round(rawDuration / 60);
-              } else if (rawLimit > 0) {
-                secMinutes =
-                  rawLimit >= 60 ? Math.round(rawLimit / 60) : rawLimit;
-              }
-              const finalMinutes =
-                secMinutes && secMinutes > 0 ? secMinutes : fallbackMinutes;
-              // See note above: round to whole seconds, else the countdown
-              // renders a raw float.
-              sectionTimeLimits[sectionName] = Math.round(finalMinutes * 60);
-            });
-          }
+          const {
+            sectionalTimerEnabled: useSectionalTimer,
+            sectionTimeLimits,
+          } = resolveSectionalTiming(
+            testData,
+            finalQuestions,
+            sectionalTimerParam,
+          );
           setTest({
             ...testData,
             sectionTimeLimits,
@@ -957,6 +1102,29 @@ function TestInterface() {
           setCurrentSection(finalQuestions[0].section);
         }
 
+        if (
+          String(lastAttemptIdRef.current) !== String(attemptData.attemptId)
+        ) {
+          lastAttemptIdRef.current = attemptData.attemptId;
+          serverDeadlineAnchoredRef.current = false;
+          pausedRemainingMsRef.current = null;
+          expiredAutoSubmitRef.current = null;
+          openedAlreadyExpiredRef.current = false;
+          questionTimersMsRef.current = {};
+          sectionTimersMsRef.current = {};
+          summaryTimeRef.current = null;
+          lastTrackedVisitRef.current = null;
+          prevQuestionIndexRef.current = null;
+          lastExpiredSectionToastRef.current = null;
+          failedSectionStartToastsRef.current = new Set();
+          autoSubmitRetryCountRef.current = 0;
+          if (autoSubmitRetryTimerRef.current) {
+            clearTimeout(autoSubmitRetryTimerRef.current);
+            autoSubmitRetryTimerRef.current = null;
+          }
+          setAutoSubmitFailed(false);
+          setQuestionTimers({});
+        }
         const scope = offlineScope(accountKey, attemptData.attemptId);
         const revision = saveSeq(attemptData.clientSeq);
         const session = { scope, revision, conflict: false, pending: null };
@@ -969,19 +1137,25 @@ function TestInterface() {
         {
           if (attemptData.serverEndTime) {
             const endMs = new Date(attemptData.serverEndTime).getTime();
-            const remainingFromEnd = Math.max(
-              0,
-              Math.ceil((endMs - Date.now()) / 1000),
-            );
-            setTimeLeft(remainingFromEnd);
-            endTimeRef.current = endMs;
+            const serverNowMs = attemptData.serverTime
+              ? new Date(attemptData.serverTime).getTime()
+              : Date.now();
+            const remainingFromEndMs = Math.max(0, endMs - serverNowMs);
+            openedAlreadyExpiredRef.current = endMs <= serverNowMs;
+            endTimeRef.current = Date.now() + remainingFromEndMs;
+            pausedRemainingMsRef.current = remainingFromEndMs;
+            serverDeadlineAnchoredRef.current = true;
+            setTimeLeft(Math.ceil(remainingFromEndMs / 1000));
           } else if (attemptData.timeSpent > 0) {
             const calculatedLeft = Math.max(
-              1,
+              0,
               (testData.duration || 60) * 60 - attemptData.timeSpent,
             );
-            setTimeLeft(calculatedLeft);
+            openedAlreadyExpiredRef.current = calculatedLeft <= 0;
             endTimeRef.current = Date.now() + calculatedLeft * 1000;
+            pausedRemainingMsRef.current = calculatedLeft * 1000;
+            serverDeadlineAnchoredRef.current = true;
+            setTimeLeft(calculatedLeft);
           }
           const serverAnswers = {};
           const validIndex = (index) =>
@@ -1076,7 +1250,12 @@ function TestInterface() {
           attemptData.sectionTimers &&
           typeof attemptData.sectionTimers === "object"
         ) {
-          setSectionTimers(attemptData.sectionTimers);
+          const seededMs = {};
+          Object.entries(attemptData.sectionTimers).forEach(([sec, secVal]) => {
+            const num = Number(secVal);
+            if (Number.isFinite(num) && num >= 0) seededMs[sec] = num * 1000;
+          });
+          sectionTimersMsRef.current = seededMs;
         }
       } catch (error) {
         if (isCancel(error)) return;
@@ -1172,8 +1351,15 @@ function TestInterface() {
   useEffect(() => {
     if (reviewMode || loading || !test || isPaused || showPauseModal) return;
 
-    // Only a real pause suspends the timer; the submit summary does not.
-    endTimeRef.current = Date.now() + timeLeft * 1000;
+    // Only a real pause suspends the timer; preserve server-anchored deadline
+    // and exact remaining milliseconds instead of overwriting from integer timeLeft.
+    if (pausedRemainingMsRef.current != null) {
+      endTimeRef.current = Date.now() + pausedRemainingMsRef.current;
+      pausedRemainingMsRef.current = null;
+    } else if (!serverDeadlineAnchoredRef.current) {
+      endTimeRef.current = Date.now() + timeLeft * 1000;
+      serverDeadlineAnchoredRef.current = true;
+    }
 
     const tick = () => {
       const remaining = Math.max(0, endTimeRef.current - Date.now());
@@ -1215,7 +1401,8 @@ function TestInterface() {
     handleSubmit,
   ]);
 
-  // Monitor section time limits
+  // Monitor section time limits (via ref so dependencies stay complete without TDZ)
+  const sectionMonitorHandlersRef = useRef({});
   useEffect(() => {
     if (
       reviewMode ||
@@ -1229,31 +1416,51 @@ function TestInterface() {
     )
       return;
 
-    const remaining = getSectionTimeRemaining(currentSection);
+    const {
+      getSectionTimeRemaining: getSecRem,
+      changeSection: switchSec,
+      handleSubmit: doSubmit,
+    } = sectionMonitorHandlersRef.current;
+    if (!getSecRem || !switchSec || !doSubmit) return;
+
+    const remaining = getSecRem(currentSection);
     if (remaining !== null && remaining <= 0) {
-      toast.error(
-        `Time has expired for section "${currentSection}". Switching to the next section.`,
-        { duration: 4000, icon: "⏱️" },
-      );
+      const currentIdx = sections.indexOf(currentSection);
+      const candidateSections =
+        !allowBackwardNavigation && currentIdx >= 0
+          ? sections.slice(currentIdx + 1)
+          : sections;
 
       // Find the next section that is not expired
-      const unexpiredSection = sections.find((sec) => {
-        const rem = getSectionTimeRemaining(sec);
+      const unexpiredSection = candidateSections.find((sec) => {
+        if (sec === currentSection) return false;
+        const rem = getSecRem(sec);
         return rem === null || rem > 0;
       });
 
       if (unexpiredSection) {
-        changeSection(unexpiredSection);
-      } else {
+        if (lastExpiredSectionToastRef.current !== currentSection) {
+          lastExpiredSectionToastRef.current = currentSection;
+          toast.error(
+            `Time has expired for section "${currentSection}". Switching to the next section.`,
+            { duration: 4000, icon: "⏱️" },
+          );
+        }
+        switchSec(unexpiredSection);
+      } else if (attemptId && expiredAutoSubmitRef.current !== attemptId) {
+        expiredAutoSubmitRef.current = attemptId;
         toast.error("All section time limits have expired. Submitting test.", {
           duration: 4000,
         });
-        handleSubmit();
+        doSubmit();
       }
     }
   }, [
     timeLeft,
     currentSection,
+    sections,
+    allowBackwardNavigation,
+    attemptId,
     reviewMode,
     loading,
     test,
@@ -1282,6 +1489,7 @@ function TestInterface() {
       testId,
       attemptId,
       computeSectionTimers,
+      getRoundedQuestionTimers,
       currentSection,
       sectionalTimerEnabled,
       accountKey,
@@ -1317,7 +1525,11 @@ function TestInterface() {
       testId: actualTestId,
       body: {
         attemptId: state.attemptId,
-        answers: serializeAttemptAnswers(state.questions, snapshot.answers),
+        answers: serializeAttemptAnswers(
+          state.questions,
+          snapshot.answers,
+          state.getRoundedQuestionTimers?.() ?? {},
+        ),
         timeSpent: Math.max(
           0,
           (state.test.duration || 60) * 60 - state.timeLeft,
@@ -1503,10 +1715,7 @@ function TestInterface() {
 
   // Question status
   const getQuestionStatus = (index) => {
-    const isAnswered =
-      answers[index] !== undefined &&
-      answers[index] !== null &&
-      answers[index] !== "";
+    const isAnswered = !isAttemptAnswerBlank(questions[index], answers[index]);
     const isReview = markedForReview.has(index);
     const isVisited = visitedQuestions.has(index);
     const _isCurrent = currentQuestion === index;
@@ -1525,15 +1734,6 @@ function TestInterface() {
     if (isVisited && !isAnswered) return "p-not-answered";
     return "p-not-visited";
   };
-
-  // Track time spent on current question
-  const trackQuestionTime = useCallback(() => {
-    if (!questionStartTimeRef.current) return 0;
-    const spent = Math.floor(
-      (Date.now() - questionStartTimeRef.current) / 1000,
-    );
-    return spent;
-  }, []);
 
   const saveQuestionProgress = useCallback(async () => {
     if (reviewMode || !attemptId) return;
@@ -1563,41 +1763,61 @@ function TestInterface() {
   // Handle pause
   const handlePause = useCallback(async () => {
     if (reviewMode || !attemptId) return;
+    if (showSubmitSummary) {
+      toast("Close the submit summary before pausing.", { icon: "ℹ️" });
+      return;
+    }
 
     try {
-      // Save current question time
-      const currentQt = {
-        questionId:
-          questions[currentQuestion]?.id ||
-          questions[currentQuestion]?._id ||
-          currentQuestion,
-        timeSpent: questionTimers[currentQuestion] || 0,
-        timeSpentDelta: trackQuestionTime(),
-        visits: questionTimers[`${currentQuestion}_visits`] || 0,
-        newVisit: false,
-      };
+      const now = Date.now();
+      const flushedDeltaMs = flushActiveQuestionTime(now, currentQuestion);
+      const allQuestionTimers = questions
+        .map((q, idx) => ({
+          questionId: q?.id || q?._id || idx,
+          timeSpent: Math.round((questionTimersMsRef.current[idx] || 0) / 1000),
+          timeSpentDelta:
+            idx === currentQuestion ? Math.round(flushedDeltaMs / 1000) : 0,
+          visits: questionTimers[`${idx}_visits`] || 0,
+          newVisit: false,
+        }))
+        .filter(
+          (entry, idx) =>
+            entry.timeSpent > 0 || entry.visits > 0 || idx === currentQuestion,
+        );
 
       await apiClient.post("/api/attempt/pause", {
         attemptId,
         remainingTime: timeLeft,
         currentQuestionIndex: currentQuestion,
-        questionTimers: [currentQt],
+        questionTimers: allQuestionTimers,
+        sectionTimers: computeSectionTimers(),
       });
 
+      pausedRemainingMsRef.current = Math.max(
+        0,
+        endTimeRef.current - Date.now(),
+      );
+      questionStartTimeRef.current = null;
       setIsPaused(true);
       setShowPauseModal(true);
-      questionStartTimeRef.current = null;
       await logAntiCheatEvent("pause", { timeLeft });
-    } catch {
-      // pause failed silently
+    } catch (err) {
+      toast.error(
+        err?.details?.message ||
+          err?.message ||
+          "Failed to pause test. Please try again.",
+      );
     }
   }, [
+    reviewMode,
     attemptId,
+    showSubmitSummary,
     timeLeft,
     currentQuestion,
     questions,
     questionTimers,
-    trackQuestionTime,
+    flushActiveQuestionTime,
+    computeSectionTimers,
     logAntiCheatEvent,
   ]);
 
@@ -1632,28 +1852,69 @@ function TestInterface() {
       });
       const data = response.data?.data;
 
-      if (data?.remainingTime) {
-        setTimeLeft(data.remainingTime);
+      if (
+        data?.remainingTime !== undefined &&
+        data?.remainingTime !== null &&
+        data?.remainingTime !== "" &&
+        Number.isFinite(Number(data.remainingTime)) &&
+        Number(data.remainingTime) >= 0
+      ) {
+        const restoredRemaining = Math.max(0, Number(data.remainingTime));
+        setTimeLeft(restoredRemaining);
+        pausedRemainingMsRef.current = restoredRemaining * 1000;
       }
 
       // Reset the start time reference BEFORE computing section timers,
       // so the paused wall-clock duration is NOT folded into active section timers
       questionStartTimeRef.current = Date.now();
+      activeQuestionIndexRef.current = currentQuestion;
 
-      // Restore question timers from server
-      if (data?.questionAttempts) {
-        const restoredTimers = {};
+      // Merge restored question/section timers from server without wiping local non-paused timers
+      if (Array.isArray(data?.questionAttempts)) {
+        const mergedQMs = { ...questionTimersMsRef.current };
+        const mergedSecMs = { ...sectionTimersMsRef.current };
+        const sectionSumFromQuestions = {};
+
         data.questionAttempts.forEach((qa) => {
           const questionIndex = questions.findIndex(
             (question) =>
               String(question.id || question._id) === String(qa.questionId),
           );
           if (questionIndex >= 0) {
-            restoredTimers[questionIndex] = qa.timeSpentSeconds || 0;
+            const serverSecVal = Number(qa.timeSpentSeconds);
+            const serverMs =
+              Number.isFinite(serverSecVal) && serverSecVal >= 0
+                ? serverSecVal * 1000
+                : 0;
+            mergedQMs[questionIndex] = Math.max(
+              Number(mergedQMs[questionIndex]) || 0,
+              serverMs,
+            );
           }
         });
-        setQuestionTimers(restoredTimers);
-        setSectionTimers(computeSectionTimers(restoredTimers));
+
+        questions.forEach((q, idx) => {
+          const secName = q?.section || "General";
+          sectionSumFromQuestions[secName] =
+            (sectionSumFromQuestions[secName] || 0) +
+            (Number(mergedQMs[idx]) || 0);
+        });
+        Object.entries(sectionSumFromQuestions).forEach(([secName, sumMs]) => {
+          mergedSecMs[secName] = Math.max(
+            Number(mergedSecMs[secName]) || 0,
+            sumMs,
+          );
+        });
+
+        questionTimersMsRef.current = mergedQMs;
+        sectionTimersMsRef.current = mergedSecMs;
+        setQuestionTimers((prev) => {
+          const next = { ...prev };
+          Object.entries(mergedQMs).forEach(([idx, ms]) => {
+            next[idx] = Math.round(Number(ms) / 1000);
+          });
+          return next;
+        });
       }
 
       setIsPaused(false);
@@ -1662,14 +1923,19 @@ function TestInterface() {
       // Re-request fullscreen here: this callback fires from a button click
       // so it qualifies as a user gesture — the browser will allow it.
       requestFullscreenSafely();
-    } catch {
-      // resume failed silently
+    } catch (err) {
+      toast.error(
+        err?.details?.message ||
+          err?.message ||
+          "Failed to resume test. Please try again.",
+      );
     }
   }, [
+    reviewMode,
     attemptId,
+    currentQuestion,
     logAntiCheatEvent,
     questions,
-    computeSectionTimers,
     requestFullscreenSafely,
   ]);
 
@@ -1885,28 +2151,27 @@ function TestInterface() {
     return () => window.removeEventListener("keydown", listener);
   }, [reviewMode, loading, isPaused, showPauseModal, showSubmitSummary]);
 
-  // Track question time when changing questions
+  // Persist progress & track visits when changing questions.
+  // Elapsed time is flushed cleanly in goToQuestion / handlePause / confirmSubmit
+  // using millisecond refs so it is always credited to the previous question.
   useEffect(() => {
     if (reviewMode || loading || isPaused || questions.length === 0) return;
 
-    // Save previous question time
-    const savePrevQuestionTime = async () => {
-      if (questionStartTimeRef.current && currentQuestion >= 0) {
-        const timeSpent = Math.floor(
-          (Date.now() - questionStartTimeRef.current) / 1000,
-        );
-        setQuestionTimers((prev) => ({
-          ...prev,
-          [currentQuestion]: (prev[currentQuestion] || 0) + timeSpent,
-        }));
+    activeQuestionIndexRef.current = currentQuestion;
+    if (!questionStartTimeRef.current) {
+      questionStartTimeRef.current = Date.now();
+    }
 
-        // Save to server
-        await saveQuestionProgress();
-      }
-    };
+    const visitKey = `${attemptId || "none"}:${currentQuestion}`;
+    if (lastTrackedVisitRef.current === visitKey) return;
+    const prevIdx = prevQuestionIndexRef.current;
+    lastTrackedVisitRef.current = visitKey;
+    prevQuestionIndexRef.current = currentQuestion;
 
-    savePrevQuestionTime();
-    questionStartTimeRef.current = Date.now();
+    // Only autosave on navigation when there are unsaved local edits
+    if (autosaveSessionRef.current?.pending) {
+      void saveQuestionProgress();
+    }
 
     // Increment visit count for new question
     setQuestionTimers((prev) => ({
@@ -1915,12 +2180,23 @@ function TestInterface() {
         (prev[`${currentQuestion}_visits`] || 0) + 1,
     }));
 
-    // Log question change
-    logAntiCheatEvent("question_change", {
-      from: currentQuestion - 1,
-      to: currentQuestion,
-    });
-  }, [currentQuestion]);
+    // Log question change (skip initial landing when there is no previous question)
+    if (prevIdx !== null && prevIdx !== currentQuestion) {
+      void logAntiCheatEvent("question_change", {
+        from: prevIdx,
+        to: currentQuestion,
+      });
+    }
+  }, [
+    currentQuestion,
+    loading,
+    reviewMode,
+    isPaused,
+    questions.length,
+    attemptId,
+    saveQuestionProgress,
+    logAntiCheatEvent,
+  ]);
 
   // Removed: duplicate 10s save interval (was writing to /api/attempt/save-progress)
   // Autosave via PUT /api/tests/:id/autosave handles all persistence
@@ -1934,28 +2210,17 @@ function TestInterface() {
       return;
     }
 
-    // Save time spent on current question
-    if (questionStartTimeRef.current) {
-      const spent = Math.floor(
-        (Date.now() - questionStartTimeRef.current) / 1000,
-      );
-      setQuestionTimers((prev) => ({
-        ...prev,
-        [currentQuestion]: (prev[currentQuestion] || 0) + spent,
-      }));
-      setSectionTimers((prev) => ({
-        ...prev,
-        [questions[currentQuestion]?.section || "General"]:
-          (prev[questions[currentQuestion]?.section || "General"] || 0) + spent,
-      }));
-    }
+    // Flush exact ms spent on the departing question before switching
+    const now = Date.now();
+    flushActiveQuestionTime(now, currentQuestion);
 
+    activeQuestionIndexRef.current = index;
     setCurrentQuestion(index);
     setVisitedQuestions((prev) => new Set([...prev, index]));
     setShowPalette(false);
 
     // Reset start time for new question
-    questionStartTimeRef.current = Date.now();
+    questionStartTimeRef.current = now;
 
     // Update section if needed
     if (targetSection !== currentSection) {
@@ -1984,7 +2249,7 @@ function TestInterface() {
         return true;
       }
       const ans = answers[idx];
-      const isAnswered = ans !== undefined && ans !== null && ans !== "";
+      const isAnswered = !isAttemptAnswerBlank(questions[idx], ans);
       const isReview =
         markedForReview.has(idx) || Boolean(questions[idx]?.isMarked);
       const isCorrect =
@@ -2014,7 +2279,7 @@ function TestInterface() {
 
     questions.forEach((q, idx) => {
       const ans = answers[idx];
-      const isAnswered = ans !== undefined && ans !== null && ans !== "";
+      const isAnswered = !isAttemptAnswerBlank(q, ans);
       const isRev = markedForReview.has(idx) || Boolean(q?.isMarked);
       if (isAnswered) {
         attempted++;
@@ -2124,8 +2389,7 @@ function TestInterface() {
   );
 
   // Server-authoritative timing: record section starts with the server so
-  // deadlines/elapsed are measured server-side at submit (fire-and-forget;
-  // failures never block answering).
+  // deadlines/elapsed are measured server-side at submit.
   const recordSectionStart = useCallback(
     (section) => {
       if (reviewMode || !attemptId || !section) return;
@@ -2134,9 +2398,20 @@ function TestInterface() {
           `/api/tests/${testId}/attempts/${attemptId}/sections/${encodeURIComponent(section)}/start`,
           {},
         )
-        .catch(() => {});
+        .catch(() => {
+          if (
+            sectionalTimerEnabled &&
+            !failedSectionStartToastsRef.current.has(section)
+          ) {
+            failedSectionStartToastsRef.current.add(section);
+            toast.error(
+              `Could not sync start time for section "${section}". Check your connection before submitting.`,
+              { duration: 5000 },
+            );
+          }
+        });
     },
-    [reviewMode, attemptId, testId],
+    [reviewMode, attemptId, testId, sectionalTimerEnabled],
   );
 
   useEffect(() => {
@@ -2158,6 +2433,8 @@ function TestInterface() {
       toast.error(`The section "${section}" has expired.`);
       return;
     }
+    const now = Date.now();
+    flushActiveQuestionTime(now, activeQuestionIndexRef.current);
     setCurrentSection(section);
     recordSectionStart(section);
     // Find first question of this section (prefer matching filter in review mode)
@@ -2176,6 +2453,9 @@ function TestInterface() {
     }
     if (targetIdx !== -1) {
       goToQuestion(targetIdx);
+    } else {
+      activeQuestionIndexRef.current = -1;
+      questionStartTimeRef.current = null;
     }
   };
 
@@ -2183,12 +2463,18 @@ function TestInterface() {
   // seeded from a stale server attempt / local offline buffer whose indices no
   // longer line up with the current question set, which previously rendered a
   // negative "not visited" tile in the palette.
+  const answeredCount = useMemo(
+    () =>
+      questions.reduce(
+        (count, q, idx) =>
+          count + (isAttemptAnswerBlank(q, answers[idx]) ? 0 : 1),
+        0,
+      ),
+    [questions, answers],
+  );
   const stats = {
-    answered: Object.keys(answers).length,
-    notAnswered: Math.max(
-      0,
-      visitedQuestions.size - Object.keys(answers).length,
-    ),
+    answered: answeredCount,
+    notAnswered: Math.max(0, visitedQuestions.size - answeredCount),
     notVisited: Math.max(0, questions.length - visitedQuestions.size),
     review: markedForReview.size,
     correct: reviewFilterCounts.correct,
@@ -2200,11 +2486,12 @@ function TestInterface() {
     if (reviewMode) return null;
     const limit = test?.sectionTimeLimits?.[section];
     if (!limit) return null;
-    let spent = sectionTimers[section] || 0;
+    let spentMs = Number(sectionTimersMsRef.current[section] || 0);
     if (section === currentSection && questionStartTimeRef.current) {
-      spent += Math.floor((Date.now() - questionStartTimeRef.current) / 1000);
+      spentMs += Math.max(0, Date.now() - questionStartTimeRef.current);
     }
-    return Math.max(0, limit - spent);
+    const remaining = Math.max(0, limit - Math.floor(spentMs / 1000));
+    return Math.min(remaining, Math.max(0, timeLeft));
   };
 
   const getSectionTimeColor = (remaining) => {
@@ -2313,10 +2600,20 @@ function TestInterface() {
       summary.openedAt === null
         ? 0
         : Math.max(0, Math.min(now, deadline) - summary.openedAt);
-    return Math.max(
+    const rawAnsweringMs = Math.max(
       0,
-      Math.floor((elapsedMs - summary.closedSummaryMs - openMs) / 1000),
+      elapsedMs - summary.closedSummaryMs - openMs,
     );
+    if (openedAlreadyExpiredRef.current) {
+      const trackedMs = Object.values(sectionTimersMsRef.current).reduce(
+        (sum, ms) => sum + (Number(ms) || 0),
+        0,
+      );
+      if (trackedMs < rawAnsweringMs) {
+        return Math.max(0, Math.floor(trackedMs / 1000));
+      }
+    }
+    return Math.max(0, Math.floor(rawAnsweringMs / 1000));
   };
 
   const closeSubmitSummary = useCallback(() => {
@@ -2333,9 +2630,11 @@ function TestInterface() {
       );
       summary.openedAt = null;
       questionStartTimeRef.current = now;
+      activeQuestionIndexRef.current = currentQuestion;
     }
+    setSummarySectionTimers(null);
     setShowSubmitSummary(false);
-  }, [attemptId]);
+  }, [attemptId, currentQuestion]);
 
   const confirmSubmit = () => {
     if (reviewMode || submitGuardRef.current) return;
@@ -2348,32 +2647,22 @@ function TestInterface() {
     const now = Date.now();
     summary.openedAt = now;
     setSummaryAnsweringSeconds(getAnsweringSeconds(now, summary));
-    // Save current active question time so far
-    if (questionStartTimeRef.current) {
-      const spent = Math.floor(
-        (Date.now() - questionStartTimeRef.current) / 1000,
-      );
-      setQuestionTimers((prev) => ({
-        ...prev,
-        [currentQuestion]: (prev[currentQuestion] || 0) + spent,
-      }));
-      setSectionTimers((prev) => ({
-        ...prev,
-        [questions[currentQuestion]?.section || "General"]:
-          (prev[questions[currentQuestion]?.section || "General"] || 0) + spent,
-      }));
-      questionStartTimeRef.current = null;
-    }
+    // Flush exact milliseconds before freezing summary section times
+    flushActiveQuestionTime(now, currentQuestion);
+    questionStartTimeRef.current = null;
+    setSummarySectionTimers(computeSectionTimers());
     setShowSubmitSummary(true);
   };
 
   async function handleSubmit() {
     if (submitGuardRef.current) return;
     if (autosaveSessionRef.current?.conflict) {
-      if (timeLeft > 0)
-        toast.error(
-          "Reload the test before submitting so you don't overwrite a newer save.",
-        );
+      toast.error(
+        timeLeft === 0
+          ? "Time expired, but a save conflict prevented auto-submit. Reload the test to resolve it."
+          : "Reload the test before submitting so you don't overwrite a newer save.",
+      );
+      if (timeLeft <= 0) setAutoSubmitFailed(true);
       return;
     }
     submitGuardRef.current = true;
@@ -2383,11 +2672,17 @@ function TestInterface() {
       return;
     }
 
+    if (autoSubmitRetryTimerRef.current) {
+      clearTimeout(autoSubmitRetryTimerRef.current);
+      autoSubmitRetryTimerRef.current = null;
+    }
+
     setIsSubmitting(true);
     try {
       const submittedAnswers = serializeAttemptAnswers(
         questions,
         autosaveStateRef.current.answers ?? answers,
+        getRoundedQuestionTimers(),
       );
 
       // Use test.id or test._id (actual database ID) instead of URL param testId
@@ -2456,25 +2751,16 @@ function TestInterface() {
       queryClient.invalidateQueries({ queryKey: ["practice-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["leaderboard"] });
 
-      // Report adaptive difficulty for each answered question (fire-and-forget)
-      submittedAnswers.forEach(({ questionId, selectedOption }) => {
-        const question = questions.find((q) => (q.id || q._id) === questionId);
-        const topicId = question?.topicId || question?.topic_id;
-        if (topicId) {
-          // Reuse the file's own correctness helper. It resolves all 8
-          // correct-answer field names plus option-text/letter matching, and
-          // handles MSQ array answers. The previous inline version only checked
-          // 3 fields, so `Number(undefined)` → NaN made every answer read as
-          // incorrect and permanently poisoned the adaptive-difficulty signal.
-          const isCorrect = isReviewAnswerCorrect(question, selectedOption);
-          const timeSpent = questionTimers[questions.indexOf(question)] || 0;
-          submitPerformance(isCorrect, timeSpent).catch(() => {});
-        }
-      });
+      // Adaptive difficulty & recommendations are recorded server-side inside
+      // submitAttempt() before test_submitted is emitted; avoid firing one HTTP
+      // request per question on submit.
 
       // Clear the local offline buffer now that the server has the submission.
       if (autosaveSessionRef.current?.scope)
         clearLocalAnswers(autosaveSessionRef.current.scope);
+
+      autoSubmitRetryCountRef.current = 0;
+      if (mountedRef.current) setAutoSubmitFailed(false);
 
       const submittedAttemptId = response.data?.data?.attemptId || attemptId;
       const targetSeriesSlug = test?.seriesSlug || seriesId || "pyp";
@@ -2497,10 +2783,35 @@ function TestInterface() {
       );
       // Release the latch on failure so the learner can retry.
       submitGuardRef.current = false;
+      const isExpired =
+        timeLeftRef.current <= 0 ||
+        (endTimeRef.current > 0 && Date.now() >= endTimeRef.current);
+      if (isExpired && mountedRef.current) {
+        setAutoSubmitFailed(true);
+        const status = getErrorStatus(error);
+        const isRetryable = !status || status >= 500 || status === 429;
+        if (isRetryable && autoSubmitRetryCountRef.current < 3) {
+          const delayMs = 2000 * 2 ** autoSubmitRetryCountRef.current;
+          autoSubmitRetryCountRef.current += 1;
+          autoSubmitRetryTimerRef.current = setTimeout(() => {
+            autoSubmitRetryTimerRef.current = null;
+            if (mountedRef.current && !submitGuardRef.current) {
+              expiredAutoSubmitRef.current = null;
+              void handleSubmit();
+            }
+          }, delayMs);
+        }
+      }
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current) setIsSubmitting(false);
     }
   }
+
+  sectionMonitorHandlersRef.current = {
+    getSectionTimeRemaining,
+    changeSection,
+    handleSubmit,
+  };
 
   // Loading state — CBT layout-matched skeleton
   if (loading)
@@ -2834,6 +3145,44 @@ function TestInterface() {
 
         {/* Main Question Area */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-gray-50 dark:bg-gray-900">
+          {!reviewMode &&
+            timeLeft <= 0 &&
+            autoSubmitFailed &&
+            !isSubmitting && (
+              <div
+                role="alert"
+                className="bg-rose-600 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold shrink-0"
+              >
+                <span>
+                  {autosaveSessionRef.current?.conflict
+                    ? "Time expired, and a save conflict prevented auto-submit. Reload the test to resolve it."
+                    : "Time expired, and submitting your test failed. Please retry."}
+                </span>
+                <div className="flex items-center gap-2">
+                  {autosaveSessionRef.current?.conflict ? (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="px-2.5 py-1 rounded-md bg-white text-rose-700 font-bold hover:bg-rose-50"
+                    >
+                      Reload Test
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        autoSubmitRetryCountRef.current = 0;
+                        expiredAutoSubmitRef.current = null;
+                        void handleSubmit();
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-white text-rose-700 font-bold hover:bg-rose-50"
+                    >
+                      Retry Submit
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           {/* Section Tabs in Review Mode: Edge-to-edge subheader bar with ZERO gap to screen edges */}
           {reviewMode && (
             <SectionTabs
@@ -2969,7 +3318,7 @@ function TestInterface() {
         answers={answers}
         markedForReview={markedForReview}
         visitedQuestions={visitedQuestions}
-        sectionTimers={computeSectionTimers()}
+        sectionTimers={summarySectionTimers ?? computeSectionTimers()}
         dialogRef={submitDialogRef}
       />
 

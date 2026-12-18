@@ -18,6 +18,15 @@ import {
 } from "../../shared/utils/testClassification";
 import { getTestAccessType } from "../../shared/utils/entitlement";
 
+const VIRTUAL_TAGS = new Set([
+  "quizzes",
+  "pyps",
+  "pyq",
+  "previous-year-papers",
+  "live-tests",
+  "ssc",
+]);
+
 function TagPage({ tagProp }) {
   const params = useParams();
   const tag = tagProp || params.tag;
@@ -54,10 +63,12 @@ function TagPage({ tagProp }) {
                 : getTests().catch(() => []);
             }),
           getTestSeries().catch(() => []),
-          apiClient
-            .get(`/api/tag-configs/${tag}`, { signal: controller.signal })
-            .then((res) => res.data)
-            .catch(() => null),
+          tag && !VIRTUAL_TAGS.has(String(tag).toLowerCase())
+            ? apiClient
+                .get(`/api/tag-configs/${tag}`, { signal: controller.signal })
+                .then((res) => res.data)
+                .catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (controller.signal.aborted) return;
 

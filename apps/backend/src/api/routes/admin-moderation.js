@@ -3,7 +3,10 @@ import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 
 const router = express.Router();
@@ -20,7 +23,12 @@ router.get("/stats", responseCache("admin-mod-stats", 60), async (req, res) => {
     const hasStatus = cols.has("status");
     const hasFlagged = cols.has("is_flagged");
     const hasActive = cols.has("is_active");
-    const whereActive = hasActive ? "WHERE is_active = true" : "";
+    const hasDeleted = cols.has("is_deleted");
+    const whereClauses = [];
+    if (hasActive) whereClauses.push("is_active = true");
+    if (hasDeleted) whereClauses.push("COALESCE(is_deleted, false) = false");
+    const whereActive =
+      whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
     const openExpr = hasStatus
       ? "COUNT(*) FILTER (WHERE status = 'open')::int AS open"
       : "0::int AS open";
@@ -93,6 +101,9 @@ router.get(
       const conditions = [];
       if (cols.has("is_active")) {
         conditions.push("d.is_active = true");
+      }
+      if (cols.has("is_deleted")) {
+        conditions.push("COALESCE(d.is_deleted, false) = false");
       }
       const values = [];
       let i = 1;
@@ -240,6 +251,11 @@ router.put("/doubts/:id/status", async (req, res) => {
       logger.warn("Audit log failed (non-fatal):", auditErr.message);
     }
 
+    await Promise.all([
+      invalidateResponseCache("admin-mod-stats"),
+      invalidateResponseCache("admin-mod-doubts"),
+    ]);
+
     res.json({ success: true, message: `Doubt status updated to ${status}` });
   } catch (error) {
     logger.error("Moderation status update error:", error);
@@ -298,6 +314,11 @@ router.delete("/doubts/:id", async (req, res) => {
     } catch (auditErr) {
       logger.warn("Audit log failed (non-fatal):", auditErr.message);
     }
+
+    await Promise.all([
+      invalidateResponseCache("admin-mod-stats"),
+      invalidateResponseCache("admin-mod-doubts"),
+    ]);
 
     res.json({ success: true, message: "Doubt deleted" });
   } catch (error) {

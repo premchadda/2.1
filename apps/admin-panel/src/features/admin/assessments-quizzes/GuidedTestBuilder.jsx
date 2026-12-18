@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { CalendarClock, ClipboardList, Sparkles } from "lucide-react";
@@ -14,6 +14,7 @@ import {
 } from "../../../shared/utils/questionHelpers";
 import { getStagesForSeries } from "./components/seriesStageScope";
 
+const STORAGE_KEY = "trstprep.guidedTestBuilder.v1";
 const formatChoices = [
   ["full", "Full mock"],
   ["mini", "Mini mock"],
@@ -22,10 +23,52 @@ const formatChoices = [
   ["topic", "Topic test"],
   ["custom", "Custom"],
 ];
-const intId = (value) =>
-  Number.isInteger(Number(value)) &&
-  Number(value) > 0 &&
-  Number(value) <= 2147483647;
+const intId = (value) => {
+  const trimmed = String(value ?? "").trim();
+  return (
+    trimmed.length > 0 &&
+    /^\d+$/.test(trimmed) &&
+    Number.isInteger(Number(trimmed)) &&
+    Number(trimmed) > 0 &&
+    Number(trimmed) <= 2147483647
+  );
+};
+const roundMoney = (value) => Math.round(Number(value) * 100) / 100;
+const readStoredState = () => {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+const clearStoredState = () => {
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors (private browsing / disabled storage).
+  }
+};
+export function computeSectionDurations(totalDuration, sectionCount) {
+  const count = Number(sectionCount);
+  const total = Number(totalDuration);
+  if (!Number.isInteger(count) || count <= 0) return [];
+  if (!Number.isFinite(total) || total <= 0) return Array(count).fill(0);
+  const wholeTotal = Math.floor(total);
+  if (wholeTotal < count) {
+    return Array.from({ length: count }, (_, idx) =>
+      idx < wholeTotal ? 1 : 0,
+    );
+  }
+  const base = Math.floor(wholeTotal / count);
+  const remainder = wholeTotal % count;
+  return Array.from(
+    { length: count },
+    (_, idx) => base + (idx < remainder ? 1 : 0),
+  );
+}
 const id = (item) => String(item?.id ?? getEntityId(item) ?? "");
 const hasScorableKey = (question, optionCount) => {
   const ids = question.correctOptionIds ?? question.correct_option_ids;
@@ -82,17 +125,21 @@ const primary =
   "min-h-11 rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600 disabled:opacity-50";
 const secondary =
   "min-h-11 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800";
-const initialSection = (subject = "", topic = "") => ({
-  key: crypto.randomUUID(),
-  name: "",
-  subjectId: intId(subject) ? subject : "",
-  topicId: intId(subject) && intId(topic) ? topic : "",
-  sourceTestId: "",
-  count: "",
-  marks: "",
-  negative: "",
-  difficulty: "",
-});
+const initialSection = (subject = "", topic = "") => {
+  const cleanSubject = String(subject ?? "").trim();
+  const cleanTopic = String(topic ?? "").trim();
+  return {
+    key: crypto.randomUUID(),
+    name: "",
+    subjectId: intId(cleanSubject) ? cleanSubject : "",
+    topicId: intId(cleanSubject) && intId(cleanTopic) ? cleanTopic : "",
+    sourceTestId: "",
+    count: "",
+    marks: "",
+    negative: "",
+    difficulty: "",
+  };
+};
 
 export function chooseGuidedQuestions(candidates, count, seen) {
   const items = [];
@@ -140,28 +187,146 @@ export default function GuidedTestBuilder({
   canSchedule = true,
 }) {
   const [searchParams] = useSearchParams();
+  const paramSubjectId = String(searchParams.get("subjectId") ?? "").trim();
+  const paramTopicId = String(searchParams.get("topicId") ?? "").trim();
+  const [stored] = useState(() => {
+    const savedState = readStoredState();
+    if (!savedState) return null;
+    if (
+      (paramSubjectId || paramTopicId) &&
+      !savedState.built &&
+      !savedState.draft
+    ) {
+      return null;
+    }
+    return savedState;
+  });
   const [format, setFormat] = useState(() =>
-    intId(searchParams.get("topicId")) ? "topic" : "full",
+    typeof stored?.format === "string"
+      ? stored.format
+      : intId(paramTopicId)
+        ? "topic"
+        : "full",
   );
-  const [title, setTitle] = useState("");
-  const [duration, setDuration] = useState("");
-  const [seriesId, setSeriesId] = useState("");
-  const [stageId, setStageId] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [sections, setSections] = useState(() => [
-    initialSection(searchParams.get("subjectId"), searchParams.get("topicId")),
-  ]);
-  const [built, setBuilt] = useState(null);
-  const [draft, setDraft] = useState(null);
-  const [saved, setSaved] = useState(false);
-  const [start, setStart] = useState("");
+  const [title, setTitle] = useState(() =>
+    typeof stored?.title === "string" ? stored.title : "",
+  );
+  const [duration, setDuration] = useState(() =>
+    typeof stored?.duration === "string" ? stored.duration : "",
+  );
+  const [seriesId, setSeriesId] = useState(() =>
+    typeof stored?.seriesId === "string" ? stored.seriesId : "",
+  );
+  const [stageId, setStageId] = useState(() =>
+    typeof stored?.stageId === "string" ? stored.stageId : "",
+  );
+  const [categoryId, setCategoryId] = useState(() =>
+    typeof stored?.categoryId === "string" ? stored.categoryId : "",
+  );
+  const [sections, setSections] = useState(() =>
+    Array.isArray(stored?.sections) && stored.sections.length > 0
+      ? stored.sections
+      : [initialSection(paramSubjectId, paramTopicId)],
+  );
+  const [built, setBuilt] = useState(() => stored?.built ?? null);
+  const [draft, setDraft] = useState(() => stored?.draft ?? null);
+  const [saved, setSaved] = useState(() => Boolean(stored?.saved));
+  const [start, setStart] = useState(() =>
+    typeof stored?.start === "string" ? stored.start : "",
+  );
   const [confirmed, setConfirmed] = useState(false);
   const [session, setSession] = useState(null);
-  const [lockedSchedule, setLockedSchedule] = useState("");
+  const [lockedSchedule, setLockedSchedule] = useState(() =>
+    typeof stored?.lockedSchedule === "string" ? stored.lockedSchedule : "",
+  );
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [advice, setAdvice] = useState("");
   const writeInFlight = useRef(false);
+  const hasPersistedContent = Boolean(
+    title ||
+    duration ||
+    seriesId ||
+    stageId ||
+    categoryId ||
+    built ||
+    draft ||
+    saved ||
+    start ||
+    lockedSchedule ||
+    sections.length > 1 ||
+    sections.some(
+      (row) =>
+        row.name ||
+        row.subjectId ||
+        row.topicId ||
+        row.sourceTestId ||
+        row.count ||
+        row.marks ||
+        row.negative ||
+        row.difficulty,
+    ),
+  );
+  useEffect(() => {
+    try {
+      if (!hasPersistedContent) {
+        clearStoredState();
+        return;
+      }
+      window.sessionStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          format,
+          title,
+          duration,
+          seriesId,
+          stageId,
+          categoryId,
+          sections,
+          built,
+          draft,
+          saved,
+          start,
+          lockedSchedule,
+        }),
+      );
+    } catch {
+      // Ignore storage quota/availability errors.
+    }
+  }, [
+    hasPersistedContent,
+    format,
+    title,
+    duration,
+    seriesId,
+    stageId,
+    categoryId,
+    sections,
+    built,
+    draft,
+    saved,
+    start,
+    lockedSchedule,
+  ]);
+  const resetBuilder = () => {
+    clearStoredState();
+    setFormat(intId(paramTopicId) ? "topic" : "full");
+    setTitle("");
+    setDuration("");
+    setSeriesId("");
+    setStageId("");
+    setCategoryId("");
+    setSections([initialSection(paramSubjectId, paramTopicId)]);
+    setBuilt(null);
+    setDraft(null);
+    setSaved(false);
+    setStart("");
+    setConfirmed(false);
+    setSession(null);
+    setLockedSchedule("");
+    setError("");
+    setAdvice("");
+  };
   const getBuilderTest = async (identifier) =>
     responseData(
       await apiClient.get(`/test-builder/${encodeURIComponent(identifier)}`),
@@ -175,7 +340,7 @@ export default function GuidedTestBuilder({
         adminAPI.getTestSeries({ includeInactive: false }),
         adminAPI.getStages({ includeInactive: false }),
         adminAPI.getTestCategories({ includeInactive: false }),
-        apiClient.get("/admin/subjects", { params: { limit: 200 } }),
+        apiClient.get("/admin/subjects", { params: { limit: 500 } }),
       ]);
       return {
         series: arrayData(series).filter(active),
@@ -222,20 +387,28 @@ export default function GuidedTestBuilder({
       ),
     );
   };
-  const validateSection = (row) =>
-    row.name.trim().length > 0 &&
-    intId(row.subjectId) &&
-    (!row.topicId || intId(row.topicId)) &&
-    (!row.sourceTestId || intId(row.sourceTestId)) &&
-    intId(row.count) &&
-    Number(row.count) <= 100 &&
-    row.marks !== "" &&
-    Number.isInteger(Number(row.marks)) &&
-    Number(row.marks) > 0 &&
-    Number(row.marks) <= 100 &&
-    row.negative !== "" &&
-    Number(row.negative) >= 0 &&
-    Number(row.negative) <= Number(row.marks);
+  const validateSection = (row) => {
+    const topicId = String(row.topicId ?? "").trim();
+    const sourceTestId = String(row.sourceTestId ?? "").trim();
+    const marks = Number(row.marks);
+    const negative = Number(row.negative);
+    return (
+      row.name.trim().length > 0 &&
+      intId(row.subjectId) &&
+      (!topicId || intId(topicId)) &&
+      (!sourceTestId || intId(sourceTestId)) &&
+      intId(row.count) &&
+      Number(row.count) <= 100 &&
+      row.marks !== "" &&
+      Number.isFinite(marks) &&
+      marks > 0 &&
+      marks <= 100 &&
+      row.negative !== "" &&
+      Number.isFinite(negative) &&
+      negative >= 0 &&
+      negative <= marks
+    );
+  };
 
   const build = (event) => {
     event.preventDefault();
@@ -259,25 +432,30 @@ export default function GuidedTestBuilder({
       const results = [];
       const seen = { ids: new Set(), stems: new Set(), families: new Set() };
       for (const row of sections) {
+        const topicId = String(row.topicId ?? "").trim();
+        const sourceTestId = String(row.sourceTestId ?? "").trim();
         const criteria = {
           subjectId: row.subjectId,
-          ...(row.topicId ? { topicId: row.topicId } : {}),
-          ...(row.sourceTestId ? { testId: row.sourceTestId } : {}),
+          ...(topicId ? { topicId } : {}),
+          ...(sourceTestId ? { testId: sourceTestId } : {}),
           ...(row.difficulty ? { difficulty: row.difficulty } : {}),
+          type: "mcq",
           includeInactive: false,
           status: "active",
           includeFamily: "true",
           limit: 100,
         };
         const questions = [];
+        let scanned = 0;
         for (
           let page = 1;
-          page <= 3 && questions.length < Number(row.count);
+          page <= 10 && questions.length < Number(row.count);
           page++
         ) {
           const candidates = arrayData(
             await adminAPI.getQuestions({ ...criteria, page }),
           );
+          scanned += candidates.length;
           questions.push(
             ...chooseGuidedQuestions(
               candidates,
@@ -287,7 +465,14 @@ export default function GuidedTestBuilder({
           );
           if (candidates.length < criteria.limit) break;
         }
-        results.push({ ...row, name: row.name.trim(), questions });
+        results.push({
+          ...row,
+          name: row.name.trim(),
+          topicId,
+          sourceTestId,
+          questions,
+          scanned,
+        });
       }
       setBuilt({ slug: `builder-${crypto.randomUUID()}`, sections: results });
       setAdvice("");
@@ -304,6 +489,25 @@ export default function GuidedTestBuilder({
         )
       )
         return;
+      const totalQuestions = built.sections.reduce(
+        (sum, row) => sum + Number(row.count),
+        0,
+      );
+      const totalMarks = roundMoney(
+        built.sections.reduce(
+          (sum, row) => sum + Number(row.marks) * Number(row.count),
+          0,
+        ),
+      );
+      const negativeValues = new Set(
+        built.sections.map((row) => Number(row.negative)),
+      );
+      const testNegativeMarking =
+        negativeValues.size === 1 ? Number(built.sections[0].negative) : 0;
+      const sectionDurations = computeSectionDurations(
+        Number(duration),
+        built.sections.length,
+      );
       let current = draft;
       if (!current) {
         // Use a stable slug for lost/late responses: don't create a second draft
@@ -329,9 +533,11 @@ export default function GuidedTestBuilder({
                 ? { examId: String(series.examId ?? series.exam_id) }
                 : {}),
               duration: Number(duration),
+              totalQuestions,
+              totalMarks,
               type: "mock-tests",
               isLive: false,
-              negativeMarking: Number(built.sections[0].negative),
+              negativeMarking: testNegativeMarking,
               timingPolicy: {
                 mode: "overall",
                 navigationMode: "free",
@@ -355,9 +561,47 @@ export default function GuidedTestBuilder({
       const existingSections = Array.isArray(detail.sections)
         ? detail.sections
         : [];
+      const allSectionsExist = built.sections.every((row) =>
+        existingSections.some(
+          (item) =>
+            String(item.name ?? "")
+              .trim()
+              .toLowerCase() === row.name.trim().toLowerCase(),
+        ),
+      );
+      const totalAlreadyAttached =
+        allSectionsExist && Number(detail.questionCount) === totalQuestions;
+      let placedBySection = null;
+      const loadPlacements = async () => {
+        if (placedBySection !== null) return placedBySection;
+        placedBySection = new Map();
+        if (Number(detail.questionCount) <= 0) return placedBySection;
+        try {
+          const existingQuestions = arrayData(
+            await adminAPI.getQuestions({
+              testId,
+              includeInactive: true,
+              limit: 200,
+            }),
+          );
+          for (const q of existingQuestions) {
+            const secId = String(q.section_id ?? q.sectionId ?? "");
+            if (!secId) continue;
+            if (!placedBySection.has(secId))
+              placedBySection.set(secId, new Set());
+            placedBySection.get(secId).add(Number(id(q)));
+          }
+        } catch {
+          placedBySection = new Map();
+        }
+        return placedBySection;
+      };
       for (const [index, row] of built.sections.entries()) {
         const existing = existingSections.find(
-          (item) => item.name === row.name,
+          (item) =>
+            String(item.name ?? "")
+              .trim()
+              .toLowerCase() === row.name.trim().toLowerCase(),
         );
         const savedSection =
           existing ??
@@ -371,32 +615,55 @@ export default function GuidedTestBuilder({
               totalQuestions: Number(row.count),
               marksPerQuestion: Number(row.marks),
               negativeMarks: Number(row.negative),
-              totalMarks: Number(row.marks) * Number(row.count),
-              duration: Number(duration),
+              totalMarks: roundMoney(Number(row.marks) * Number(row.count)),
+              duration: sectionDurations[index],
             }),
           );
         if (!intId(id(savedSection)))
           throw new Error(
             `Could not confirm the section for ${row.name}. Retry the same draft.`,
           );
-        const attached = await adminAPI.attachTestQuestions(testId, {
-          questionIds: row.questions.map((q) => Number(id(q))),
-          sectionId: Number(id(savedSection)),
-          marks: Number(row.marks),
-          negativeMarks: Number(row.negative),
-        });
-        const placements = arrayData(attached);
-        if (placements.length !== row.questions.length)
-          throw new Error(
-            `Some questions in ${row.name} could not be linked. Check the draft in Tests Manager.`,
-          );
+        const sectionId = Number(id(savedSection));
+        const rawAttachedCount =
+          existing?.questionCount ??
+          existing?.question_count ??
+          existing?.attachedCount ??
+          existing?.attached_count;
+        let alreadyAttached =
+          totalAlreadyAttached ||
+          (rawAttachedCount !== undefined &&
+            rawAttachedCount !== null &&
+            Number(rawAttachedCount) === row.questions.length);
+        if (!alreadyAttached && existing && Number(detail.questionCount) > 0) {
+          const placedMap = await loadPlacements();
+          const sectionPlaced = placedMap.get(String(sectionId));
+          if (
+            sectionPlaced &&
+            row.questions.every((q) => sectionPlaced.has(Number(id(q))))
+          ) {
+            alreadyAttached = true;
+          }
+        }
+        if (!alreadyAttached) {
+          const attached = await adminAPI.attachTestQuestions(testId, {
+            questionIds: row.questions.map((q) => Number(id(q))),
+            sectionId,
+            marks: Number(row.marks),
+            negativeMarks: Number(row.negative),
+          });
+          const placements = arrayData(attached);
+          if (placements.length !== row.questions.length)
+            throw new Error(
+              `Some questions in ${row.name} could not be linked. Check the draft in Tests Manager.`,
+            );
+        }
       }
       const verified = await getBuilderTest(testId);
-      const totalQuestions = built.sections.reduce(
+      const expectedTotal = built.sections.reduce(
         (sum, row) => sum + row.questions.length,
         0,
       );
-      if (Number(verified.questionCount) !== totalQuestions)
+      if (Number(verified.questionCount) !== expectedTotal)
         throw new Error(
           "Saved draft does not contain the expected number of questions. Review it in Tests Manager.",
         );
@@ -413,6 +680,21 @@ export default function GuidedTestBuilder({
       const iso = date.toISOString();
       const testId = id(draft);
       let current = await getBuilderTest(testId);
+      const existingScheduledTime = new Date(
+        current.scheduledAt ?? current.scheduled_at,
+      ).getTime();
+      if (
+        statusOf(current) === "scheduled" &&
+        !lockedSchedule &&
+        existingScheduledTime !== date.getTime()
+      ) {
+        current = responseData(
+          await adminAPI.updateTestLifecycle(testId, {
+            status: "in_review",
+            expectedVersion: current.version,
+          }),
+        );
+      }
       if (statusOf(current) === "draft") {
         current = responseData(
           await adminAPI.updateTestLifecycle(testId, {
@@ -451,7 +733,7 @@ export default function GuidedTestBuilder({
       );
       if (!live)
         throw new Error(
-          "The test is scheduled, but its Live Arena session could not be verified. Check Live Tests before announcing it.",
+          "The test is scheduled, but its Live Arena session could not be verified. Check Live Tests or unlock the time to reschedule.",
         );
       setSession(live);
     });
@@ -477,20 +759,42 @@ export default function GuidedTestBuilder({
   const fullCount = built?.sections.every(
     (row) => row.questions.length === Number(row.count),
   );
+  const totalScanned =
+    built?.sections.reduce((sum, row) => sum + (Number(row.scanned) || 0), 0) ??
+    0;
+  const hasMixedNegativeMarking =
+    Boolean(built) &&
+    new Set(built.sections.map((row) => Number(row.negative))).size > 1;
+  const sectionDurations = computeSectionDurations(
+    Number(duration),
+    sections.length,
+  );
   const inProgress = Boolean(busy);
   const testId = id(draft);
   const durationText = Number(duration) > 0 ? `${duration} min` : "";
   return (
     <main className="mx-auto max-w-6xl space-y-5 text-slate-800 dark:text-slate-100">
-      <header className="space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-          Content Builder · Assessments
-        </p>
-        <h1 className="text-2xl font-bold sm:text-3xl">AI Test Builder</h1>
-        <p className="max-w-2xl text-sm text-slate-600 dark:text-slate-300">
-          Build a draft from your Question Bank, review the exact questions, and
-          optionally schedule it as a live test.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            Content Builder · Assessments
+          </p>
+          <h1 className="text-2xl font-bold sm:text-3xl">AI Test Builder</h1>
+          <p className="max-w-2xl text-sm text-slate-600 dark:text-slate-300">
+            Build a draft from your Question Bank, review the exact questions,
+            and optionally schedule it as a live test.
+          </p>
+        </div>
+        {hasPersistedContent && (
+          <button
+            type="button"
+            className={secondary}
+            disabled={inProgress}
+            onClick={resetBuilder}
+          >
+            Start over
+          </button>
+        )}
       </header>
       {error && (
         <p
@@ -662,8 +966,8 @@ export default function GuidedTestBuilder({
                   </label>
                   {[
                     ["count", "Questions", 1, 100, 1, true],
-                    ["marks", "Marks / correct", 1, 100, 1, true],
-                    ["negative", "Deduction / wrong", 0, 100, 0.01, true],
+                    ["marks", "Marks / correct", 0.25, 100, 0.25, true],
+                    ["negative", "Deduction / wrong", 0, 100, "any", true],
                     ["topicId", "Topic ID (optional)", 1, 2147483647, 1, false],
                     [
                       "sourceTestId",
@@ -706,6 +1010,11 @@ export default function GuidedTestBuilder({
                     </select>
                   </label>
                 </div>
+                {Number(duration) > 0 && (
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                    Allocated time share: {sectionDurations[index]} min
+                  </p>
+                )}
                 {sections.length > 1 && (
                   <button
                     className={`${secondary} mt-3`}
@@ -762,11 +1071,14 @@ export default function GuidedTestBuilder({
             {durationText}. No questions are written by AI or marked as official
             PYQs. Edit, verify answers and preview in Tests Manager before
             scheduling.
+            {hasMixedNegativeMarking &&
+              " Sections use different negative markings; test-level negativeMarking defaults to 0 while each section keeps its own deduction."}
           </p>
           {!fullCount && (
             <p className="text-sm text-amber-700 dark:text-amber-300">
-              The scanned bank pages don’t have enough unique eligible questions
-              for this blueprint. Change the filters or lower the target.
+              Scanned {totalScanned} bank {totalScanned === 1 ? "row" : "rows"}{" "}
+              and couldn’t find enough unique eligible questions for this
+              blueprint. Change the filters or lower the target.
             </p>
           )}
           {built.sections.map((row) => (
@@ -866,7 +1178,9 @@ export default function GuidedTestBuilder({
               className={field}
               type="datetime-local"
               value={start}
-              disabled={inProgress || Boolean(lockedSchedule)}
+              disabled={
+                inProgress || Boolean(session) || Boolean(lockedSchedule)
+              }
               onChange={(e) => {
                 setStart(e.target.value);
                 setConfirmed(false);
@@ -884,20 +1198,36 @@ export default function GuidedTestBuilder({
             I reviewed the questions, answer keys, marks and timing. Schedule
             this test for learners.
           </label>
-          <button
-            type="button"
-            className={primary}
-            disabled={!start || !confirmed || inProgress || Boolean(session)}
-            onClick={schedule}
-          >
-            {busy === "schedule"
-              ? "Checking schedule…"
-              : session
-                ? "Live session verified"
-                : lockedSchedule
-                  ? "Verify live session"
-                  : "Confirm live schedule"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={primary}
+              disabled={!start || !confirmed || inProgress || Boolean(session)}
+              onClick={schedule}
+            >
+              {busy === "schedule"
+                ? "Checking schedule…"
+                : session
+                  ? "Live session verified"
+                  : lockedSchedule
+                    ? "Verify live session"
+                    : "Confirm live schedule"}
+            </button>
+            {lockedSchedule && !session && (
+              <button
+                type="button"
+                className={secondary}
+                disabled={inProgress}
+                onClick={() => {
+                  setLockedSchedule("");
+                  setConfirmed(false);
+                  setError("");
+                }}
+              >
+                Unlock time to reschedule
+              </button>
+            )}
+          </div>
           {session && (
             <p role="status" className="text-sm font-semibold">
               Live test #{session.liveTestId ?? session.id} scheduled for{" "}

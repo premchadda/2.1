@@ -23,7 +23,7 @@ describe("Daily Activity in Analysis", () => {
       screen.getByRole("button", { name: "Attempts", pressed: true }),
     ).toBeVisible();
     fireEvent.click(screen.getByText("Show daily values"));
-    let table = screen.getByRole("table");
+    const table = screen.getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(8);
     fireEvent.change(
       screen.getByRole("combobox", { name: "Activity date range" }),

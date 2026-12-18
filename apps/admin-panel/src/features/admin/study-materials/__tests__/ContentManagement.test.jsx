@@ -44,7 +44,6 @@ it("separates colliding subject and material IDs when browsing or saving content
   const rowsByUrl = {
     "/admin/subjects": subjects,
     "/admin/study-materials": [...materials, ...materials],
-    "/admin/subjects-list": [...materials, ...materials],
     "/admin/chapters?subjectId=7": [{ id: 30, title: "Equations" }],
     "/admin/chapters?studyMaterialId=7": [{ id: 31, title: "Reactions" }],
     "/admin/subject-videos": videos,

@@ -65,7 +65,6 @@ const MAIN_SITE_URL =
   (import.meta.env.DEV ? DEV_FALLBACK_URL : null);
 
 export default function AdminLayout() {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileMoreOnly, setMobileMoreOnly] = useState(false);
   const dirtyEditors = useRef(new Set());
@@ -196,7 +195,7 @@ export default function AdminLayout() {
     );
     if (currentCategory) {
       setExpandedSections((prev) =>
-        prev[currentCategory.id]
+        prev[currentCategory.id] !== false
           ? prev
           : { ...prev, [currentCategory.id]: true },
       );
@@ -398,7 +397,7 @@ export default function AdminLayout() {
   const toggleSection = (sectionId) => {
     setExpandedSections((prev) => ({
       ...prev,
-      [sectionId]: !prev[sectionId],
+      [sectionId]: prev[sectionId] === false,
     }));
   };
 
@@ -425,20 +424,18 @@ export default function AdminLayout() {
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <item.icon className="w-4 h-4 md:w-5 md:h-5 flex-shrink-0" />
-          {(sidebarOpen || mobileMenuOpen) && (
-            <div className="truncate">
-              <span className="truncate" title={item.name}>
-                {item.name}
+          <div className="truncate">
+            <span className="truncate" title={item.name}>
+              {item.name}
+            </span>
+            {item.badge && (
+              <span className="ml-2 px-1.5 py-0.5 text-[11px] font-bold bg-gradient-to-r from-green-500 to-emerald-500 text-white rounded-full">
+                {item.badge}
               </span>
-              {item.badge && (
-                <span className="ml-2 px-1.5 py-0.5 text-[11px] font-bold bg-gradient-to-r from-green-500 to-emerald-500 text-white rounded-full">
-                  {item.badge}
-                </span>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
-        {active && (sidebarOpen || mobileMenuOpen) && (
+        {active && (
           <div className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
         )}
       </Link>
@@ -453,7 +450,7 @@ export default function AdminLayout() {
         </div>
       );
     }
-    const isExpanded = expandedSections[category.id];
+    const isExpanded = expandedSections[category.id] !== false;
     const hasActiveChild = category.items.some(
       (item) => item.id === currentPageId,
     );
@@ -485,20 +482,16 @@ export default function AdminLayout() {
                 style={{ color: category.color }}
               />
             </div>
-            {(sidebarOpen || mobileMenuOpen) && (
-              <span className="text-left truncate" title={category.name}>
-                {category.name}
-              </span>
-            )}
+            <span className="text-left truncate" title={category.name}>
+              {category.name}
+            </span>
           </div>
-          {(sidebarOpen || mobileMenuOpen) && (
-            <ChevronRight
-              className={`w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform duration-200 ${isExpanded ? "rotate-90 text-indigo-600 dark:text-indigo-400" : ""}`}
-            />
-          )}
+          <ChevronRight
+            className={`w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform duration-200 ${isExpanded ? "rotate-90 text-indigo-600 dark:text-indigo-400" : ""}`}
+          />
         </button>
 
-        {(sidebarOpen || mobileMenuOpen) && isExpanded && (
+        {isExpanded && (
           <div
             className={`mt-1 ml-3 pl-3 border-l space-y-0.5 border-gray-200 dark:border-gray-800 transition-all duration-200`}
           >
@@ -539,41 +532,47 @@ export default function AdminLayout() {
       )}
 
       {/* Sidebar - Desktop */}
-      <aside
-        className={`
-        hidden md:flex flex-col
-        ${sidebarOpen ? "w-64 lg:w-72" : "w-20"}
-        bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800 dot-matrix-surface
-        transition-all duration-300 border-r shrink-0
-      `}
-      >
-        {/* Logo */}
-        <div
-          className={`dot-matrix-surface h-14 md:h-16 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
-        >
-          {sidebarOpen && (
-            <div className="flex items-center gap-2">
-              <Logo
-                containerSize="w-auto h-auto"
-                iconSize="w-6 h-6"
-                textSize="text-lg"
-              />
-              <span className="px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold rounded-md uppercase tracking-wider shrink-0">
-                Admin
-              </span>
-            </div>
-          )}
-          <button
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-            className={`p-1.5 rounded-lg transition-colors hover:bg-gray-100 dark:hover:bg-gray-800 tap-feedback`}
-            aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+      <aside className="hidden md:flex flex-col w-64 lg:w-72 bg-white border-gray-200 dark:bg-gray-900 dark:border-gray-800 dot-matrix-surface transition-all duration-300 border-r shrink-0">
+        {/* Workspace Toggle (replaces logo slot) */}
+        <div className="dot-matrix-surface h-14 md:h-16 flex items-center px-3 border-b border-gray-200 dark:border-gray-800">
+          <div
+            role="group"
+            aria-label="Admin workspace"
+            className="relative grid flex-1 min-w-0 grid-cols-2 rounded-xl border border-gray-200/80 bg-gray-100 p-0.5 shadow-inner dark:border-gray-700/80 dark:bg-gray-800"
           >
-            {sidebarOpen ? (
-              <X className={`w-5 h-5 text-gray-500 dark:text-gray-400`} />
-            ) : (
-              <Menu className={`w-5 h-5 text-gray-500 dark:text-gray-400`} />
-            )}
-          </button>
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-[10px] bg-white shadow-sm ring-1 ring-indigo-200/80 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:bg-indigo-950 dark:ring-indigo-700/80 ${
+                workspaceMode === CONTENT_BUILDER
+                  ? "translate-x-full"
+                  : "translate-x-0"
+              }`}
+            />
+            {Object.entries(WORKSPACE_LABELS).map(([mode, label]) => {
+              const active = mode === workspaceMode;
+              const available =
+                mode === MANAGEMENT ||
+                workspaceCategories[mode].some(
+                  ({ id }) => id !== "dashboard-main",
+                );
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={!available && !active}
+                  onClick={() => switchWorkspace(mode)}
+                  className={`relative z-10 whitespace-nowrap rounded-[10px] px-2 py-1.5 text-[11px] lg:text-xs font-bold transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-50 ${
+                    active
+                      ? "text-indigo-700 dark:text-indigo-200"
+                      : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Navigation */}
@@ -597,23 +596,61 @@ export default function AdminLayout() {
         ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}
       `}
       >
-        {/* Logo */}
+        {/* Workspace Toggle (replaces logo slot on mobile) */}
         <div
-          className={`dot-matrix-surface h-14 flex items-center justify-between px-4 border-b border-gray-200 dark:border-gray-800`}
+          className={`dot-matrix-surface h-14 flex items-center justify-between gap-2 px-3 border-b border-gray-200 dark:border-gray-800`}
         >
-          <div className="flex items-center gap-2">
-            <Logo
-              containerSize="w-auto h-auto"
-              iconSize="w-6 h-6"
-              textSize="text-lg"
-            />
-            <span className="px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold rounded-md uppercase tracking-wider shrink-0">
-              Admin
-            </span>
-          </div>
+          {mobileMenuOpen ? (
+            <div
+              role="group"
+              aria-label="Mobile admin workspace"
+              className="relative grid flex-1 min-w-0 grid-cols-2 rounded-xl border border-gray-200/80 bg-gray-100 p-0.5 shadow-inner dark:border-gray-700/80 dark:bg-gray-800"
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-[10px] bg-white shadow-sm ring-1 ring-indigo-200/80 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:bg-indigo-950 dark:ring-indigo-700/80 ${
+                  workspaceMode === CONTENT_BUILDER
+                    ? "translate-x-full"
+                    : "translate-x-0"
+                }`}
+              />
+              {Object.entries(WORKSPACE_LABELS).map(([mode, label]) => {
+                const active = mode === workspaceMode;
+                const available =
+                  mode === MANAGEMENT ||
+                  workspaceCategories[mode].some(
+                    ({ id }) => id !== "dashboard-main",
+                  );
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={!available && !active}
+                    onClick={() => switchWorkspace(mode)}
+                    className={`relative z-10 whitespace-nowrap rounded-[10px] px-2 py-1.5 text-xs font-bold transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-50 ${
+                      active
+                        ? "text-indigo-700 dark:text-indigo-200"
+                        : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Logo
+                containerSize="w-auto h-auto"
+                iconSize="w-6 h-6"
+                textSize="text-lg"
+              />
+            </div>
+          )}
           <button
             onClick={() => setMobileMenuOpen(false)}
-            className={`p-1.5 rounded-lg transition-colors hover:bg-gray-100 dark:hover:bg-gray-800 tap-feedback`}
+            className={`p-1.5 rounded-lg shrink-0 transition-colors hover:bg-gray-100 dark:hover:bg-gray-800 tap-feedback`}
             aria-label="Close menu"
           >
             <X className={`w-5 h-5 text-gray-600 dark:text-gray-300`} />
@@ -977,38 +1014,6 @@ export default function AdminLayout() {
             </div>
           </div>
         </header>
-        <div className="flex shrink-0 bg-white dark:bg-gray-900 items-center justify-center sm:justify-start border-b border-gray-200 px-3 py-1.5 sm:px-4 md:px-6 dark:border-gray-800">
-          <div
-            role="group"
-            aria-label="Admin workspace"
-            className="inline-flex gap-0.5 rounded-xl border border-gray-200 bg-gray-50 p-0.5 dark:border-gray-700 dark:bg-gray-800"
-          >
-            {Object.entries(WORKSPACE_LABELS).map(([mode, label]) => {
-              const active = mode === workspaceMode;
-              const available =
-                mode === MANAGEMENT ||
-                workspaceCategories[mode].some(
-                  ({ id }) => id !== "dashboard-main",
-                );
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={active}
-                  disabled={!available && !active}
-                  onClick={() => switchWorkspace(mode)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold motion-safe:transition-colors motion-safe:duration-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-50 ${
-                    active
-                      ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
-                      : "text-gray-600 hover:bg-white dark:text-gray-300 dark:hover:bg-gray-700"
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Page Content with fluid transitive animations */}
         <main

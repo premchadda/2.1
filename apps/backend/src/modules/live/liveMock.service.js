@@ -51,6 +51,38 @@ import {
   scoreLiveResponse,
 } from "./liveAttemptAnswers.js";
 
+const resolveLiveNegativeMarking = (config) => {
+  if (!config || typeof config !== "object") return undefined;
+  const primary =
+    config.negative_marking !== undefined && config.negative_marking !== null
+      ? config.negative_marking
+      : config.negativeMarking;
+  if (primary === false) return 0;
+  if (
+    primary !== undefined &&
+    primary !== null &&
+    typeof primary !== "boolean" &&
+    String(primary).trim() !== ""
+  ) {
+    const num = Number(primary);
+    if (Number.isFinite(num) && num >= 0) return num;
+  }
+  const fallback =
+    config.negative_marks !== undefined && config.negative_marks !== null
+      ? config.negative_marks
+      : config.negativeMarks;
+  if (
+    fallback !== undefined &&
+    fallback !== null &&
+    typeof fallback !== "boolean" &&
+    String(fallback).trim() !== ""
+  ) {
+    const num = Number(fallback);
+    if (Number.isFinite(num) && num >= 0) return num;
+  }
+  return undefined;
+};
+
 const CLOZE_BLANK_PATTERN = /\{\{blank:([0-9]+)\}\}/g;
 
 const parseJsonSafe = (value, fallback) => {
@@ -548,8 +580,7 @@ const freezeQuestions = async (
   });
   const marksPerQuestion =
     Number(testConfig.marks_per_question ?? testConfig.marksPerQuestion) || 2;
-  const negativeMarking =
-    testConfig.negative_marking ?? testConfig.negativeMarking;
+  const negativeMarking = resolveLiveNegativeMarking(testConfig);
   const prepared = questions.map((q, index) => {
     const { positive, negative } = resolveQuestionMarks(q, {
       marksPerQuestion,
@@ -1062,47 +1093,69 @@ const liveMockService = {
   async getLeaderboard(liveTestId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const session = await this.getById(liveTestId, pool);
+    if (!session) return [];
+    const targetTestId = session.test_id;
 
-    try {
-      client = await pool.connect();
-      const session = await this.getById(liveTestId, client);
-      if (!session) return [];
-      const targetTestId = session.test_id;
-
-      const result = await client.query(
-        `
-        SELECT
+    const result = await pool.query(
+      `
+      WITH best_attempts AS (
+        SELECT DISTINCT ON (a.user_id)
           a.user_id,
           u.name as user_name,
           u.avatar_url,
           a.score,
           a.total_marks,
-          CASE WHEN a.total_marks > 0
-            THEN ROUND(a.score / a.total_marks * 100, 2)
-            ELSE 0
-          END as percentage,
           a.correct,
           a.wrong,
-          a.time_spent,
-          RANK() OVER (ORDER BY a.score DESC, a.time_spent ASC) as rank
+          a.time_spent
         FROM attempts a
         JOIN users u ON u.id = a.user_id
         WHERE a.test_id = $1
-          AND (a.metadata->>'liveSessionId' IS NULL OR a.metadata->>'liveSessionId' = $2::text)
+          AND a.metadata->>'liveSessionId' = $2::text
           AND a.is_active = true
-          AND a.status = 'completed'
+          AND COALESCE(a.is_deleted, false) = false
+          AND COALESCE(u.is_deleted, false) = false
+          AND (a.is_completed = true OR LOWER(COALESCE(a.status, '')) IN ('completed', 'submitted'))
+          AND LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+          AND a.score IS NOT NULL
           AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard', 'true') <> 'false'
-        ORDER BY a.score DESC, a.time_spent ASC
-        LIMIT 100
-      `,
-        [targetTestId, session.id],
-      );
+        ORDER BY a.user_id, a.score DESC, COALESCE(a.time_spent, 1e18) ASC, a.id ASC
+      )
+      SELECT
+        ba.user_id,
+        ba.user_name,
+        ba.avatar_url,
+        ba.score,
+        ba.total_marks,
+        CASE WHEN ba.total_marks > 0
+          THEN ROUND(ba.score / ba.total_marks * 100, 2)
+          ELSE 0
+        END as percentage,
+        ba.correct,
+        ba.wrong,
+        ba.time_spent,
+        RANK() OVER (ORDER BY ba.score DESC, COALESCE(ba.time_spent, 1e18) ASC) as rank,
+        CASE
+          WHEN COUNT(*) OVER () < 2 THEN NULL
+          ELSE ROUND(
+            (
+              (
+                (SELECT COUNT(*) FROM best_attempts b2 WHERE b2.score < ba.score)
+                + 0.5 * (SELECT COUNT(*) FROM best_attempts b3 WHERE b3.score = ba.score)
+              ) / COUNT(*) OVER ()::numeric
+            ) * 100,
+            2
+          )
+        END as percentile
+      FROM best_attempts ba
+      ORDER BY ba.score DESC, COALESCE(ba.time_spent, 1e18) ASC
+      LIMIT 100
+    `,
+      [targetTestId, session.id],
+    );
 
-      return result.rows;
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows;
   },
 
   /**
@@ -1298,6 +1351,22 @@ const liveMockService = {
       // set always produced rank 1 and total_participants 1.
       const result = await client.query(
         `
+        WITH cohort AS (
+          SELECT DISTINCT ON (attempts.user_id)
+            attempts.id,
+            attempts.test_id,
+            attempts.score,
+            attempts.time_spent
+          FROM attempts
+          WHERE attempts.test_id = $2
+            AND attempts.metadata->>'liveSessionId' = $3::text
+            AND attempts.is_active = true
+            AND attempts.is_deleted IS NOT TRUE
+            AND (attempts.is_completed = true OR LOWER(COALESCE(attempts.status, '')) IN ('completed', 'submitted'))
+            AND LOWER(COALESCE(attempts.status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+            AND attempts.score IS NOT NULL
+          ORDER BY attempts.user_id, attempts.score DESC, COALESCE(attempts.time_spent, 1e18) ASC, attempts.id ASC
+        )
         SELECT
           a.*,
           t.title as test_title,
@@ -1305,50 +1374,57 @@ const liveMockService = {
           $4::timestamptz AS result_time,
           (
             SELECT COUNT(*) + 1
-            FROM attempts a2
+            FROM cohort a2
             WHERE a2.test_id = a.test_id
-              AND (a2.metadata->>'liveSessionId' IS NULL OR a2.metadata->>'liveSessionId' = $3::text)
-              AND a2.is_active = true
-              AND a2.status = 'completed'
               AND (
-                COALESCE(a2.score, 0) > COALESCE(a.score, 0)
+                a2.score > a.score
                 OR (
-                  COALESCE(a2.score, 0) = COALESCE(a.score, 0)
+                  a2.score = a.score
                   AND COALESCE(a2.time_spent, 1e18) < COALESCE(a.time_spent, 1e18)
                 )
               )
           )::int as rank,
           (
             SELECT COUNT(*)
-            FROM attempts a3
+            FROM cohort a3
             WHERE a3.test_id = a.test_id
-              AND (a3.metadata->>'liveSessionId' IS NULL OR a3.metadata->>'liveSessionId' = $3::text)
-              AND a3.is_active = true
-              AND a3.status = 'completed'
           )::int as total_participants,
           (
             SELECT ROUND(AVG(score)::numeric, 2)
-            FROM attempts a4
+            FROM cohort a4
             WHERE a4.test_id = a.test_id
-              AND (a4.metadata->>'liveSessionId' IS NULL OR a4.metadata->>'liveSessionId' = $3::text)
-              AND a4.is_active = true
-              AND a4.status = 'completed'
           ) as average_score,
           (
             SELECT MAX(score)
-            FROM attempts a5
+            FROM cohort a5
             WHERE a5.test_id = a.test_id
-              AND (a5.metadata->>'liveSessionId' IS NULL OR a5.metadata->>'liveSessionId' = $3::text)
-              AND a5.is_active = true
-              AND a5.status = 'completed'
-          ) as highest_score
+          ) as highest_score,
+          (
+            SELECT CASE
+              WHEN COUNT(*) < 2 THEN NULL
+              ELSE ROUND(
+                (
+                  (
+                    COUNT(*) FILTER (WHERE a6.score < a.score)
+                    + 0.5 * COUNT(*) FILTER (WHERE a6.score = a.score)
+                  ) / COUNT(*)::numeric
+                ) * 100,
+                2
+              )
+            END
+            FROM cohort a6
+            WHERE a6.test_id = a.test_id
+          ) as percentile
         FROM attempts a
         JOIN tests t ON t.id = a.test_id
         WHERE a.user_id = $1 AND a.test_id = $2
-          AND (a.metadata->>'liveSessionId' IS NULL OR a.metadata->>'liveSessionId' = $3::text)
+          AND a.metadata->>'liveSessionId' = $3::text
           AND a.is_active = true
-          AND (a.is_completed = true OR LOWER(a.status) IN ('completed', 'submitted'))
-        ORDER BY a.id DESC
+          AND a.is_deleted IS NOT TRUE
+          AND (a.is_completed = true OR LOWER(COALESCE(a.status, '')) IN ('completed', 'submitted'))
+          AND LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+          AND a.score IS NOT NULL
+        ORDER BY a.score DESC, COALESCE(a.time_spent, 1e18) ASC, a.id ASC
         LIMIT 1
       `,
         [userId, targetTestId, session.id, session.result_time ?? null],
@@ -1443,7 +1519,13 @@ const liveMockService = {
         incorrect: Number(row.wrong || 0),
         wrong: Number(row.wrong || 0),
         skipped: Number(row.unattempted || 0),
-        percentile: Number(row.percentile || 0),
+        percentile:
+          row.percentile === null ||
+          row.percentile === undefined ||
+          Number(row.total_participants || 0) < 2 ||
+          !Number.isFinite(Number(row.percentile))
+            ? null
+            : Number(row.percentile),
         rank: Number(row.rank || 0),
         air: Number(row.rank || 0),
         totalParticipants: Number(row.total_participants || 0),

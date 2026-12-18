@@ -1887,6 +1887,12 @@ the closures above — verification only.
 > **Status note 2026-09-09 (reaudit):** historic secrets rotation + `git filter-repo`
 > history scrub are still OPEN (Phase 0 / Phase 2.1). No secret values are recorded in
 > docs — names only, never values (see `docs/SECURITY_POSTURE.md` §Known Limitations).
+>
+> **Status note 2026-12-18 (verified):** Full 593-commit git history scan
+> (`is-shallow-repository = false`) confirmed **0 commits** contain any `.env` file
+> (other than `.env.example`) or `M3 Key.txt` — matching
+> `docs/TRSTPREP_SECURITY_AUDIT_2026-11-13.md`. Path scrub (`T0.5`) is clear in the
+> current history; credential rotation confirmation (`T0.6`) remains an ops attestation.
 
 ---
 

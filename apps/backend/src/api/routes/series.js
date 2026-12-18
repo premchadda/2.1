@@ -35,7 +35,7 @@ const SERIES_TEST_COUNTS_SQL = `
          COUNT(*)::int AS test_count,
          COUNT(*) FILTER (
            WHERE LOWER(COALESCE(NULLIF(type, ''), test_type, '')) = 'free'
-              OR (is_pro IS NOT TRUE
+              OR (COALESCE(is_pro, false) = false
                   AND LOWER(COALESCE(NULLIF(type, ''), test_type, '')) <> 'pro')
          )::int AS free_count
   FROM tests
@@ -73,7 +73,9 @@ function summarizeTests(groups) {
     const catKey = category.toLowerCase();
     const subKey = sub.toLowerCase();
     const typeKey = type.toLowerCase();
-    const testType = String(group.test_type ?? "").trim().toLowerCase();
+    const testType = String(group.test_type ?? "")
+      .trim()
+      .toLowerCase();
     const quiz =
       QUIZ_TYPES.has(typeKey) ||
       QUIZ_TYPES.has(testType) ||
@@ -125,7 +127,12 @@ function summarizeTests(groups) {
     entries.unshift([`Previous Year Papers${period}`, pypCount]);
   }
   const testCounts = Object.fromEntries(entries);
-  return { totalTests, freeTests, testCounts, testTypes: Object.keys(testCounts) };
+  return {
+    totalTests,
+    freeTests,
+    testCounts,
+    testTypes: Object.keys(testCounts),
+  };
 }
 
 // Cold/expired cache refreshes use the same 3 lookups per process, regardless
@@ -199,9 +206,9 @@ function formatUserCount(count) {
 async function enrichSeriesWithTestCounts(seriesList) {
   if (!seriesList?.length) return seriesList ?? [];
 
-  const seriesIds = [...new Set(
-    seriesList.map((series) => Number(getInternalId(series))),
-  )].filter((id) => Number.isInteger(id) && id > 0);
+  const seriesIds = [
+    ...new Set(seriesList.map((series) => Number(getInternalId(series)))),
+  ].filter((id) => Number.isInteger(id) && id > 0);
 
   const [testRows, enrollmentRows, staticMeta] = await Promise.all([
     seriesIds.length
@@ -220,7 +227,10 @@ async function enrichSeriesWithTestCounts(seriesList) {
     groupsBySeries.get(id).push(group);
   }
   const enrollmentsBySeries = new Map(
-    enrollmentRows.rows.map((row) => [Number(row.series_id), Number(row.count)]),
+    enrollmentRows.rows.map((row) => [
+      Number(row.series_id),
+      Number(row.count),
+    ]),
   );
 
   return seriesList.map((series) => {

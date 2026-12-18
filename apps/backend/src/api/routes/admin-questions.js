@@ -794,6 +794,7 @@ router.get(
           COUNT(*) FILTER (WHERE is_practice = true)::int AS practice_questions,
           COUNT(*) FILTER (WHERE _orphaned = true)::int AS orphaned_questions
         FROM questions
+        WHERE COALESCE(is_deleted, false) = false
       `),
         pool.query(`
         SELECT 
@@ -801,8 +802,10 @@ router.get(
           COUNT(*)::int AS count
         FROM questions q
         LEFT JOIN tests t ON t.id = ${primaryQuestionTestSql()}
+          AND COALESCE(t.is_deleted, false) = false
+          AND COALESCE(t.is_active, true) = true
         LEFT JOIN test_categories tc ON t.test_category_id = tc.id
-        WHERE q.is_active = true
+        WHERE q.is_active = true AND COALESCE(q.is_deleted, false) = false
         GROUP BY 1
         ORDER BY 2 DESC
       `),
@@ -855,6 +858,10 @@ router.get("/questions", async (req, res) => {
         whereClauses.push("q.is_active = false");
       } else if (statusFilter === "active") {
         whereClauses.push("q.is_active = true");
+      } else if (statusFilter === "draft") {
+        whereClauses.push(
+          "(q.is_active = false OR LOWER(COALESCE(q.status, '')) = 'draft')",
+        );
       } else {
         whereClauses.push(`LOWER(COALESCE(q.status, '')) = $${paramIdx}`);
         params.push(statusFilter);
@@ -884,7 +891,7 @@ router.get("/questions", async (req, res) => {
     );
     if (reqSubjectId !== null) {
       whereClauses.push(
-        `(q.subject_id = $${paramIdx} OR q.subject = $${paramIdx})`,
+        `(q.subject_id = $${paramIdx} OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND q.subject::text::int = $${paramIdx}))`,
       );
       params.push(reqSubjectId);
       paramIdx++;
@@ -1057,7 +1064,7 @@ router.get("/questions", async (req, res) => {
              a.url as imageUrl
       FROM questions q
       ${placement?.join ?? ""}
-      ${includeFamily ? "LEFT JOIN question_variants qv ON qv.question_id = q.id" : ""}
+      ${includeFamily ? "LEFT JOIN LATERAL (SELECT family_id FROM question_variants WHERE question_id = q.id ORDER BY id LIMIT 1) qv ON true" : ""}
       LEFT JOIN subjects s ON (
         s.id = q.subject_id
         OR (q.subject IS NOT NULL AND q.subject::text ~ '^[0-9]+$' AND s.id = q.subject::text::int)
@@ -1107,12 +1114,12 @@ router.get("/questions/orphaned", async (req, res) => {
     const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
     const countRows = await pool.query(
-      "SELECT COUNT(*)::int AS c FROM questions WHERE _orphaned = true AND is_active = true",
+      "SELECT COUNT(*)::int AS c FROM questions WHERE _orphaned = true AND is_active = true AND COALESCE(is_deleted, false) = false",
     );
     const total = countRows.rows[0]?.c ?? 0;
 
     const questions = await fetchQuestionsWithRelations(
-      { _orphaned: true, isActive: true },
+      { _orphaned: true, isActive: true, isDeleted: false },
       limit,
       offset,
     );
@@ -1263,7 +1270,7 @@ router.get("/questions/count-by-test", async (req, res) => {
       LEFT JOIN effective_placements ep ON ep.test_id = t.id
       LEFT JOIN questions q ON q.id = ep.question_id AND q.is_active = true
         AND COALESCE(q.is_deleted, false) = false
-      WHERE t.is_active = true
+      WHERE t.is_active = true AND COALESCE(t.is_deleted, false) = false
       GROUP BY t.id, t.title
       ORDER BY t.title
     `);

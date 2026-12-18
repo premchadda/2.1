@@ -33,7 +33,9 @@ export default function TestRightRankSidebar({
     formatScoreValue ? formatScoreValue(val) : Number(val || 0).toFixed(1);
 
   const userRank =
-    result?.rank || leaderboardEntries.find((e) => e.isCurrentUser)?.rank || 1;
+    Number(result?.rank) > 0
+      ? Number(result.rank)
+      : leaderboardEntries.find((e) => e.isCurrentUser)?.rank || null;
   const totalParticipants = Math.max(
     1,
     Number(result?.totalParticipants || leaderboardEntries.length || 1),
@@ -79,7 +81,7 @@ export default function TestRightRankSidebar({
 
         <div className="flex items-baseline justify-between gap-2 tabular-nums">
           <div className="text-2xl font-black tracking-tight text-white">
-            #{userRank}
+            {userRank ? `#${userRank}` : "—"}
             <span className="text-xs font-semibold text-slate-400 ml-1">
               / {totalParticipants.toLocaleString()}
             </span>
@@ -94,7 +96,7 @@ export default function TestRightRankSidebar({
           </div>
         </div>
 
-        {result?.categoryRank &&
+        {Number(result?.categoryRank) > 0 &&
         savedReservationCategory(result?.cutoffData?.userCategory) ? (
           <div className="mt-2.5 pt-2.5 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-300 tabular-nums">
             <span className="inline-flex items-center gap-1 font-semibold">
@@ -206,7 +208,7 @@ export default function TestRightRankSidebar({
 
                 return (
                   <div
-                    key={`${rankNum}-${entry.name}`}
+                    key={`${entry.id ?? rankNum}-${entry.name}-${idx}`}
                     data-testid="rank-slot-row"
                     data-slot-status="filled"
                     className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition-all ${
@@ -259,8 +261,9 @@ export default function TestRightRankSidebar({
                           {fmt(entry.score)} / {maxScore}
                         </span>
                         {entry.accuracy !== null &&
-                          entry.accuracy !== undefined && (
-                            <span>· {entry.accuracy}%</span>
+                          entry.accuracy !== undefined &&
+                          Number.isFinite(Number(entry.accuracy)) && (
+                            <span>· {Math.round(Number(entry.accuracy))}%</span>
                           )}
                       </div>
                     </div>

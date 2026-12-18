@@ -21,6 +21,8 @@ export default function SubscriptionPlansManager() {
     buttonText: "Get Started",
     buttonClass: "bg-gradient-to-r from-brand-start to-brand-end text-white",
     popular: false,
+    isActive: true,
+    badge: "",
     savings: "",
   });
 
@@ -40,7 +42,9 @@ export default function SubscriptionPlansManager() {
   const fetchPlans = async (isBackground = false) => {
     try {
       if (!isBackground) setLoading(true);
-      const response = await apiClient.get("/admin/subscription-plans");
+      const response = await apiClient.get("/admin/subscription-plans", {
+        params: { includeInactive: true },
+      });
       if (response.data?.success) {
         setPlans(response.data.data);
       }
@@ -85,6 +89,7 @@ export default function SubscriptionPlansManager() {
         features: dedupedFeatures,
         planId: formData.planId || formData.id,
         popular: formData.isPopular ?? formData.popular,
+        isActive: formData.isActive !== false,
         period: formData.duration ?? formData.period,
       };
       if (editingPlan) {
@@ -120,6 +125,20 @@ export default function SubscriptionPlansManager() {
     }
   };
 
+  const parseFeatures = (rawFeatures) => {
+    if (Array.isArray(rawFeatures)) return rawFeatures;
+    if (typeof rawFeatures === "string") {
+      try {
+        const parsed = JSON.parse(rawFeatures || "[]");
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (err) {
+        logger.error("Failed to parse plan features:", err);
+        return [];
+      }
+    }
+    return [];
+  };
+
   const handleEdit = (plan) => {
     setEditingPlan(plan);
     setFormData({
@@ -128,17 +147,15 @@ export default function SubscriptionPlansManager() {
       price: plan.price ?? 0,
       originalPrice: plan.originalPrice ?? plan.original_price ?? null,
       period: plan.period || plan.duration || "/month",
-      features: Array.isArray(plan.features)
-        ? plan.features
-        : typeof plan.features === "string"
-          ? JSON.parse(plan.features || "[]")
-          : [],
+      features: parseFeatures(plan.features),
       buttonText: plan.buttonText || plan.button_text || "Get Started",
       buttonClass:
         plan.buttonClass ||
         plan.button_class ||
         "bg-gradient-to-r from-brand-start to-brand-end text-white",
       popular: plan.popular ?? plan.is_popular ?? plan.isPopular ?? false,
+      isActive: plan.isActive ?? plan.is_active ?? plan.active ?? true,
+      badge: plan.badge || "",
       savings: plan.savings || "",
     });
     setShowForm(true);
@@ -156,6 +173,8 @@ export default function SubscriptionPlansManager() {
       buttonText: "Get Started",
       buttonClass: "bg-gradient-to-r from-brand-start to-brand-end text-white",
       popular: false,
+      isActive: true,
+      badge: "",
       savings: "",
     });
     setShowForm(false);
@@ -333,8 +352,13 @@ export default function SubscriptionPlansManager() {
                 </div>
               )}
 
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2">
-                {plan.name}
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
+                <span>{plan.name}</span>
+                {(plan.isActive === false || plan.is_active === false) && (
+                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                    Inactive
+                  </span>
+                )}
               </h3>
 
               <div className="mb-4">
@@ -352,7 +376,7 @@ export default function SubscriptionPlansManager() {
               </div>
 
               <ul className="space-y-2 mb-4">
-                {(plan.features || []).map((f, i) => (
+                {parseFeatures(plan.features).map((f, i) => (
                   <li key={i} className="flex items-start gap-2">
                     {f.included ? (
                       <Check className="w-5 h-5 text-green-500 flex-shrink-0" />
@@ -594,9 +618,12 @@ export default function SubscriptionPlansManager() {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={formData.active !== false}
+                        checked={formData.isActive !== false}
                         onChange={(e) =>
-                          setFormData({ ...formData, active: e.target.checked })
+                          setFormData({
+                            ...formData,
+                            isActive: e.target.checked,
+                          })
                         }
                         className="rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4"
                       />

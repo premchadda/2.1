@@ -55,3 +55,44 @@ it("starts and submits a catalog quiz using its own saved attempt", async () => 
     ["/api/tests/quizzes/attempts/attempt-id/submit", { answers: [1] }],
   ]);
 });
+
+it("renders uppercase MSQ options as checkboxes and surfaces typed API errors", async () => {
+  const question = {
+    id: 82,
+    questionText: "Select primes",
+    type: "MSQ",
+    options: ["2", "3", "4"],
+  };
+  apiClient.get.mockResolvedValueOnce({
+    data: {
+      data: { title: "Primes", duration: 10, questions: [question] },
+    },
+  });
+  apiClient.post
+    .mockResolvedValueOnce({
+      data: {
+        data: {
+          attemptId: "attempt-msq",
+          deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+          questions: [question],
+        },
+      },
+    })
+    .mockRejectedValueOnce(new Error("Quiz submission window closed"));
+
+  render(
+    <MemoryRouter initialEntries={["/catalog-quiz/primes"]}>
+      <Routes>
+        <Route path="/catalog-quiz/:quizId" element={<CatalogQuiz />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Start Quiz" }));
+  const checkbox = await screen.findByRole("checkbox", { name: "2" });
+  fireEvent.click(checkbox);
+  fireEvent.click(screen.getByRole("checkbox", { name: "3" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit Quiz" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Quiz submission window closed",
+  );
+});

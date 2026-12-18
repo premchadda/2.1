@@ -99,12 +99,53 @@ const answersMatch = (userAns, correctAns) => {
 };
 
 const isSkippedQuestion = (q) => {
-  const ans = q.userAnswer ?? q.selectedOption ?? q.user_answer ?? q.userChoice;
+  const ans =
+    q.userAnswer ??
+    q.selectedOption ??
+    q.user_answer ??
+    q.userChoice ??
+    (Array.isArray(q.selectedOptionIds) && q.selectedOptionIds.length > 0
+      ? q.selectedOptionIds
+      : q.selectedOptionId);
   return isAttemptAnswerBlank(q, ans);
+};
+
+const toNonEmptyStringArray = (val) => {
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => (item == null ? "" : String(item).trim()))
+      .filter(Boolean);
+  }
+  if (typeof val === "string" && val.trim()) return [val.trim()];
+  return [];
 };
 
 const isCorrectQuestion = (q) => {
   if (isSkippedQuestion(q)) return false;
+  if (typeof q.isCorrect === "boolean") return q.isCorrect;
+  if (typeof q.is_correct === "boolean") return q.is_correct;
+
+  const selectedIds = toNonEmptyStringArray(
+    q.selectedOptionIds ??
+      q.selected_option_ids ??
+      q.selectedOptionId ??
+      q.selected_option_id,
+  );
+  const correctIds = toNonEmptyStringArray(
+    q.correctOptionIds ??
+      q.correct_option_ids ??
+      q.correctOptionId ??
+      q.correct_option_id,
+  );
+  if (selectedIds.length > 0 && correctIds.length > 0) {
+    const selSet = [...new Set(selectedIds)].sort();
+    const corSet = [...new Set(correctIds)].sort();
+    return (
+      selSet.length === corSet.length &&
+      selSet.every((id, index) => id === corSet[index])
+    );
+  }
+
   const userAns =
     q.userAnswer ?? q.selectedOption ?? q.user_answer ?? q.userChoice;
   const correctAns =
@@ -116,19 +157,40 @@ const isCorrectQuestion = (q) => {
     q.correct_answer ??
     q.correct ??
     q.answer;
-  return (
-    correctAns !== undefined &&
-    correctAns !== null &&
-    (q.isCorrect ??
-      q.is_correct ??
-      matchesTypedAnswer(q, userAns, correctAns) ??
-      answersMatch(userAns, correctAns))
+  if (correctAns === undefined || correctAns === null) return false;
+  return Boolean(
+    matchesTypedAnswer(q, userAns, correctAns) ??
+    answersMatch(userAns, correctAns),
   );
 };
 
-const isWrongQuestion = (q) => {
+const isWrongQuestion = (q, isLiveLocked = false) => {
+  if (isLiveLocked) return false;
   if (isSkippedQuestion(q)) return false;
   return !isCorrectQuestion(q);
+};
+
+const lookupSectionTimer = (sectionTimers, label) => {
+  if (!sectionTimers || typeof sectionTimers !== "object" || !label) return 0;
+  const direct = Number(sectionTimers[label]);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const target = String(label).trim().toLowerCase();
+  const entries = Object.entries(sectionTimers);
+  for (const [key, value] of entries) {
+    const num = Number(value);
+    if (
+      String(key).trim().toLowerCase() === target &&
+      Number.isFinite(num) &&
+      num > 0
+    ) {
+      return num;
+    }
+  }
+  if (target === "general" && entries.length === 1) {
+    const onlyVal = Number(entries[0][1]);
+    if (Number.isFinite(onlyVal) && onlyVal > 0) return onlyVal;
+  }
+  return 0;
 };
 
 const buildSubjectBreakdown = (result) => {
@@ -146,8 +208,12 @@ const buildSubjectBreakdown = (result) => {
         unattempted: 0,
         total: 0,
         timeSpent: 0,
+        attemptedTimeSpent: 0,
+        hasPerQuestionTimes: false,
         score: 0,
         maxScore: 0,
+        hasMissing: false,
+        missingFields: [],
         positiveMarks: qMarks,
         negativeMarks: qNeg,
       };
@@ -157,15 +223,20 @@ const buildSubjectBreakdown = (result) => {
 
     const qTime = Number(q.timeTaken || q.timeSpent || 0);
     breakdown[section].timeSpent += qTime;
+    if (qTime > 0) breakdown[section].hasPerQuestionTimes = true;
+    if (!isSkippedQuestion(q)) {
+      breakdown[section].attemptedTimeSpent += qTime;
+    }
 
     addRecordedQuestion(breakdown[section], q, result);
   });
 
-  // If per-question times sum to 0, check sectionTimers/sectionTimings or overall timeSpent
+  // If per-question times sum to 0, check sectionTimers/sectionTimings (case-insensitive / General aware)
   const sectionTimers = result.sectionTimers || result.sectionTimings || {};
   Object.keys(breakdown).forEach((sec) => {
-    if (breakdown[sec].timeSpent === 0 && sectionTimers[sec]) {
-      breakdown[sec].timeSpent = Number(sectionTimers[sec]);
+    if (breakdown[sec].timeSpent === 0) {
+      const fallback = lookupSectionTimer(sectionTimers, sec);
+      if (fallback > 0) breakdown[sec].timeSpent = fallback;
     }
   });
 
@@ -178,19 +249,42 @@ const buildSubjectBreakdown = (result) => {
  * nodes), so results can be read at paper, part and section level alike.
  */
 const addRecordedValue = (row, key, value) => {
-  row[key] = row[key] === null || value === null ? null : row[key] + value;
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(Number(value))
+  ) {
+    row.hasMissing = true;
+    if (!Array.isArray(row.missingFields)) row.missingFields = [];
+    if (!row.missingFields.includes(key)) row.missingFields.push(key);
+    return;
+  }
+  const current = Number.isFinite(row[key]) ? row[key] : 0;
+  row[key] = current + Number(value);
+  row[`_${key}RecordedCount`] = (row[`_${key}RecordedCount`] || 0) + 1;
+};
+
+const finalizeRowMissingFields = (row) => {
+  if (row.hasMissing && !row._scoreRecordedCount) row.score = null;
+  if (row.hasMissing && !row._maxScoreRecordedCount) row.maxScore = null;
+  delete row._scoreRecordedCount;
+  delete row._maxScoreRecordedCount;
+  return row;
 };
 
 const addRecordedQuestion = (row, question, test) => {
   const skipped = isSkippedQuestion(question);
-  const correct = !skipped && isCorrectQuestion(question);
+  const locked = test?.isLiveLocked === true;
+  const correct = !skipped && !locked && isCorrectQuestion(question);
   if (skipped) row.unattempted++;
   else if (correct) row.correct++;
-  else row.wrong++;
+  else if (!locked) row.wrong++;
   addRecordedValue(
     row,
     "score",
-    getRecordedQuestionScore(question, test, { skipped, correct }),
+    locked
+      ? null
+      : getRecordedQuestionScore(question, test, { skipped, correct }),
   );
 };
 
@@ -216,6 +310,8 @@ export const buildSectionPathRollup = (result) => {
         unattempted: 0,
         score: 0,
         maxScore: 0,
+        hasMissing: false,
+        missingFields: [],
         timeSpent: 0,
       });
     }
@@ -239,7 +335,43 @@ export const buildSectionPathRollup = (result) => {
       addRecordedQuestion(row, q, result);
     }
   });
-  return [...rows.values()];
+
+  const sectionTimers = result.sectionTimers || result.sectionTimings || {};
+  const list = [...rows.values()];
+  const hasChildren = (pathKey) =>
+    list.some((r) => r.path.startsWith(pathKey + " / "));
+
+  // Apply sectionTimers fallback to leaf rows first
+  list.forEach((row) => {
+    if (!hasChildren(row.path) && row.timeSpent === 0) {
+      row.timeSpent =
+        lookupSectionTimer(sectionTimers, row.path) ||
+        lookupSectionTimer(sectionTimers, row.label) ||
+        0;
+    }
+  });
+
+  // Roll leaf fallback times up to parents whose timeSpent is still 0
+  const maxDepth = list.reduce((max, r) => Math.max(max, r.depth), 0);
+  for (let d = maxDepth - 1; d >= 0; d--) {
+    list
+      .filter((r) => r.depth === d && r.timeSpent === 0)
+      .forEach((parent) => {
+        const directChildren = list.filter(
+          (r) => r.depth === d + 1 && r.path.startsWith(parent.path + " / "),
+        );
+        parent.timeSpent =
+          directChildren.reduce(
+            (sum, c) => sum + (Number(c.timeSpent) || 0),
+            0,
+          ) ||
+          lookupSectionTimer(sectionTimers, parent.path) ||
+          lookupSectionTimer(sectionTimers, parent.label) ||
+          0;
+      });
+  }
+
+  return list.map(finalizeRowMissingFields);
 };
 
 /**
@@ -264,6 +396,8 @@ export const buildSectionSubjectRollup = (result) => {
         unattempted: 0,
         score: 0,
         maxScore: 0,
+        hasMissing: false,
+        missingFields: [],
         timeSpent: 0,
       });
     }
@@ -293,7 +427,33 @@ export const buildSectionSubjectRollup = (result) => {
       addRecordedQuestion(row, q, result);
     }
   });
-  return [...rows.values()];
+
+  const sectionTimers = result.sectionTimers || result.sectionTimings || {};
+  const list = [...rows.values()];
+  const hasChildren = (pathKey) =>
+    list.some((r) => r.path.startsWith(pathKey + " / "));
+  const leafCountByPath = new Map();
+  list.forEach((row) => {
+    if (!hasChildren(row.path)) {
+      leafCountByPath.set(row.path, (leafCountByPath.get(row.path) || 0) + 1);
+    }
+  });
+
+  list.forEach((row) => {
+    if (!hasChildren(row.path) && row.timeSpent === 0) {
+      const subjectTimer = lookupSectionTimer(sectionTimers, row.subject);
+      if (subjectTimer > 0) {
+        row.timeSpent = subjectTimer;
+      } else if (leafCountByPath.get(row.path) === 1) {
+        row.timeSpent =
+          lookupSectionTimer(sectionTimers, row.path) ||
+          lookupSectionTimer(sectionTimers, row.label) ||
+          0;
+      }
+    }
+  });
+
+  return list.map(finalizeRowMissingFields);
 };
 
 function TestResult() {
@@ -309,6 +469,7 @@ function TestResult() {
   const [error, setError] = useState(null);
   const [mobileTab, setMobileTab] = useState("analysis"); // "analysis" | "solution" | "leaderboard"
   const [isProUser, setIsProUser] = useState(false);
+  const [subscriptionResolved, setSubscriptionResolved] = useState(false);
   const [language] = useState(() => {
     const saved = localStorage.getItem("trstprep_language");
     const lang = saved === "hi" ? "hi" : "en";
@@ -334,8 +495,8 @@ function TestResult() {
     window.scrollTo?.({ top: 0, behavior: "smooth" });
   };
 
-  const jumpToStatusFilter = () => {
-    handleSolutionMode();
+  const jumpToStatusFilter = (filter) => {
+    handleSolutionMode(0, filter);
   };
 
   const jumpToSolutionQuestion = (qIndex) => {
@@ -410,7 +571,14 @@ function TestResult() {
     // window (result refetch, attemptIdFromState undefined -> id) pinned the
     // confetti canvas on the page forever — confettiShownRef then blocked any
     // re-arm.
-  }, [result?.score, result?.totalQuestions, attemptIdFromState, testId]);
+  }, [
+    result?.score,
+    result?.maxScore,
+    result?.totalMarks,
+    result?.totalQuestions,
+    attemptIdFromState,
+    testId,
+  ]);
 
   // Auto-hide is bound to showConfetti alone, so it is unaffected by any of the
   // identity dependencies above and always runs its full 6s.
@@ -495,12 +663,30 @@ function TestResult() {
                   q.is_correct ??
                   ansFromList?.isCorrect ??
                   ansFromList?.is_correct,
+                selectedOptionId:
+                  q.selectedOptionId ??
+                  q.selected_option_id ??
+                  ansFromList?.selectedOptionId ??
+                  ansFromList?.selected_option_id ??
+                  mapped.selectedOptionId,
+                selectedOptionIds:
+                  q.selectedOptionIds ??
+                  q.selected_option_ids ??
+                  ansFromList?.selectedOptionIds ??
+                  ansFromList?.selected_option_ids ??
+                  mapped.selectedOptionIds,
+                correctOptionIds:
+                  q.correctOptionIds ??
+                  q.correct_option_ids ??
+                  mapped.correctOptionIds,
                 correctAnswer:
                   q.correctAnswer !== undefined
                     ? q.correctAnswer
                     : q.correct !== undefined
                       ? q.correct
-                      : q.correct_option,
+                      : q.correct_option !== undefined
+                        ? q.correct_option
+                        : mapped.correctAnswer,
                 timeTaken: Number(rawTime || 0),
                 timeSpent: Number(rawTime || 0),
                 marks: rawMarks,
@@ -508,7 +694,10 @@ function TestResult() {
                 marksObtained: readRecordedNumber(
                   q.marksObtained,
                   q.marks_obtained,
+                  q.marksAwarded,
+                  q.marks_awarded,
                   ansFromList?.marksObtained,
+                  ansFromList?.marksAwarded,
                 ),
               };
             });
@@ -553,6 +742,7 @@ function TestResult() {
     };
 
     if (testId) {
+      setSubscriptionResolved(false);
       fetchResult();
       fetchSubscriptionStatus(controller.signal);
     } else {
@@ -563,41 +753,46 @@ function TestResult() {
   }, [testId, seriesId, attemptIdFromState]);
 
   useEffect(() => {
-    if (!result) return undefined;
-    let isMounted = true;
+    if (!result || !subscriptionResolved) return undefined;
+    const controller = new AbortController();
     const fetchLeaderboard = async () => {
       try {
         setLeaderboardLoading(true);
         const res = testId
-          ? await apiClient.get("/api/leaderboards", { params: { testId } })
+          ? await apiClient.get("/api/leaderboards", {
+              params: { testId },
+              signal: controller.signal,
+            })
           : null;
-        if (!isMounted) return;
+        if (controller.signal.aborted) return;
         setLeaderboardEntries(
           normalizeLeaderboardPayload(res, result, isProUser),
         );
-      } catch {
-        if (!isMounted) return;
+      } catch (err) {
+        if (controller.signal.aborted || axios.isCancel(err)) return;
         setLeaderboardEntries(
           normalizeLeaderboardPayload(null, result, isProUser),
         );
       } finally {
-        if (isMounted) setLeaderboardLoading(false);
+        if (!controller.signal.aborted) setLeaderboardLoading(false);
       }
     };
     fetchLeaderboard();
     return () => {
-      isMounted = false;
+      controller.abort();
     };
-  }, [testId, seriesId, result, isProUser]);
+  }, [testId, seriesId, result, isProUser, subscriptionResolved]);
 
   const fetchSubscriptionStatus = async (signal) => {
     try {
       const response = await apiClient.get("/api/subscriptions/status", {
         signal,
       });
-      setIsProUser(response.data.isProUser || false);
+      if (!signal?.aborted) setIsProUser(response.data.isProUser || false);
     } catch (err) {
       if (axios.isCancel(err)) return;
+    } finally {
+      if (!signal?.aborted) setSubscriptionResolved(true);
     }
   };
 
@@ -639,8 +834,10 @@ function TestResult() {
     [questions],
   );
   const calculatedWrong = useMemo(
-    () => questions.filter((q) => isWrongQuestion(q)).length,
-    [questions],
+    () =>
+      questions.filter((q) => isWrongQuestion(q, result?.isLiveLocked === true))
+        .length,
+    [questions, result?.isLiveLocked],
   );
   const calculatedSkipped = useMemo(
     () => questions.filter((q) => isSkippedQuestion(q)).length,
@@ -693,10 +890,10 @@ function TestResult() {
         // Attempt Rate %: Ratio of attempted questions out of total questions in section
         const attemptRatePct =
           data.total > 0 ? Math.round((attempted / data.total) * 100) : 0;
-        // Average speed per attempted/visited question
+        // Average speed per attempted question when per-question times exist
         const avgSecSpeed =
-          attempted > 0
-            ? Math.round(data.timeSpent / attempted)
+          data.hasPerQuestionTimes && attempted > 0
+            ? Math.round(data.attemptedTimeSpent / attempted)
             : data.total > 0
               ? Math.round(data.timeSpent / data.total)
               : 0;
@@ -709,8 +906,13 @@ function TestResult() {
           wrong: data.wrong,
           unattempted: data.unattempted,
           total: data.total,
-          score: data.score,
-          maxScore: data.maxScore,
+          score:
+            data.hasMissing && !data._scoreRecordedCount ? null : data.score,
+          maxScore:
+            data.hasMissing && !data._maxScoreRecordedCount
+              ? null
+              : data.maxScore,
+          hasMissing: Boolean(data.hasMissing),
           timeSpent: data.timeSpent,
           avgSpeed: avgSecSpeed,
           positiveMarks: data.positiveMarks,
@@ -758,9 +960,11 @@ function TestResult() {
 
       const status = isSkippedQuestion(q)
         ? "skipped"
-        : isCorrectQuestion(q)
-          ? "correct"
-          : "wrong";
+        : result?.isLiveLocked === true
+          ? "attempted"
+          : isCorrectQuestion(q)
+            ? "correct"
+            : "wrong";
 
       if (status === "correct") bucket.correct += 1;
       else if (status === "wrong") bucket.wrong += 1;
@@ -781,7 +985,7 @@ function TestResult() {
     });
 
     return { buckets, hasTopicTags };
-  }, [questions]);
+  }, [questions, result?.isLiveLocked]);
 
   if (loading) {
     return (
@@ -950,7 +1154,10 @@ function TestResult() {
         ? (correctCount / (correctCount + wrongCount)) * 100
         : 0;
 
-  const handleSolutionMode = (initialQuestionIndex = null) => {
+  const handleSolutionMode = (
+    initialQuestionIndex = null,
+    initialFilter = null,
+  ) => {
     const seriesSlug = result?.seriesSlug || seriesId || "pyp";
     const targetTestId = result?.testId || result?.id || testId;
     navigate(`/${seriesSlug}/tests/${targetTestId}/review`, {
@@ -961,6 +1168,7 @@ function TestResult() {
         ...(Number.isInteger(initialQuestionIndex) && initialQuestionIndex >= 0
           ? { initialQuestionIndex }
           : {}),
+        ...(initialFilter ? { initialFilter } : {}),
         resultData: {
           ...result,
           testTitle: result.testTitle || "Test Review",
@@ -979,23 +1187,47 @@ function TestResult() {
                   : q.correct !== undefined
                     ? q.correct
                     : q.correct_option,
+              correctOptionId: q.correctOptionId ?? q.correct_option_id,
+              correct_option_id: q.correct_option_id ?? q.correctOptionId,
+              correctOptionIds: q.correctOptionIds ?? q.correct_option_ids,
               correctAnswer: q.correctAnswer,
+              correct_answer: q.correct_answer ?? q.correctAnswer,
+              answer: q.answer,
               explanation: q.explanation,
+              passage: q.passage,
+              passageHi: q.passageHi ?? q.passage_hi,
+              passageTitle: q.passageTitle,
+              passageId: q.passageId,
+              directions: q.directions,
+              directionsHi: q.directionsHi ?? q.directions_hi,
               targetSeconds: q.targetSeconds,
               speedTip: q.speedTip,
               predictedWeight: q.predictedWeight,
               method: q.method,
               trap: q.trap,
               section: q.section || q.subject || "General",
+              sectionPath: q.sectionPath ?? q.section_path,
               subject: q.subject || q.section || "General",
               difficulty: q.difficulty || "Medium",
               topic: q.topic || "General",
               userAnswer: isSkipped ? null : userAns,
+              selectedOptionId: isSkipped ? null : q.selectedOptionId,
+              selectedOptionIds: isSkipped ? null : q.selectedOptionIds,
               type: q.type,
+              questionType: q.questionType ?? q.type,
               optionIds: q.optionIds,
               questionNumber: q.questionNumber,
               isCorrect: q.isCorrect ?? q.is_correct,
+              isMarked: q.isMarked ?? q.is_marked ?? false,
+              marks: q.marks,
+              negativeMarks: q.negativeMarks,
+              marksObtained: q.marksObtained,
+              marksAwarded: q.marksAwarded,
+              isPartial: q.isPartial,
+              communityStats: q.communityStats,
+              avgTime: q.avgTime,
               timeTaken: q.timeTaken || q.timeSpent || 0,
+              timeSpent: q.timeSpent || q.timeTaken || 0,
             };
           }),
         },
@@ -1361,7 +1593,7 @@ function TestResult() {
 
                       <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-0.5">
                         {/* Rank Badge (Larger Standing Card) */}
-                        {result.rank ? (
+                        {Number(result.rank) > 0 ? (
                           <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-amber-400/20 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-600 shadow-xs tabular-nums">
                             <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
                             <span>
@@ -1374,7 +1606,7 @@ function TestResult() {
                         ) : null}
 
                         {/* Category Rank (Larger Standing Card) */}
-                        {result.categoryRank && (
+                        {Number(result.categoryRank) > 0 && (
                           <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-purple-100/90 dark:bg-purple-900/45 text-purple-900 dark:text-purple-100 border border-purple-200 dark:border-purple-700 shadow-xs tabular-nums">
                             <Award className="w-4 h-4 text-purple-600 dark:text-purple-300 shrink-0" />
                             <span>
@@ -1387,15 +1619,16 @@ function TestResult() {
                         )}
 
                         {/* Percentile Standing Card (Larger) */}
-                        {result.percentile !== undefined && (
-                          <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-indigo-100/90 dark:bg-indigo-500/20 text-indigo-900 dark:text-indigo-100 border border-indigo-200 dark:border-indigo-400/35 shadow-xs tabular-nums">
-                            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-300 shrink-0" />
-                            <span>
-                              {Number(result.percentile).toFixed(1)}%ile{" "}
-                              {result.isCalibrated ? "(Calibrated)" : ""}
-                            </span>
-                          </div>
-                        )}
+                        {result.percentile != null &&
+                          Number.isFinite(Number(result.percentile)) && (
+                            <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black bg-indigo-100/90 dark:bg-indigo-500/20 text-indigo-900 dark:text-indigo-100 border border-indigo-200 dark:border-indigo-400/35 shadow-xs tabular-nums">
+                              <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-300 shrink-0" />
+                              <span>
+                                {Number(result.percentile).toFixed(1)}%ile{" "}
+                                {result.isCalibrated ? "(Calibrated)" : ""}
+                              </span>
+                            </div>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -1632,17 +1865,17 @@ function TestResult() {
                 <TestMobileSolutionsCard
                   questions={questions}
                   language={language}
-                  avgQuestionTimeSec={
-                    totalQuestions > 0 && (result.totalTime || result.duration)
-                      ? Math.max(
-                          10,
-                          Math.round(
-                            Number(result.totalTime || result.duration * 60) /
-                              totalQuestions,
-                          ),
-                        )
-                      : 36
-                  }
+                  avgQuestionTimeSec={(() => {
+                    const rawTotalSec =
+                      result.totalTime != null && Number(result.totalTime) > 0
+                        ? Number(result.totalTime)
+                        : result.duration != null && Number(result.duration) > 0
+                          ? Number(result.duration) * 60
+                          : 0;
+                    return totalQuestions > 0 && rawTotalSec > 0
+                      ? Math.max(10, Math.round(rawTotalSec / totalQuestions))
+                      : 36;
+                  })()}
                 />
               )}
             </div>
@@ -1724,8 +1957,10 @@ function TestResult() {
                   Previous Best Score
                 </span>
                 <span className="font-bold text-gray-900 dark:text-white">
-                  {(result?.score || 0).toFixed(1)} / {maxScore} (
-                  {Math.max(0, Math.round(scorePct))}%)
+                  {formatScoreValue(result?.score ?? 0)}
+                  {maxScore != null
+                    ? ` / ${maxScore} (${Math.max(0, Math.round(scorePct))}%)`
+                    : ""}
                 </span>
               </div>
               <div className="flex items-center justify-between text-xs">

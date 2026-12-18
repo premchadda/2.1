@@ -16,7 +16,6 @@ import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
-import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 
 const attachTestBannerUrls = async (seriesList) => {
@@ -394,51 +393,47 @@ router.get(
     }
 
     let series = [];
-    try {
-      const [seriesResult, resCount] = await Promise.all([
-        dbHelpers.find("testSeries", filter),
-        pool.query(
-          `SELECT 
+    const [seriesResult, resCount] = await Promise.all([
+      dbHelpers.find("testSeries", filter),
+      pool.query(
+        `SELECT 
            series_id, 
            COUNT(*) FILTER (WHERE COALESCE(is_live, false) = false) as actual_count,
            COUNT(*) FILTER (WHERE is_live = true) as live_count,
-           SUM(CASE WHEN COALESCE(is_live, false) = false AND (is_pro = false OR type ILIKE 'free') THEN 1 ELSE 0 END) as free_count,
+           SUM(CASE WHEN COALESCE(is_live, false) = false AND (COALESCE(is_pro, false) = false OR type ILIKE 'free') THEN 1 ELSE 0 END) as free_count,
            json_agg(json_build_object('category', category, 'sub_category', sub_category, 'type', type, 'is_live', is_live)) as raw_tests
          FROM tests 
-         WHERE is_active = true 
+         WHERE is_active = true AND COALESCE(is_deleted, false) = false
          GROUP BY series_id`,
-        ),
-      ]);
+      ),
+    ]);
 
-      series = seriesResult || [];
-      const countsMap = {};
-      resCount.rows.forEach((r) => {
-        countsMap[String(r.series_id)] = r;
-      });
+    series = seriesResult || [];
+    const countsMap = {};
+    resCount.rows.forEach((r) => {
+      countsMap[String(r.series_id)] = r;
+    });
 
-      series = series.map((s) => {
-        const sid = String(s._id || s.id);
-        const metrics = countsMap[sid];
-        const rawTests = metrics ? metrics.raw_tests || [] : [];
-        const testTypesMap = categorizeTests(rawTests);
+    series = series.map((s) => {
+      const sid = String(s._id || s.id);
+      const metrics = countsMap[sid];
+      const rawTests = metrics ? metrics.raw_tests || [] : [];
+      const testTypesMap = categorizeTests(rawTests);
 
-        const totalTests = metrics ? parseInt(metrics.actual_count, 10) : 0;
-        const liveTests = metrics ? parseInt(metrics.live_count, 10) : 0;
-        const freeTests = metrics ? parseInt(metrics.free_count, 10) : 0;
+      const totalTests = metrics ? parseInt(metrics.actual_count, 10) : 0;
+      const liveTests = metrics ? parseInt(metrics.live_count, 10) : 0;
+      const freeTests = metrics ? parseInt(metrics.free_count, 10) : 0;
 
-        return {
-          ...s,
-          examId: s.examId || s.exam_id || null,
-          totalTests,
-          liveTests,
-          freeTests,
-          testTypes: Object.keys(testTypesMap),
-          testCounts: testTypesMap,
-        };
-      });
-    } catch (err) {
-      logger.error("Error fetching series counts:", err);
-    }
+      return {
+        ...s,
+        examId: s.examId || s.exam_id || null,
+        totalTests,
+        liveTests,
+        freeTests,
+        testTypes: Object.keys(testTypesMap),
+        testCounts: testTypesMap,
+      };
+    });
 
     res.json({ success: true, count: series.length, data: series });
   }),

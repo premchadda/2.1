@@ -18,7 +18,66 @@ router.use(requireFeatureAvailable("videos"));
 router.get("/", optionalAuth, async (req, res) => {
   try {
     const canAccessPro = req.user ? EntitlementService.isPro(req.user) : false;
-    let videos = await dbHelpers.find("videos", { isActive: true });
+    // Prefer real subject_videos before legacy videos / study_materials stubs
+    let subjectVideoRows = [];
+    try {
+      const subjectVideoRes = await pool.query(
+        `SELECT
+           sv.id, sv.study_material_id, sv.chapter_id, sv.topic_id, sv.title, sv.slug, sv.description,
+           sv.video_url, sv.thumbnail, sv.duration, sv.order_index, sv.is_pro, sv.is_active,
+           sv.created_at, sv.updated_at, sv.display_order, sv.public_id, sv.fortspy_id,
+           sv.is_encrypted, sv.encryption_type, sv.views,
+           sc.title AS chapter_title,
+           sc.slug AS chapter_slug,
+           COALESCE(s.name, sm.title) AS subject_name,
+           COALESCE(s.slug, sm.slug) AS subject_slug,
+           COALESCE(sv.subject_id, s.id, sc.subject_id) AS subject_id
+         FROM subject_videos sv
+         LEFT JOIN subject_chapters sc ON sv.chapter_id = sc.id
+         LEFT JOIN subjects s ON COALESCE(sv.subject_id, sc.subject_id) = s.id
+         LEFT JOIN study_materials sm ON sv.study_material_id = sm.id
+         WHERE sv.is_active = true AND COALESCE(sv.is_deleted, false) = false
+         ORDER BY sv.order_index NULLS LAST, sv.id ASC`,
+      );
+      subjectVideoRows = subjectVideoRes?.rows || [];
+    } catch {
+      subjectVideoRows = [];
+    }
+
+    let videos = subjectVideoRows.map((row) => ({
+      id: row.public_id || row.id,
+      _id: row.public_id || row.id,
+      publicId: row.public_id || null,
+      title: row.title,
+      slug: row.slug,
+      description: row.description,
+      thumbnail: row.thumbnail,
+      duration: row.duration,
+      videoUrl: row.video_url,
+      video_url: row.video_url,
+      url: row.video_url,
+      isPro: Boolean(row.is_pro),
+      isFree: !row.is_pro,
+      isActive: Boolean(row.is_active),
+      studyMaterialId: row.study_material_id ?? null,
+      chapterId: row.chapter_id ?? null,
+      topicId: row.topic_id ?? null,
+      subjectId: row.subject_id ?? null,
+      subjectName: row.subject_name || "",
+      subjectSlug: row.subject_slug || "",
+      chapterTitle: row.chapter_title || "",
+      chapterSlug: row.chapter_slug || "",
+      views: row.views ?? 0,
+      fortspyId: row.fortspy_id ?? null,
+      isEncrypted: Boolean(row.is_encrypted),
+      encryptionType: row.encryption_type ?? "AES-256-CTR",
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+    if (videos.length === 0) {
+      videos = await dbHelpers.find("videos", { isActive: true });
+    }
     if (!videos || videos.length === 0) {
       videos = await dbHelpers.find("studyMaterials", {
         isActive: true,
@@ -26,10 +85,11 @@ router.get("/", optionalAuth, async (req, res) => {
       });
     }
     const sanitized = (videos || []).map((v) => {
-      const isPro = Boolean(v.isPro ?? v.is_pro);
+      const { fortspyKey: _fk, fortspy_key: _fks, ...safe } = v;
+      const isPro = Boolean(safe.isPro ?? safe.is_pro);
       if (isPro && !canAccessPro) {
         return {
-          ...v,
+          ...safe,
           videoUrl: null,
           video_url: null,
           url: null,
@@ -39,7 +99,7 @@ router.get("/", optionalAuth, async (req, res) => {
           requiresPro: true,
         };
       }
-      return v;
+      return safe;
     });
     res.json({ success: true, data: sanitized, count: sanitized.length });
   } catch (error) {

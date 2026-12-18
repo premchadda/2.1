@@ -957,7 +957,7 @@ export default function StagesManager() {
           <div className="flex items-center gap-2 font-semibold">
             <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              Stage created. Configure series, sections & syllabus or assign
+              Stage created. Configure series, sections &amp; syllabus or assign
               tests.
             </span>
           </div>

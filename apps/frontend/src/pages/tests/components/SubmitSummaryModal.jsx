@@ -12,6 +12,7 @@ import {
   X,
   Timer,
 } from "lucide-react";
+import { isAttemptAnswerBlank } from "../../../shared/utils/attemptAnswers.js";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -105,15 +106,31 @@ export default function SubmitSummaryModal({
   };
 
   const sectionStats = useMemo(() => {
-    const secList =
-      sections && sections.length > 0
-        ? sections
-        : [...new Set(questions.map((q) => q.section || "General"))];
+    const getSectionKey = (q) => q.section || q.subject || "General";
+    const questionSectionKeys = [
+      ...new Set(questions.map((q) => getSectionKey(q))),
+    ];
+    const secList = [];
+    const seenSections = new Set();
+    if (Array.isArray(sections) && sections.length > 0) {
+      sections.forEach((secName) => {
+        if (secName && !seenSections.has(secName)) {
+          seenSections.add(secName);
+          secList.push(secName);
+        }
+      });
+    }
+    questionSectionKeys.forEach((secName) => {
+      if (!seenSections.has(secName)) {
+        seenSections.add(secName);
+        secList.push(secName);
+      }
+    });
 
     return secList.map((secName) => {
       const sectionQuestions = questions
         .map((q, idx) => ({ ...q, originalIndex: idx }))
-        .filter((q) => (q.section || "General") === secName);
+        .filter((q) => getSectionKey(q) === secName);
 
       const total = sectionQuestions.length;
       let answered = 0;
@@ -124,10 +141,7 @@ export default function SubmitSummaryModal({
 
       sectionQuestions.forEach((q) => {
         const idx = q.originalIndex;
-        const isAns =
-          answers[idx] !== undefined &&
-          answers[idx] !== null &&
-          answers[idx] !== "";
+        const isAns = !isAttemptAnswerBlank(q, answers[idx]);
         const isMark = markedForReview.has(idx);
         const isVisit = visitedQuestions.has(idx);
 
@@ -145,7 +159,13 @@ export default function SubmitSummaryModal({
         }
       });
 
-      const timeSpent = Number(sectionTimers[secName] || 0);
+      const timeSpent =
+        secList.length === 1
+          ? Math.max(
+              0,
+              Number(answeringTimeSeconds || sectionTimers[secName] || 0),
+            )
+          : Number(sectionTimers[secName] || 0);
 
       return {
         name: secName,
@@ -167,6 +187,7 @@ export default function SubmitSummaryModal({
     markedForReview,
     visitedQuestions,
     sectionTimers,
+    answeringTimeSeconds,
   ]);
 
   const overallTotals = useMemo(() => {
@@ -195,6 +216,9 @@ export default function SubmitSummaryModal({
   }, [sectionStats]);
 
   const totalQuestionsCount = overallTotals.total || questions.length || 0;
+  const hasTimeDelta =
+    sectionStats.length > 1 &&
+    Math.abs(overallTotals.timeSpent - Number(answeringTimeSeconds || 0)) > 0;
 
   if (!isOpen || typeof document === "undefined") return null;
 
@@ -287,6 +311,14 @@ export default function SubmitSummaryModal({
                   {totalQuestionsCount > 0
                     ? `${Math.round((overallTotals.answered / totalQuestionsCount) * 100)}% attempted`
                     : "0%"}
+                  {overallTotals.answeredAndMarked > 0 && (
+                    <span
+                      className="block text-purple-600 dark:text-purple-400 font-medium"
+                      title="Answered questions that are also marked for review are counted in Answered for evaluation"
+                    >
+                      incl. {overallTotals.answeredAndMarked} marked
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -317,7 +349,10 @@ export default function SubmitSummaryModal({
               </div>
 
               {/* Marked for Review */}
-              <div className="bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/40 rounded-xl p-3.5 text-center">
+              <div
+                className="bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/40 rounded-xl p-3.5 text-center"
+                title="Questions marked for review. Those with a saved answer are also included in Answered."
+              >
                 <div className="flex items-center justify-center gap-1 text-purple-700 dark:text-purple-300 text-xs font-semibold mb-1">
                   <Bookmark className="w-3.5 h-3.5" /> Marked for Review
                 </div>
@@ -326,7 +361,7 @@ export default function SubmitSummaryModal({
                 </div>
                 <div className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
                   {overallTotals.answeredAndMarked > 0
-                    ? `(${overallTotals.answeredAndMarked} with answer)`
+                    ? `${overallTotals.answeredAndMarked} answered & marked (${overallTotals.markedOnly} unanswered)`
                     : "Pending review"}
                 </div>
               </div>
@@ -410,8 +445,20 @@ export default function SubmitSummaryModal({
                         <td className="py-3 px-3 text-center font-semibold text-gray-500 dark:text-gray-400">
                           {sec.notVisited}
                         </td>
-                        <td className="py-3 px-3 text-center font-semibold text-purple-600 dark:text-purple-400">
+                        <td
+                          className="py-3 px-3 text-center font-semibold text-purple-600 dark:text-purple-400"
+                          title={
+                            sec.answeredAndMarked > 0
+                              ? `${sec.answeredAndMarked} answered & marked (also counted in Attempted)`
+                              : undefined
+                          }
+                        >
                           {sec.totalMarked}
+                          {sec.answeredAndMarked > 0 && (
+                            <span className="ml-0.5 text-[10px] font-medium text-purple-500/80">
+                              *
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-medium text-gray-700 dark:text-gray-300">
                           {formatDuration(sec.timeSpent)}
@@ -434,15 +481,47 @@ export default function SubmitSummaryModal({
                       <td className="py-3 px-3 text-center text-gray-500 dark:text-gray-400">
                         {overallTotals.notVisited}
                       </td>
-                      <td className="py-3 px-3 text-center text-purple-600 dark:text-purple-400">
+                      <td
+                        className="py-3 px-3 text-center text-purple-600 dark:text-purple-400"
+                        title={
+                          overallTotals.answeredAndMarked > 0
+                            ? `${overallTotals.answeredAndMarked} answered & marked (included in Attempted)`
+                            : undefined
+                        }
+                      >
                         {overallTotals.totalMarked}
                       </td>
                       <td className="py-3 px-4 text-right font-mono">
-                        {formatDuration(answeringTimeSeconds)}
+                        <div>{formatDuration(overallTotals.timeSpent)}</div>
+                        {hasTimeDelta && (
+                          <div className="text-[10px] font-normal text-gray-500 dark:text-gray-400">
+                            Answering: {formatDuration(answeringTimeSeconds)}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   </tfoot>
                 </table>
+                {(overallTotals.answeredAndMarked > 0 || hasTimeDelta) && (
+                  <div className="px-4 py-2 bg-gray-50/80 dark:bg-gray-800/40 border-t border-gray-200 dark:border-gray-800 text-[10px] text-gray-500 dark:text-gray-400 flex flex-wrap items-center justify-between gap-2">
+                    {overallTotals.answeredAndMarked > 0 && (
+                      <span>
+                        * Includes {overallTotals.answeredAndMarked} answered
+                        &amp; marked question
+                        {overallTotals.answeredAndMarked === 1 ? "" : "s"} (also
+                        counted in Attempted).
+                      </span>
+                    )}
+                    {hasTimeDelta && (
+                      <span>
+                        Sum of Sections (
+                        {formatDuration(overallTotals.timeSpent)}) vs Answering
+                        Time ({formatDuration(answeringTimeSeconds)}) may differ
+                        slightly due to rounding or resumed sessions.
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Mobile Card List View */}
@@ -487,15 +566,19 @@ export default function SubmitSummaryModal({
                     </div>
 
                     {/* Badges Grid */}
-                    <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+                    <div className="grid grid-cols-5 gap-1 text-center text-[10px]">
                       <div className="p-1 rounded bg-gray-50 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
-                        Total: <span className="font-bold">{sec.total}</span>
+                        Tot: <span className="font-bold">{sec.total}</span>
                       </div>
                       <div className="p-1 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
                         Ans: <span className="font-bold">{sec.answered}</span>
                       </div>
                       <div className="p-1 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
                         Skip: <span className="font-bold">{sec.skipped}</span>
+                      </div>
+                      <div className="p-1 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300">
+                        Mark:{" "}
+                        <span className="font-bold">{sec.totalMarked}</span>
                       </div>
                       <div className="p-1 rounded bg-gray-50 dark:bg-gray-700 text-gray-500 dark:text-gray-400">
                         Unseen:{" "}
@@ -504,6 +587,38 @@ export default function SubmitSummaryModal({
                     </div>
                   </div>
                 ))}
+
+                {/* Mobile TOTAL Summary Card */}
+                <div className="p-3.5 rounded-xl border-2 border-gray-300 dark:border-gray-700 bg-gray-100/80 dark:bg-gray-800/80 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-gray-900 dark:text-gray-100">
+                    <span>TOTAL</span>
+                    <div className="text-right font-mono">
+                      <div>{formatDuration(overallTotals.timeSpent)}</div>
+                      {hasTimeDelta && (
+                        <div className="text-[10px] font-normal text-gray-500 dark:text-gray-400">
+                          Answering: {formatDuration(answeringTimeSeconds)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 text-center text-[10px] font-bold">
+                    <div className="p-1 rounded bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200">
+                      Tot: {overallTotals.total}
+                    </div>
+                    <div className="p-1 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+                      Ans: {overallTotals.answered}
+                    </div>
+                    <div className="p-1 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+                      Skip: {overallTotals.skipped}
+                    </div>
+                    <div className="p-1 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300">
+                      Mark: {overallTotals.totalMarked}
+                    </div>
+                    <div className="p-1 rounded bg-white dark:bg-gray-700 text-gray-500 dark:text-gray-400">
+                      Unseen: {overallTotals.notVisited}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 

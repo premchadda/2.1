@@ -8,6 +8,7 @@ import { EntitlementService } from "../../services/EntitlementService.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   getQuestionResponseType,
+  resolveNegativeMarking,
   resolveQuestionMarks,
   scoreQuestionAnswer,
 } from "../../shared/utils/scoreAttempt.js";
@@ -47,7 +48,7 @@ export const toPublicQuizDTO = (row, user = null) => {
     totalQuestions: qCount,
     totalMarks: Number(q.totalMarks) || qCount,
     passingMarks: q.passingMarks ?? q.passingScore ?? null,
-    negativeMarking: Number(q.negativeMarking ?? 0),
+    negativeMarking: resolveNegativeMarking(q, 0),
     isPro: Boolean(q.isPro),
     isPublic: q.isPublic !== false,
     tags: Array.isArray(q.tags) ? q.tags : [],
@@ -244,6 +245,44 @@ router.post("/attempts/:attemptId/submit", protect, async (req, res) => {
         return { status: 400, message: "Too many answers" };
       }
 
+      const answerByQuestionId = new Map();
+      const hasObjectQuestionIds = answers.some(
+        (entry) =>
+          entry &&
+          typeof entry === "object" &&
+          !Array.isArray(entry) &&
+          entry.questionId !== undefined &&
+          entry.questionId !== null,
+      );
+      if (hasObjectQuestionIds) {
+        for (const entry of answers) {
+          if (
+            entry &&
+            typeof entry === "object" &&
+            !Array.isArray(entry) &&
+            entry.questionId !== undefined &&
+            entry.questionId !== null
+          ) {
+            const key = String(entry.questionId).trim();
+            if (!answerByQuestionId.has(key)) {
+              answerByQuestionId.set(key, entry);
+            }
+          }
+        }
+      }
+
+      const rawTotalMarks = Number(attempt.quiz_snapshot.totalMarks);
+      const defaultMarksPerQuestion =
+        Number.isFinite(rawTotalMarks) &&
+        rawTotalMarks > 0 &&
+        attempt.questions.length > 0
+          ? rawTotalMarks / attempt.questions.length
+          : 2;
+      const quizNegativeMarking = resolveNegativeMarking(
+        attempt.quiz_snapshot,
+        undefined,
+      );
+
       const result = {
         score: 0,
         totalMarks: 0,
@@ -253,7 +292,24 @@ router.post("/attempts/:attemptId/submit", protect, async (req, res) => {
         questions: [],
       };
       for (const [index, question] of attempt.questions.entries()) {
-        const selectedOption = answers[index] ?? null;
+        const questionId = getQuestionId(question);
+        let selectedOption = null;
+        if (hasObjectQuestionIds) {
+          const matchedEntry =
+            questionId !== undefined && questionId !== null
+              ? answerByQuestionId.get(String(questionId).trim())
+              : undefined;
+          selectedOption =
+            matchedEntry?.selectedOption ?? matchedEntry?.answer ?? null;
+        } else {
+          const positional = answers[index];
+          selectedOption =
+            positional &&
+            typeof positional === "object" &&
+            !Array.isArray(positional)
+              ? (positional.selectedOption ?? positional.answer ?? null)
+              : (positional ?? null);
+        }
         if (!(
           selectedOption === null ||
           typeof selectedOption === "string" ||
@@ -296,10 +352,8 @@ router.post("/attempts/:attemptId/submit", protect, async (req, res) => {
           }
         }
         const { positive, negative } = resolveQuestionMarks(question, {
-          negativeMarking: attempt.quiz_snapshot.negativeMarking,
-          marksPerQuestion:
-            Number(attempt.quiz_snapshot.totalMarks) /
-              attempt.questions.length || 1,
+          negativeMarking: quizNegativeMarking,
+          marksPerQuestion: defaultMarksPerQuestion,
         });
         const answer = scoreQuestionAnswer({
           question,

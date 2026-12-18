@@ -27,7 +27,12 @@ export default function SectionWiseScorecard({
   const resolvedTotalTime =
     totalTimeAllSections > 0
       ? totalTimeAllSections
-      : result?.timeSpent || result?.timeTaken || 0;
+      : (result?.answeringTimeSeconds ??
+        result?.timeSpent ??
+        result?.timeTaken ??
+        0);
+  const timeColumnLabel =
+    result?.answeringTimeSeconds != null ? "Answering Time" : "Time";
 
   const overallMaxScore =
     getRecordedMaxScore(result) ??
@@ -90,7 +95,13 @@ export default function SectionWiseScorecard({
                         ? formatScoreValue(row.score)
                         : row.score}
                       {"/" + (row.maxScore ?? "—")}
+                      {row.hasMissing ? "*" : ""}
                       {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
+                      {formatTime
+                        ? ` · ${formatTime(row.timeSpent)}`
+                        : row.timeSpent
+                          ? ` · ${row.timeSpent}s`
+                          : ""}
                     </span>
                   </li>
                 );
@@ -129,7 +140,13 @@ export default function SectionWiseScorecard({
                         ? formatScoreValue(row.score)
                         : row.score}
                       {"/" + (row.maxScore ?? "—")}
+                      {row.hasMissing ? "*" : ""}
                       {` · ${accuracy}% · ${row.correct}✓ ${row.wrong}✗`}
+                      {formatTime
+                        ? ` · ${formatTime(row.timeSpent)}`
+                        : row.timeSpent
+                          ? ` · ${row.timeSpent}s`
+                          : ""}
                     </span>
                   </li>
                 );
@@ -167,7 +184,7 @@ export default function SectionWiseScorecard({
                           : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50"
                     }`}
                   >
-                    {attempted > 0 ? `${s.accuracy}% Acc` : "0% Att"}
+                    {attempted > 0 ? `${s.accuracy}%` : "0%"}
                   </span>
                 </div>
 
@@ -262,9 +279,11 @@ export default function SectionWiseScorecard({
             <div className="text-right">
               <p className="text-sm font-black font-mono text-indigo-700 dark:text-indigo-300">
                 {formatScoreValue
-                  ? formatScoreValue(result?.score || 0)
-                  : result?.score || 0}{" "}
-                pts
+                  ? formatScoreValue(result?.score ?? 0)
+                  : (result?.score ?? 0)}
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  /{overallMaxScore ?? "—"}
+                </span>
               </p>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 {overallAccuracy.toFixed(1)}% ·{" "}
@@ -290,7 +309,9 @@ export default function SectionWiseScorecard({
                 </th>
                 <th className="py-3 px-1.5 w-[9%] text-center">Skipped</th>
                 <th className="py-3 px-2 w-[11%] text-center">Accuracy</th>
-                <th className="py-3 pl-2 pr-4 w-[10%] text-right">Time</th>
+                <th className="py-3 pl-2 pr-4 w-[10%] text-right">
+                  {timeColumnLabel}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium tabular-nums">
@@ -332,12 +353,18 @@ export default function SectionWiseScorecard({
                               ? "text-rose-600 dark:text-rose-400"
                               : "text-slate-900 dark:text-white"
                           }`}
+                          title={
+                            s.hasMissing
+                              ? "Some questions in this section have missing marking metadata"
+                              : undefined
+                          }
                         >
                           {formatScoreValue
                             ? formatScoreValue(s.score)
                             : s.score}
                           <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
                             /{s.maxScore ?? "—"}
+                            {s.hasMissing ? "*" : ""}
                           </span>
                         </span>
                       </div>

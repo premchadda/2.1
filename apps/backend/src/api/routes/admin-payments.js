@@ -4,7 +4,11 @@ import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
-import { protect, admin } from "../../middleware/auth.middleware.js";
+import {
+  protect,
+  admin,
+  invalidateUserCache,
+} from "../../middleware/auth.middleware.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
@@ -184,11 +188,38 @@ router.get(
 
     const result = await pool.query(`
     SELECT
-      COALESCE(SUM(amount) FILTER (WHERE status = 'success'), 0)::float AS total_revenue,
+      COALESCE(SUM(amount) FILTER (WHERE status IN ('success', 'partially_refunded')), 0)::float AS gross_revenue,
+      (
+        COALESCE(SUM(amount) FILTER (WHERE status IN ('success', 'partially_refunded')), 0)
+        - COALESCE(SUM(
+            CASE
+              WHEN status = 'partially_refunded'
+                AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                THEN (metadata->'refund'->>'totalRefunded')::numeric
+              WHEN status = 'partially_refunded'
+                AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                THEN (metadata->'refund'->>'refundAmount')::numeric
+              ELSE 0
+            END
+          ), 0)
+      )::float AS total_revenue,
+      COALESCE(SUM(
+        CASE
+          WHEN status = 'refunded' THEN amount
+          WHEN status = 'partially_refunded'
+            AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+            THEN (metadata->'refund'->>'totalRefunded')::numeric
+          WHEN status = 'partially_refunded'
+            AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+            THEN (metadata->'refund'->>'refundAmount')::numeric
+          ELSE 0
+        END
+      ), 0)::float AS total_refunded,
       COUNT(*) FILTER (WHERE status = 'success')::int AS successful,
       COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
       COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
       COUNT(*) FILTER (WHERE status = 'refunded')::int AS refunded,
+      COUNT(*) FILTER (WHERE status = 'partially_refunded')::int AS partially_refunded,
       COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS last_24h,
       COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS last_7d,
       COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS last_30d,
@@ -370,6 +401,7 @@ router.post(
     // HIGH admin refund: SINGLE withTransaction covering payments +
     // transactions + users (Razorpay call above stays outside before BEGIN).
     let updated = null;
+    let revokedUserPro = false;
     try {
       updated = await dbHelpers.withTransaction(async (client) => {
         if (payment.gateway_payment_id) {
@@ -469,10 +501,11 @@ router.post(
             const saved = await dbHelpers.updateById(
               "users",
               payment.user_id,
-              { isProUser: false, proExpiry: null },
+              { isProUser: false, proExpiry: null, pass_type: null },
               client,
             );
             if (!saved) throw new Error("Refund entitlement update failed");
+            revokedUserPro = true;
           }
         }
         return payRes.rows[0];
@@ -482,6 +515,10 @@ router.post(
       return res
         .status(500)
         .json({ success: false, message: "Refund ledger sync failed" });
+    }
+
+    if (revokedUserPro && payment.user_id) {
+      await invalidateUserCache(payment.user_id);
     }
 
     try {

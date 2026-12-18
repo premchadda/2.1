@@ -73,7 +73,19 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [enrollmentLoading, setEnrollmentLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
-  const [actionLoading, setActionLoading] = useState(null);
+  const [actionLoading, setActionLoading] = useState(() => new Set());
+  const addActionLoading = (key) =>
+    setActionLoading((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const removeActionLoading = (key) =>
+    setActionLoading((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   const [activeModalTab, setActiveModalTab] = useState("overview"); // 'overview' | 'enrollments' | 'sessions'
   const [exporting, setExporting] = useState(false);
 
@@ -141,8 +153,9 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
           api.get("/admin/stats", { signal }),
         ]);
 
-        if (signal?.aborted) return;
+        if (signal?.aborted) return false;
 
+        const errors = [];
         if (usersRes.status === "fulfilled") {
           const usersData = usersRes.value.data?.data;
           setUsers(
@@ -150,6 +163,13 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
           );
           const serverTotal = usersRes.value.data?.total;
           if (typeof serverTotal === "number") setTotalUsers(serverTotal);
+        } else {
+          logger.error("Failed to fetch users:", usersRes.reason);
+          errors.push(
+            usersRes.reason?.response?.data?.message ||
+              usersRes.reason?.message ||
+              "Failed to load users list",
+          );
         }
         if (statsRes.status === "fulfilled") {
           const statsData = statsRes.value.data?.data;
@@ -161,10 +181,30 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
               admins: statsData.admins ?? 0,
             });
           }
+        } else {
+          logger.error("Failed to fetch user stats:", statsRes.reason);
+          errors.push(
+            statsRes.reason?.response?.data?.message ||
+              statsRes.reason?.message ||
+              "Failed to load user statistics",
+          );
         }
+
+        if (errors.length > 0) {
+          setActionError(errors.join(" • "));
+          return false;
+        }
+        setActionError(null);
+        return true;
       } catch (error) {
-        if (signal?.aborted) return;
+        if (signal?.aborted) return false;
         logger.error("Failed to fetch users:", error);
+        setActionError(
+          error.response?.data?.message ||
+            error.message ||
+            "Failed to load users",
+        );
+        return false;
       } finally {
         if (!signal?.aborted) {
           setLoading(false);
@@ -181,11 +221,11 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
     return () => controller.abort();
   }, [currentPage, fetchUsers]);
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     setRefreshing(true);
-    fetchUsers(currentPage).then(() =>
-      toast.success("Users list refreshed", { id: "user-refresh" }),
-    );
+    const ok = await fetchUsers(currentPage);
+    if (ok) toast.success("Users list refreshed", { id: "user-refresh" });
+    else toast.error("Failed to refresh users", { id: "user-refresh" });
   };
 
   const toggleUserSelection = (userId) => {
@@ -207,8 +247,9 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
   };
 
   const doAction = async (userId, endpoint, body, optimistic) => {
+    const key = userId + endpoint;
     setActionError(null);
-    setActionLoading(userId + endpoint);
+    addActionLoading(key);
     try {
       await api.put(`/admin/users/${userId}/${endpoint}`, body);
       setUsers((prev) =>
@@ -226,7 +267,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       setActionError(error.response?.data?.message || error.message);
       throw error;
     } finally {
-      setActionLoading(null);
+      removeActionLoading(key);
     }
   };
 
@@ -350,7 +391,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       }))
     )
       return;
-    setActionLoading("bulk-status");
+    addActionLoading("bulk-status");
     try {
       const results = await Promise.allSettled(
         selectedUsers.map((id) => updateUserStatus(id, isActive)),
@@ -365,7 +406,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
     } catch (err) {
       toast.error("Bulk status update failed");
     } finally {
-      setActionLoading("");
+      removeActionLoading("bulk-status");
     }
   };
 
@@ -383,7 +424,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       }))
     )
       return;
-    setActionLoading("bulk-role");
+    addActionLoading("bulk-role");
     try {
       const results = await Promise.allSettled(
         selectedUsers.map((id) => updateUserRole(id, role)),
@@ -398,7 +439,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
     } catch (err) {
       toast.error("Bulk role update failed");
     } finally {
-      setActionLoading("");
+      removeActionLoading("bulk-role");
     }
   };
 
@@ -1627,7 +1668,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                               e.target.value = user.role || "user";
                             }
                           }}
-                          disabled={actionLoading === uid + "role"}
+                          disabled={actionLoading.has(uid + "role")}
                           className={`text-xs font-bold border-0 rounded-lg px-2 py-1 cursor-pointer focus:ring-2 focus:ring-indigo-500 ${
                             user.role === "admin"
                               ? "bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300"

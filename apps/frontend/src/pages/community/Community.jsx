@@ -341,13 +341,17 @@ function CommunityHubView() {
             </div>
             <div className="min-w-0">
               <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Active Doubts
+                {searchQuery || selectedCategory !== "all"
+                  ? "Matching Doubts"
+                  : "Active Doubts"}
               </div>
               <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-tight mt-0.5">
                 {doubtsData.length}
               </div>
               <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
-                Peer & faculty Q&A
+                {searchQuery || selectedCategory !== "all"
+                  ? "Filtered view"
+                  : "Peer & faculty Q&A"}
               </div>
             </div>
           </div>
@@ -378,10 +382,16 @@ function CommunityHubView() {
                 Study Circles
               </div>
               <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-tight mt-0.5">
-                {groupsData.length}
+                {groupsData.length > 0
+                  ? groupsData.length
+                  : activeTab === "groups"
+                    ? 0
+                    : "—"}
               </div>
               <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
-                Subject-wise rooms
+                {groupsData.length > 0 || activeTab === "groups"
+                  ? "Subject-wise rooms"
+                  : "Open tab to load"}
               </div>
             </div>
           </div>
@@ -420,7 +430,10 @@ function CommunityHubView() {
                   id: "groups",
                   label: "Study Circles",
                   icon: Users,
-                  count: groupsData.length,
+                  count:
+                    groupsData.length > 0 || activeTab === "groups"
+                      ? groupsData.length
+                      : null,
                 },
                 {
                   id: "my-groups",
@@ -1568,8 +1581,7 @@ function GroupDetailView({ groupId, onBack }) {
       queryClient.invalidateQueries({ queryKey: ["my-study-groups"] });
       toast.success("Joined study circle!");
     },
-    onError: (e) =>
-      toast.error(e.response?.data?.message || "Failed to join group"),
+    onError: (e) => toast.error(getErrorMessage(e, "Failed to join group")),
   });
 
   const leaveMutation = useMutation({
@@ -1582,8 +1594,7 @@ function GroupDetailView({ groupId, onBack }) {
       queryClient.invalidateQueries({ queryKey: ["my-study-groups"] });
       toast.success("Left study circle");
     },
-    onError: (e) =>
-      toast.error(e.response?.data?.message || "Failed to leave group"),
+    onError: (e) => toast.error(getErrorMessage(e, "Failed to leave group")),
   });
 
   const deleteMutation = useMutation({
@@ -1597,8 +1608,7 @@ function GroupDetailView({ groupId, onBack }) {
       navigate("/community");
       toast.success("Study circle deleted");
     },
-    onError: (e) =>
-      toast.error(e.response?.data?.message || "Failed to delete group"),
+    onError: (e) => toast.error(getErrorMessage(e, "Failed to delete group")),
   });
 
   const handleJoin = () => {

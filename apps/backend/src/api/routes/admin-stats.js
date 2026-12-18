@@ -1,7 +1,6 @@
 import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { analyticsService } from "../../services/core/index.js";
-import { getProPassPrice } from "./admin-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { swrCache } from "../../middleware/responseCache.middleware.js";
@@ -69,6 +68,7 @@ router.get(
             exams: 0,
             media: 0,
             test_attempts: 0,
+            enrollments: 0,
             avg_attempt_seconds: null,
             error_count: 0,
             new_users: 0,
@@ -78,24 +78,30 @@ router.get(
             new_topics: 0,
             new_videos: 0,
             new_pdfs: 0,
+            net_revenue: 0,
+            gross_revenue: 0,
+            total_refunded: 0,
           },
         ],
       };
+
+      const degradedGroups = [];
 
       const usersGroup = dbHelpers.pool
         .query({
           text: `
         SELECT
-          (SELECT COUNT(*)::int FROM users) as total_users,
-          (SELECT COUNT(*)::int FROM users WHERE is_active = true) as active_users,
-          (SELECT COUNT(*)::int FROM users WHERE is_pro_user = true) as pro_users,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'admin') as admin_users, -- single-admin model
-          (SELECT COUNT(*)::int FROM users WHERE created_at >= $1) as new_users
+          (SELECT COUNT(*)::int FROM users WHERE COALESCE(is_deleted, false) = false) as total_users,
+          (SELECT COUNT(*)::int FROM users WHERE is_active = true AND COALESCE(is_deleted, false) = false) as active_users,
+          (SELECT COUNT(*)::int FROM users WHERE is_pro_user = true AND COALESCE(is_deleted, false) = false) as pro_users,
+          (SELECT COUNT(*)::int FROM users WHERE role = 'admin' AND COALESCE(is_deleted, false) = false) as admin_users, -- single-admin model
+          (SELECT COUNT(*)::int FROM users WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_users
       `,
           values: [isoStart],
           query_timeout: 5000,
         })
         .catch((err) => {
+          degradedGroups.push("users");
           logger.warn("[ADMIN-STATS] Users group failed:", err.message);
           return {
             rows: [
@@ -114,19 +120,20 @@ router.get(
         .query({
           text: `
         SELECT
-          (SELECT COUNT(*)::int FROM test_series) as test_series,
-          (SELECT COUNT(*)::int FROM tests) as tests,
-          (SELECT COUNT(*)::int FROM questions) as questions,
-          (SELECT COUNT(*)::int FROM subject_topics) as topics,
-          (SELECT COUNT(*)::int FROM study_materials) as study_materials,
-          (SELECT COUNT(*)::int FROM subject_videos) as videos,
-          (SELECT COUNT(*)::int FROM subject_pdfs) as pdfs,
-          (SELECT COUNT(*)::int FROM exams) as exams,
-          (SELECT COUNT(*)::int FROM assets) as media
+          (SELECT COUNT(*)::int FROM test_series WHERE COALESCE(is_deleted, false) = false) as test_series,
+          (SELECT COUNT(*)::int FROM tests WHERE COALESCE(is_deleted, false) = false) as tests,
+          (SELECT COUNT(*)::int FROM questions WHERE COALESCE(is_deleted, false) = false) as questions,
+          (SELECT COUNT(*)::int FROM subject_topics WHERE COALESCE(is_deleted, false) = false) as topics,
+          (SELECT COUNT(*)::int FROM study_materials WHERE COALESCE(is_deleted, false) = false) as study_materials,
+          (SELECT COUNT(*)::int FROM subject_videos WHERE COALESCE(is_deleted, false) = false) as videos,
+          (SELECT COUNT(*)::int FROM subject_pdfs WHERE COALESCE(is_deleted, false) = false) as pdfs,
+          (SELECT COUNT(*)::int FROM exams WHERE COALESCE(is_deleted, false) = false) as exams,
+          (SELECT COUNT(*)::int FROM assets WHERE COALESCE(is_deleted, false) = false) as media
       `,
           query_timeout: 5000,
         })
         .catch((err) => {
+          degradedGroups.push("content");
           logger.warn("[ADMIN-STATS] Content group failed:", err.message);
           return {
             rows: [
@@ -149,17 +156,18 @@ router.get(
         .query({
           text: `
         SELECT
-          (SELECT COUNT(*)::int FROM tests WHERE created_at >= $1) as new_tests,
-          (SELECT COUNT(*)::int FROM questions WHERE created_at >= $1) as new_questions,
-          (SELECT COUNT(*)::int FROM assets WHERE created_at >= $1) as new_media,
-          (SELECT COUNT(*)::int FROM subject_topics WHERE created_at >= $1) as new_topics,
-          (SELECT COUNT(*)::int FROM subject_videos WHERE created_at >= $1) as new_videos,
-          (SELECT COUNT(*)::int FROM subject_pdfs WHERE created_at >= $1) as new_pdfs
+          (SELECT COUNT(*)::int FROM tests WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_tests,
+          (SELECT COUNT(*)::int FROM questions WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_questions,
+          (SELECT COUNT(*)::int FROM assets WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_media,
+          (SELECT COUNT(*)::int FROM subject_topics WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_topics,
+          (SELECT COUNT(*)::int FROM subject_videos WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_videos,
+          (SELECT COUNT(*)::int FROM subject_pdfs WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_pdfs
       `,
           values: [isoStart],
           query_timeout: 5000,
         })
         .catch((err) => {
+          degradedGroups.push("content_new");
           logger.warn("[ADMIN-STATS] New-content group failed:", err.message);
           return {
             rows: [
@@ -179,32 +187,97 @@ router.get(
         .query({
           text: `
         SELECT
-          (SELECT COUNT(*)::int FROM attempts) as test_attempts,
-          (SELECT ROUND(AVG(time_spent))::int FROM attempts WHERE is_completed = true AND time_spent > 0) as avg_attempt_seconds,
+          (SELECT COUNT(*)::int FROM attempts WHERE COALESCE(is_deleted, false) = false) as test_attempts,
+          (SELECT COUNT(*)::int FROM enrollments) as enrollments,
+          (SELECT ROUND(AVG(time_spent))::int FROM attempts WHERE is_completed = true AND time_spent > 0 AND COALESCE(is_deleted, false) = false) as avg_attempt_seconds,
           (SELECT COUNT(*)::int FROM audit_logs WHERE action LIKE '%FAIL%' OR action LIKE '%ERROR%' OR status = 'failed' OR status = 'error') as error_count
       `,
           query_timeout: 5000,
         })
         .catch((err) => {
+          degradedGroups.push("attempts");
           logger.warn("[ADMIN-STATS] Attempt/audit group failed:", err.message);
           return {
             rows: [
-              { test_attempts: 0, avg_attempt_seconds: null, error_count: 0 },
+              {
+                test_attempts: 0,
+                enrollments: 0,
+                avg_attempt_seconds: null,
+                error_count: 0,
+              },
             ],
           };
         });
 
+      const revenueGroup = dbHelpers.pool
+        .query({
+          text: `
+        SELECT
+          COALESCE(SUM(amount) FILTER (WHERE status IN ('success','paid','completed','captured','partially_refunded')), 0)::float AS gross_revenue,
+          COALESCE(SUM(
+            CASE
+              WHEN status = 'partially_refunded'
+                AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                THEN (metadata->'refund'->>'totalRefunded')::numeric
+              WHEN status = 'partially_refunded'
+                AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                THEN (metadata->'refund'->>'refundAmount')::numeric
+              ELSE 0
+            END
+          ), 0)::float AS partial_refunded,
+          (
+            COALESCE(SUM(amount) FILTER (WHERE status IN ('success','paid','completed','captured','partially_refunded')), 0)
+            - COALESCE(SUM(
+                CASE
+                  WHEN status = 'partially_refunded'
+                    AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                    THEN (metadata->'refund'->>'totalRefunded')::numeric
+                  WHEN status = 'partially_refunded'
+                    AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                    THEN (metadata->'refund'->>'refundAmount')::numeric
+                  ELSE 0
+                END
+              ), 0)
+          )::float AS net_revenue
+        FROM payments
+      `,
+          query_timeout: 5000,
+        })
+        .catch((err) => {
+          degradedGroups.push("revenue");
+          logger.warn("[ADMIN-STATS] Revenue group failed:", err.message);
+          return {
+            rows: [{ gross_revenue: 0, partial_refunded: 0, net_revenue: 0 }],
+          };
+        });
+
       const [statsResult] = await Promise.all([
-        Promise.all([usersGroup, contentGroup, contentNewGroup, attemptGroup])
-          .then(([u, c, cn, a]) => ({
-            rows: [{ ...u.rows[0], ...c.rows[0], ...cn.rows[0], ...a.rows[0] }],
+        Promise.all([
+          usersGroup,
+          contentGroup,
+          contentNewGroup,
+          attemptGroup,
+          revenueGroup,
+        ])
+          .then(([u, c, cn, a, r]) => ({
+            rows: [
+              {
+                ...u.rows[0],
+                ...c.rows[0],
+                ...cn.rows[0],
+                ...a.rows[0],
+                ...r.rows[0],
+              },
+            ],
           }))
-          .catch(() => zeroStats),
+          .catch(() => {
+            degradedGroups.push("all");
+            return zeroStats;
+          }),
       ]);
 
       const s = statsResult.rows[0];
-      const proPassPrice = await getProPassPrice().catch(() => 499);
-      const calculatedRevenue = (s.pro_users || 0) * proPassPrice;
+      const netRevenue = Number(s.net_revenue || 0);
       const averageAttemptSeconds = s.avg_attempt_seconds;
       const avgAttemptTime = Number.isFinite(averageAttemptSeconds)
         ? averageAttemptSeconds < 60
@@ -223,6 +296,7 @@ router.get(
         if (count > 0) trends[metric] = `+${count}`;
       }
 
+      const isDegraded = degradedGroups.length > 0;
       const stats = {
         users: s.total_users,
         activeUsers: s.active_users,
@@ -237,6 +311,7 @@ router.get(
         studyMaterials: s.study_materials,
         exams: s.exams,
         media: s.media,
+        enrollments: s.enrollments || 0,
         testAttempts: s.test_attempts || 0,
         submissions: s.test_attempts || 0,
         newUserCount: s.new_users,
@@ -248,9 +323,11 @@ router.get(
         newPdfCount: s.new_pdfs,
         avgAttemptTime,
         errors: s.error_count || 0,
-        revenue: calculatedRevenue,
-        revenueNote: "Estimate based on Pro user count and Pro Pass price",
+        revenue: netRevenue,
+        grossRevenue: Number(s.gross_revenue || 0),
+        revenueNote: "Net revenue from payments ledger (after refunds)",
         trends,
+        ...(isDegraded ? { degraded: true, degradedGroups } : {}),
       };
 
       res.json({ success: true, data: stats });
@@ -280,7 +357,7 @@ router.get("/analytics/export", async (req, res) => {
       csv += "\n=== USER ANALYTICS ===\n";
       csv += "Metric,Value\n";
       const usersResult = await dbHelpers.pool.query(
-        `SELECT COUNT(*)::int as total, COUNT(*) FILTER (WHERE is_pro_user = true)::int as pro FROM users WHERE is_active = true`,
+        `SELECT COUNT(*)::int as total, COUNT(*) FILTER (WHERE is_pro_user = true)::int as pro FROM users WHERE is_active = true AND COALESCE(is_deleted, false) = false`,
       );
       const { total: totalUsers, pro: proUsers } = usersResult.rows[0];
       csv += `Total Users,${totalUsers}\n`;
@@ -293,10 +370,10 @@ router.get("/analytics/export", async (req, res) => {
       csv += "=== TEST ANALYTICS ===\n";
       csv += "Metric,Value\n";
       const testsResult = await dbHelpers.pool.query(
-        `SELECT COUNT(*)::int as total FROM tests WHERE is_active = true`,
+        `SELECT COUNT(*)::int as total FROM tests WHERE is_active = true AND COALESCE(is_deleted, false) = false`,
       );
       const attemptsResult = await dbHelpers.pool.query(
-        `SELECT COUNT(*)::int as total, COUNT(*) FILTER (WHERE is_completed = true)::int as completed FROM attempts`,
+        `SELECT COUNT(*)::int as total, COUNT(*) FILTER (WHERE is_completed = true)::int as completed FROM attempts WHERE COALESCE(is_deleted, false) = false`,
       );
       csv += `Total Tests,${testsResult.rows[0].total}\n`;
       csv += `Total Attempts,${attemptsResult.rows[0].total}\n`;
@@ -308,12 +385,36 @@ router.get("/analytics/export", async (req, res) => {
     if (type === "all" || type === "revenue") {
       csv += "=== REVENUE ANALYTICS ===\n";
       csv += "Metric,Value\n";
-      const users = await dbHelpers.find("users");
-      const proUsers = users.filter((u) => u.isProUser);
-      const proPassPrice = await getProPassPrice();
-      csv += `Total Revenue,₹${proUsers.length * proPassPrice}\n`;
-      csv += `Pro Subscribers,${proUsers.length}\n`;
-      csv += `Average Revenue Per User,₹${users.length > 0 ? Math.round((proUsers.length * proPassPrice) / users.length) : 0}\n\n`;
+      const [revResult, userCountResult] = await Promise.all([
+        dbHelpers.pool.query(`
+          SELECT
+            (
+              COALESCE(SUM(amount) FILTER (WHERE status IN ('success','paid','completed','captured','partially_refunded')), 0)
+              - COALESCE(SUM(
+                  CASE
+                    WHEN status = 'partially_refunded'
+                      AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                      THEN (metadata->'refund'->>'totalRefunded')::numeric
+                    WHEN status = 'partially_refunded'
+                      AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                      THEN (metadata->'refund'->>'refundAmount')::numeric
+                    ELSE 0
+                  END
+                ), 0)
+            )::float AS net_revenue,
+            COUNT(DISTINCT user_id) FILTER (WHERE status IN ('success','paid','completed','captured','partially_refunded'))::int AS paying_users
+          FROM payments
+        `),
+        dbHelpers.pool.query(
+          `SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_pro_user = true)::int AS pro FROM users WHERE COALESCE(is_deleted, false) = false`,
+        ),
+      ]);
+      const netRevenue = Number(revResult.rows[0]?.net_revenue || 0);
+      const proSubscribers = Number(userCountResult.rows[0]?.pro || 0);
+      const totalUsersCount = Number(userCountResult.rows[0]?.total || 0);
+      csv += `Total Revenue (Net),₹${netRevenue}\n`;
+      csv += `Pro Subscribers,${proSubscribers}\n`;
+      csv += `Average Revenue Per User,₹${totalUsersCount > 0 ? Math.round(netRevenue / totalUsersCount) : 0}\n\n`;
     }
 
     res.send(csv);
@@ -406,7 +507,8 @@ router.get(
            COUNT(*) as attempts,
            COUNT(CASE WHEN a.is_completed = true THEN 1 END) as completed
          FROM attempts a
-         LEFT JOIN tests t ON t.id = a.test_id
+         LEFT JOIN tests t ON t.id = a.test_id AND COALESCE(t.is_deleted, false) = false
+         WHERE COALESCE(a.is_deleted, false) = false
          GROUP BY a.test_id, t.title
          ORDER BY attempts DESC
          LIMIT 5`,
@@ -416,20 +518,22 @@ router.get(
            COUNT(*) as total,
            COUNT(CASE WHEN is_active = true THEN 1 END) as active,
            COUNT(CASE WHEN created_at >= $1 THEN 1 END) as current_period
-         FROM users`,
+         FROM users
+         WHERE COALESCE(is_deleted, false) = false`,
           [isoStart],
         ),
         dbHelpers.pool.query(
-          `SELECT COUNT(*) as count FROM users WHERE created_at >= $1 AND created_at < $2`,
+          `SELECT COUNT(*) as count FROM users WHERE created_at >= $1 AND created_at < $2 AND COALESCE(is_deleted, false) = false`,
           [prevStart, isoStart],
         ),
         dbHelpers.pool.query(
           `SELECT 
-           (SELECT COUNT(*)::int FROM tests) as total_tests,
+           (SELECT COUNT(*)::int FROM tests WHERE COALESCE(is_deleted, false) = false) as total_tests,
            COUNT(*) as total_attempts,
            COUNT(CASE WHEN is_completed = true THEN 1 END) as completed,
            AVG(CASE WHEN is_completed = true THEN score END) as avg_score
-         FROM attempts`,
+         FROM attempts
+         WHERE COALESCE(is_deleted, false) = false`,
         ),
       ]);
 

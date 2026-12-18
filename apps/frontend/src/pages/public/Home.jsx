@@ -330,7 +330,10 @@ function Home() {
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
         const orderDiff = (a.order || 0) - (b.order || 0);
         if (orderDiff !== 0) return orderDiff;
-        return (b.users || 0) - (a.users || 0);
+        return (
+          (b.usersCount ?? b.enrollmentCount ?? 0) -
+          (a.usersCount ?? a.enrollmentCount ?? 0)
+        );
       })
       .slice(0, isMobile ? 4 : 8);
   }, [testSeriesWithStats, isMobile]);

@@ -24,6 +24,16 @@ export const TIMING_MODES = [
 
 export const NAVIGATION_MODES = ["free", "forward_only", "locked"];
 
+export const MAX_CUMULATIVE_PAUSE_SECONDS = 900;
+
+const resolvePausedSeconds = (pauseArg) => {
+  const raw =
+    pauseArg && typeof pauseArg === "object"
+      ? pauseArg.pausedSeconds
+      : pauseArg;
+  return Math.max(0, Number(raw) || 0);
+};
+
 // Level whose timer is displayed for a given mode.
 export const MODE_LEVEL = {
   overall: null,
@@ -250,13 +260,18 @@ export const computeSectionDeadlines = (
   attemptStartedAt,
   sectionStarts = {},
   now = new Date(),
+  pausedSeconds = 0,
 ) => {
   if (!policy || policy.mode === "untimed") return [];
   const nowMs = new Date(now).getTime();
+  const safePaused = resolvePausedSeconds(pausedSeconds);
   const units = Array.isArray(policy.units) ? policy.units : [];
   if (policy.mode === "overall" || !units.length) {
     const seconds = policy.durationSeconds || 0;
-    const deadlineMs = deadlineFromStartMs(attemptStartedAt, seconds);
+    const deadlineMs = deadlineFromStartMs(
+      attemptStartedAt,
+      seconds + safePaused,
+    );
     return [
       {
         key: "overall",
@@ -268,10 +283,14 @@ export const computeSectionDeadlines = (
         deadlineAt: Number.isFinite(deadlineMs)
           ? new Date(deadlineMs).toISOString()
           : null,
-        expired: Number.isFinite(deadlineMs) && nowMs > deadlineMs,
-        remainingSeconds: Number.isFinite(deadlineMs)
-          ? Math.max(0, Math.round((deadlineMs - nowMs) / 1000))
-          : seconds,
+        expired:
+          Number.isFinite(deadlineMs) &&
+          Number.isFinite(nowMs) &&
+          nowMs > deadlineMs,
+        remainingSeconds:
+          Number.isFinite(deadlineMs) && Number.isFinite(nowMs)
+            ? Math.max(0, Math.round((deadlineMs - nowMs) / 1000))
+            : seconds,
       },
     ];
   }
@@ -279,7 +298,10 @@ export const computeSectionDeadlines = (
     const key = getTimingUnitKey(unit);
     const startedAt =
       sectionStarts?.[key] || sectionStarts?.[unit.name] || null;
-    const deadlineMs = deadlineFromStartMs(startedAt, unit.seconds || 0);
+    const deadlineMs = deadlineFromStartMs(
+      startedAt,
+      (unit.seconds || 0) + safePaused,
+    );
     return {
       key,
       sectionId: unit.sectionId ?? null,
@@ -290,10 +312,14 @@ export const computeSectionDeadlines = (
       deadlineAt: Number.isFinite(deadlineMs)
         ? new Date(deadlineMs).toISOString()
         : null,
-      expired: Number.isFinite(deadlineMs) && nowMs > deadlineMs,
-      remainingSeconds: Number.isFinite(deadlineMs)
-        ? Math.max(0, Math.round((deadlineMs - nowMs) / 1000))
-        : unit.seconds || 0,
+      expired:
+        Number.isFinite(deadlineMs) &&
+        Number.isFinite(nowMs) &&
+        nowMs > deadlineMs,
+      remainingSeconds:
+        Number.isFinite(deadlineMs) && Number.isFinite(nowMs)
+          ? Math.max(0, Math.round((deadlineMs - nowMs) / 1000))
+          : unit.seconds || 0,
     };
   });
 };
@@ -301,11 +327,14 @@ export const computeSectionDeadlines = (
 /**
  * Per-unit elapsed seconds measured from server-recorded starts: each unit
  * ends where the next started unit begins; the last ends at submission.
+ * Optional `pausedSeconds` is credited without exceeding total pause time
+ * (deducted from the last/active unit backwards so no unit goes negative).
  */
 export const computeServerSectionElapsed = (
   policy,
   sectionStarts = {},
   submittedAt = new Date(),
+  pausedSeconds = 0,
 ) => {
   const elapsed = {};
   if (!policy || !sectionStarts || typeof sectionStarts !== "object") {
@@ -320,6 +349,13 @@ export const computeServerSectionElapsed = (
     const endMs = i + 1 < entries.length ? entries[i + 1].ms : submitMs;
     elapsed[entry.key] = Math.max(0, Math.round((endMs - entry.ms) / 1000));
   });
+  let remainingPause = resolvePausedSeconds(pausedSeconds);
+  for (let i = entries.length - 1; i >= 0 && remainingPause > 0; i--) {
+    const key = entries[i].key;
+    const credit = Math.min(elapsed[key], remainingPause);
+    elapsed[key] -= credit;
+    remainingPause -= credit;
+  }
   return elapsed;
 };
 
@@ -329,9 +365,15 @@ export const validateServerSectionTimers = (
   sectionStarts = {},
   tolerance = 10,
   now = new Date(),
+  pausedSeconds = 0,
 ) => {
   if (!isSectionalTiming(policy)) return null;
-  const elapsed = computeServerSectionElapsed(policy, sectionStarts, now);
+  const elapsed = computeServerSectionElapsed(
+    policy,
+    sectionStarts,
+    now,
+    pausedSeconds,
+  );
   return validateSectionTimers(policy, elapsed, tolerance);
 };
 
@@ -382,14 +424,18 @@ export const deriveSectionStates = (
   policy,
   meta = {},
   now = new Date(),
-  { completed = false } = {},
+  { completed = false, pausedSeconds } = {},
 ) => {
   const starts = meta?.sectionStarts || {};
+  const effectivePaused = resolvePausedSeconds(
+    pausedSeconds ?? meta?.pausedSeconds ?? meta?.cumulativePauseDuration ?? 0,
+  );
   const deadlines = computeSectionDeadlines(
     policy,
     meta?.attemptStartedAt || null,
     starts,
     now,
+    effectivePaused,
   );
   const startedEntries = Object.entries(starts)
     .map(([key, iso]) => ({ key, ms: new Date(iso).getTime() }))
@@ -398,13 +444,14 @@ export const deriveSectionStates = (
   const lastStartedKey = startedEntries.length
     ? startedEntries[startedEntries.length - 1].key
     : null;
+  const activeKey = meta?.currentSectionKey || lastStartedKey;
   const states = {};
   for (const d of deadlines) {
     const started = Boolean(d.startedAt);
     if (completed) states[d.key] = started ? "completed" : "pending";
     else if (d.expired) states[d.key] = "expired";
     else if (!started) states[d.key] = "pending";
-    else if (d.key === lastStartedKey) states[d.key] = "active";
+    else if (d.key === activeKey) states[d.key] = "active";
     else states[d.key] = "completed";
   }
   return states;
@@ -414,19 +461,29 @@ export const deriveSectionStates = (
  * Apply a section start to attempt metadata (pure): records the first start
  * per unit and recomputes persisted section states. Returns new metadata.
  */
-export const applySectionStart = (meta = {}, policy, unitKey, nowIso) => {
+export const applySectionStart = (
+  meta = {},
+  policy,
+  unitKey,
+  nowIso,
+  { pausedSeconds } = {},
+) => {
   const starts = { ...(meta?.sectionStarts || {}) };
   if (!starts[unitKey]) starts[unitKey] = nowIso;
+  const isTransition = meta?.currentSectionKey !== unitKey;
   const next = {
     ...(meta && typeof meta === "object" ? meta : {}),
     sectionStarts: starts,
     currentSectionKey: unitKey,
-    lastSectionStartedAt: meta?.sectionStarts?.[unitKey] || nowIso,
+    lastSectionStartedAt: isTransition
+      ? nowIso
+      : meta?.lastSectionStartedAt || starts[unitKey] || nowIso,
   };
   next.sectionStates = deriveSectionStates(
     policy,
     { ...next, attemptStartedAt: meta?.attemptStartedAt || null },
     new Date(nowIso),
+    { pausedSeconds },
   );
   return next;
 };

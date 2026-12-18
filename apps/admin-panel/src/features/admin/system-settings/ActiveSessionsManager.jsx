@@ -99,7 +99,7 @@ export default function ActiveSessionsManager() {
   const {
     data: sessions = [],
     isLoading: loading,
-    error: _sessionsError,
+    error: sessionsError,
     refetch: refetchSessions,
   } = useAdminSessions(debouncedSearch);
 
@@ -366,6 +366,29 @@ export default function ActiveSessionsManager() {
               </div>
             ))}
           </div>
+        </div>
+      ) : sessionsError ? (
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-red-900/20 rounded-xl border border-red-200 dark:border-red-800 shadow-sm text-center py-10 px-4"
+        >
+          <AlertTriangle className="w-12 h-12 mx-auto mb-3 text-red-500" />
+          <h3 className="text-lg font-semibold text-red-800 dark:text-red-300 mb-1">
+            Failed to Load Active Sessions
+          </h3>
+          <p className="text-sm text-red-600 dark:text-red-400 mb-4">
+            {sessionsError?.response?.data?.message ||
+              sessionsError?.message ||
+              "Unable to retrieve session data from the server."}
+          </p>
+          <button
+            type="button"
+            onClick={() => refetchSessions()}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Retry
+          </button>
         </div>
       ) : sessions.length === 0 ? (
         <div className="bg-white dark:bg-gray-800 rounded-xl border shadow-sm text-center py-10">

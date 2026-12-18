@@ -160,6 +160,15 @@ export function mapUserToFrontend(backendUser) {
     isProUser,
     proPassExpiry,
     passType: backendUser.pass_type || backendUser.passType || "free",
+    subscriptionPlan:
+      backendUser.subscriptionPlan ?? backendUser.subscription_plan ?? null,
+    subscription_plan:
+      backendUser.subscription_plan ?? backendUser.subscriptionPlan ?? null,
+    subscriptionTier:
+      backendUser.subscriptionTier ?? backendUser.subscription_tier ?? null,
+    subscription_tier:
+      backendUser.subscription_tier ?? backendUser.subscriptionTier ?? null,
+    plan: backendUser.plan ?? null,
     hasProPass: isProPassActive(isProUser, proPassExpiry),
     enrolledSeries: getNormalizedEnrolledSeries(enrolledSeries),
     attemptedTests: backendUser.attemptedTests || {},
@@ -192,6 +201,28 @@ export function mapTestSeriesToFrontend(backendSeries) {
       ? backendSeries.id
       : null);
   const resolvedId = publicId || backendSeries.slug || backendSeries.id;
+  const rawUsersCount =
+    backendSeries.usersCount ??
+    backendSeries.enrollmentCount ??
+    backendSeries.users_count ??
+    backendSeries.enrollment_count ??
+    (typeof backendSeries.users === "number" ? backendSeries.users : null);
+  const numericUsersCount =
+    rawUsersCount !== null &&
+    rawUsersCount !== undefined &&
+    rawUsersCount !== "" &&
+    Number.isFinite(Number(rawUsersCount))
+      ? Number(rawUsersCount)
+      : null;
+  const rawEnrollmentCount =
+    backendSeries.enrollmentCount ?? backendSeries.enrollment_count ?? null;
+  const numericEnrollmentCount =
+    rawEnrollmentCount !== null &&
+    rawEnrollmentCount !== undefined &&
+    rawEnrollmentCount !== "" &&
+    Number.isFinite(Number(rawEnrollmentCount))
+      ? Number(rawEnrollmentCount)
+      : numericUsersCount;
   return {
     id: resolvedId,
     _id: backendSeries._id || backendSeries.id,
@@ -239,10 +270,12 @@ export function mapTestSeriesToFrontend(backendSeries) {
     ),
     freeTests: Number(backendSeries.freeTests || backendSeries.free_tests || 0),
     users:
-      backendSeries.users ||
-      backendSeries.usersCount ||
-      backendSeries.activeUsers ||
+      backendSeries.users ??
+      (numericUsersCount !== null ? String(numericUsersCount) : null) ??
+      backendSeries.activeUsers ??
       "0",
+    usersCount: numericUsersCount ?? 0,
+    enrollmentCount: numericEnrollmentCount ?? 0,
     activeUsers: backendSeries.activeUsers,
     // No invented rating: consumers already hide the badge when falsy.
     rating: backendSeries.rating ?? backendSeries.avgRating ?? null,
@@ -638,6 +671,48 @@ export function mapQuestionToFrontend(backendQuestion) {
     correctOption: resolvedCorrect,
     correctAnswer: resolvedCorrect,
     correct_option: resolvedCorrect,
+    correctOptionId:
+      backendQuestion.correctOptionId ?? backendQuestion.correct_option_id,
+    correct_option_id:
+      backendQuestion.correct_option_id ?? backendQuestion.correctOptionId,
+    correctOptionIds:
+      backendQuestion.correctOptionIds ?? backendQuestion.correct_option_ids,
+    selectedOptionId:
+      backendQuestion.selectedOptionId ?? backendQuestion.selected_option_id,
+    selectedOptionIds:
+      backendQuestion.selectedOptionIds ?? backendQuestion.selected_option_ids,
+    sectionPath:
+      backendQuestion.sectionPath ?? backendQuestion.section_path ?? null,
+    section_path:
+      backendQuestion.section_path ?? backendQuestion.sectionPath ?? null,
+    communityStats:
+      backendQuestion.communityStats ?? backendQuestion.community_stats ?? null,
+    passage: backendQuestion.passage ?? backendQuestion.passageText ?? null,
+    passageHi: backendQuestion.passageHi ?? backendQuestion.passage_hi ?? null,
+    passageTitle:
+      backendQuestion.passageTitle ?? backendQuestion.passage_title ?? null,
+    passageId: backendQuestion.passageId ?? backendQuestion.passage_id ?? null,
+    directions: backendQuestion.directions ?? null,
+    directionsHi:
+      backendQuestion.directionsHi ?? backendQuestion.directions_hi ?? null,
+    avgTime:
+      backendQuestion.avgTime ??
+      backendQuestion.avg_time ??
+      backendQuestion.averageTime ??
+      null,
+    isPartial:
+      backendQuestion.isPartial ??
+      backendQuestion.is_partial ??
+      backendQuestion.partiallyCorrect,
+    marksAwarded: backendQuestion.marksAwarded ?? backendQuestion.marks_awarded,
+    marksObtained:
+      backendQuestion.marksObtained ?? backendQuestion.marks_obtained,
+    isCorrect: backendQuestion.isCorrect ?? backendQuestion.is_correct,
+    isWrong: backendQuestion.isWrong ?? backendQuestion.is_wrong,
+    isUnattempted:
+      backendQuestion.isUnattempted ?? backendQuestion.is_unattempted,
+    timeSpent: backendQuestion.timeSpent ?? backendQuestion.time_spent,
+    timeTaken: backendQuestion.timeTaken ?? backendQuestion.time_taken,
     targetSeconds:
       backendQuestion.targetSeconds ?? backendQuestion.target_seconds ?? null,
     speedTip: backendQuestion.speedTip ?? backendQuestion.speed_tip ?? null,

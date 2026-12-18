@@ -10,7 +10,10 @@ const router = express.Router();
 // @access  Public
 router.get("/", responseCache("public-faqs", 300), async (req, res) => {
   try {
-    const faqs = await dbHelpers.find("faqs", { isActive: true });
+    const rawFaqs = await dbHelpers.find("faqs", { isActive: true });
+    const faqs = rawFaqs.filter(
+      (f) => f.isDeleted !== true && f.is_deleted !== true,
+    );
     // Sort by order_index or id if available
     faqs.sort(
       (a, b) =>

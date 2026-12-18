@@ -12,6 +12,29 @@ import { getAvatarGradient } from "@trstprep/shared-config";
 const percentileLabel = (value) =>
   readRecordedNumber(value)?.toFixed(1) ?? null;
 
+const formatLeaderboardScore = (value) => {
+  const num = readRecordedNumber(value);
+  if (num === null) return "—";
+  return Number.isInteger(num) ? String(num) : num.toFixed(1);
+};
+
+const formatRankOrdinal = (rank) => {
+  const n = Number(rank);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}TH`;
+  switch (n % 10) {
+    case 1:
+      return `${n}ST`;
+    case 2:
+      return `${n}ND`;
+    case 3:
+      return `${n}RD`;
+    default:
+      return `${n}TH`;
+  }
+};
+
 export const normalizeLeaderboardPayload = (res, result, isProUser = false) => {
   const payload = res?.data?.data ?? res?.data;
   let list = Array.isArray(payload) ? payload : [];
@@ -19,12 +42,13 @@ export const normalizeLeaderboardPayload = (res, result, isProUser = false) => {
   const rank = readRecordedNumber(result?.rank);
   const normalized = list
     .map((entry) => ({
+      id: entry.id ?? entry.userId ?? entry._id ?? null,
       rank: readRecordedNumber(entry.rank),
       name: entry.name || entry.userName || "Participant",
       score: readRecordedNumber(entry.score),
       percentile: percentileLabel(entry.percentile),
       accuracy: readRecordedNumber(entry.accuracy),
-      timeSpent: entry.timeSpent ?? entry.timeTaken ?? null,
+      timeSpent: readRecordedNumber(entry.timeSpent, entry.timeTaken),
       isCurrentUser:
         entry.isCurrentUser === true ||
         (entry.userId != null &&
@@ -35,6 +59,7 @@ export const normalizeLeaderboardPayload = (res, result, isProUser = false) => {
     .filter((entry) => entry.rank > 0);
   if (rank > 0 && !normalized.some((entry) => entry.isCurrentUser)) {
     normalized.push({
+      id: result?.userId ?? "current-user",
       rank,
       name: "You",
       score: readRecordedNumber(result?.score),
@@ -185,7 +210,7 @@ export default function TestLeaderboardTab({
                   Score
                 </div>
                 <div className="text-base font-black text-amber-300">
-                  {parseFloat(result?.score || 0).toFixed(1)}{" "}
+                  {formatLeaderboardScore(result?.score)}{" "}
                   {maxScore ? (
                     <span className="text-xs text-slate-300 font-normal">
                       / {maxScore}
@@ -204,7 +229,7 @@ export default function TestLeaderboardTab({
                   </div>
                 </div>
               )}
-              {result?.categoryRank && (
+              {Number(result?.categoryRank) > 0 && (
                 <div className="bg-white/10 backdrop-blur-md rounded-xl px-3.5 py-2 border border-white/10 flex-1 sm:flex-initial text-center">
                   <div className="text-[10px] uppercase font-bold text-slate-300">
                     Category
@@ -246,14 +271,14 @@ export default function TestLeaderboardTab({
                       {topThree[1].name.charAt(0).toUpperCase()}
                     </div>
                     <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-2 border-white dark:border-gray-800 flex items-center justify-center text-[11px] font-black">
-                      2
+                      {topThree[1].rank}
                     </div>
                   </div>
                   <div className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white truncate max-w-full">
                     {topThree[1].isCurrentUser ? "You" : topThree[1].name}
                   </div>
                   <div className="text-[11px] font-black text-indigo-600 dark:text-indigo-400">
-                    {topThree[1].score} pts
+                    {formatLeaderboardScore(topThree[1].score)} pts
                   </div>
                   {topThree[1].percentile && (
                     <div className="text-[10px] text-gray-400">
@@ -261,7 +286,7 @@ export default function TestLeaderboardTab({
                     </div>
                   )}
                   <div className="h-16 sm:h-20 w-full mt-2 rounded-t-xl bg-gradient-to-t from-slate-200 to-slate-100 dark:from-slate-800 dark:to-slate-700/60 border-t-2 border-slate-300 dark:border-slate-600 flex items-center justify-center font-black text-slate-400 text-xs">
-                    2ND
+                    {formatRankOrdinal(topThree[1].rank)}
                   </div>
                 </div>
               )}
@@ -279,7 +304,7 @@ export default function TestLeaderboardTab({
                       {topThree[0].name.charAt(0).toUpperCase()}
                     </div>
                     <div className="absolute -bottom-1 -right-1 w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-amber-400 text-amber-950 border-2 border-white dark:border-gray-800 flex items-center justify-center text-xs font-black shadow-xs">
-                      1
+                      {topThree[0].rank}
                     </div>
                   </div>
                   <div className="font-black text-xs sm:text-sm text-gray-900 dark:text-white truncate max-w-full">
@@ -288,7 +313,7 @@ export default function TestLeaderboardTab({
                       : topThree[0].name}
                   </div>
                   <div className="text-xs sm:text-sm font-black text-amber-600 dark:text-amber-400">
-                    {topThree[0].score} pts
+                    {formatLeaderboardScore(topThree[0].score)} pts
                   </div>
                   {topThree[0].percentile && (
                     <div className="text-[10px] text-gray-400">
@@ -296,7 +321,7 @@ export default function TestLeaderboardTab({
                     </div>
                   )}
                   <div className="h-24 sm:h-28 w-full mt-2 rounded-t-xl bg-gradient-to-t from-amber-200 to-yellow-100 dark:from-amber-900/40 dark:to-amber-800/30 border-t-2 border-amber-400 flex items-center justify-center font-black text-amber-600 dark:text-amber-400 text-sm shadow-xs">
-                    1ST
+                    {formatRankOrdinal(topThree[0].rank)}
                   </div>
                 </div>
               )}
@@ -313,14 +338,14 @@ export default function TestLeaderboardTab({
                       {topThree[2].name.charAt(0).toUpperCase()}
                     </div>
                     <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-amber-700 text-amber-100 border-2 border-white dark:border-gray-800 flex items-center justify-center text-[11px] font-black">
-                      3
+                      {topThree[2].rank}
                     </div>
                   </div>
                   <div className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white truncate max-w-full">
                     {topThree[2].isCurrentUser ? "You" : topThree[2].name}
                   </div>
                   <div className="text-[11px] font-black text-indigo-600 dark:text-indigo-400">
-                    {topThree[2].score} pts
+                    {formatLeaderboardScore(topThree[2].score)} pts
                   </div>
                   {topThree[2].percentile && (
                     <div className="text-[10px] text-gray-400">
@@ -328,7 +353,7 @@ export default function TestLeaderboardTab({
                     </div>
                   )}
                   <div className="h-12 sm:h-16 w-full mt-2 rounded-t-xl bg-gradient-to-t from-orange-200 to-amber-100 dark:from-orange-950/40 dark:to-amber-900/20 border-t-2 border-orange-300 dark:border-orange-700/60 flex items-center justify-center font-black text-orange-600 dark:text-orange-400 text-xs">
-                    3RD
+                    {formatRankOrdinal(topThree[2].rank)}
                   </div>
                 </div>
               )}
@@ -408,7 +433,7 @@ export default function TestLeaderboardTab({
                 </p>
               </div>
             ) : (
-              filteredList.map((entry) => {
+              filteredList.map((entry, idx) => {
                 const isFirst = entry.rank === 1;
                 const isSecond = entry.rank === 2;
                 const isThird = entry.rank === 3;
@@ -416,7 +441,7 @@ export default function TestLeaderboardTab({
 
                 return (
                   <div
-                    key={`${entry.rank}-${entry.name}`}
+                    key={`${entry.id ?? entry.rank}-${entry.name}-${idx}`}
                     className={`flex items-center gap-3 p-3 sm:px-4 sm:py-3.5 transition-colors ${
                       isCurrent
                         ? "bg-indigo-50/80 dark:bg-indigo-950/40 border-l-4 border-indigo-600"
@@ -478,7 +503,7 @@ export default function TestLeaderboardTab({
                           <span>•</span>
                         )}
                         {entry.accuracy !== null && (
-                          <span>{entry.accuracy}% Accuracy</span>
+                          <span>{Math.round(entry.accuracy)}% Accuracy</span>
                         )}
                       </div>
                     </div>
@@ -486,7 +511,7 @@ export default function TestLeaderboardTab({
                     {/* Score */}
                     <div className="text-right flex-shrink-0">
                       <div className="text-xs sm:text-sm font-black text-gray-900 dark:text-white">
-                        {entry.score}
+                        {formatLeaderboardScore(entry.score)}
                       </div>
                       <div className="text-[10px] text-gray-400 font-medium">
                         Marks

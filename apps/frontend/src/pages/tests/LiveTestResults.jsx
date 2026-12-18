@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../shared/lib/dataService";
+import { formatDuration } from "../../shared/lib/format.js";
 import "./TestResults.css";
 
 const LiveTestResults = () => {
@@ -158,12 +159,53 @@ const LiveTestResults = () => {
     return <div className="test-results-error">Results not found</div>;
   }
 
+  if (result.resultReleased === false) {
+    return (
+      <div className="test-results-container">
+        <div className="test-results-header">
+          <h1>{result.testTitle || "Live Test"}</h1>
+          <p>Your submission has been recorded</p>
+        </div>
+        <div className="test-results-main">
+          <div className="test-results-card primary">
+            <div className="test-results-details">
+              <div className="test-results-detail">
+                <span className="test-results-detail-label">Result Status</span>
+                <span className="test-results-detail-value">
+                  Pending Release
+                </span>
+              </div>
+              <p>
+                Results for this live test have not been released yet. Please
+                check back once the test window ends and rankings are published.
+              </p>
+            </div>
+          </div>
+          <div className="test-results-actions">
+            <button
+              className="test-results-btn secondary"
+              onClick={() => navigate("/live-tests")}
+            >
+              Back to Live Tests
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const totalMarks = result.totalMarks || 0;
   const totalQuestions = result.totalQuestions || 0;
+  const incorrectCount = result.incorrect ?? result.wrong ?? 0;
+  const partialCount = result.partialMarks ?? result.partial ?? null;
   const scorePercentage =
     totalMarks > 0 ? Math.round((result.score / totalMarks) * 100) : 0;
-  const attempted =
-    Number(result.correct || 0) + Number(result.wrong || result.incorrect || 0);
+  const ringPercentage = Math.max(0, Math.min(100, scorePercentage));
+  const airNumber = Number(result.air);
+  const hasAir = Number.isFinite(airNumber) && airNumber > 0;
+  const hasPercentile =
+    result.percentile != null && Number.isFinite(Number(result.percentile));
+  const attempted = Number(result.correct || 0) + Number(incorrectCount);
   const accuracy =
     typeof result.accuracy === "number" && !Number.isNaN(result.accuracy)
       ? Math.round(result.accuracy)
@@ -197,7 +239,7 @@ const LiveTestResults = () => {
                 fill="none"
                 stroke="#3b82f6"
                 strokeWidth="2"
-                strokeDasharray={`${(scorePercentage / 100) * 282.7} 282.7`}
+                strokeDasharray={`${(ringPercentage / 100) * 282.7} 282.7`}
                 style={{ transition: "stroke-dasharray 1s ease" }}
               />
             </svg>
@@ -221,12 +263,16 @@ const LiveTestResults = () => {
             </div>
             <div className="test-results-detail">
               <span className="test-results-detail-label">All India Rank</span>
-              <span className="test-results-detail-value">#{result.air}</span>
+              <span className="test-results-detail-value">
+                {hasAir ? `#${airNumber}` : "—"}
+              </span>
             </div>
             <div className="test-results-detail">
               <span className="test-results-detail-label">Percentile</span>
               <span className="test-results-detail-value">
-                {result.percentile}%
+                {hasPercentile
+                  ? `${Number(result.percentile).toFixed(1)}%`
+                  : "—"}
               </span>
             </div>
           </div>
@@ -236,7 +282,9 @@ const LiveTestResults = () => {
           <div className="test-results-stat">
             <div className="test-results-stat-icon correct">✓</div>
             <div className="test-results-stat-content">
-              <span className="test-results-stat-value">{result.correct}</span>
+              <span className="test-results-stat-value">
+                {result.correct ?? 0}
+              </span>
               <span className="test-results-stat-label">
                 Correct ({accuracy}%)
               </span>
@@ -246,25 +294,27 @@ const LiveTestResults = () => {
           <div className="test-results-stat">
             <div className="test-results-stat-icon incorrect">✗</div>
             <div className="test-results-stat-content">
-              <span className="test-results-stat-value">
-                {result.incorrect}
-              </span>
+              <span className="test-results-stat-value">{incorrectCount}</span>
               <span className="test-results-stat-label">Incorrect</span>
             </div>
           </div>
 
-          <div className="test-results-stat">
-            <div className="test-results-stat-icon partial">◐</div>
-            <div className="test-results-stat-content">
-              <span className="test-results-stat-value">{result.partial}</span>
-              <span className="test-results-stat-label">Partial Marks</span>
+          {partialCount !== null && (
+            <div className="test-results-stat">
+              <div className="test-results-stat-icon partial">◐</div>
+              <div className="test-results-stat-content">
+                <span className="test-results-stat-value">{partialCount}</span>
+                <span className="test-results-stat-label">Partial Marks</span>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="test-results-stat">
             <div className="test-results-stat-icon skipped">⊘</div>
             <div className="test-results-stat-content">
-              <span className="test-results-stat-value">{result.skipped}</span>
+              <span className="test-results-stat-value">
+                {result.skipped ?? 0}
+              </span>
               <span className="test-results-stat-label">Skipped</span>
             </div>
           </div>
@@ -273,7 +323,7 @@ const LiveTestResults = () => {
             <div className="test-results-stat-icon time">⏱</div>
             <div className="test-results-stat-content">
               <span className="test-results-stat-value">
-                {result.timeSpent}
+                {formatDuration(result.timeSpent)}
               </span>
               <span className="test-results-stat-label">Time Spent</span>
             </div>
@@ -282,7 +332,9 @@ const LiveTestResults = () => {
           <div className="test-results-stat">
             <div className="test-results-stat-icon average">⚖</div>
             <div className="test-results-stat-content">
-              <span className="test-results-stat-value">{result.avgTime}s</span>
+              <span className="test-results-stat-value">
+                {result.avgTime != null ? `${result.avgTime}s` : "—"}
+              </span>
               <span className="test-results-stat-label">Avg. per Q</span>
             </div>
           </div>
@@ -294,31 +346,38 @@ const LiveTestResults = () => {
           <div className="test-results-section">
             <h3>Subject-wise Performance</h3>
             <div className="test-results-subjects">
-              {result.subjectPerformance?.map((subject, index) => (
-                <div key={index} className="test-results-subject">
-                  <div className="test-results-subject-header">
-                    <span className="test-results-subject-name">
-                      {subject.name}
-                    </span>
-                    <span className="test-results-subject-score">
-                      {subject.score}/{subject.maxScore}
-                    </span>
+              {result.subjectPerformance?.map((subject, index) => {
+                const rawSubjectPct =
+                  subject.maxScore > 0
+                    ? (subject.score / subject.maxScore) * 100
+                    : 0;
+                const clampedSubjectPct = Math.max(
+                  0,
+                  Math.min(100, rawSubjectPct),
+                );
+                return (
+                  <div key={index} className="test-results-subject">
+                    <div className="test-results-subject-header">
+                      <span className="test-results-subject-name">
+                        {subject.name}
+                      </span>
+                      <span className="test-results-subject-score">
+                        {subject.score}/{subject.maxScore}
+                      </span>
+                    </div>
+                    <div className="test-results-subject-bar">
+                      <div
+                        className="test-results-subject-fill"
+                        style={{
+                          width: `${clampedSubjectPct}%`,
+                          background:
+                            rawSubjectPct > 70 ? "#10b981" : "#f59e0b",
+                        }}
+                      ></div>
+                    </div>
                   </div>
-                  <div className="test-results-subject-bar">
-                    <div
-                      className="test-results-subject-fill"
-                      style={{
-                        width: `${subject.maxScore > 0 ? (subject.score / subject.maxScore) * 100 : 0}%`,
-                        background:
-                          subject.maxScore > 0 &&
-                          subject.score / subject.maxScore > 0.7
-                            ? "#10b981"
-                            : "#f59e0b",
-                      }}
-                    ></div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

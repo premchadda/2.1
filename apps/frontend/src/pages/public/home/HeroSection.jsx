@@ -161,8 +161,8 @@ function HeroSection({
                 {totalMockTestsCount > 0
                   ? `${totalMockTestsCount}+ mock tests`
                   : "Mock tests"}
-                , AI analytics & real-time leaderboards. Trusted by aspirants
-                across India.
+                , AI analytics &amp; real-time leaderboards. Trusted by
+                aspirants across India.
               </p>
 
               <div

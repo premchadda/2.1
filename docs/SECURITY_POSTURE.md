@@ -135,20 +135,27 @@ The platform employs a **defense-in-depth architecture** built around five core 
 
 ### 4.1 Historical Secrets in Repository Commits
 
-An audit of git commit history identified three critical credential exposures in legacy revisions:
+> **Verified 2026-12-18 (593-commit full history, `is-shallow-repository = false`):**
+> Zero commits in the current repository history contain any `.env` file (only
+> `.env.example` templates appear) or `M3 Key.txt` — matching
+> `docs/TRSTPREP_SECURITY_AUDIT_2026-11-13.md`. Earlier notes below reflect
+> pre-rewrite/legacy audit claims; any credential from that era that is still
+> active should still be rotated by ops.
+
+An earlier audit reported three legacy credential/PII exposures:
 
 1. **Supabase Database Credentials & JWT Secrets**:
-   - `apps/backend/.env` was committed in early revisions containing live Supabase `DATABASE_URL` (with superuser credentials), `JWT_SECRET`, `JWT_REFRESH_SECRET`, and Razorpay live merchant keys.
-   - _Current Status_: The file is untracked in HEAD, but the sensitive strings persist in Git history object blobs (`.git/objects/`).
-   - _Risk_: Anyone with repository clone access can recover database credentials and forge administrative JWT tokens.
+   - Earlier docs reported `apps/backend/.env` committed in early revisions containing Supabase `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, and Razorpay keys.
+   - _Current Status_: Absent from both HEAD and all 593 commits of current git history (verified 2026-12-18). Confirm credential rotation status with ops.
+   - _Risk_: If any pre-rewrite credential was never rotated, it could still grant access.
 2. **Third-Party AI Service Keys**:
-   - A MiniMax API key was historically committed in `M3 Key.txt` (since deleted in HEAD).
+   - Earlier docs reported a MiniMax API key in `M3 Key.txt`. Absent from both HEAD and all 593 commits of current git history (verified 2026-12-18).
 3. **Legacy Database Seeds with Real PII**:
-   - 528 rows of legacy `test_attempts` and 196 real Indian user profiles (names, mobile numbers, emails) were committed in early migration seed files.
+   - 528 rows of legacy `test_attempts` and 196 real Indian user profiles (names, mobile numbers, emails) were flagged in earlier audit notes; confirm DPDP Act 2023 notice/purge status.
 
 ### 4.2 Remediation & Scrub Protocol (Phase 0 Mandate)
 
-- **Git History Scrub**: Execute `git filter-repo` or BFG Repo-Cleaner to permanently purge:
+- **Git History Scrub**: Current 593-commit history contains no `.env` or `M3 Key.txt` paths (re-verified 2026-12-18). If a pre-rewrite clone/mirror still exists, purge it with:
   ```bash
   git filter-repo --invert-paths --path apps/backend/.env --path "M3 Key.txt"
   ```

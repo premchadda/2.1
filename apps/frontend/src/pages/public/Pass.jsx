@@ -213,7 +213,7 @@ function Pass() {
         toast.error(res.data?.message || "Invalid coupon code");
       }
     } catch (e) {
-      toast.error(e.response?.data?.message || "Invalid coupon code");
+      toast.error(getErrorMessage(e, "Invalid coupon code"));
     } finally {
       setCouponLoading(false);
     }
@@ -428,14 +428,22 @@ function Pass() {
         : Number(currentSelectedPlan?.price || 0);
 
   const isMonthlyUser = Boolean(
+    user?.subscriptionPlan === "pro-monthly" ||
     user?.subscription_plan === "pro-monthly" ||
+    user?.subscriptionTier === "monthly" ||
     user?.subscription_tier === "monthly" ||
-    user?.plan === "monthly",
+    user?.plan === "monthly" ||
+    user?.passType === "monthly" ||
+    user?.passType === "pro-monthly",
   );
   const isYearlyUser = Boolean(
+    user?.subscriptionPlan === "pro-yearly" ||
     user?.subscription_plan === "pro-yearly" ||
+    user?.subscriptionTier === "yearly" ||
     user?.subscription_tier === "yearly" ||
     user?.plan === "yearly" ||
+    user?.passType === "yearly" ||
+    user?.passType === "pro-yearly" ||
     (proPass.isActive && !isMonthlyUser && !proPass.isAdmin),
   );
   const isTopTierUser = Boolean(proPass.isAdmin || isYearlyUser);

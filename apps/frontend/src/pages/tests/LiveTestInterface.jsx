@@ -21,11 +21,7 @@ import {
   getErrorDetails,
   isCancel,
 } from "../../shared/lib/apiClient.js";
-import {
-  getEstimatedReadingSeconds,
-  formatReadingTime,
-} from "@trstprep/shared-config";
-import { AlertTriangle, BookOpen } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import "./TestInterface.css";
 
 const getOptionLabel = (option) => {
@@ -82,7 +78,12 @@ const LiveTestInterface = () => {
   const [markedForReview, setMarkedForReview] = useState(new Set());
   const [visitedQuestions, setVisitedQuestions] = useState(new Set());
   const [attemptId, setAttemptId] = useState(null);
+  const [autoSubmitFailed, setAutoSubmitFailed] = useState(false);
   const submittingRef = useRef(false);
+  const autoSubmitRetryCountRef = useRef(0);
+  const autoSubmitRetryTimerRef = useRef(null);
+  const expiredAutoSubmitStartedRef = useRef(false);
+  const mountedRef = useRef(true);
   const { confirm, ConfirmDialog } = useConfirm();
 
   const fetchLiveRank = useCallback(async () => {
@@ -107,53 +108,102 @@ const LiveTestInterface = () => {
     trackPresence: false,
   });
 
-  const handleSubmit = useCallback(async () => {
-    if (!test || isSubmitted) return;
+  const handleSubmit = useCallback(
+    async (isAutoSubmit = false) => {
+      if (!test || isSubmitted) return;
 
-    // Prevent double-submit
-    if (submittingRef.current || window._liveTestSubmitting) return;
-    submittingRef.current = true;
-    window._liveTestSubmitting = true;
+      // Prevent double-submit using instance ref (survives unmount without leaking global state)
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      if (autoSubmitRetryTimerRef.current) {
+        clearTimeout(autoSubmitRetryTimerRef.current);
+        autoSubmitRetryTimerRef.current = null;
+      }
 
-    try {
-      const response = await api.post(`/api/live-tests/${liveTestId}/attempt`, {
-        attemptId,
-        answers: answersRef.current,
-        answerVersions: answerVersionsRef.current,
-      });
+      try {
+        const response = await api.post(
+          `/api/live-tests/${liveTestId}/attempt`,
+          {
+            attemptId,
+            answers: answersRef.current,
+            answerVersions: answerVersionsRef.current,
+          },
+        );
 
-      setIsSubmitted(true);
-      submittingRef.current = false;
-      window._liveTestSubmitting = false;
+        autoSubmitRetryCountRef.current = 0;
+        if (mountedRef.current) {
+          setAutoSubmitFailed(false);
+          setIsSubmitted(true);
+        }
+        submittingRef.current = false;
 
-      // Clear client-side dashboard cache & invalidate queries so dashboard and tests refresh immediately
-      clearDashboardCache();
-      queryClient.invalidateQueries({ queryKey: ["live-tests"] });
-      queryClient.invalidateQueries({ queryKey: ["user-attempts-live"] });
-      queryClient.invalidateQueries({ queryKey: ["user-attempts"] });
-      queryClient.invalidateQueries({ queryKey: ["user-analytics"] });
-      queryClient.invalidateQueries({ queryKey: ["recent-activity"] });
-      queryClient.invalidateQueries({ queryKey: ["attempted-tests"] });
-      queryClient.invalidateQueries({
-        queryKey: ["live-test-leaderboard", liveTestId],
-      });
-      queryClient.invalidateQueries({ queryKey: ["leaderboard"] });
+        // Clear client-side dashboard cache & invalidate queries so dashboard and tests refresh immediately
+        clearDashboardCache();
+        queryClient.invalidateQueries({ queryKey: ["live-tests"] });
+        queryClient.invalidateQueries({ queryKey: ["user-attempts-live"] });
+        queryClient.invalidateQueries({ queryKey: ["user-attempts"] });
+        queryClient.invalidateQueries({ queryKey: ["user-analytics"] });
+        queryClient.invalidateQueries({ queryKey: ["recent-activity"] });
+        queryClient.invalidateQueries({ queryKey: ["attempted-tests"] });
+        queryClient.invalidateQueries({
+          queryKey: ["live-test-leaderboard", liveTestId],
+        });
+        queryClient.invalidateQueries({ queryKey: ["leaderboard"] });
 
-      navigate(`/live-test-results/${liveTestId}`, {
-        state: { result: response.data?.data },
-      });
-    } catch (error) {
-      logger.error("Error submitting test:", error?.message ?? error);
-      toast.error("Error submitting test");
-      submittingRef.current = false;
-      window._liveTestSubmitting = false;
+        if (mountedRef.current) {
+          navigate(`/live-test-results/${liveTestId}`, {
+            state: { result: response.data?.data },
+          });
+        }
+      } catch (error) {
+        logger.error("Error submitting test:", error?.message ?? error);
+        toast.error("Error submitting test");
+        submittingRef.current = false;
+
+        const isExpired =
+          isAutoSubmit ||
+          (endTimeRef.current > 0 && Date.now() >= endTimeRef.current);
+        if (isExpired && mountedRef.current) {
+          setAutoSubmitFailed(true);
+          const status = getErrorStatus(error);
+          const isRetryable = !status || status >= 500 || status === 429;
+          if (isRetryable && autoSubmitRetryCountRef.current < 3) {
+            const delayMs = 2000 * 2 ** autoSubmitRetryCountRef.current;
+            autoSubmitRetryCountRef.current += 1;
+            autoSubmitRetryTimerRef.current = setTimeout(() => {
+              autoSubmitRetryTimerRef.current = null;
+              if (mountedRef.current) {
+                void handleSubmit(true);
+              }
+            }, delayMs);
+          }
+        }
+      }
+    },
+    [test, isSubmitted, attemptId, liveTestId, navigate, queryClient],
+  );
+
+  const requestSubmitConfirmation = useCallback(async () => {
+    const ok = await confirm({
+      title: "Submit Test?",
+      message:
+        "Are you sure you want to submit the test? You cannot change your answers afterwards.",
+      confirmLabel: "Submit",
+      danger: true,
+    });
+    if (ok) {
+      await handleSubmit(false);
     }
-  }, [test, isSubmitted, attemptId, liveTestId, navigate, queryClient]);
+  }, [confirm, handleSubmit]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      submittingRef.current = false;
-      window._liveTestSubmitting = false;
+      mountedRef.current = false;
+      if (autoSubmitRetryTimerRef.current) {
+        clearTimeout(autoSubmitRetryTimerRef.current);
+        autoSubmitRetryTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -164,6 +214,14 @@ const LiveTestInterface = () => {
     setTest(null);
     setAttemptId(null);
     setIsSubmitted(false);
+    setAutoSubmitFailed(false);
+    autoSubmitRetryCountRef.current = 0;
+    expiredAutoSubmitStartedRef.current = false;
+    submittingRef.current = false;
+    if (autoSubmitRetryTimerRef.current) {
+      clearTimeout(autoSubmitRetryTimerRef.current);
+      autoSubmitRetryTimerRef.current = null;
+    }
     const fetchTest = async () => {
       try {
         const [testResponse, startResponse] = await Promise.all([
@@ -319,9 +377,11 @@ const LiveTestInterface = () => {
       endTimeRef.current > 0 &&
       test &&
       !isSubmitted &&
-      !loadError
+      !loadError &&
+      !expiredAutoSubmitStartedRef.current
     ) {
-      handleSubmit();
+      expiredAutoSubmitStartedRef.current = true;
+      void handleSubmit(true);
     }
   }, [timeLeft, test, isSubmitted, loadError, handleSubmit]);
 
@@ -473,16 +533,7 @@ const LiveTestInterface = () => {
         handleClearResponse();
       } else if (key === "s") {
         e.preventDefault();
-        const ok = await confirm({
-          title: "Submit Test?",
-          message:
-            "Are you sure you want to submit the test? You cannot change your answers afterwards.",
-          confirmLabel: "Submit",
-          danger: true,
-        });
-        if (ok) {
-          handleSubmit();
-        }
+        void requestSubmitConfirmation();
       } else if (["1", "2", "3", "4"].includes(key)) {
         const question = test?.questions?.[currentQuestion];
         if (!question) return;
@@ -505,7 +556,7 @@ const LiveTestInterface = () => {
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [loading, isSubmitted, test, currentQuestion, handleSubmit, confirm]);
+  }, [loading, isSubmitted, test, currentQuestion, requestSubmitConfirmation]);
 
   const saveAnswerToServer = async (attemptQuestionId, value, sequence) => {
     try {
@@ -783,12 +834,33 @@ const LiveTestInterface = () => {
           </div>
           <button
             className="test-btn-submit focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            onClick={handleSubmit}
+            onClick={requestSubmitConfirmation}
           >
             Submit Test
           </button>
         </div>
       </div>
+
+      {!isSubmitted && timeLeft <= 0 && autoSubmitFailed && (
+        <div
+          role="alert"
+          className="bg-rose-950/90 border-b border-rose-700 text-rose-100 px-4 py-2.5 flex items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            Time expired, and submitting your attempt failed. Please retry.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              autoSubmitRetryCountRef.current = 0;
+              void handleSubmit(true);
+            }}
+            className="px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs shrink-0"
+          >
+            Retry Submit
+          </button>
+        </div>
+      )}
 
       <div className="test-container">
         <div className="test-sidebar">
@@ -878,18 +950,6 @@ const LiveTestInterface = () => {
                   +{positive.toFixed(1)} Marks
                 </span>
               ) : null}
-
-              {question && (
-                <span
-                  className="flex items-center gap-1 text-slate-300 text-[10px] sm:text-[11px] font-medium bg-slate-800/80 border border-slate-700 px-1.5 py-0.5 rounded shrink-0"
-                  title="Estimated reading time"
-                >
-                  <BookOpen className="w-3 h-3 text-slate-400 shrink-0" />
-                  <span>
-                    ~{formatReadingTime(getEstimatedReadingSeconds(question))}
-                  </span>
-                </span>
-              )}
             </div>
 
             <PassagePanel

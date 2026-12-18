@@ -117,6 +117,15 @@ export default function PreviousYearPapers() {
     );
   }, [papers, searchTerm]);
 
+  const yearsDepthLabel = useMemo(() => {
+    const numericYears = papers
+      .map((p) => Number(p.year))
+      .filter((y) => Number.isFinite(y) && y > 1900);
+    if (numericYears.length === 0) return "—";
+    const span = Math.max(...numericYears) - Math.min(...numericYears) + 1;
+    return String(span);
+  }, [papers]);
+
   return (
     <div className="min-h-screen bg-[#f8fafc]">
       {/* Header & Breadcrumb */}
@@ -324,26 +333,25 @@ export default function PreviousYearPapers() {
                     {paper.title}
                   </h3>
 
-                  <div className="flex flex-wrap gap-2 mb-6">
-                    {(
-                      paper.subjects || ["Quantitative", "Reasoning", "English"]
-                    )
-                      .slice(0, 3)
-                      .map((sub, i) => (
-                        <span
-                          key={i}
-                          className="text-[11px] font-bold text-gray-400 border border-gray-100 px-2 py-0.5 rounded-md"
-                        >
-                          {sub}
-                        </span>
-                      ))}
-                  </div>
+                  {Array.isArray(paper.subjects) &&
+                    paper.subjects.length > 0 && (
+                      <div className="flex flex-wrap gap-2 mb-6">
+                        {paper.subjects.slice(0, 3).map((sub, i) => (
+                          <span
+                            key={i}
+                            className="text-[11px] font-bold text-gray-400 border border-gray-100 px-2 py-0.5 rounded-md"
+                          >
+                            {sub}
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                   <div className="flex items-center justify-between py-4 border-t border-gray-50">
                     <div className="flex items-center gap-1.5 text-gray-400">
                       <Target className="w-3.5 h-3.5" />
                       <span className="text-[11px] font-black uppercase tracking-tighter">
-                        {paper.questions || 100} Questions
+                        {paper.questions ? `${paper.questions} Questions` : "—"}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-gray-400">
@@ -411,7 +419,7 @@ export default function PreviousYearPapers() {
                 {platformStats.mockTests}
               </p>
               <p className="text-[11px] md:text-xs font-black text-indigo-300 uppercase tracking-[0.2em]">
-                Live Papers
+                Mock Tests
               </p>
             </div>
             <div>
@@ -424,7 +432,7 @@ export default function PreviousYearPapers() {
             </div>
             <div>
               <p className="text-xl sm:text-2xl md:text-3xl lg:text-5xl font-black mb-1">
-                5+
+                {yearsDepthLabel}
               </p>
               <p className="text-[11px] md:text-xs font-black text-indigo-300 uppercase tracking-[0.2em]">
                 Years Depth

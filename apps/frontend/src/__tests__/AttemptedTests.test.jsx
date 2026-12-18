@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import AttemptedTests from "../pages/dashboard/AttemptedTests";
+import { apiClient } from "../shared/lib/dataService";
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
 const mockAttempts = [
@@ -264,5 +265,45 @@ describe("AttemptedTests page tabs and actions", () => {
     const element = <AttemptedTests />;
     expect(React.isValidElement(element)).toBe(true);
     expect(element.type).toBe(AttemptedTests);
+  });
+
+  it("shows error state when /api/users/attempts fails", async () => {
+    apiClient.get.mockRejectedValueOnce(new Error("Network error"));
+    renderComponent();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to load your attempted tests. Please try again.",
+    );
+  });
+
+  it("displays '—' instead of fabricating 200 total marks when missing", async () => {
+    apiClient.get.mockResolvedValueOnce({
+      data: {
+        data: [
+          {
+            id: "attempt-no-marks",
+            testId: "test-no-marks",
+            title: "Mock Without Total Marks",
+            seriesTitle: "General",
+            type: "mock",
+            score: 40,
+            totalMarks: null,
+            accuracy: 80,
+            timeSpent: 600,
+            submittedAt: "2026-09-04T10:00:00Z",
+          },
+        ],
+      },
+    });
+    renderComponent();
+
+    await waitFor(() => {
+      expect(screen.getByText("Mock Without Total Marks")).toBeInTheDocument();
+    });
+    const cardEl = screen
+      .getByText("Mock Without Total Marks")
+      .closest(".group");
+    expect(cardEl.textContent).not.toContain("/200");
+    expect(cardEl.textContent).toContain("—");
   });
 });

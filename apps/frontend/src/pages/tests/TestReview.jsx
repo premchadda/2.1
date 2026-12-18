@@ -27,6 +27,234 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 import { apiClient } from "../../shared/lib/dataService";
+import {
+  getAttemptQuestionType,
+  isAttemptAnswerBlank,
+  matchesTypedAnswer,
+} from "../../shared/utils/attemptAnswers.js";
+
+function extractOptionText(option) {
+  if (option === null || option === undefined) return "";
+  if (typeof option === "string" || typeof option === "number") {
+    return String(option);
+  }
+  if (typeof option === "object") {
+    return String(
+      option.text ?? option.en ?? option.label ?? option.value ?? "",
+    );
+  }
+  return String(option);
+}
+
+function normalizeReviewOptions(options) {
+  if (Array.isArray(options)) return options;
+  if (options && Array.isArray(options.en)) return options.en;
+  return [];
+}
+
+function resolveSingleOptionIndex(raw, options, optionIds) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    return raw >= 0 && raw < options.length ? raw : null;
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+
+  // Match optionIds array first (UUIDs / opaque IDs)
+  if (Array.isArray(optionIds) && optionIds.length > 0) {
+    const idIdx = optionIds.findIndex((id) => id != null && String(id) === str);
+    if (idIdx >= 0) return idIdx;
+  }
+
+  // Match option object ID
+  const objIdIdx = options.findIndex(
+    (opt) =>
+      opt &&
+      typeof opt === "object" &&
+      opt.id != null &&
+      String(opt.id) === str,
+  );
+  if (objIdIdx >= 0) return objIdIdx;
+
+  // Integer index string
+  if (/^\d+$/.test(str)) {
+    const num = Number.parseInt(str, 10);
+    if (num >= 0 && num < options.length) return num;
+  }
+
+  // Single letter A-Z
+  if (/^[A-Za-z]$/.test(str)) {
+    const letterIdx = str.toUpperCase().charCodeAt(0) - 65;
+    if (letterIdx >= 0 && letterIdx < options.length) return letterIdx;
+  }
+
+  // Match option text/key/value
+  const textIdx = options.findIndex((opt) => {
+    if (opt === null || opt === undefined) return false;
+    if (typeof opt === "string" || typeof opt === "number") {
+      return String(opt).trim() === str;
+    }
+    return (
+      String(opt.text ?? "").trim() === str ||
+      String(opt.en ?? "").trim() === str ||
+      String(opt.key ?? "")
+        .trim()
+        .toUpperCase() === str.toUpperCase() ||
+      String(opt.value ?? "").trim() === str
+    );
+  });
+  return textIdx >= 0 ? textIdx : null;
+}
+
+function resolveOptionIndices(raw, question) {
+  const options = normalizeReviewOptions(question?.options);
+  const optionIds = Array.isArray(question?.optionIds)
+    ? question.optionIds
+    : [];
+  if (raw === undefined || raw === null || raw === "") return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  const indices = new Set();
+  items.forEach((item) => {
+    const idx = resolveSingleOptionIndex(item, options, optionIds);
+    if (idx !== null) indices.add(idx);
+  });
+  return Array.from(indices).sort((a, b) => a - b);
+}
+
+function resolveCorrectOptionIndices(question) {
+  const options = normalizeReviewOptions(question?.options);
+  const optionIds = Array.isArray(question?.optionIds)
+    ? question.optionIds
+    : [];
+
+  if (
+    Array.isArray(question?.correctOptionIds) &&
+    question.correctOptionIds.length > 0
+  ) {
+    const fromIds = resolveOptionIndices(question.correctOptionIds, {
+      options,
+      optionIds,
+    });
+    if (fromIds.length > 0) return fromIds;
+  }
+
+  const explicitFlagged = options.reduce((acc, opt, idx) => {
+    if (
+      opt &&
+      typeof opt === "object" &&
+      (opt.isCorrect === true ||
+        opt.is_correct === true ||
+        opt.correct === true)
+    ) {
+      acc.push(idx);
+    }
+    return acc;
+  }, []);
+  if (explicitFlagged.length > 0) return explicitFlagged;
+
+  const rawCorrect =
+    question?.correctOption ??
+    question?.correct_option ??
+    question?.correct_option_id ??
+    question?.correctOptionId ??
+    question?.correctAnswer ??
+    question?.correct_answer ??
+    question?.correct ??
+    question?.answer;
+
+  return resolveOptionIndices(rawCorrect, { options, optionIds });
+}
+
+function resolveSelectedOptionIndices(userAnswer, question) {
+  if (!userAnswer) return [];
+  const options = normalizeReviewOptions(question?.options);
+  const optionIds = Array.isArray(question?.optionIds)
+    ? question.optionIds
+    : [];
+
+  if (
+    Array.isArray(userAnswer.selectedOptionIds) &&
+    userAnswer.selectedOptionIds.length > 0
+  ) {
+    const fromIds = resolveOptionIndices(userAnswer.selectedOptionIds, {
+      options,
+      optionIds,
+    });
+    if (fromIds.length > 0) return fromIds;
+  }
+
+  if (
+    userAnswer.selectedOptionId != null &&
+    userAnswer.selectedOptionId !== ""
+  ) {
+    const fromId = resolveOptionIndices(userAnswer.selectedOptionId, {
+      options,
+      optionIds,
+    });
+    if (fromId.length > 0) return fromId;
+  }
+
+  return resolveOptionIndices(userAnswer.selectedOption, {
+    options,
+    optionIds,
+  });
+}
+
+function isReviewEntrySkipped(answer, question) {
+  if (!answer) return true;
+  if (
+    Array.isArray(answer.selectedOptionIds) &&
+    answer.selectedOptionIds.length > 0
+  ) {
+    return false;
+  }
+  if (
+    answer.selectedOptionId !== undefined &&
+    answer.selectedOptionId !== null &&
+    String(answer.selectedOptionId).trim() !== ""
+  ) {
+    return false;
+  }
+  return isAttemptAnswerBlank(question, answer.selectedOption);
+}
+
+function evaluateReviewAnswer(
+  question,
+  rawUserAnswer,
+  rawCorrect,
+  serverIsCorrect,
+) {
+  const skipped = isReviewEntrySkipped(rawUserAnswer, question);
+  if (skipped) return false;
+
+  if (typeof serverIsCorrect === "boolean") {
+    return serverIsCorrect;
+  }
+
+  const typedMatch = matchesTypedAnswer(
+    question,
+    rawUserAnswer?.selectedOption,
+    rawCorrect,
+  );
+  if (typedMatch !== null) return typedMatch;
+
+  const selectedIndices = resolveSelectedOptionIndices(rawUserAnswer, question);
+  const correctIndices = resolveCorrectOptionIndices(question);
+  if (selectedIndices.length === 0 || correctIndices.length === 0) {
+    return false;
+  }
+  return (
+    selectedIndices.length === correctIndices.length &&
+    selectedIndices.every((idx, pos) => idx === correctIndices[pos])
+  );
+}
+
+function formatTypedAnswerValue(value) {
+  if (value === undefined || value === null) return "—";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (Array.isArray(value)) return value.join(", ");
+  return String(value);
+}
 
 export default function TestReview() {
   const navigate = useNavigate();
@@ -80,49 +308,8 @@ export default function TestReview() {
           if (controller.signal.aborted) return;
           if (response.data?.data) {
             const rawData = response.data.data;
-            const questions = (rawData.questions || []).map((q, idx) => ({
-              id: q.id || q._id || idx,
-              question: q.text || q.questionText || q.question || "",
-              passage: q.passage ?? q.passageText ?? null,
-              passageHi: q.passageHi ?? q.passage_hi ?? null,
-              passageTitle: q.passageTitle ?? null,
-              passageId: q.passageId ?? q.passage_id ?? null,
-              directions: q.directions ?? null,
-              directionsHi: q.directionsHi ?? q.directions_hi ?? null,
-              options: q.options || [],
-              correctOption:
-                q.correctOption ??
-                q.correct_option ??
-                q.correct_option_id ??
-                q.correctOptionId ??
-                q.correctAnswer ??
-                q.correct_answer ??
-                q.correct ??
-                q.answer,
-              explanation: q.explanation || "",
-              section: q.section || q.subject || "General",
-              difficulty: q.difficulty || "Medium",
-              topic: q.topic || "General",
-              correctMarks:
-                q.marks !== undefined && q.marks !== null && !isNaN(q.marks)
-                  ? Number(q.marks)
-                  : (rawData.marksPerQuestion ?? rawData.positiveMarks ?? 2),
-              negativeMarks:
-                q.negativeMarks !== undefined &&
-                q.negativeMarks !== null &&
-                !isNaN(q.negativeMarks)
-                  ? Number(q.negativeMarks)
-                  : (rawData.negativeMarks ?? 0.5),
-            }));
-            const userAnswers = (rawData.questions || []).map((q) => {
-              const ans =
-                q.userAnswer ??
-                q.selectedOption ??
-                q.user_answer ??
-                q.userChoice;
-              const isSkipped =
-                ans === undefined || ans === null || ans === "" || ans === -1;
-              const correct =
+            const questions = (rawData.questions || []).map((q, idx) => {
+              const rawCorrect =
                 q.correctOption ??
                 q.correct_option ??
                 q.correct_option_id ??
@@ -132,12 +319,82 @@ export default function TestReview() {
                 q.correct ??
                 q.answer;
               return {
-                selectedOption: isSkipped ? null : Number(ans),
-                isCorrect:
-                  !isSkipped &&
-                  correct !== undefined &&
-                  correct !== null &&
-                  Number(ans) === Number(correct),
+                id: q.id || q._id || idx,
+                question: q.text || q.questionText || q.question || "",
+                type: getAttemptQuestionType(q),
+                questionType: q.questionType ?? q.question_type ?? q.type,
+                passage: q.passage ?? q.passageText ?? null,
+                passageHi: q.passageHi ?? q.passage_hi ?? null,
+                passageTitle: q.passageTitle ?? null,
+                passageId: q.passageId ?? q.passage_id ?? null,
+                directions: q.directions ?? null,
+                directionsHi: q.directionsHi ?? q.directions_hi ?? null,
+                options: q.options || [],
+                optionIds: Array.isArray(q.optionIds) ? q.optionIds : [],
+                correctOption: rawCorrect,
+                correctOptionId:
+                  q.correctOptionId ?? q.correct_option_id ?? null,
+                correctOptionIds: Array.isArray(q.correctOptionIds)
+                  ? q.correctOptionIds
+                  : Array.isArray(q.correct_option_ids)
+                    ? q.correct_option_ids
+                    : [],
+                correctAnswer: rawCorrect,
+                explanation: q.explanation || "",
+                section: q.section || q.subject || "General",
+                difficulty: q.difficulty || "Medium",
+                topic: q.topic || "General",
+                communityStats: q.communityStats || null,
+                correctMarks:
+                  q.marks !== undefined && q.marks !== null && !isNaN(q.marks)
+                    ? Number(q.marks)
+                    : (rawData.marksPerQuestion ?? rawData.positiveMarks ?? 2),
+                negativeMarks:
+                  q.negativeMarks !== undefined &&
+                  q.negativeMarks !== null &&
+                  !isNaN(q.negativeMarks)
+                    ? Number(q.negativeMarks)
+                    : (rawData.negativeMarks ?? 0.5),
+              };
+            });
+            const userAnswers = (rawData.questions || []).map((q, idx) => {
+              const normalizedQ = questions[idx];
+              const ans =
+                q.userAnswer ??
+                q.selectedOption ??
+                q.user_answer ??
+                q.userChoice;
+              const selectedOptionId =
+                q.selectedOptionId ?? q.selected_option_id ?? null;
+              const selectedOptionIds = Array.isArray(q.selectedOptionIds)
+                ? q.selectedOptionIds
+                : Array.isArray(q.selected_option_ids)
+                  ? q.selected_option_ids
+                  : [];
+              const answerRecord = {
+                selectedOption: isAttemptAnswerBlank(normalizedQ, ans)
+                  ? null
+                  : ans,
+                selectedOptionId,
+                selectedOptionIds,
+              };
+              const isSkipped = isReviewEntrySkipped(answerRecord, normalizedQ);
+              const serverIsCorrect =
+                typeof q.isCorrect === "boolean"
+                  ? q.isCorrect
+                  : typeof q.is_correct === "boolean"
+                    ? q.is_correct
+                    : undefined;
+              return {
+                selectedOption: isSkipped ? null : answerRecord.selectedOption,
+                selectedOptionId: isSkipped ? null : selectedOptionId,
+                selectedOptionIds: isSkipped ? [] : selectedOptionIds,
+                isCorrect: evaluateReviewAnswer(
+                  normalizedQ,
+                  answerRecord,
+                  normalizedQ.correctOption,
+                  serverIsCorrect,
+                ),
                 timeSpent: q.timeTaken || q.timeSpent || 0,
               };
             });
@@ -211,9 +468,8 @@ export default function TestReview() {
       .map((_, idx) => idx)
       .filter((idx) => {
         const ans = userAnswers[idx];
-        const isSkipped =
-          ans?.selectedOption === null || ans?.selectedOption === undefined;
-        const isCorrect = ans?.isCorrect;
+        const isSkipped = isReviewEntrySkipped(ans, questions[idx]);
+        const isCorrect = Boolean(ans?.isCorrect);
         const isWrong = !isCorrect && !isSkipped;
 
         if (isAllFilterSelected) return true;
@@ -231,8 +487,23 @@ export default function TestReview() {
       });
   }, [questions, userAnswers, activeFilterKeys, isAllFilterSelected]);
 
-  const reviewFilterOptions = useMemo(
-    () => [
+  const reviewFilterOptions = useMemo(() => {
+    let attempted = 0;
+    let wrong = 0;
+    let skipped = 0;
+    let correct = 0;
+    questions.forEach((q, idx) => {
+      const a = userAnswers[idx];
+      const isSkipped = isReviewEntrySkipped(a, q);
+      if (isSkipped) {
+        skipped++;
+      } else {
+        attempted++;
+        if (a?.isCorrect) correct++;
+        else wrong++;
+      }
+    });
+    return [
       {
         key: "all",
         label: "All Questions",
@@ -242,39 +513,29 @@ export default function TestReview() {
       {
         key: "attempted",
         label: "Attempted",
-        count: userAnswers.filter(
-          (a) => a.selectedOption !== null && a.selectedOption !== undefined,
-        ).length,
+        count: attempted,
         emoji: "⚡",
       },
       {
         key: "wrong",
         label: "Wrong",
-        count: userAnswers.filter(
-          (a) =>
-            !a.isCorrect &&
-            a.selectedOption !== null &&
-            a.selectedOption !== undefined,
-        ).length,
+        count: wrong,
         emoji: "❌",
       },
       {
         key: "unattempted",
         label: "Skipped",
-        count: userAnswers.filter(
-          (a) => a.selectedOption === null || a.selectedOption === undefined,
-        ).length,
+        count: skipped,
         emoji: "⏸️",
       },
       {
         key: "correct",
         label: "Correct",
-        count: userAnswers.filter((a) => a.isCorrect).length,
+        count: correct,
         emoji: "✅",
       },
-    ],
-    [questions.length, userAnswers],
-  );
+    ];
+  }, [questions, userAnswers]);
 
   if (loading) {
     return (
@@ -488,27 +749,36 @@ export default function TestReview() {
   }
 
   const currentQuestion = questions[currentQuestionIndex] || questions[0];
+  const currentQuestionType = getAttemptQuestionType(currentQuestion);
+  const currentOptions = normalizeReviewOptions(currentQuestion?.options);
   const userAnswer = userAnswers[currentQuestionIndex];
   const questionTimeSpent = userAnswer?.timeSpent || 0;
-  const isOriginalCorrect = userAnswer?.isCorrect;
-  const isOriginalSkipped =
-    userAnswer?.selectedOption === null ||
-    userAnswer?.selectedOption === undefined;
-  const originalChoiceIndex = isOriginalSkipped
-    ? null
-    : Number(userAnswer?.selectedOption);
+  const isOriginalCorrect = Boolean(userAnswer?.isCorrect);
+  const isOriginalSkipped = isReviewEntrySkipped(userAnswer, currentQuestion);
+  const selectedOptionIndices = resolveSelectedOptionIndices(
+    userAnswer,
+    currentQuestion,
+  );
+  const correctOptionIndices = resolveCorrectOptionIndices(currentQuestion);
   const currentResolveChoice = userReSolveAnswers[currentQuestionIndex];
+  const currentResolveIndices = Array.isArray(currentResolveChoice)
+    ? currentResolveChoice
+    : currentResolveChoice !== undefined
+      ? [currentResolveChoice]
+      : [];
+  const hasResolveSelection = currentResolveIndices.length > 0;
+  const isResolveAllCorrect =
+    hasResolveSelection &&
+    correctOptionIndices.length > 0 &&
+    currentResolveIndices.length === correctOptionIndices.length &&
+    [...currentResolveIndices]
+      .sort((a, b) => a - b)
+      .every((idx, pos) => idx === correctOptionIndices[pos]);
   const rawCorrectOpt =
     currentQuestion?.correctOption ??
     currentQuestion?.correctAnswer ??
     currentQuestion?.correct_option ??
     currentQuestion?.correct;
-  const resolvedCorrectOption =
-    rawCorrectOpt !== undefined &&
-    rawCorrectOpt !== null &&
-    rawCorrectOpt !== ""
-      ? Number(rawCorrectOpt)
-      : null;
 
   const handlePrevious = () => {
     if (currentQuestionIndex > 0) {
@@ -528,20 +798,29 @@ export default function TestReview() {
   };
 
   const handleReSolveOption = (optIndex) => {
-    setUserReSolveAnswers((prev) => ({
-      ...prev,
-      [currentQuestionIndex]: optIndex,
-    }));
+    setUserReSolveAnswers((prev) => {
+      if (currentQuestionType === "msq") {
+        const existing = Array.isArray(prev[currentQuestionIndex])
+          ? prev[currentQuestionIndex]
+          : [];
+        const updated = existing.includes(optIndex)
+          ? existing.filter((i) => i !== optIndex)
+          : [...existing, optIndex];
+        return {
+          ...prev,
+          [currentQuestionIndex]: updated,
+        };
+      }
+      return {
+        ...prev,
+        [currentQuestionIndex]: optIndex,
+      };
+    });
   };
 
   const getQuestionStatus = (index) => {
     const answer = userAnswers[index];
-    if (
-      !answer ||
-      answer.selectedOption === undefined ||
-      answer.selectedOption === null
-    )
-      return "not-answered";
+    if (isReviewEntrySkipped(answer, questions[index])) return "not-answered";
     return answer.isCorrect ? "correct" : "incorrect";
   };
 
@@ -613,14 +892,20 @@ export default function TestReview() {
                 />
                 <div className="text-sm font-medium text-gray-900 mb-3">
                   <MathRenderer
-                    content={renderClozeBlanks(q.text || q.questionText || "")}
+                    content={renderClozeBlanks(
+                      q.question || q.text || q.questionText || "",
+                    )}
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2 mb-3 text-xs">
-                  {q.options?.map((opt, optIdx) => {
-                    const isCorrect = Number(q.correctOption) === optIdx;
-                    const isUserSelected =
-                      Number(uAns?.selectedOption) === optIdx;
+                  {normalizeReviewOptions(q.options).map((opt, optIdx) => {
+                    const qCorrectIndices = resolveCorrectOptionIndices(q);
+                    const qSelectedIndices = resolveSelectedOptionIndices(
+                      uAns,
+                      q,
+                    );
+                    const isCorrect = qCorrectIndices.includes(optIdx);
+                    const isUserSelected = qSelectedIndices.includes(optIdx);
                     return (
                       <div
                         key={optIdx}
@@ -635,12 +920,28 @@ export default function TestReview() {
                         <span className="font-bold mr-1.5">
                           {String.fromCharCode(65 + optIdx)}.
                         </span>
-                        {opt}
+                        {extractOptionText(opt)}
                         {isCorrect && " ✓ (Correct Answer)"}
                         {isUserSelected && !isCorrect && " ✗ (Your Selection)"}
                       </div>
                     );
                   })}
+                  {normalizeReviewOptions(q.options).length === 0 && (
+                    <div className="col-span-2 p-2 rounded border border-gray-200 bg-gray-50 text-gray-800 flex flex-wrap gap-4">
+                      <span>
+                        <strong>Your Answer:</strong>{" "}
+                        {isReviewEntrySkipped(uAns, q)
+                          ? "Unattempted"
+                          : formatTypedAnswerValue(uAns?.selectedOption)}
+                      </span>
+                      <span>
+                        <strong>Correct Answer:</strong>{" "}
+                        {formatTypedAnswerValue(
+                          q.correctOption ?? q.correctAnswer,
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 {q.explanation && (
                   <div className="bg-gray-50 border border-gray-200 rounded p-2.5 text-xs text-gray-800">
@@ -1086,135 +1387,164 @@ export default function TestReview() {
                   </div>
                 </div>
 
-                {/* Options Grid */}
-                <div className="space-y-3">
-                  {currentQuestion.options.map((option, index) => {
-                    const optionLetter = String.fromCharCode(65 + index);
-                    const isInitialChoice = originalChoiceIndex === index;
-                    const isCurrentReSolve = currentResolveChoice === index;
-                    const isCorrectOption =
-                      resolvedCorrectOption !== null &&
-                      !isNaN(resolvedCorrectOption) &&
-                      index === resolvedCorrectOption;
+                {/* Options Grid / Typed Answer Summary */}
+                {currentOptions.length > 0 ? (
+                  <div className="space-y-3">
+                    {currentOptions.map((option, index) => {
+                      const optionLetter = String.fromCharCode(65 + index);
+                      const isInitialChoice =
+                        selectedOptionIndices.includes(index);
+                      const isCurrentReSolve =
+                        currentResolveIndices.includes(index);
+                      const isCorrectOption =
+                        correctOptionIndices.includes(index);
 
-                    let optionClass =
-                      "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-indigo-300";
-                    let badgeText = null;
-                    let badgeColor = "";
+                      let optionClass =
+                        "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-indigo-300";
+                      let badgeText = null;
+                      let badgeColor = "";
 
-                    if (!interactiveMode) {
-                      // Standard Review Display
-                      if (isCorrectOption) {
-                        optionClass =
-                          "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20 shadow-xs";
-                        badgeText = "✓ Correct Answer";
-                        badgeColor =
-                          "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800";
-                      } else if (isInitialChoice && !isOriginalCorrect) {
-                        optionClass =
-                          "border-rose-500 bg-rose-50/70 dark:bg-rose-900/20 shadow-xs";
-                        badgeText = "✗ Your Choice (Wrong)";
-                        badgeColor =
-                          "bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
-                      }
-                    } else {
-                      // Interactive Re-solve Mode
-                      if (
-                        isCorrectOption &&
-                        currentResolveChoice !== undefined
-                      ) {
-                        optionClass =
-                          "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20";
-                      } else if (isCurrentReSolve && !isCorrectOption) {
-                        optionClass =
-                          "border-rose-500 bg-rose-50/70 dark:bg-rose-900/20";
-                      } else if (isCurrentReSolve && isCorrectOption) {
-                        optionClass =
-                          "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20";
-                      }
-
-                      if (isInitialChoice) {
-                        badgeText = isOriginalCorrect
-                          ? "Test Choice: ✓ Correct"
-                          : "Test Choice: ✗ Incorrect";
-                        badgeColor = isOriginalCorrect
-                          ? "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800"
-                          : "bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
-                      }
-                    }
-
-                    return (
-                      <div
-                        key={index}
-                        onClick={() =>
-                          interactiveMode && handleReSolveOption(index)
+                      if (!interactiveMode) {
+                        // Standard Review Display
+                        if (isCorrectOption && isInitialChoice) {
+                          optionClass =
+                            "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20 shadow-xs";
+                          badgeText = "✓ Your Choice (Correct)";
+                          badgeColor =
+                            "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800";
+                        } else if (isCorrectOption) {
+                          optionClass =
+                            "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20 shadow-xs";
+                          badgeText = "✓ Correct Answer";
+                          badgeColor =
+                            "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800";
+                        } else if (isInitialChoice && !isOriginalCorrect) {
+                          optionClass =
+                            "border-rose-500 bg-rose-50/70 dark:bg-rose-900/20 shadow-xs";
+                          badgeText = "✗ Your Choice (Wrong)";
+                          badgeColor =
+                            "bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
                         }
-                        className={`p-4 rounded-2xl border-2 ${optionClass} transition-all relative ${
-                          interactiveMode
-                            ? "cursor-pointer active:scale-[0.99]"
-                            : "cursor-default"
-                        }`}
-                      >
-                        <div className="flex items-start gap-3.5">
-                          <span
-                            className={`flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center font-bold text-sm ${
-                              isCorrectOption &&
-                              (!interactiveMode ||
-                                currentResolveChoice !== undefined)
-                                ? "bg-emerald-600 text-white"
-                                : isCurrentReSolve && !isCorrectOption
-                                  ? "bg-rose-600 text-white"
-                                  : isInitialChoice &&
-                                      !isOriginalCorrect &&
-                                      !interactiveMode
+                      } else {
+                        // Interactive Re-solve Mode
+                        if (isCorrectOption && hasResolveSelection) {
+                          optionClass =
+                            "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20";
+                        } else if (isCurrentReSolve && !isCorrectOption) {
+                          optionClass =
+                            "border-rose-500 bg-rose-50/70 dark:bg-rose-900/20";
+                        } else if (isCurrentReSolve && isCorrectOption) {
+                          optionClass =
+                            "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20";
+                        }
+
+                        if (isInitialChoice) {
+                          badgeText = isCorrectOption
+                            ? "Test Choice: ✓ Correct"
+                            : "Test Choice: ✗ Incorrect";
+                          badgeColor = isCorrectOption
+                            ? "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800"
+                            : "bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800";
+                        }
+                      }
+
+                      return (
+                        <div
+                          key={index}
+                          onClick={() =>
+                            interactiveMode && handleReSolveOption(index)
+                          }
+                          className={`p-4 rounded-2xl border-2 ${optionClass} transition-all relative ${
+                            interactiveMode
+                              ? "cursor-pointer active:scale-[0.99]"
+                              : "cursor-default"
+                          }`}
+                        >
+                          <div className="flex items-start gap-3.5">
+                            <span
+                              className={`flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center font-bold text-sm ${
+                                isCorrectOption &&
+                                (!interactiveMode || hasResolveSelection)
+                                  ? "bg-emerald-600 text-white"
+                                  : isCurrentReSolve && !isCorrectOption
                                     ? "bg-rose-600 text-white"
-                                    : "bg-slate-100 dark:bg-gray-700 text-slate-700 dark:text-gray-200"
-                            }`}
-                          >
-                            {optionLetter}
-                          </span>
+                                    : isInitialChoice &&
+                                        !isOriginalCorrect &&
+                                        !interactiveMode
+                                      ? "bg-rose-600 text-white"
+                                      : "bg-slate-100 dark:bg-gray-700 text-slate-700 dark:text-gray-200"
+                              }`}
+                            >
+                              {optionLetter}
+                            </span>
 
-                          <div className="flex-1 min-w-0 pt-0.5 text-gray-900 dark:text-white text-sm sm:text-base font-medium">
-                            <MathRenderer
-                              text={sanitizeHtml(
-                                typeof option === "object"
-                                  ? option?.text ||
-                                      option?.en ||
-                                      option?.value ||
-                                      String(option)
-                                  : option,
+                            <div className="flex-1 min-w-0 pt-0.5 text-gray-900 dark:text-white text-sm sm:text-base font-medium">
+                              <MathRenderer
+                                text={sanitizeHtml(extractOptionText(option))}
+                              />
+                            </div>
+
+                            {/* Badges */}
+                            <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                              {badgeText && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${badgeColor}`}
+                                >
+                                  {badgeText}
+                                </span>
                               )}
-                            />
-                          </div>
-
-                          {/* Badges */}
-                          <div className="flex flex-col items-end gap-1 flex-shrink-0">
-                            {badgeText && (
-                              <span
-                                className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${badgeColor}`}
-                              >
-                                {badgeText}
-                              </span>
-                            )}
-                            {interactiveMode && isCurrentReSolve && (
-                              <span
-                                className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${
-                                  isCorrectOption
-                                    ? "bg-emerald-600 text-white border-emerald-700"
-                                    : "bg-rose-600 text-white border-rose-700"
-                                }`}
-                              >
-                                {isCorrectOption
-                                  ? "Now Correct ✓"
-                                  : "Now Wrong ✗"}
-                              </span>
-                            )}
+                              {interactiveMode && isCurrentReSolve && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${
+                                    isCorrectOption
+                                      ? "bg-emerald-600 text-white border-emerald-700"
+                                      : "bg-rose-600 text-white border-rose-700"
+                                  }`}
+                                >
+                                  {isCorrectOption
+                                    ? currentQuestionType === "msq" &&
+                                      !isResolveAllCorrect
+                                      ? "Correct Option ✓"
+                                      : "Now Correct ✓"
+                                    : "Now Wrong ✗"}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div
+                      className={`p-4 rounded-2xl border-2 ${
+                        isOriginalSkipped
+                          ? "border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800"
+                          : isOriginalCorrect
+                            ? "border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20"
+                            : "border-rose-500 bg-rose-50/70 dark:bg-rose-900/20"
+                      }`}
+                    >
+                      <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider block">
+                        Your Answer
+                      </span>
+                      <span className="text-sm font-bold text-gray-900 dark:text-white mt-1 block">
+                        {isOriginalSkipped
+                          ? "Unattempted"
+                          : formatTypedAnswerValue(userAnswer?.selectedOption)}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20">
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider block">
+                        Correct Answer
+                      </span>
+                      <span className="text-sm font-bold text-emerald-900 dark:text-emerald-100 mt-1 block">
+                        {formatTypedAnswerValue(rawCorrectOpt)}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Detailed Explanation */}
                 {currentQuestion.explanation && (

@@ -22,6 +22,34 @@ const router = express.Router();
 // LOW mock prefix: single const for mock-order detection + creation.
 const MOCK_ORDER_PREFIX = "order_mock_";
 
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+// Shared canonical advisory lock helper so verify and payment.captured webhook
+// serialize on the exact same key(s) in deterministic order (order first, then
+// payment). Always uses pg_advisory_xact_lock(hashtextextended($1, 0)).
+const acquirePaymentFulfillmentLock = async (
+  client,
+  { orderId, paymentId } = {},
+) => {
+  const normalizedOrderId = orderId ? String(orderId).trim() : "";
+  const normalizedPaymentId = paymentId ? String(paymentId).trim() : "";
+  const keys = [];
+  if (normalizedOrderId) keys.push(`razorpay:order:${normalizedOrderId}`);
+  if (normalizedPaymentId) keys.push(`razorpay:payment:${normalizedPaymentId}`);
+  for (const key of keys) {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [key],
+    );
+  }
+};
+
 // MED canonical days: normalize hyphen/underscore + case, then look up the
 // shared PLAN_DURATION_DAYS map. Returns null for unknown plans (caller 400s).
 const resolvePlanDays = (planId) => {
@@ -120,6 +148,7 @@ const recordAdminPayment = async ({
   gatewayPaymentId,
   orderId,
   planId,
+  status = "success",
   metadata = {},
   gateway,
   client, // optional: reuse transaction client
@@ -137,12 +166,16 @@ const recordAdminPayment = async ({
   // UNIQUE guard (no DDL here — migration 143 owns the unique constraint on
   // payments.gateway_payment_id): prefer INSERT ... ON CONFLICT DO NOTHING
   // where the constraint exists; fall back to the SELECT-then-INSERT probe
-  // on older schemas where the constraint is absent.
+  // on older schemas where the constraint is absent. Wrap ON CONFLICT in a
+  // savepoint when inside a transaction so 42P10 never leaves Postgres in 25P02.
+  if (client) {
+    await client.query("SAVEPOINT sp_payments_upsert");
+  }
   try {
     await conn.query(
       `INSERT INTO payments
         (user_id, amount, currency, status, gateway, gateway_payment_id, metadata)
-       VALUES ($1, $2, $3, 'success', $6, $4, $5::jsonb)
+       VALUES ($1, $2, $3, $7, $6, $4, $5::jsonb)
        ON CONFLICT (gateway_payment_id) DO NOTHING`,
       [
         userId,
@@ -151,10 +184,22 @@ const recordAdminPayment = async ({
         gatewayPaymentId,
         JSON.stringify({ orderId, planId, ...metadata }),
         gatewayValue,
+        status,
       ],
     );
+    if (client) {
+      await client.query("RELEASE SAVEPOINT sp_payments_upsert");
+    }
     return;
   } catch (conflictErr) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK TO SAVEPOINT sp_payments_upsert");
+        await client.query("RELEASE SAVEPOINT sp_payments_upsert");
+      } catch {
+        // preserve original conflict error handling
+      }
+    }
     // 42P10 (no matching constraint) / 42703 etc. — constraint absent on
     // this schema; fall through to the probe-based guard below.
     if (conflictErr?.code && conflictErr.code !== "42P10") throw conflictErr;
@@ -168,7 +213,7 @@ const recordAdminPayment = async ({
   await conn.query(
     `INSERT INTO payments
       (user_id, amount, currency, status, gateway, gateway_payment_id, metadata)
-     VALUES ($1, $2, $3, 'success', $6, $4, $5::jsonb)`,
+     VALUES ($1, $2, $3, $7, $6, $4, $5::jsonb)`,
     [
       userId,
       amount,
@@ -176,6 +221,7 @@ const recordAdminPayment = async ({
       gatewayPaymentId,
       JSON.stringify({ orderId, planId, ...metadata }),
       gatewayValue,
+      status,
     ],
   );
 };
@@ -671,10 +717,10 @@ router.post(
         let verifyProExpiry = null;
         try {
           await verifyClient.query("BEGIN");
-          await verifyClient.query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            [String(razorpay_order_id || "")],
-          );
+          await acquirePaymentFulfillmentLock(verifyClient, {
+            orderId: razorpay_order_id,
+            paymentId: razorpay_payment_id,
+          });
 
           // HIGH cross-path: probe BOTH order_id AND payment_id inside the
           // lock; EITHER hit = replay (verify↔webhook race safe).
@@ -799,7 +845,10 @@ router.post(
             verifyClient,
           );
 
-          // Record the legacy transaction and the admin-facing payment record.
+          // Record the legacy transaction row (required for idempotency — let
+          // any error abort and roll back cleanly so Pro is never granted
+          // without a transactions ledger row).
+          await verifyClient.query("SAVEPOINT sp_verify_txn");
           try {
             await dbHelpers.insertOne(
               "transactions",
@@ -815,12 +864,23 @@ router.post(
               },
               verifyClient,
             );
+            await verifyClient.query("RELEASE SAVEPOINT sp_verify_txn");
           } catch (txnErr) {
+            try {
+              await verifyClient.query("ROLLBACK TO SAVEPOINT sp_verify_txn");
+            } catch {
+              // ignore rollback error; rethrow original
+            }
             logger.error(
               { err: txnErr },
               "Error recording transaction in verify",
             );
+            throw txnErr;
           }
+
+          // Admin-facing payments mirror is savepoint-isolated so a mirror
+          // ledger error cannot put the transaction into 25P02 aborted state.
+          await verifyClient.query("SAVEPOINT sp_admin_payment");
           try {
             await recordAdminPayment({
               userId: req.user.id,
@@ -837,7 +897,15 @@ router.post(
               },
               client: verifyClient,
             });
+            await verifyClient.query("RELEASE SAVEPOINT sp_admin_payment");
           } catch (paymentErr) {
+            try {
+              await verifyClient.query(
+                "ROLLBACK TO SAVEPOINT sp_admin_payment",
+              );
+            } catch {
+              // ignore savepoint rollback failure
+            }
             logger.error(
               { err: paymentErr },
               "Error recording admin payment in verify",
@@ -882,14 +950,14 @@ router.post(
               ? emailService.getHtmlWrapper(
                   "Payment Confirmed — Trstprep Pro Pass",
                   `
-                  <p>Hi ${user.name || user.email},</p>
+                  <p>Hi ${escapeHtml(user.name || user.email)},</p>
                   <p>Your payment has been confirmed and <strong>${authoritativePlanId === "pro-yearly" ? "Pro Yearly" : "Pro Monthly"}</strong> is now active.</p>
                   <div style="background:#f9fafb;padding:16px;border-radius:8px;margin:16px 0;border:1px solid #e5e7eb;">
-                    <p style="margin:4px 0"><strong>Order ID:</strong> ${razorpay_order_id}</p>
-                    <p style="margin:4px 0"><strong>Payment ID:</strong> ${razorpay_payment_id}</p>
-                    <p style="margin:4px 0"><strong>Amount Paid:</strong> ₹${transactionAmount}</p>
-                    <p style="margin:4px 0"><strong>Plan:</strong> ${authoritativePlanId}</p>
-                    <p style="margin:4px 0"><strong>Valid Until:</strong> ${proExpiry.toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" })}</p>
+                    <p style="margin:4px 0"><strong>Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
+                    <p style="margin:4px 0"><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
+                    <p style="margin:4px 0"><strong>Amount Paid:</strong> ₹${escapeHtml(transactionAmount)}</p>
+                    <p style="margin:4px 0"><strong>Plan:</strong> ${escapeHtml(authoritativePlanId)}</p>
+                    <p style="margin:4px 0"><strong>Valid Until:</strong> ${escapeHtml(proExpiry.toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" }))}</p>
                   </div>
                   <p>Keep this email as your payment receipt. You can also view your transactions from your profile.</p>
                   <p>Thank you for choosing Trstprep!</p>
@@ -901,7 +969,7 @@ router.post(
                 )
               : `
                   <h2>Payment Confirmed</h2>
-                  <p>Order: ${razorpay_order_id} | Payment: ${razorpay_payment_id} | Amount: ₹${transactionAmount} | Plan: ${authoritativePlanId}</p>
+                  <p>Order: ${escapeHtml(razorpay_order_id)} | Payment: ${escapeHtml(razorpay_payment_id)} | Amount: ₹${escapeHtml(transactionAmount)} | Plan: ${escapeHtml(authoritativePlanId)}</p>
                   <p>Expiry: ${proExpiry.toLocaleDateString()}</p>
                   <p>Thank you for your purchase!</p>
                 `;
@@ -1084,26 +1152,17 @@ router.post(
         const planId = paymentEntity.notes?.planId;
         const couponCode = paymentEntity.notes?.couponCode;
 
+        let webhookEventStatus = "processed";
         if (userId) {
           const gatewayPaymentId = paymentEntity.id;
 
           const receipt = await dbHelpers.withTransaction(async (client) => {
-            // Idempotency guard: pg advisory lock keyed on the gateway payment
-            // id serializes concurrent webhooks for the SAME payment (Razorpay
-            // retries on delivery failure). A row lock cannot do this — there
-            // is no row to lock on first delivery, and payment_id has no
-            // unique constraint, so two concurrent retries could both pass a
-            // SELECT ... FOR UPDATE guard and double-process.
-            const lockKey = crypto
-              .createHash("sha256")
-              .update(`razorpay:payment:${gatewayPaymentId}`)
-              .digest()
-              // Signed 64-bit read: pg_advisory_xact_lock(bigint) takes a
-              // SIGNED int8 (max 2^63-1). An unsigned read overflows the
-              // parameter ~50% of the time ("bigint out of range"), which
-              // would 500 deterministic halves of all webhooks.
-              .readBigInt64BE(0);
-            await client.query("SELECT pg_advisory_xact_lock($1)", [lockKey]);
+            // Canonical advisory lock shared with /verify so concurrent
+            // verify <-> webhook and webhook retries serialize cleanly.
+            await acquirePaymentFulfillmentLock(client, {
+              orderId,
+              paymentId: gatewayPaymentId,
+            });
 
             // HIGH cross-path: probe BOTH payment_id AND order_id inside the
             // lock; EITHER hit = replay (verify↔webhook race safe). Inserts
@@ -1181,11 +1240,51 @@ router.post(
                 [couponCode, String(userId)],
               );
               if (couponRes.rowCount === 0) {
-                logger.warn(
-                  { couponCode, userId, gatewayPaymentId },
-                  "[webhook] Coupon consumption failed (already used or limit reached) - skipping discounted Pro grant",
+                // Never silently drop a captured payment: persist it in both
+                // ledgers with needs_review status so admins can reconcile or
+                // refund, without granting the discounted Pro entitlement.
+                logger.error(
+                  {
+                    couponCode,
+                    userId,
+                    orderId,
+                    gatewayPaymentId,
+                    amount: paymentEntity.amount / 100,
+                  },
+                  "[webhook] Coupon consumption failed on captured payment — recorded for manual review",
                 );
-                return;
+                await dbHelpers.insertOne(
+                  "transactions",
+                  {
+                    userId,
+                    orderId,
+                    paymentId: gatewayPaymentId,
+                    amount: paymentEntity.amount / 100,
+                    currency: paymentEntity.currency,
+                    status: "needs_review",
+                    planId,
+                    createdAt: new Date().toISOString(),
+                  },
+                  client,
+                );
+                await recordAdminPayment({
+                  userId,
+                  amount: paymentEntity.amount / 100,
+                  currency: paymentEntity.currency,
+                  gatewayPaymentId,
+                  orderId,
+                  planId,
+                  status: "needs_review",
+                  metadata: {
+                    couponCode: couponCode || null,
+                    couponExhausted: true,
+                    requiresManualReview: true,
+                    reason: "coupon_consumption_failed",
+                    source: "webhook",
+                  },
+                  client,
+                });
+                return { needsReview: true };
               }
             }
 
@@ -1238,34 +1337,39 @@ router.post(
             };
           });
 
-          // Post-commit receipt email (best-effort): SMTP I/O must never hold
-          // the advisory lock / transaction open under a retry storm.
-          try {
-            if (receipt?.receiptEmail) {
-              const { default: emailService } =
-                await import("../../services/EmailService.js");
-              const html = emailService.getHtmlWrapper
-                ? emailService.getHtmlWrapper(
-                    "Payment Confirmed — Trstprep Pro Pass",
-                    `<p>Hi ${receipt.receiptName},</p><p>Your payment was confirmed via webhook and <strong>${receipt.receiptPlanId || "Pro"}</strong> is active.</p><div style="background:#f9fafb;padding:16px;border-radius:8px;margin:16px 0;border:1px solid #e5e7eb;"><p><strong>Order:</strong> ${receipt.receiptOrderId}</p><p><strong>Payment:</strong> ${receipt.receiptPaymentId}</p><p><strong>Amount:</strong> ₹${receipt.receiptAmount}</p></div><p>Keep this as your receipt.</p>`,
-                    {
-                      text: "Go to Dashboard",
-                      url: `${process.env.FRONTEND_URL || "https://trstprep.com"}/dashboard`,
-                    },
-                  )
-                : `<p>Payment confirmed: ${receipt.receiptOrderId} / ${receipt.receiptPaymentId} ₹${receipt.receiptAmount}</p>`;
-              await emailService
-                .send(
+          if (receipt?.needsReview) {
+            webhookEventStatus = "needs_review";
+          }
+
+          // Post-commit receipt email (fire-and-forget): SMTP I/O must never
+          // block webhook HTTP 200 or hold the advisory lock / transaction open.
+          if (receipt?.receiptEmail) {
+            (async () => {
+              try {
+                const { default: emailService } =
+                  await import("../../services/EmailService.js");
+                const html = emailService.getHtmlWrapper
+                  ? emailService.getHtmlWrapper(
+                      "Payment Confirmed — Trstprep Pro Pass",
+                      `<p>Hi ${escapeHtml(receipt.receiptName)},</p><p>Your payment was confirmed via webhook and <strong>${escapeHtml(receipt.receiptPlanId || "Pro")}</strong> is active.</p><div style="background:#f9fafb;padding:16px;border-radius:8px;margin:16px 0;border:1px solid #e5e7eb;"><p><strong>Order:</strong> ${escapeHtml(receipt.receiptOrderId)}</p><p><strong>Payment:</strong> ${escapeHtml(receipt.receiptPaymentId)}</p><p><strong>Amount:</strong> ₹${escapeHtml(receipt.receiptAmount)}</p></div><p>Keep this as your receipt.</p>`,
+                      {
+                        text: "Go to Dashboard",
+                        url: `${process.env.FRONTEND_URL || "https://trstprep.com"}/dashboard`,
+                      },
+                    )
+                  : `<p>Payment confirmed: ${escapeHtml(receipt.receiptOrderId)} / ${escapeHtml(receipt.receiptPaymentId)} ₹${escapeHtml(receipt.receiptAmount)}</p>`;
+                await emailService.send(
                   receipt.receiptEmail,
                   `Payment Confirmed — ₹${receipt.receiptAmount} — Trstprep`,
                   html,
-                )
-                .catch(() => {});
-            }
-          } catch {
-            /* receipt mail is non-fatal */
+                );
+              } catch (e) {
+                logger.warn({ err: e }, "[webhook] Receipt email send failed");
+              }
+            })();
           }
         }
+        req._webhookEventStatus = webhookEventStatus;
       } else if (
         event === "refund.processed" ||
         (event === "refund.created" &&
@@ -1335,16 +1439,9 @@ router.post(
             const isFull = totalRefundedPaise >= capturedPaise;
             const refundAmountRupees = totalRefundedPaise / 100;
 
-            // Resolve internal id for dbHelpers (accepts numeric id).
-            let fullTx = null;
-            try {
-              fullTx = await dbHelpers.findOne("transactions", {
-                paymentId: gatewayPaymentId,
-              });
-            } catch {
-              fullTx = null;
-            }
-            const txId = fullTx?.id || fullTx?._id || txRow.id;
+            // Reuse txRow.id directly from the in-txn probe above instead of
+            // checking out a second pool connection while holding the lock.
+            const txId = txRow.id;
             await dbHelpers.updateById(
               "transactions",
               txId,
@@ -1412,8 +1509,8 @@ router.post(
           req.body?.payload?.refund?.entity?.payment_id ||
           null;
         await pool.query(
-          `UPDATE webhook_events SET status='processed' WHERE gateway_payment_id=$1 AND event=$2 AND status='received'`,
-          [payId, evt],
+          `UPDATE webhook_events SET status=$3 WHERE gateway_payment_id=$1 AND event=$2 AND status='received'`,
+          [payId, evt, req._webhookEventStatus || "processed"],
         );
       } catch (_e) {
         void _e;

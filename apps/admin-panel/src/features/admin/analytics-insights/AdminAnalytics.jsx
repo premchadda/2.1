@@ -701,7 +701,7 @@ export default function AdminAnalytics() {
 
         <StatCard
           title="Avg Score (1h)"
-          value={testActivity ? `${testActivity.avgScoreLastHour}%` : "-"}
+          value={testActivity ? `${testActivity.avgScoreLastHour} pts` : "-"}
           icon={TrendingUp}
           color="rose"
         />
@@ -853,7 +853,7 @@ export default function AdminAnalytics() {
                 Avg Score (1h)
               </span>
               <span className="text-sm font-bold text-purple-600 dark:text-purple-400">
-                {testActivity?.avgScoreLastHour || 0}%
+                {testActivity?.avgScoreLastHour || 0} pts
               </span>
             </div>
           </div>

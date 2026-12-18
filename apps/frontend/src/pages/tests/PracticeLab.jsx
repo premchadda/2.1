@@ -202,8 +202,12 @@ export default function PracticeLab() {
 
   // Exam Selection State
   const [selectedExam, setSelectedExam] = useState(() => {
-    const saved = localStorage.getItem("trstprep_user_exam");
-    return saved ? JSON.parse(saved) : EXAM_OPTIONS[0];
+    try {
+      const saved = localStorage.getItem("trstprep_user_exam");
+      return saved ? JSON.parse(saved) : EXAM_OPTIONS[0];
+    } catch {
+      return EXAM_OPTIONS[0];
+    }
   });
   const [showExamModal, setShowExamModal] = useState(false);
 
@@ -335,7 +339,14 @@ export default function PracticeLab() {
       );
       if (matchedExam) {
         setSelectedExam(matchedExam);
-        localStorage.setItem("trstprep_user_exam", JSON.stringify(matchedExam));
+        try {
+          localStorage.setItem(
+            "trstprep_user_exam",
+            JSON.stringify(matchedExam),
+          );
+        } catch {
+          // ignore quota / blocked storage failures
+        }
       }
       setScreen((curr) =>
         curr !== "session" && curr !== "complete" ? "exam_practice" : curr,

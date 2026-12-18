@@ -35,6 +35,7 @@ function mockResponses(mode) {
 async function openQuiz() {
   render(<QuizzesManager />);
   fireEvent.click(await screen.findByTitle("Edit Quiz & Questions"));
+  await screen.findByRole("button", { name: /2\. Questions/i });
 }
 describe("Quiz membership integrity", () => {
   it.each(["failed", "partial"])(

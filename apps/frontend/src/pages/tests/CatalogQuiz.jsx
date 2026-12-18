@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import MathRenderer from "../../shared/components/MathRenderer";
 import { apiClient } from "../../shared/lib/dataService";
+import { getErrorMessage } from "../../shared/lib/apiClient.js";
 
-const errorMessage = (error, fallback) =>
-  error.response?.data?.message || fallback;
+const errorMessage = (error, fallback) => getErrorMessage(error, fallback);
 const optionsOf = (question) =>
   Array.isArray(question.options)
     ? question.options
@@ -208,7 +208,7 @@ function CatalogQuizPlayer({ quizId }) {
               "msq",
               "multi_correct",
               "multiple_correct",
-            ].includes(question.type);
+            ].includes(type);
             return (
               <fieldset
                 key={question.id ?? index}

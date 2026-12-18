@@ -1,6 +1,5 @@
 import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
-import { applyIdentityGucs } from "../../../config/database-replicas.js";
 import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
 import {
   responseCache,
@@ -28,11 +27,13 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import testControllerRouter from "./test.controller.js";
 import catalogQuizRouter, { toPublicQuizDTO } from "./catalogQuiz.routes.js";
 import {
+  resolveNegativeMarking,
   resolveQuestionMarks,
   scoreQuestionAnswer,
   getQuestionResponseType,
 } from "../../shared/utils/scoreAttempt.js";
 import {
+  MAX_CUMULATIVE_PAUSE_SECONDS,
   applySectionStart,
   computeSectionDeadlines,
   deriveSectionStates,
@@ -1004,12 +1005,13 @@ router.post("/:testId/start", protect, async (req, res) => {
     let pinnedRevision = null;
     try {
       await startClient.query("BEGIN");
-      // RLS identity for this request's transaction (no-op outside requests).
-      await applyIdentityGucs(startClient);
-      // Serialize concurrent start requests for this user.
-      await startClient.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [
-        req.user.id,
-      ]);
+      // patchPoolConnect() automatically applies identity GUCs on BEGIN.
+      // Serialize concurrent start requests for this user without requiring
+      // an UPDATE RLS policy on public.users under trstprep_app.
+      await startClient.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('attempt_start:' || $1::text, 0))",
+        [req.user.id],
+      );
 
       // Scoped by test id (not the user's whole history): the in-progress
       // resume check and the free-tier limit check below are both per-test.
@@ -1275,11 +1277,25 @@ router.post("/:testId/start", protect, async (req, res) => {
 
       if (startEventPayload) {
         const attemptDbId = getInternalId(attempt);
-        const rawRevisionQuestions = pinnedRevision
-          ? await fetchTestQuestions(effectiveTest, startClient, {
-              revision: pinnedRevision,
-            })
-          : await fetchTestQuestions(effectiveTest, startClient);
+        let rawRevisionQuestions;
+        try {
+          rawRevisionQuestions = pinnedRevision
+            ? await fetchTestQuestions(effectiveTest, startClient, {
+                revision: pinnedRevision,
+              })
+            : await fetchTestQuestions(effectiveTest, startClient);
+        } catch (qErr) {
+          logger.error(
+            `Error fetching questions on start (test ${getInternalId(effectiveTest)}): ${qErr?.message || qErr}`,
+          );
+          await finalizeStartTxn(false);
+          return res.status(404).json({
+            success: false,
+            code: "QUESTIONS_UNAVAILABLE",
+            message:
+              "Test questions are currently unavailable or being updated.",
+          });
+        }
         const questions = prepareAttemptQuestions(
           rawRevisionQuestions,
           effectiveTest,
@@ -1322,6 +1338,7 @@ router.post("/:testId/start", protect, async (req, res) => {
         );
         let metaNow = parseAttemptMeta(attempt);
         const startedAtNow = attemptStartedAtOf(attempt);
+        const startPausedSeconds = getAttemptPausedSeconds(attempt, metaNow);
         if (
           startEventPayload &&
           isSectionalTiming(ctx.policy) &&
@@ -1335,6 +1352,7 @@ router.post("/:testId/start", protect, async (req, res) => {
             ctx.policy,
             firstKey,
             startedAtNow || new Date().toISOString(),
+            { pausedSeconds: startPausedSeconds },
           );
           await dbHelpers.updateById(
             "attempts",
@@ -1355,11 +1373,14 @@ router.post("/:testId/start", protect, async (req, res) => {
             ctx.policy,
             startedAtNow,
             metaNow.sectionStarts || {},
+            new Date(),
+            startPausedSeconds,
           ),
           sectionStates: deriveSectionStates(
             ctx.policy,
             { ...metaNow, attemptStartedAt: startedAtNow },
             new Date(),
+            { pausedSeconds: startPausedSeconds },
           ),
           testRevisionId:
             pinnedRevision?.id ??
@@ -1385,13 +1406,24 @@ router.post("/:testId/start", protect, async (req, res) => {
 
       await finalizeStartTxn(true);
       if (startEventPayload) {
-        await publishEvent("test_started", startEventPayload);
+        // Dispatch after commit without holding the start response on Redis/outbox RTT.
+        void publishEvent("test_started", startEventPayload);
       }
 
       const currentAttemptNo =
         attempt.attemptNumber || attempt.attempt_number || 1;
       const effectiveDuration =
         Number(responseTest.duration ?? test.duration) || 60;
+
+      const startTimeIso = attemptStartedAtOf(attempt);
+      const startTimeMs = startTimeIso ? new Date(startTimeIso).getTime() : NaN;
+      const serverEndTime = Number.isFinite(startTimeMs)
+        ? new Date(
+            startTimeMs +
+              effectiveDuration * 60 * 1000 +
+              getAttemptPausedSeconds(attempt) * 1000,
+          ).toISOString()
+        : null;
 
       res.json({
         success: true,
@@ -1417,10 +1449,7 @@ router.post("/:testId/start", protect, async (req, res) => {
           startTime: attempt.startTime,
           serverTime: new Date().toISOString(),
           serverStartTime: attempt.startTime,
-          serverEndTime: new Date(
-            new Date(attempt.startTime).getTime() +
-              effectiveDuration * 60 * 1000,
-          ).toISOString(),
+          serverEndTime,
           duration: responseTest.duration ?? test.duration,
           timeSpent: attempt.timeSpent || 0,
           ...getAnswerSaveReceipt(attempt),
@@ -1517,6 +1546,7 @@ const loadAttemptTimingContext = async (
   attempt,
   client = dbHelpers.pool,
   preloadedRevision = null,
+  { lightweight = false } = {},
 ) => {
   const meta = parseAttemptMeta(attempt);
   const revisionId = getAttemptRevisionId(attempt);
@@ -1527,7 +1557,11 @@ const loadAttemptTimingContext = async (
       preloadedRevision.snapshot &&
       typeof preloadedRevision.snapshot === "object"
         ? preloadedRevision
-        : await getTestRevisionById(client, revisionId);
+        : lightweight
+          ? await getTestRevisionById(client, revisionId, {
+              includePlacements: false,
+            })
+          : await getTestRevisionById(client, revisionId);
     if (!revision) {
       const err = new Error("Pinned test revision is unavailable");
       err.code = "REVISION_UNAVAILABLE";
@@ -1546,6 +1580,124 @@ const loadAttemptTimingContext = async (
   }
   const policy = await loadTestTimingPolicy(test, client);
   return { policy, revision: null, meta, source: "live" };
+};
+
+const getAttemptPausedSeconds = (attempt, meta = parseAttemptMeta(attempt)) => {
+  const cumulative = Math.max(
+    0,
+    Number(
+      attempt?.pausedSeconds ??
+        attempt?.paused_seconds ??
+        meta?.pausedSeconds ??
+        meta?.cumulativePauseDuration ??
+        0,
+    ) || 0,
+  );
+  let ongoing = 0;
+  if (String(attempt?.status ?? "").toLowerCase() === "paused") {
+    const pausedAtRaw =
+      attempt?.pausedAt ?? attempt?.paused_at ?? meta?.pausedAt ?? null;
+    const pausedAtMs = pausedAtRaw ? new Date(pausedAtRaw).getTime() : NaN;
+    if (Number.isFinite(pausedAtMs)) {
+      ongoing = Math.max(0, Math.floor((Date.now() - pausedAtMs) / 1000));
+    }
+  }
+  return Math.min(MAX_CUMULATIVE_PAUSE_SECONDS, cumulative + ongoing);
+};
+
+const sanitizeSectionTimers = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const clean = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      value !== null &&
+      value !== undefined &&
+      value !== "" &&
+      typeof value !== "boolean"
+    ) {
+      const num = Number(value);
+      if (Number.isFinite(num) && num >= 0) {
+        clean[key] = num;
+      }
+    }
+  }
+  return clean;
+};
+
+const applyActiveLiveContestLock = (result, test, isAdmin) => {
+  if (!result || !test || isAdmin) return result;
+  const isLive = Boolean(
+    test.isLive ||
+    test.is_live ||
+    test.type === "live-tests" ||
+    test.type === "live" ||
+    test.testType === "live-tests" ||
+    test.testType === "live",
+  );
+  const scheduledEnd =
+    test.scheduledEnd ||
+    test.scheduled_end ||
+    test.dateEnd ||
+    test.date_end ||
+    test.endTime ||
+    test.end_time;
+  const isLiveContestActive =
+    isLive && scheduledEnd && new Date() < new Date(scheduledEnd);
+  if (!isLiveContestActive) return result;
+
+  result.isLiveLocked = true;
+  result.lockedReason = POLICY_ERROR_CODES.RESULT_LOCKED;
+  result.lockedMessage = `Detailed answer keys and solutions will unlock when the contest concludes at ${new Date(scheduledEnd).toLocaleString("en-IN")}.`;
+  if (Array.isArray(result.questions)) {
+    result.questions = result.questions.map((q) => ({
+      ...q,
+      correctOption: undefined,
+      correct_option: undefined,
+      correctAnswer: undefined,
+      correct_answer: undefined,
+      correct: undefined,
+      correctOptionIds: undefined,
+      explanation: undefined,
+      explanationHi: undefined,
+      explanation_hi: undefined,
+      solutions: undefined,
+      isCorrect: undefined,
+      is_correct: undefined,
+      isWrong: undefined,
+      is_wrong: undefined,
+      marksObtained: undefined,
+      marks_obtained: undefined,
+      marksAwarded: undefined,
+      marks_awarded: undefined,
+    }));
+  }
+  if (Array.isArray(result.userAnswers)) {
+    result.userAnswers = result.userAnswers.map((entry) => ({
+      ...entry,
+      isCorrect: undefined,
+      is_correct: undefined,
+      isWrong: undefined,
+      is_wrong: undefined,
+      marksObtained: undefined,
+      marks_obtained: undefined,
+      marksAwarded: undefined,
+      marks_awarded: undefined,
+    }));
+  }
+  if (Array.isArray(result.answers)) {
+    result.answers = result.answers.map((entry) => ({
+      ...entry,
+      isCorrect: undefined,
+      is_correct: undefined,
+      isWrong: undefined,
+      is_wrong: undefined,
+      marksObtained: undefined,
+      marks_obtained: undefined,
+      marksAwarded: undefined,
+      marks_awarded: undefined,
+    }));
+  }
+  return result;
 };
 
 const attemptStartedAtOf = (attempt) =>
@@ -1621,7 +1773,6 @@ router.post(
       // Finish both pool-backed lookups before reserving the write client.
       client = await dbHelpers.pool.connect();
       await client.query("BEGIN");
-      await applyIdentityGucs(client).catch(() => {});
       const { rows } = await client.query(
         "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
         [internalAttemptId],
@@ -1642,10 +1793,12 @@ router.post(
           .status(403)
           .json({ success: false, message: "Not authorized" });
       }
+      const attemptStatusLower = String(attempt.status ?? "").toLowerCase();
       if (
         attempt.is_completed ||
         attempt.isCompleted ||
-        attempt.status === "completed"
+        attemptStatusLower === "completed" ||
+        attemptStatusLower === "submitted"
       ) {
         await settle(false);
         return res
@@ -1656,6 +1809,7 @@ router.post(
       const ctx = await loadAttemptTimingContext(test, attempt, client);
       const policy = ctx.policy;
       const meta = parseAttemptMeta(attempt);
+      const pausedSeconds = getAttemptPausedSeconds(attempt, meta);
       const sectionKey = decodeURIComponent(
         String(req.params.sectionKey || ""),
       );
@@ -1684,6 +1838,7 @@ router.post(
         policy,
         unitKey,
         nowIso,
+        { pausedSeconds },
       );
       await client.query(
         "UPDATE attempts SET metadata = $1::jsonb, updated_at = NOW() WHERE id = $2",
@@ -1700,6 +1855,8 @@ router.post(
             policy,
             startedAt,
             nextMeta.sectionStarts,
+            new Date(nowIso),
+            pausedSeconds,
           ),
           sectionStates: nextMeta.sectionStates || {},
           revisionId: ctx.revision?.id ?? null,
@@ -1754,10 +1911,14 @@ router.get(
       const policy = ctx.policy;
       const meta = parseAttemptMeta(attempt);
       const startedAt = attemptStartedAtOf(attempt);
+      const pausedSeconds = getAttemptPausedSeconds(attempt, meta);
+      const nowDate = new Date();
       const deadlines = computeSectionDeadlines(
         policy,
         startedAt,
         meta.sectionStarts || {},
+        nowDate,
+        pausedSeconds,
       );
       res.json({
         success: true,
@@ -1772,8 +1933,11 @@ router.get(
           sectionStates: deriveSectionStates(
             policy,
             { ...meta, attemptStartedAt: startedAt },
-            new Date(),
-            { completed: Boolean(attempt.isCompleted || attempt.is_completed) },
+            nowDate,
+            {
+              completed: Boolean(attempt.isCompleted || attempt.is_completed),
+              pausedSeconds,
+            },
           ),
           expiredSections: deadlines.filter((d) => d.expired).map((d) => d.key),
           revisionId: ctx.revision?.id ?? null,
@@ -1816,6 +1980,7 @@ const findSealedSectionMutation = (
   incomingAnswers,
   questions,
   nowDate = new Date(),
+  pausedSeconds = 0,
 ) => {
   const units = Array.isArray(policy?.units) ? policy.units : [];
   if (
@@ -1827,7 +1992,13 @@ const findSealedSectionMutation = (
   }
   const starts = meta?.sectionStarts || {};
   const navMode = policy?.navigationMode || "free";
-  const deadlines = computeSectionDeadlines(policy, startedAt, starts, nowDate);
+  const deadlines = computeSectionDeadlines(
+    policy,
+    startedAt,
+    starts,
+    nowDate,
+    pausedSeconds,
+  );
   const expiredKeys = new Set(
     deadlines.filter((d) => d.expired).map((d) => String(d.key)),
   );
@@ -1983,7 +2154,6 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     const normalizedAnswers = await normalizeSubmittedAnswers(answers);
     client = await dbHelpers.pool.connect();
     await client.query("BEGIN");
-    await applyIdentityGucs(client).catch(() => {});
     // Row lock serializes concurrent autosaves / multiple tabs: the
     // clientSeq guard and metadata merges below are race-free.
     const { rows } = await client.query(
@@ -2025,6 +2195,14 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         .status(400)
         .json({ success: false, message: "Test already submitted" });
     }
+    if (String(attempt.status ?? "").toLowerCase() === "paused") {
+      await settle(false);
+      return res.status(409).json({
+        success: false,
+        code: "ATTEMPT_PAUSED",
+        message: "Resume this attempt before saving answers",
+      });
+    }
     if (
       isSourceSessionEvicted(
         getInternalId(attempt) || attemptId,
@@ -2063,13 +2241,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     const policy = ctx.policy;
     const meta = parseAttemptMeta(attempt);
     const startedAt = attemptStartedAtOf(attempt);
-    const pausedSeconds =
-      Number(
-        attempt.paused_seconds ??
-          attempt.pausedSeconds ??
-          meta.pausedSeconds ??
-          0,
-      ) || 0;
+    const pausedSeconds = getAttemptPausedSeconds(attempt, meta);
     const nowDate = new Date();
 
     if (isOverallExpired(policy, startedAt, { pausedSeconds, now: nowDate })) {
@@ -2106,6 +2278,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         startedAt,
         meta.sectionStarts || {},
         nowDate,
+        pausedSeconds,
       );
       const currentDeadline = deadlinesNow.find(
         (d) => d.key === currentUnitKey || d.name === currentSection,
@@ -2151,6 +2324,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         normalizedAnswers,
         qList,
         nowDate,
+        pausedSeconds,
       );
       if (sealedViolation) {
         await settle(false);
@@ -2169,6 +2343,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
           policy,
           currentUnitKey,
           nowIso,
+          { pausedSeconds },
         )
       : {
           ...meta,
@@ -2176,6 +2351,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
             policy,
             { ...meta, attemptStartedAt: startedAt },
             nowDate,
+            { pausedSeconds },
           ),
         };
 
@@ -2186,10 +2362,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
         answers: normalizedAnswers,
         timeSpent: Number(timeSpent || 0),
         markedForReview: Array.isArray(markedForReview) ? markedForReview : [],
-        sectionTimers:
-          sectionTimers && typeof sectionTimers === "object"
-            ? sectionTimers
-            : {},
+        sectionTimers: sanitizeSectionTimers(sectionTimers),
         currentSection:
           typeof currentSection === "string" ? currentSection : null,
         metadata: { ...nextMeta, answerSave: { savedAt: nowIso } },
@@ -2350,19 +2523,58 @@ router.put("/:testId/submit", protect, async (req, res) => {
     }
     const attemptMeta = parseAttemptMeta(attemptRow);
     const attemptStartedAt = attemptStartedAtOf(attemptRow);
-    const pausedSeconds =
-      Number(
-        attemptRow.pausedSeconds ??
-          attemptRow.paused_seconds ??
-          attemptMeta.pausedSeconds ??
-          0,
-      ) || 0;
+    const pausedSeconds = getAttemptPausedSeconds(attemptRow, attemptMeta);
 
-    let timingCtx;
-    try {
-      timingCtx = await loadAttemptTimingContext(test, attemptRow);
-    } catch (timingCtxErr) {
-      if (timingCtxErr.code === "REVISION_UNAVAILABLE") {
+    const attemptInternalId = getInternalId(attemptRow);
+    const hasPinnedSnapshot = Number(attemptMeta.questionSnapshotCount) > 0;
+    const antiCheatPromise = attemptInternalId
+      ? dbHelpers.pool
+          .query(
+            `SELECT event_type, COUNT(*) as count
+             FROM attempt_events
+             WHERE attempt_id = $1 AND event_type IN ('tab_switch', 'window_blur', 'visibility_hidden')
+             GROUP BY event_type`,
+            [attemptInternalId],
+          )
+          .then(({ rows: events = [] }) => {
+            const tabSwitches = events
+              .filter(
+                (e) =>
+                  e.event_type === "tab_switch" ||
+                  e.event_type === "visibility_hidden",
+              )
+              .reduce((sum, e) => sum + Number(e.count || 0), 0);
+            const windowBlurs = events
+              .filter((e) => e.event_type === "window_blur")
+              .reduce((sum, e) => sum + Number(e.count || 0), 0);
+            return {
+              tabSwitches,
+              windowBlurs,
+              flagged: tabSwitches + windowBlurs > 10,
+            };
+          })
+          .catch((acErr) => {
+            logger.error(`Anti-cheat check error: ${acErr.message}`);
+            return { tabSwitches: 0, windowBlurs: 0, flagged: false };
+          })
+      : Promise.resolve({ tabSwitches: 0, windowBlurs: 0, flagged: false });
+
+    const frozenPromise = fetchPinnedAttemptQuestions(
+      resolved.attempt,
+      dbHelpers.pool,
+      { gradingOnly: hasPinnedSnapshot },
+    );
+
+    const [timingOutcome, frozenOutcome] = await Promise.allSettled([
+      loadAttemptTimingContext(test, attemptRow, dbHelpers.pool, null, {
+        lightweight: hasPinnedSnapshot,
+      }),
+      frozenPromise,
+    ]);
+
+    if (timingOutcome.status === "rejected") {
+      const timingCtxErr = timingOutcome.reason;
+      if (timingCtxErr?.code === "REVISION_UNAVAILABLE") {
         return res.status(409).json({
           success: false,
           code: "REVISION_UNAVAILABLE",
@@ -2376,8 +2588,12 @@ router.put("/:testId/submit", protect, async (req, res) => {
           "Timing validation is unavailable; submission was not accepted",
       });
     }
+    const timingCtx = timingOutcome.value;
     const timingPolicy = timingCtx.policy;
-    const scoringTest = timingCtx.revision?.snapshot?.test || test;
+    const scoringTest = buildEffectiveTestFromRevision(
+      test,
+      timingCtx.revision,
+    );
     const tolerance = 30; // 30 second tolerance for network latency
     const testDurationSeconds =
       timingPolicy.durationSeconds || (test.duration || 60) * 60;
@@ -2430,6 +2646,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
           serverStarts,
           SECTION_TIME_TOLERANCE,
           new Date(),
+          pausedSeconds,
         );
         if (violation) {
           logger.warn(
@@ -2457,7 +2674,10 @@ router.put("/:testId/submit", protect, async (req, res) => {
     }
 
     markSubmitPhase("attemptAndTimingMs");
-    const frozen = await fetchPinnedAttemptQuestions(resolved.attempt);
+    if (frozenOutcome.status === "rejected") {
+      throw frozenOutcome.reason;
+    }
+    const frozen = frozenOutcome.value;
     const questions = frozen.length
       ? frozen
       : timingCtx.revision
@@ -2486,6 +2706,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
         submittedAnswers,
         questions,
         new Date(),
+        pausedSeconds,
       );
       if (sealedViolation) {
         return res.status(409).json({
@@ -2504,7 +2725,13 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
     const totalQuestions =
       questions.length ||
-      Number(scoringTest.totalQuestions ?? test.totalQuestions ?? 0);
+      Number(
+        scoringTest.totalQuestions ??
+          scoringTest.total_questions ??
+          test.totalQuestions ??
+          test.total_questions ??
+          0,
+      );
 
     // In SSC and standard test prep: default is 2 marks per question, negative mark is 0.5 per question (0.25 of marksPerQuestion)
     const testMarksPerQ = Number(
@@ -2523,40 +2750,56 @@ router.put("/:testId/submit", protect, async (req, res) => {
             totalQuestions
           : 2;
     const totalMarks =
-      questions.reduce(
-        (sum, question) =>
-          sum + resolveQuestionMarks(question, { marksPerQuestion }).positive,
-        0,
-      ) ||
-      Number(
-        scoringTest.totalMarks ??
-          scoringTest.total_marks ??
-          totalQuestions * marksPerQuestion,
-      );
+      questions.length > 0
+        ? questions.reduce(
+            (sum, question) =>
+              sum +
+              resolveQuestionMarks(question, { marksPerQuestion }).positive,
+            0,
+          )
+        : Number(
+            scoringTest.totalMarks ??
+              scoringTest.total_marks ??
+              totalQuestions * marksPerQuestion,
+          );
 
-    const rawTestNeg =
-      scoringTest.negativeMarking ??
-      scoringTest.negativeMarks ??
-      scoringTest.negative_marks;
-    const testNeg =
-      rawTestNeg !== undefined && rawTestNeg !== null && rawTestNeg !== ""
-        ? Number(rawTestNeg)
-        : undefined;
+    const testNeg = resolveNegativeMarking(scoringTest, undefined);
 
     let calculatedTotalScore = 0;
 
+    // Pre-index submitted answers in O(N) instead of scanning twice per question (O(N^2)).
+    const answerByQuestionId = new Map();
+    const answerByQuestionIndex = new Map();
+    for (const entry of submittedAnswers) {
+      if (!entry || typeof entry !== "object") continue;
+      if (entry.questionId !== undefined && entry.questionId !== null) {
+        const key = String(entry.questionId).trim();
+        if (!answerByQuestionId.has(key)) {
+          answerByQuestionId.set(key, entry);
+        }
+        const lowerKey = key.toLowerCase();
+        if (!answerByQuestionId.has(lowerKey)) {
+          answerByQuestionId.set(lowerKey, entry);
+        }
+      } else if (entry.questionIndex !== undefined) {
+        const idxKey = Number(entry.questionIndex);
+        if (!answerByQuestionIndex.has(idxKey)) {
+          answerByQuestionIndex.set(idxKey, entry);
+        }
+      }
+    }
+
     questions.forEach((question, idx) => {
       const qId = getQuestionId(question);
-      let answer = submittedAnswers.find((entry) =>
-        idsMatch(entry?.questionId, qId),
-      );
+      let answer;
+      if (qId !== undefined && qId !== null) {
+        const qIdKey = String(qId).trim();
+        answer =
+          answerByQuestionId.get(qIdKey) ??
+          answerByQuestionId.get(qIdKey.toLowerCase());
+      }
       if (!answer) {
-        answer = submittedAnswers.find(
-          (entry) =>
-            (entry?.questionId === undefined || entry?.questionId === null) &&
-            entry?.questionIndex !== undefined &&
-            Number(entry.questionIndex) === idx,
-        );
+        answer = answerByQuestionIndex.get(idx);
       }
       let selectedOption = answer?.selectedOption;
       let selectedOptionIds = answer?.selectedOptionIds;
@@ -2564,16 +2807,33 @@ router.put("/:testId/submit", protect, async (req, res) => {
       let correctOptionIds;
       if (getQuestionResponseType(question) === "choice") {
         const optionIds = getQuestionOptionIds(question);
-        const resolveOptionId = (id) => {
-          const position = optionIds.indexOf(id);
-          return position >= 0 ? position : -2;
-        };
         selectedOption = normalizeOptionIndex(selectedOption);
         if (Array.isArray(answer?.selectedOptionIds)) {
-          selectedOption = answer.selectedOptionIds.map(resolveOptionId);
+          if (optionIds.length > 0) {
+            const matchedIds = answer.selectedOptionIds.filter(
+              (id) => typeof id === "string" && optionIds.indexOf(id) >= 0,
+            );
+            selectedOptionIds = matchedIds;
+            selectedOption =
+              matchedIds.length > 0
+                ? matchedIds.map((id) => optionIds.indexOf(id))
+                : null;
+          } else {
+            selectedOptionIds = answer.selectedOptionIds;
+          }
         } else if (typeof answer?.selectedOptionId === "string") {
-          selectedOptionIds = [answer.selectedOptionId];
-          selectedOption = resolveOptionId(answer.selectedOptionId);
+          if (optionIds.length > 0) {
+            const position = optionIds.indexOf(answer.selectedOptionId);
+            if (position >= 0) {
+              selectedOptionIds = [answer.selectedOptionId];
+              selectedOption = position;
+            } else {
+              selectedOptionIds = [];
+              selectedOption = null;
+            }
+          } else {
+            selectedOptionIds = [answer.selectedOptionId];
+          }
         }
         correctOptionIds = getQuestionCorrectOptionIds(question);
       }
@@ -2596,7 +2856,24 @@ router.put("/:testId/submit", protect, async (req, res) => {
       if (answer) {
         answer.selectedOption = selectedOption ?? null;
         answer.isCorrect = scored.isCorrect;
+        answer.isWrong = scored.isWrong;
         answer.isUnattempted = Boolean(scored.unattempted);
+        answer.marksObtained = scored.delta;
+        const rawQTime =
+          answer.timeSpent ??
+          answer.timeTaken ??
+          answer.time_spent ??
+          answer.time_taken;
+        if (
+          rawQTime !== undefined &&
+          rawQTime !== null &&
+          rawQTime !== "" &&
+          typeof rawQTime !== "boolean" &&
+          Number.isFinite(Number(rawQTime)) &&
+          Number(rawQTime) >= 0
+        ) {
+          answer.timeSpent = Math.floor(Number(rawQTime));
+        }
       }
       correct += scored.correct;
       wrong += scored.wrong;
@@ -2614,7 +2891,11 @@ router.put("/:testId/submit", protect, async (req, res) => {
       userId: req.user.id,
       testId: test._id || test.id,
       testTitle: scoringTest.title || test.title || null,
-      seriesId: test.seriesId || test.series_id,
+      seriesId:
+        scoringTest.seriesId ||
+        scoringTest.series_id ||
+        test.seriesId ||
+        test.series_id,
       totalQuestions,
       score: score, // Preserves negative scores (e.g. -3.0 when 6 questions attempted and all wrong)
       totalMarks,
@@ -2625,8 +2906,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       timeSpent: Number(clampedTimeSpent ?? 0),
       answers: submittedAnswers,
       markedForReview: Array.isArray(markedForReview) ? markedForReview : [],
-      sectionTimers:
-        sectionTimers && typeof sectionTimers === "object" ? sectionTimers : {},
+      sectionTimers: sanitizeSectionTimers(sectionTimers),
       currentSection:
         typeof currentSection === "string" ? currentSection : null,
       ...(resolvedRevisionId
@@ -2647,7 +2927,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
           timingPolicy,
           { ...attemptMeta, attemptStartedAt },
           new Date(),
-          { completed: true },
+          { completed: true, pausedSeconds },
         ),
       },
       status: "completed",
@@ -2655,6 +2935,12 @@ router.put("/:testId/submit", protect, async (req, res) => {
       submittedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+
+    const antiCheat = await antiCheatPromise;
+    if (antiCheat.flagged) {
+      attemptData.flagged = true;
+      attemptData.flag_reason = `Anti-cheat: ${antiCheat.tabSwitches} tab switches, ${antiCheat.windowBlurs} window blurs`;
+    }
 
     markSubmitPhase("gradingMs");
     let result;
@@ -2664,8 +2950,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
       client = await dbHelpers.pool.connect();
       markSubmitPhase("poolWaitMs");
       await client.query("BEGIN");
-      // RLS identity for this request's transaction (no-op outside requests).
-      await applyIdentityGucs(client);
+      // patchPoolConnect() automatically applies identity GUCs on BEGIN.
 
       if (attemptId) {
         let attemptQuery = "SELECT * FROM attempts WHERE public_id = $1";
@@ -2755,11 +3040,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
               (receivedAtMs - new Date(attemptStartTime).getTime()) / 1000,
             ),
           );
-          const pausedSeconds = Number(
-            existingAttempt.paused_seconds ||
-              existingAttempt.pausedSeconds ||
-              0,
-          );
+          const pausedSeconds = getAttemptPausedSeconds(existingAttempt);
           const serverNetSeconds = Math.max(
             0,
             serverWallClockSeconds - pausedSeconds,
@@ -2783,6 +3064,8 @@ router.put("/:testId/submit", protect, async (req, res) => {
           answeringTimeSeconds <= attemptData.timeSpent
             ? answeringTimeSeconds
             : null;
+        // Anti-cheat summary was already fetched concurrently outside the lock,
+        // avoiding 3 extra SAVEPOINT/SELECT/RELEASE round-trips inside BEGIN.
         result = await dbHelpers.updateById(
           "attempts",
           existingAttempt.id,
@@ -2872,23 +3155,24 @@ router.put("/:testId/submit", protect, async (req, res) => {
 
       await client.query("COMMIT");
     } catch (err) {
-      await client?.query("ROLLBACK");
+      await client?.query("ROLLBACK").catch(() => {});
       throw err;
     } finally {
       client?.release();
     }
 
     markSubmitPhase("writeAndCommitMs");
-    await publishEvent("test_submitted", {
+
+    const resolvedAttemptInternalId =
+      result?._id || result?.id || attemptId || null;
+    const submitEventPayload = {
       source: "tests",
       userId: req.user.id,
       testId: test._id || test.id,
-      attemptId: result?._id || result?.id || attemptId || null,
+      attemptId: resolvedAttemptInternalId,
       score: attemptData.score,
       totalMarks: attemptData.totalMarks,
-    });
-
-    markSubmitPhase("eventDispatchMs");
+    };
 
     // The user just completed a test — drop the cached /api/auth/me (which
     // carries attemptedTests/attemptedTestIds used by TestCard to render the
@@ -2896,112 +3180,52 @@ router.put("/:testId/submit", protect, async (req, res) => {
     // right after submit; without this it would serve the stale 120s cache.
     invalidateResponseCache("auth-me").catch(() => {});
 
-    // When queue is enabled, the event bus (test_submitted) routes to analytics,
-    // leaderboard, recommendations, and notifications via BullMQ workers.
-    // When queue is disabled (no Redis), fall back to synchronous processing.
-    if (!isQueueEnabled()) {
-      try {
-        const resolvedAttemptId =
-          result?._id || result?.id || attemptId || null;
-        await Promise.allSettled([
-          analyticsService.processTestSubmissionAnalytics({
-            userId: req.user.id,
-            testId: test._id || test.id,
-            attemptId: resolvedAttemptId,
-          }),
-          leaderboardService.recalculateLeaderboards({
-            testId: test._id || test.id,
-          }),
-          recommendationService.refreshRecommendationsFromEvent({
-            userId: req.user.id,
-            testId: test._id || test.id,
-          }),
-          notificationService.dispatchNotification(req.user.id, {
-            title: "Test result available",
-            message: `Your result for ${test.title || "test"} is now available.`,
-            type: "result_declared",
-            actionUrl: `/${test.seriesSlug || test.series_slug || "ssc-cgl-2026"}/tests/${test._id || test.id}/result${resolvedAttemptId ? `?attemptId=${resolvedAttemptId}` : ""}`,
-            metadata: {
+    // Dispatch post-commit side effects without holding the HTTP response open
+    // on remote Redis/BullMQ RTT or synchronous fallback recomputations.
+    void (async () => {
+      await publishEvent("test_submitted", submitEventPayload);
+      if (!isQueueEnabled()) {
+        try {
+          const seriesSlug =
+            test.seriesSlug || test.series_slug || "ssc-cgl-2026";
+          const actionUrl = `/${seriesSlug}/tests/${test._id || test.id}/result${resolvedAttemptInternalId ? `?attemptId=${resolvedAttemptInternalId}` : ""}`;
+          await Promise.allSettled([
+            analyticsService.processTestSubmissionAnalytics({
+              userId: req.user.id,
               testId: test._id || test.id,
-              attemptId: resolvedAttemptId,
-              seriesSlug: test.seriesSlug || test.series_slug || "ssc-cgl-2026",
-              link: `/${test.seriesSlug || test.series_slug || "ssc-cgl-2026"}/tests/${test._id || test.id}/result${resolvedAttemptId ? `?attemptId=${resolvedAttemptId}` : ""}`,
-              testTitle: test.title,
-            },
-          }),
-        ]);
-      } catch (backgroundError) {
-        logger.warn(
-          "[tests.submit] Background post-submit processing failed:",
-          backgroundError.message,
-        );
+              attemptId: resolvedAttemptInternalId,
+            }),
+            leaderboardService.recalculateLeaderboards({
+              testId: test._id || test.id,
+            }),
+            recommendationService.refreshRecommendationsFromEvent({
+              userId: req.user.id,
+              testId: test._id || test.id,
+            }),
+            notificationService.dispatchNotification(req.user.id, {
+              title: "Test result available",
+              message: `Your result for ${test.title || "test"} is now available.`,
+              type: "result_declared",
+              actionUrl,
+              metadata: {
+                testId: test._id || test.id,
+                attemptId: resolvedAttemptInternalId,
+                seriesSlug,
+                link: actionUrl,
+                testTitle: test.title,
+              },
+            }),
+          ]);
+        } catch (backgroundError) {
+          logger.warn(
+            "[tests.submit] Background post-submit processing failed:",
+            backgroundError.message,
+          );
+        }
       }
-    }
+    })();
 
-    markSubmitPhase("synchronousFallbackMs");
-
-    // Anti-cheat evaluation
-    let antiCheat = { tabSwitches: 0, windowBlurs: 0, flagged: false };
-    try {
-      const internalAttemptId = result?._id || result?.id || attemptId || null;
-      const { rows: events } = await dbHelpers.pool.query(
-        `SELECT event_type, COUNT(*) as count 
-         FROM attempt_events 
-         WHERE attempt_id = $1 AND event_type IN ('tab_switch', 'window_blur', 'visibility_hidden')
-         GROUP BY event_type`,
-        [internalAttemptId],
-      );
-
-      const tabSwitches =
-        events.find(
-          (e) =>
-            e.event_type === "tab_switch" ||
-            e.event_type === "visibility_hidden",
-        )?.count || 0;
-      const windowBlurs =
-        events.find((e) => e.event_type === "window_blur")?.count || 0;
-      const totalViolations = tabSwitches + windowBlurs;
-
-      // Flag attempt if too many violations but don't auto-reject
-      if (totalViolations > 10) {
-        await dbHelpers.updateById("attempts", internalAttemptId, {
-          flagged: true,
-          flag_reason: `Anti-cheat: ${tabSwitches} tab switches, ${windowBlurs} window blurs`,
-        });
-      }
-
-      antiCheat = {
-        tabSwitches,
-        windowBlurs,
-        flagged: totalViolations > 10,
-      };
-    } catch (e) {
-      // Anti-cheat check is non-critical, don't fail submission
-      logger.error("Anti-cheat check error:", e.message);
-    }
-
-    // Generate adaptive recommendations based on performance
-    try {
-      // Single dynamic import (module is cached after first load).
-      const adaptiveMod = await import("../adaptive/adaptiveTest.service.js");
-      const adaptiveTestService = adaptiveMod.default || adaptiveMod;
-      if (
-        adaptiveTestService &&
-        typeof adaptiveTestService.generateRecommendations === "function"
-      ) {
-        await adaptiveTestService.generateRecommendations(req.user.id, {
-          testId: test._id || test.id,
-          score: attemptData.score,
-          totalQuestions: attemptData.totalQuestions,
-          weakTopics: [],
-        });
-      }
-    } catch (e) {
-      // Adaptive is non-critical
-      logger.error("Adaptive recommendation error:", e.message);
-    }
-
-    markSubmitPhase("postCommitReadMs");
+    markSubmitPhase("postCommitDispatchMs");
     const submitHandlerMs = Math.round(
       performance.now() - submittedRequestStart,
     );
@@ -3102,14 +3326,11 @@ router.get(
 
       const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
       let resultRevision = null;
-      if (!snapshotQuestions.length) {
-        const revisionId = getAttemptRevisionId(attempt);
-        if (revisionId) {
-          resultRevision = await getTestRevisionById(
-            dbHelpers.pool,
-            revisionId,
-          );
-        }
+      const revisionId = getAttemptRevisionId(attempt);
+      if (revisionId) {
+        resultRevision = await getTestRevisionById(dbHelpers.pool, revisionId, {
+          includePlacements: snapshotQuestions.length === 0,
+        });
       }
       const effectiveResultTest = buildEffectiveTestFromRevision(
         test,
@@ -3124,39 +3345,27 @@ router.get(
               })
             : await fetchTestQuestions(test);
 
-      const isLive = Boolean(
-        test.isLive ||
-        test.is_live ||
-        test.type === "live-tests" ||
-        test.type === "live" ||
-        test.testType === "live-tests" ||
-        test.testType === "live",
-      );
-      const scheduledEnd =
-        test.scheduledEnd ||
-        test.scheduled_end ||
-        test.dateEnd ||
-        test.date_end ||
-        test.endTime ||
-        test.end_time;
-      const isLiveContestActive =
-        isLive && scheduledEnd && new Date() < new Date(scheduledEnd);
       const isAdmin = req.user?.role === "admin";
 
       const [rankData, communityStats, series] = await Promise.all([
         getRankAndPercentile(
           resolvedTestId || test._id || test.id || req.params.testId,
           attempt,
-          test,
+          effectiveResultTest,
           req.user?.category ?? null,
         ),
         fetchTestCommunityQuestionStats(
           resolvedTestId || test._id || test.id || req.params.testId,
         ),
-        findSeriesByIdentifier(test.seriesId || test.series_id),
+        findSeriesByIdentifier(
+          effectiveResultTest.seriesId ||
+            effectiveResultTest.series_id ||
+            test.seriesId ||
+            test.series_id,
+        ),
       ]);
       const result = buildResultPayload(
-        test,
+        effectiveResultTest,
         attempt,
         questions,
         req.params.testId,
@@ -3171,23 +3380,7 @@ router.get(
         result.seriesId,
       );
 
-      if (isLiveContestActive && !isAdmin) {
-        result.isLiveLocked = true;
-        result.lockedReason = POLICY_ERROR_CODES.RESULT_LOCKED;
-        result.lockedMessage = `Detailed answer keys and solutions will unlock when the contest concludes at ${new Date(scheduledEnd).toLocaleString("en-IN")}.`;
-        if (Array.isArray(result.questions)) {
-          result.questions = result.questions.map((q) => ({
-            ...q,
-            correctOption: undefined,
-            correct_option: undefined,
-            correctAnswer: undefined,
-            correct_answer: undefined,
-            correct: undefined,
-            explanation: undefined,
-            solutions: undefined,
-          }));
-        }
-      }
+      applyActiveLiveContestLock(result, effectiveResultTest, isAdmin);
 
       res.json({
         success: true,
@@ -3247,7 +3440,9 @@ router.get(
              FROM attempts
              WHERE user_id = $1
                AND test_id = $2
+               AND is_deleted IS NOT TRUE
                AND (is_completed = true OR status IN ('completed', 'submitted', 'Completed', 'Submitted'))
+               AND COALESCE(lower(status), '') NOT IN ('abandoned', 'expired', 'revoked')
              ORDER BY COALESCE(submitted_at, created_at) DESC NULLS LAST, id DESC
              LIMIT 1`,
             [req.user.id, canonicalTestIds[0]],
@@ -3306,45 +3501,47 @@ router.get(
         });
       }
 
-      const [snapshotQuestions, rankData, communityStats, series] =
-        await Promise.all([
-          fetchPinnedAttemptQuestions(
-            linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
-          ),
-          getRankAndPercentile(
-            numericTestId || test._id || test.id || req.params.testId,
-            attempt,
-            test,
-            req.user?.category ?? null,
-          ),
-          fetchTestCommunityQuestionStats(
-            numericTestId || test._id || test.id || req.params.testId,
-          ),
-          findSeriesByIdentifier(test.seriesId || test.series_id),
-        ]);
-      let latestResultRevision = null;
-      if (!snapshotQuestions.length) {
-        const revisionId = getAttemptRevisionId(attempt);
-        if (revisionId) {
-          latestResultRevision = await getTestRevisionById(
-            dbHelpers.pool,
-            revisionId,
-          );
-        }
-      }
+      const snapshotQuestions = await fetchPinnedAttemptQuestions(
+        linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
+      );
+      const latestRevisionId = getAttemptRevisionId(attempt);
+      const [latestResultRevision, communityStats] = await Promise.all([
+        latestRevisionId
+          ? getTestRevisionById(dbHelpers.pool, latestRevisionId, {
+              includePlacements: snapshotQuestions.length === 0,
+            })
+          : Promise.resolve(null),
+        fetchTestCommunityQuestionStats(
+          numericTestId || test._id || test.id || req.params.testId,
+        ),
+      ]);
       const effectiveLatestTest = buildEffectiveTestFromRevision(
         test,
         latestResultRevision,
       );
-      const questions = snapshotQuestions.length
-        ? await refreshPinnedQuestionImages(snapshotQuestions)
-        : latestResultRevision
-          ? await fetchTestQuestions(effectiveLatestTest, dbHelpers.pool, {
-              revision: latestResultRevision,
-            })
-          : await fetchTestQuestions(test);
+      const [rankData, series, questions] = await Promise.all([
+        getRankAndPercentile(
+          numericTestId || test._id || test.id || req.params.testId,
+          attempt,
+          effectiveLatestTest,
+          req.user?.category ?? null,
+        ),
+        findSeriesByIdentifier(
+          effectiveLatestTest.seriesId ||
+            effectiveLatestTest.series_id ||
+            test.seriesId ||
+            test.series_id,
+        ),
+        snapshotQuestions.length
+          ? refreshPinnedQuestionImages(snapshotQuestions)
+          : latestResultRevision
+            ? fetchTestQuestions(effectiveLatestTest, dbHelpers.pool, {
+                revision: latestResultRevision,
+              })
+            : fetchTestQuestions(test),
+      ]);
       const result = buildResultPayload(
-        test,
+        effectiveLatestTest,
         attempt,
         questions,
         req.params.testId,
@@ -3357,6 +3554,11 @@ router.get(
         "testSeries",
         series,
         result.seriesId,
+      );
+      applyActiveLiveContestLock(
+        result,
+        effectiveLatestTest,
+        req.user?.role === "admin",
       );
 
       res.json({

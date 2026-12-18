@@ -546,7 +546,7 @@ router.get(
       const catTable = dbHelpers.getTableName("testCategories");
       const [countRes, relationsRes] = await Promise.all([
         pool.query(
-          `SELECT parent_id, COUNT(*) as count FROM "${catTable}" WHERE parent_id = ANY($1) AND is_active = true GROUP BY parent_id`,
+          `SELECT parent_id, COUNT(*) as count FROM "${catTable}" WHERE parent_id = ANY($1) AND COALESCE(is_deleted, false) = false ${shouldIncludeInactive ? "" : "AND is_active = true"} GROUP BY parent_id`,
           [ids],
         ),
         pool.query(
@@ -651,27 +651,46 @@ router.post(
     }
 
     const rawStageIds = req.body.stageIds ?? req.body.stage_ids;
-    const stageIds = Array.isArray(rawStageIds)
-      ? rawStageIds
-          .filter((id) => typeof id === "number" || /^\d+$/.test(String(id)))
-          .map(Number)
-      : [];
+    const hasExactScopes = Array.isArray(scope.scopes);
+    const stageIds = hasExactScopes
+      ? [
+          ...new Set(
+            scope.scopes
+              .map((pair) => Number(pair.stageId))
+              .filter((n) => Number.isSafeInteger(n) && n > 0),
+          ),
+        ]
+      : Array.isArray(rawStageIds)
+        ? rawStageIds
+            .filter((id) => typeof id === "number" || /^\d+$/.test(String(id)))
+            .map(Number)
+        : [];
 
     let testSeriesId = [];
-    const testSeriesInput =
-      req.body.testSeriesId ?? req.body.test_series_id ?? req.body.series_id;
-    if (Array.isArray(testSeriesInput)) {
-      testSeriesId = testSeriesInput
-        .map(Number)
-        .filter((n) => !isNaN(n) && n > 0);
-    } else if (
-      testSeriesInput !== null &&
-      testSeriesInput !== undefined &&
-      testSeriesInput !== ""
-    ) {
-      const numId = Number(testSeriesInput);
-      if (!isNaN(numId) && numId > 0) {
-        testSeriesId = [numId];
+    if (hasExactScopes) {
+      testSeriesId = [
+        ...new Set(
+          scope.scopes
+            .map((pair) => Number(pair.seriesId))
+            .filter((n) => Number.isSafeInteger(n) && n > 0),
+        ),
+      ];
+    } else {
+      const testSeriesInput =
+        req.body.testSeriesId ?? req.body.test_series_id ?? req.body.series_id;
+      if (Array.isArray(testSeriesInput)) {
+        testSeriesId = testSeriesInput
+          .map(Number)
+          .filter((n) => !isNaN(n) && n > 0);
+      } else if (
+        testSeriesInput !== null &&
+        testSeriesInput !== undefined &&
+        testSeriesInput !== ""
+      ) {
+        const numId = Number(testSeriesInput);
+        if (!isNaN(numId) && numId > 0) {
+          testSeriesId = [numId];
+        }
       }
     }
 
@@ -834,6 +853,7 @@ router.put(
       updateData.exam_category_id = cleanExamCatId;
     }
 
+    const hasExactScopes = Array.isArray(scope.scopes);
     const rawStageIds =
       updateData.stageIds !== undefined
         ? updateData.stageIds
@@ -841,7 +861,17 @@ router.put(
           ? updateData.stage_ids
           : undefined;
 
-    if (rawStageIds !== undefined) {
+    if (hasExactScopes) {
+      const derivedStageIds = [
+        ...new Set(
+          scope.scopes
+            .map((pair) => Number(pair.stageId))
+            .filter((n) => Number.isSafeInteger(n) && n > 0),
+        ),
+      ];
+      updateData.stageIds = derivedStageIds;
+      updateData.stage_ids = derivedStageIds;
+    } else if (rawStageIds !== undefined) {
       const stageIds = Array.isArray(rawStageIds)
         ? rawStageIds
             .filter((id) => typeof id === "number" || /^\d+$/.test(String(id)))
@@ -881,11 +911,20 @@ router.put(
     }
 
     const hasExplicitSeriesMutation =
+      hasExactScopes ||
       Object.hasOwn(req.body, "testSeriesId") ||
       Object.hasOwn(req.body, "test_series_id") ||
       Object.hasOwn(req.body, "series_id");
     let testSeriesIdArray = null;
-    if (hasExplicitSeriesMutation) {
+    if (hasExactScopes) {
+      testSeriesIdArray = [
+        ...new Set(
+          scope.scopes
+            .map((pair) => Number(pair.seriesId))
+            .filter((n) => Number.isSafeInteger(n) && n > 0),
+        ),
+      ];
+    } else if (hasExplicitSeriesMutation) {
       const testSeriesInput =
         updateData.testSeriesId ??
         updateData.test_series_id ??

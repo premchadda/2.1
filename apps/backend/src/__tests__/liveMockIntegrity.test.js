@@ -1,6 +1,7 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 const mockConnect = jest.fn();
+const mockPoolQuery = jest.fn();
 const mockBroadcast = jest.fn();
 jest.unstable_mockModule(
   "../infrastructure/websocket/websocketManager.js",
@@ -10,7 +11,10 @@ jest.unstable_mockModule(
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    pool: { connect: (...args) => mockConnect(...args) },
+    pool: {
+      connect: (...args) => mockConnect(...args),
+      query: (...args) => mockPoolQuery(...args),
+    },
     dbHelpers: { toCamel: (row) => row },
   }),
 );
@@ -67,6 +71,7 @@ describe("live mock attempt integrity", () => {
   beforeEach(() => {
     jest.restoreAllMocks();
     mockConnect.mockReset();
+    mockPoolQuery.mockReset();
     mockBroadcast.mockReset();
   });
 
@@ -407,20 +412,20 @@ describe("live mock attempt integrity", () => {
     expect(result.questions[0].isCorrect).toBe(true);
   });
 
-  it("excludes opted-out learners from the public live leaderboard", async () => {
+  it("excludes opted-out and soft-deleted learners from the public live leaderboard without checking out a client", async () => {
     jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
-    const client = makeClient((sql) => {
-      if (/FROM attempts a/.test(sql)) return { rows: [] };
-      return { rows: [] };
-    });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [] });
 
     await liveMockService.getLeaderboard(5);
 
-    const [sql] = client.query.mock.calls.find(([query]) =>
+    expect(mockConnect).not.toHaveBeenCalled();
+    const [sql] = mockPoolQuery.mock.calls.find(([query]) =>
       /FROM attempts a/.test(query),
     );
     expect(sql).toContain("showOnLeaderboard");
     expect(sql).toContain("<> 'false'");
+    expect(sql).toContain("COALESCE(a.is_deleted, false) = false");
+    expect(sql).toContain("COALESCE(u.is_deleted, false) = false");
   });
 
   it("anonymizes public live leaderboard rows but keeps the caller's own row", () => {

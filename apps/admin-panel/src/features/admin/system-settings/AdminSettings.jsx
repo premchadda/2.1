@@ -285,6 +285,8 @@ export default function AdminSettings() {
   });
 
   const [loading, setLoading] = useState(true);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsLoadError, setSettingsLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
   const [validationErrors, setValidationErrors] = useState({});
@@ -393,7 +395,10 @@ export default function AdminSettings() {
       });
       setEmailTestResult({
         success: true,
-        message: response.data.message || "Test email sent successfully",
+        message:
+          response.data?.data?.message ||
+          response.data?.message ||
+          "Test email sent successfully",
       });
     } catch (error) {
       setEmailTestResult({
@@ -408,8 +413,9 @@ export default function AdminSettings() {
   const fetchSettings = useCallback(async () => {
     try {
       setLoading(true);
+      setSettingsLoadError(null);
       const response = await apiClient.get("/admin/settings");
-      if (response.data.success && response.data.data) {
+      if (response.data?.success && response.data.data) {
         const fetchedSettings = response.data.data;
         // Normalize snake_case feature keys to camelCase to match defaults
         const fetchedFeatures = fetchedSettings.features || {};
@@ -425,6 +431,14 @@ export default function AdminSettings() {
         setSettings((prev) => ({
           ...prev,
           ...maskedSettings,
+          // Reverse of the save mapping: backend persists logoUrl/faviconUrl;
+          // form binds siteLogo/siteFavicon
+          siteLogo:
+            maskedSettings.logoUrl ?? maskedSettings.siteLogo ?? prev.siteLogo,
+          siteFavicon:
+            maskedSettings.faviconUrl ??
+            maskedSettings.siteFavicon ??
+            prev.siteFavicon,
           // Reverse of the save mapping: backend persists seoTitle/
           // seoDescription/seoKeywords; form binds metaTitle/metaDescription/keywords
           metaTitle: maskedSettings.seoTitle ?? prev.metaTitle,
@@ -456,9 +470,21 @@ export default function AdminSettings() {
             ...(maskedSettings.notifications || {}),
           },
         }));
+        setSettingsLoaded(true);
+      } else {
+        setSettingsLoaded(false);
+        setSettingsLoadError(
+          response.data?.message || "Failed to load settings from server.",
+        );
       }
     } catch (error) {
       logger.error("Failed to fetch settings:", error);
+      setSettingsLoaded(false);
+      setSettingsLoadError(
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to load settings from server.",
+      );
     } finally {
       setLoading(false);
     }
@@ -469,6 +495,10 @@ export default function AdminSettings() {
   }, [fetchSettings]);
 
   const handleSave = async () => {
+    if (!settingsLoaded || settingsLoadError) {
+      toast.error("Settings failed to load. Retry before saving changes.");
+      return;
+    }
     try {
       setSaving(true);
       setSaveStatus(null);
@@ -566,8 +596,8 @@ export default function AdminSettings() {
         notifications: cleaned.notifications,
         allowedEmailDomains: cleaned.security?.allowedEmailDomains,
         // Frontend stores siteLogo/siteFavicon; backend keys are logoUrl/faviconUrl
-        ...(settings.siteLogo ? { logoUrl: settings.siteLogo } : {}),
-        ...(settings.siteFavicon ? { faviconUrl: settings.siteFavicon } : {}),
+        logoUrl: settings.siteLogo ?? "",
+        faviconUrl: settings.siteFavicon ?? "",
         // Flatten email.* → top-level smtp* fields for backward compatibility
         smtpHost: cleaned.email?.smtpHost,
         smtpPort: cleaned.email?.smtpPort
@@ -644,6 +674,10 @@ export default function AdminSettings() {
   // failure) so admins don't need to press Save for switches. Save/Discard
   // remain for text/number/select inputs only.
   const handleToggleChange = async (path, value) => {
+    if (!settingsLoaded || settingsLoadError) {
+      toast.error("Settings failed to load. Retry before changing toggles.");
+      return;
+    }
     const parts = path.split(".");
     let patch;
     if (parts[0] === "features") {
@@ -768,6 +802,32 @@ export default function AdminSettings() {
           <div className="pointer-events-none absolute top-0 bottom-0 right-0 w-4 bg-gradient-to-l from-gray-50/60 dark:from-gray-800/40 to-transparent sm:hidden" />
         </div>
       </div>
+
+      {/* Settings Load Error Banner */}
+      {settingsLoadError && (
+        <div
+          role="alert"
+          className="mb-4 p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl flex items-center justify-between gap-3 flex-wrap"
+        >
+          <div className="flex items-start gap-2.5 text-red-700 dark:text-red-400">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm">
+              <p className="font-bold">Failed to load current settings</p>
+              <p className="opacity-90">
+                {settingsLoadError} Saving and feature toggles are disabled to
+                prevent overwriting production settings with defaults.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={fetchSettings}
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-red-600 text-white hover:bg-red-700 transition shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Validation Error Summary Banner */}
       {Object.keys(validationErrors).length > 0 && (
@@ -1167,6 +1227,9 @@ export default function AdminSettings() {
                                   </div>
                                   <ToggleSwitch
                                     checked={value}
+                                    disabled={
+                                      !settingsLoaded || !!settingsLoadError
+                                    }
                                     onChange={(val) =>
                                       handleToggleChange(`features.${key}`, val)
                                     }
@@ -1203,6 +1266,7 @@ export default function AdminSettings() {
                     </div>
                     <ToggleSwitch
                       checked={settings.maintenance.enabled}
+                      disabled={!settingsLoaded || !!settingsLoadError}
                       onChange={(val) =>
                         handleToggleChange("maintenance.enabled", val)
                       }
@@ -1290,6 +1354,7 @@ export default function AdminSettings() {
                     </div>
                     <ToggleSwitch
                       checked={settings.maintenance.allowAdminAccess}
+                      disabled={!settingsLoaded || !!settingsLoadError}
                       onChange={(val) =>
                         handleToggleChange("maintenance.allowAdminAccess", val)
                       }
@@ -2476,7 +2541,7 @@ export default function AdminSettings() {
               </button>
               <button
                 onClick={handleSave}
-                disabled={saving}
+                disabled={saving || !settingsLoaded || !!settingsLoadError}
                 className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 sm:px-6 py-2.5 sm:py-3 rounded-xl shadow-sm shadow-indigo-200 dark:shadow-none transition disabled:opacity-50 disabled:cursor-not-allowed text-xs sm:text-sm font-extrabold tap-feedback whitespace-nowrap"
               >
                 <Save className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
@@ -2490,13 +2555,16 @@ export default function AdminSettings() {
   );
 }
 
-function ToggleSwitch({ checked, onChange }) {
+function ToggleSwitch({ checked, onChange, disabled = false }) {
   return (
-    <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+    <label
+      className={`relative inline-flex items-center flex-shrink-0 ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+    >
       <input
         type="checkbox"
         checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
+        disabled={disabled}
+        onChange={(e) => !disabled && onChange(e.target.checked)}
         className="sr-only peer"
       />
 

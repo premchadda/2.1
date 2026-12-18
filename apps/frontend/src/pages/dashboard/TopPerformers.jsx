@@ -144,12 +144,26 @@ function TopPerformers({
 
                 {/* Score */}
                 <div className="text-right tabular-nums shrink-0">
-                  <p className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-mono">
-                    {performer.avgScore || performer.accuracy || 0}%
-                  </p>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                    avg
-                  </p>
+                  {performer.avgScore !== undefined &&
+                  performer.avgScore !== null ? (
+                    <>
+                      <p className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-mono">
+                        {performer.avgScore} pts
+                      </p>
+                      <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                        avg score
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-mono">
+                        {performer.accuracy || 0}%
+                      </p>
+                      <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                        accuracy
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
             ))}

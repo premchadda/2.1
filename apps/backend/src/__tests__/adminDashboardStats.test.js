@@ -52,7 +52,7 @@ async function fetchDashboardStats() {
 }
 
 describe("admin dashboard stats", () => {
-  it("reports measured additions and completed-attempt duration, with revenue labeled as an estimate", async () => {
+  it("reports measured additions, completed-attempt duration, enrollments, and net revenue from payments ledger", async () => {
     query
       .mockResolvedValueOnce({
         rows: [{ total_users: 100, pro_users: 2, new_users: 4 }],
@@ -60,7 +60,12 @@ describe("admin dashboard stats", () => {
       .mockResolvedValueOnce({ rows: [{ tests: 30, pdfs: 20 }] })
       .mockResolvedValueOnce({ rows: [{ new_tests: 7, new_pdfs: 2 }] })
       .mockResolvedValueOnce({
-        rows: [{ test_attempts: 40, avg_attempt_seconds: 42 }],
+        rows: [{ test_attempts: 40, enrollments: 15, avg_attempt_seconds: 42 }],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          { gross_revenue: 1200, partial_refunded: 200, net_revenue: 1000 },
+        ],
       });
 
     const data = await fetchDashboardStats();
@@ -68,13 +73,17 @@ describe("admin dashboard stats", () => {
     expect(data.trends).toEqual({ users: "+4", tests: "+7", pdfs: "+2" });
     expect(data).toMatchObject({
       users: 100,
+      enrollments: 15,
       testAttempts: 40,
       avgAttemptTime: "42s",
       revenue: 1000,
-      revenueNote: expect.stringContaining("Estimate"),
+      grossRevenue: 1200,
+      revenueNote: expect.stringContaining("payments ledger"),
     });
+    expect(data).not.toHaveProperty("degraded");
     expect(data).not.toHaveProperty("pageViews");
     expect(data).not.toHaveProperty("avgTimeOnSite");
+    expect(query).toHaveBeenCalledTimes(5);
     expect(query.mock.calls[0][0].values).toHaveLength(1);
     expect(query.mock.calls[2][0].values).toEqual(
       query.mock.calls[0][0].values,
@@ -82,6 +91,7 @@ describe("admin dashboard stats", () => {
     expect(query.mock.calls[3][0].text).toMatch(
       /AVG\(time_spent\).*is_completed = true/,
     );
+    expect(query.mock.calls[4][0].text).toMatch(/FROM payments/);
   });
 
   it("does not invent badges or attempt time when the measured counts are empty", async () => {
@@ -92,14 +102,40 @@ describe("admin dashboard stats", () => {
       .mockResolvedValueOnce({ rows: [{ tests: 0, pdfs: 0 }] })
       .mockResolvedValueOnce({ rows: [{ new_tests: 0, new_pdfs: 0 }] })
       .mockResolvedValueOnce({
-        rows: [{ test_attempts: 0, avg_attempt_seconds: null }],
+        rows: [{ test_attempts: 0, enrollments: 0, avg_attempt_seconds: null }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{ gross_revenue: 0, partial_refunded: 0, net_revenue: 0 }],
       });
 
     const data = await fetchDashboardStats();
 
     expect(data.trends).toEqual({});
+    expect(data.enrollments).toBe(0);
     expect(data.revenue).toBe(0);
+    expect(data.grossRevenue).toBe(0);
+    expect(data).not.toHaveProperty("degraded");
     expect(data).not.toHaveProperty("avgAttemptTime");
     expect(data).not.toHaveProperty("pageViews");
+  });
+
+  it("marks response as degraded when a query group fails", async () => {
+    query
+      .mockResolvedValueOnce({
+        rows: [{ total_users: 10, pro_users: 1, new_users: 0 }],
+      })
+      .mockResolvedValueOnce({ rows: [{ tests: 5, pdfs: 3 }] })
+      .mockResolvedValueOnce({ rows: [{ new_tests: 0, new_pdfs: 0 }] })
+      .mockResolvedValueOnce({
+        rows: [{ test_attempts: 8, enrollments: 2, avg_attempt_seconds: null }],
+      })
+      .mockRejectedValueOnce(new Error("payments table unavailable"));
+
+    const data = await fetchDashboardStats();
+
+    expect(data.degraded).toBe(true);
+    expect(data.degradedGroups).toEqual(["revenue"]);
+    expect(data.revenue).toBe(0);
+    expect(data.users).toBe(10);
   });
 });

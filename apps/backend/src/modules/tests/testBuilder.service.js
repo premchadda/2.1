@@ -108,15 +108,30 @@ const SECTION_WRITE_COLUMNS = [
   "display_order",
 ];
 
+const SECTION_COLUMNS_CACHE_TTL_MS = 5 * 60 * 1000;
 let sectionColumnsCache = null;
+let sectionColumnsCacheAt = 0;
+
+export function clearSectionColumnsCache() {
+  sectionColumnsCache = null;
+  sectionColumnsCacheAt = 0;
+}
+
 async function getSectionWriteColumns(client) {
-  if (sectionColumnsCache) return sectionColumnsCache;
+  const now = Date.now();
+  if (
+    sectionColumnsCache &&
+    now - sectionColumnsCacheAt < SECTION_COLUMNS_CACHE_TTL_MS
+  ) {
+    return sectionColumnsCache;
+  }
   const { rows } = await client.query(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema = 'public' AND table_name = 'test_sections'`,
   );
   const available = new Set(rows.map((row) => row.column_name));
   sectionColumnsCache = SECTION_WRITE_COLUMNS.filter((c) => available.has(c));
+  sectionColumnsCacheAt = now;
   return sectionColumnsCache;
 }
 
@@ -273,7 +288,9 @@ const testBuilderService = {
     if (data.sections && Array.isArray(data.sections)) {
       const createdSections = [];
       for (const section of data.sections) {
-        const row = await this.createSection(test.id, section);
+        const row = await this.createSection(test.id, section, {
+          allowNonDraft: true,
+        });
         if (row?.id) {
           createdSections.push({
             dbId: row.id,
@@ -373,49 +390,41 @@ const testBuilderService = {
    */
   async getById(id) {
     const test = await Test.findByIdentifier(id);
-    if (!test) throw new Error("Test not found");
+    if (!test) {
+      const err = new Error("Test not found");
+      err.statusCode = 404;
+      throw err;
+    }
 
-    const { pool } =
-      await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const seriesId = test.seriesId || test.series_id;
 
-    try {
-      client = await pool.connect();
-      // Get sections
-      const sections = await client.query(
+    const [sections, questionCount, seriesResult] = await Promise.all([
+      dbHelpers.pool.query(
         `SELECT id, name, category_id, parent_id, component_level, code, path, description, duration, time_limit, passing_marks, marks_per_question, negative_marks, total_marks, total_questions, expected_questions, instructions, difficulty, is_active, is_locked, allow_navigation, shuffle_questions, shuffle_options, section_code, exam_stage, paper, session, is_qualifying, subject_id, display_order, created_at, updated_at FROM test_sections WHERE test_id = $1 ORDER BY display_order`,
         [test.id],
-      );
-
-      // Get questions count
-      const questionCount = await client.query(
+      ),
+      dbHelpers.pool.query(
         `SELECT COUNT(*) as count FROM questions q
          ${testQuestionPlacementJoin} WHERE ${testQuestionPlacementFilter}`,
         [test.id],
-      );
+      ),
+      seriesId
+        ? dbHelpers.pool.query(
+            // Intentional SELECT * — the full series row is returned to the
+            // client as part of the test payload. Restricting columns here would
+            // silently drop fields the frontend depends on.
+            `SELECT * FROM test_series WHERE id = $1`,
+            [seriesId],
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
 
-      // Get series info if linked
-      let series = null;
-      if (test.seriesId || test.series_id) {
-        const seriesResult = await client.query(
-          // Intentional SELECT * — the full series row is returned to the
-          // client as part of the test payload. Restricting columns here would
-          // silently drop fields the frontend depends on.
-          `SELECT * FROM test_series WHERE id = $1`,
-          [test.seriesId || test.series_id],
-        );
-        series = seriesResult.rows[0] || null;
-      }
-
-      return {
-        ...test,
-        sections: sections.rows,
-        questionCount: parseInt(questionCount.rows[0].count),
-        series,
-      };
-    } finally {
-      if (client) client.release();
-    }
+    return {
+      ...test,
+      sections: sections.rows,
+      questionCount: parseInt(questionCount.rows[0]?.count ?? 0, 10),
+      series: seriesResult.rows[0] || null,
+    };
   },
 
   /**
@@ -429,22 +438,22 @@ const testBuilderService = {
       title: data.title,
       description: data.description,
       duration: data.duration,
-      totalMarks: data.totalMarks || data.total_marks,
-      negativeMarking: data.negativeMarking || data.negative_marking,
-      passingMarks: data.passingMarks || data.passing_marks,
+      totalMarks: data.totalMarks ?? data.total_marks,
+      negativeMarking: data.negativeMarking ?? data.negative_marking,
+      passingMarks: data.passingMarks ?? data.passing_marks,
       difficulty: data.difficulty,
       category: data.category,
       subcategory: data.subcategory,
       tags: data.tags,
       languages: data.languages,
       instructions: data.instructions,
-      testType: data.testType || data.test_type,
-      shuffleQuestions: data.shuffleQuestions || data.shuffle_questions,
-      shuffleOptions: data.shuffleOptions || data.shuffle_options,
+      testType: data.testType ?? data.test_type,
+      shuffleQuestions: data.shuffleQuestions ?? data.shuffle_questions,
+      shuffleOptions: data.shuffleOptions ?? data.shuffle_options,
       allowReview: data.allowReview,
-      maxAttempts: data.maxAttempts || data.max_attempts,
+      maxAttempts: data.maxAttempts ?? data.max_attempts,
       aiExplanationEnabled:
-        data.aiExplanationEnabled || data.ai_explanation_enabled,
+        data.aiExplanationEnabled ?? data.ai_explanation_enabled,
       ...(hasTimingInput(data)
         ? {
             timing_config: resolveTimingConfig(data, {
@@ -474,16 +483,69 @@ const testBuilderService = {
   /**
    * Create a section for a test.
    */
-  async createSection(testId, data) {
+  async createSection(testId, data, { allowNonDraft = false } = {}) {
+    const test = await Test.findByIdentifier(testId);
+    if (!test) {
+      const err = new Error("Test not found");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const status = String(test.status || "").toLowerCase();
+    if (!allowNonDraft && status !== "draft") {
+      const err = new Error("Sections can only be added to draft tests");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const resolvedTestId = test.id;
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
     let client;
 
     try {
       client = await pool.connect();
+
+      // Resolve and validate optional parent within the same test before inserting
+      const parentRef =
+        data.parentName ?? data.parent_name ?? data.parentSection ?? null;
+      let parentId = data.parentId ?? data.parent_id ?? null;
+      let parentPath = "";
+
+      if (parentId !== null && parentId !== undefined && parentId !== "") {
+        const parsedParentId = Number(parentId);
+        if (!Number.isInteger(parsedParentId) || parsedParentId <= 0) {
+          const err = new Error("Invalid parentId");
+          err.statusCode = 400;
+          throw err;
+        }
+        const parentRes = await client.query(
+          `SELECT id, name, path FROM test_sections WHERE id = $1 AND test_id = $2`,
+          [parsedParentId, resolvedTestId],
+        );
+        if (!parentRes.rows.length) {
+          const err = new Error("Parent section not found in this test");
+          err.statusCode = 400;
+          throw err;
+        }
+        parentId = parentRes.rows[0].id;
+        parentPath = parentRes.rows[0].path || parentRes.rows[0].name || "";
+      } else if (parentRef) {
+        const parentRes = await client.query(
+          `SELECT id, name, path FROM test_sections
+           WHERE test_id = $1 AND LOWER(name) = LOWER($2)
+           ORDER BY display_order NULLS LAST, id LIMIT 1`,
+          [resolvedTestId, parentRef],
+        );
+        if (parentRes.rows.length) {
+          parentId = parentRes.rows[0].id;
+          parentPath = parentRes.rows[0].path || parentRes.rows[0].name || "";
+        }
+      }
+
       const { cols, vals } = await buildSectionRow(
         client,
-        testId,
+        resolvedTestId,
         data,
         data.displayOrder ?? data.display_order ?? 0,
       );
@@ -496,32 +558,13 @@ const testBuilderService = {
       );
       const created = result.rows[0];
 
-      // Optional parent within the same test (by id or by name).
-      const parentRef =
-        data.parentName ?? data.parent_name ?? data.parentSection ?? null;
-      let parentId = data.parentId ?? data.parent_id ?? null;
-      if (!parentId && parentRef) {
-        const parentRes = await client.query(
-          `SELECT id, name, path FROM test_sections
-           WHERE test_id = $1 AND LOWER(name) = LOWER($2)
-           ORDER BY display_order NULLS LAST, id LIMIT 1`,
-          [testId, parentRef],
-        );
-        if (parentRes.rows.length) parentId = parentRes.rows[0].id;
-      }
       if (parentId && created?.id) {
-        const parentRes = await client.query(
-          `SELECT name, path FROM test_sections WHERE id = $1`,
-          [parentId],
-        );
-        const parentPath =
-          parentRes.rows[0]?.path || parentRes.rows[0]?.name || "";
         const path = parentPath
           ? `${parentPath} / ${created.name}`
           : created.name;
         await client.query(
-          `UPDATE test_sections SET parent_id = $1, path = $2, updated_at = NOW() WHERE id = $3 RETURNING *`,
-          [parentId, path, created.id],
+          `UPDATE test_sections SET parent_id = $1, path = $2, updated_at = NOW() WHERE id = $3 AND test_id = $4 RETURNING *`,
+          [parentId, path, created.id, resolvedTestId],
         );
         return { ...created, parent_id: parentId, path };
       }
@@ -535,7 +578,28 @@ const testBuilderService = {
   /**
    * Update sections for a test.
    */
-  async updateSections(testId, sections) {
+  async updateSections(testId, sections, { allowNonDraft = false } = {}) {
+    if (!Array.isArray(sections)) {
+      const err = new Error("sections array is required");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const test = await Test.findByIdentifier(testId);
+    if (!test) {
+      const err = new Error("Test not found");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const status = String(test.status || "").toLowerCase();
+    if (!allowNonDraft && status !== "draft") {
+      const err = new Error("Sections can only be updated on draft tests");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const resolvedTestId = test.id;
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
     let client;
@@ -546,7 +610,7 @@ const testBuilderService = {
 
       // Remove existing sections
       await client.query(`DELETE FROM test_sections WHERE test_id = $1`, [
-        testId,
+        resolvedTestId,
       ]);
 
       // Create new sections, then link parents in a second pass so nested
@@ -556,7 +620,7 @@ const testBuilderService = {
         const section = sections[i];
         const { cols, vals } = await buildSectionRow(
           client,
-          testId,
+          resolvedTestId,
           section,
           i + 1,
         );
@@ -651,6 +715,17 @@ const testBuilderService = {
     const existing = await this.getById(id);
     if (!existing) throw new Error("Test not found");
 
+    const sectionIndexById = new Map(
+      (existing.sections || []).map((section, idx) => [section.id, idx]),
+    );
+    const clonedSections = (existing.sections || []).map((section) => {
+      const { id: _id, parent_id, parentId, ...rest } = section;
+      const oldParentId = parent_id ?? parentId;
+      const parentIndex =
+        oldParentId != null ? sectionIndexById.get(oldParentId) : undefined;
+      return parentIndex !== undefined ? { ...rest, parentIndex } : rest;
+    });
+
     const cloneData = {
       title: data.title || `${existing.title} (Copy)`,
       description: existing.description,
@@ -677,7 +752,7 @@ const testBuilderService = {
       examId: existing.examId,
       testCategoryId: existing.testCategoryId || existing.test_category_id,
       timingConfig: existing.timingConfig || existing.timing_config || null,
-      sections: existing.sections,
+      sections: clonedSections,
       status: "draft",
     };
 
@@ -716,11 +791,22 @@ const testBuilderService = {
       errors.push("Total marks cannot be negative");
     }
 
+    const rawMarksPerQ = Number(
+      data.marksPerQuestion ?? data.marks_per_question ?? 0,
+    );
+    const maxNegativeMarking =
+      Number.isFinite(rawMarksPerQ) && rawMarksPerQ > 0 ? rawMarksPerQ : 10;
     if (
       data.negativeMarking !== undefined &&
-      (data.negativeMarking < 0 || data.negativeMarking > 1)
+      (typeof data.negativeMarking === "boolean"
+        ? false
+        : !Number.isFinite(Number(data.negativeMarking)) ||
+          Number(data.negativeMarking) < 0 ||
+          Number(data.negativeMarking) > maxNegativeMarking)
     ) {
-      errors.push("Negative marking must be between 0 and 1");
+      errors.push(
+        `Negative marking must be between 0 and ${maxNegativeMarking}`,
+      );
     }
 
     const validDifficulties = ["Easy", "Medium", "Hard", "Very Hard"];

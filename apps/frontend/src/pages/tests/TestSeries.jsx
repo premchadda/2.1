@@ -423,7 +423,10 @@ function TestSeries() {
         const orderDiff = (a.order || 0) - (b.order || 0);
         if (orderDiff !== 0) return orderDiff;
         // If same order, sort by popularity as secondary
-        return (b.users || 0) - (a.users || 0);
+        return (
+          (b.usersCount ?? b.enrollmentCount ?? 0) -
+          (a.usersCount ?? a.enrollmentCount ?? 0)
+        );
       })
       .slice(0, 8);
   }, [seriesWithStats]);
@@ -488,7 +491,10 @@ function TestSeries() {
         const orderDiff = (a.order || 0) - (b.order || 0);
         if (orderDiff !== 0) return orderDiff;
         // Secondary sort by popularity
-        return (b.users || 0) - (a.users || 0);
+        return (
+          (b.usersCount ?? b.enrollmentCount ?? 0) -
+          (a.usersCount ?? a.enrollmentCount ?? 0)
+        );
       });
     } else if (sortBy === "rating") {
       result.sort((a, b) => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { apiClient } from "../../../shared/lib/dataService.js";
@@ -15,7 +15,53 @@ const labels = {
 };
 const levels = ["subject", "chapter", "topic", "subtopic"];
 const identifier =
-  /^(?:[1-9][0-9]{0,9}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+  /^(?:[1-9][0-9]{0,9}|(?:[a-z]{2,8}_)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+const NAMED_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+function isValidSearchTerm(term) {
+  return (
+    term.length >= 3 &&
+    /[\p{Letter}\p{Number}]/u.test(term) &&
+    !/[%_]/.test(term)
+  );
+}
+
+function decodeHtmlEntities(text) {
+  return text.replace(
+    /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));/gi,
+    (match, hex, dec, name) => {
+      if (hex) {
+        const codePoint = parseInt(hex, 16);
+        return codePoint >= 0 && codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      if (dec) {
+        const codePoint = parseInt(dec, 10);
+        return codePoint >= 0 && codePoint <= 0x10ffff
+          ? String.fromCodePoint(codePoint)
+          : match;
+      }
+      const key = name.toLowerCase();
+      return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, key)
+        ? NAMED_ENTITIES[key]
+        : match;
+    },
+  );
+}
+
+function formatQuestionExcerpt(raw) {
+  const stripped = String(raw ?? "").replace(/<[^>]*>/g, " ");
+  return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim().slice(0, 160);
+}
 
 function QuestionGraph({ data, onExplore }) {
   const [filter, setFilter] = useState("all");
@@ -30,7 +76,10 @@ function QuestionGraph({ data, onExplore }) {
   const breadcrumb = levels
     .map((level) => data.classification?.[level]?.title)
     .filter(Boolean);
-  const family = data.families?.[0];
+  const families = Array.isArray(data.families)
+    ? data.families.filter(Boolean)
+    : [];
+  const family = families[0];
   const subjectId = data.classification?.subject?.id;
   const topicId = data.classification?.topic?.id;
   const builderScope =
@@ -57,10 +106,29 @@ function QuestionGraph({ data, onExplore }) {
         <p className="break-words text-sm">
           {breadcrumb.join(" / ") || "No taxonomy linked"}
         </p>
-        <p className="break-words text-sm">
-          {family?.title ||
-            (family ? "Untitled question family" : "No family loaded")}
-        </p>
+        {families.length > 1 ? (
+          <div className="space-y-1 text-sm">
+            <p className="font-medium">Question families ({families.length})</p>
+            <ul
+              aria-label="Question families"
+              className="list-disc space-y-0.5 pl-5"
+            >
+              {families.map((item, index) => (
+                <li
+                  key={item.id ?? `${item.title ?? "family"}-${index}`}
+                  className="break-words"
+                >
+                  {item.title || "Untitled question family"}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="break-words text-sm">
+            {family?.title ||
+              (family ? "Untitled question family" : "No family loaded")}
+          </p>
+        )}
         <p className="break-words text-sm">
           {
             variants.find((row) => row.relationshipType === "anchor")
@@ -259,13 +327,17 @@ export default function QuestionIntelligence() {
   const [params, setParams] = useSearchParams();
   const rawId = params.get("questionId") ?? params.get("question");
   const question = identifier.test(rawId ?? "") ? rawId : null;
-  const [input, setInput] = useState(question ?? "");
-  const [search, setSearch] = useState("");
+  const rawSearch = params.get("search")?.trim() ?? "";
+  const search = !question && isValidSearchTerm(rawSearch) ? rawSearch : "";
+  const [input, setInput] = useState(question ?? search);
   const [invalid, setInvalid] = useState(false);
+  useEffect(() => {
+    setInput(question ?? search);
+    setInvalid(false);
+  }, [question, search]);
   const openQuestion = (id) => {
     if (!identifier.test(String(id))) return;
     setInput(String(id));
-    setSearch("");
     setInvalid(false);
     setParams({ questionId: String(id) });
   };
@@ -318,17 +390,12 @@ export default function QuestionIntelligence() {
             openQuestion(term);
             return;
           }
-          if (
-            term.length < 3 ||
-            !/[\p{Letter}\p{Number}]/u.test(term) ||
-            /[%_]/.test(term)
-          ) {
+          if (!isValidSearchTerm(term)) {
             setInvalid(true);
             return;
           }
           setInvalid(false);
-          setParams({});
-          setSearch(term);
+          setParams({ search: term });
         }}
       >
         <label
@@ -388,9 +455,9 @@ export default function QuestionIntelligence() {
                     onClick={() => openQuestion(row.id ?? row._id)}
                   >
                     #{row.id ?? row._id} ·{" "}
-                    {String(row.question_text ?? row.questionText ?? "")
-                      .replace(/<[^>]*>/g, " ")
-                      .slice(0, 160) || "Open relationships"}
+                    {formatQuestionExcerpt(
+                      row.question_text ?? row.questionText ?? "",
+                    ) || "Open relationships"}
                   </button>
                 </li>
               ))}

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { useAuth } from "../shared/providers/AuthContext";
 import { AuthProvider } from "../shared/providers/AuthProvider";
 import {
   markSessionHint,
@@ -85,4 +86,26 @@ it("clears an expired session and asks the user to sign in", async () => {
   expect(sessionStorage.getItem("trstprep_token")).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);
   expect(socket).not.toHaveBeenCalledWith(true);
+});
+
+it("clears hasSessionHint synchronously before authResolved becomes true on 401", async () => {
+  const snapshots = [];
+  function HintProbe() {
+    const { user, authResolved, hasSessionHint } = useAuth();
+    snapshots.push({ user: Boolean(user), authResolved, hasSessionHint });
+    return <div>{authResolved ? "resolved" : "pending"}</div>;
+  }
+
+  get.mockRejectedValueOnce({ status: 401 });
+  render(
+    <AuthProvider>
+      <HintProbe />
+    </AuthProvider>,
+  );
+
+  expect(await screen.findByText("resolved")).toBeInTheDocument();
+  // Never observe a render where authResolved is true, user is null, and hasSessionHint is still true.
+  expect(
+    snapshots.some((s) => s.authResolved && !s.user && s.hasSessionHint),
+  ).toBe(false);
 });

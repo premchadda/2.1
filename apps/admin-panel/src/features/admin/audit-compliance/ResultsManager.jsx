@@ -90,6 +90,7 @@ export default function ResultsManager() {
         : "Assessment Results";
 
   const [results, setResults] = useState([]);
+  const [resultsTruncated, setResultsTruncated] = useState(null);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState(
     () => searchParams.get("search") || "",
@@ -222,6 +223,7 @@ export default function ResultsManager() {
       if (firstRes.data?.success) {
         let allRows = firstRes.data.data || [];
         const totalPagesCount = firstRes.data?.pagination?.totalPages || 1;
+        const totalRecordsCount = firstRes.data?.pagination?.total ?? null;
         const maxPages = Math.min(totalPagesCount, 10);
         if (maxPages > 1) {
           const rest = await Promise.all(
@@ -239,13 +241,21 @@ export default function ResultsManager() {
             }
           }
         }
-        if (request === resultRequest.current) setResults(allRows);
+        if (request === resultRequest.current) {
+          setResults(allRows);
+          setResultsTruncated(
+            totalPagesCount > 10
+              ? { shown: allRows.length, total: totalRecordsCount }
+              : null,
+          );
+        }
       }
     } catch (error) {
       if (request !== resultRequest.current) return;
       logger.error("Failed to fetch results:", error);
       toast.error("Failed to load results");
       setResults([]);
+      setResultsTruncated(null);
     } finally {
       if (request === resultRequest.current) setLoading(false);
     }
@@ -864,6 +874,22 @@ export default function ResultsManager() {
           />
         </div>
       </div>
+
+      {/* Truncation Notice */}
+      {resultsTruncated && (
+        <div
+          role="status"
+          className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs sm:text-sm text-amber-800 dark:text-amber-300"
+        >
+          Showing the first{" "}
+          <strong>{resultsTruncated.shown.toLocaleString()}</strong>
+          {resultsTruncated.total
+            ? ` of ${resultsTruncated.total.toLocaleString()}`
+            : ""}{" "}
+          results (10-page / 5,000-row limit reached). Narrow your date, test,
+          or search filters to view older attempts.
+        </div>
+      )}
 
       {/* Table */}
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden">

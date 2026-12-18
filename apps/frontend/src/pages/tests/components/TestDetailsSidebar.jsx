@@ -148,10 +148,10 @@ export default function TestDetailsSidebar({
                     {/* Score */}
                     <div className="text-right">
                       <p className="font-bold text-gray-800 dark:text-white text-sm">
-                        {rank.avgScore || 0}%
+                        {rank.avgScore ?? 0}
                       </p>
                       <p className="text-xs text-gray-400 dark:text-gray-500">
-                        avg
+                        avg pts
                       </p>
                     </div>
                   </div>
@@ -215,7 +215,7 @@ export default function TestDetailsSidebar({
                             suggested.enrollmentCount ??
                             (typeof suggested.users === "number"
                               ? suggested.users
-                              : parseInt(suggested.users) || 0)}{" "}
+                              : suggested.users || 0)}{" "}
                           users
                         </span>
                       </div>

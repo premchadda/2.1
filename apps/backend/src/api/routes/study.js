@@ -166,9 +166,10 @@ async function getActiveStudyMaterials(dbHelpers) {
   }
 }
 
-// Build the set of IDs a subject's media may be linked through (study_material_id
-// OR chapter_id OR topic_id), using data that has already been bulk-loaded instead
-// of issuing per-subject queries.
+// Build the set of IDs a subject's media may be linked through (subject_id,
+// matching study_material_id, chapter_id, or topic_id), using bulk-loaded data.
+// Keep subject IDs separate from study_material IDs so numeric IDs never collide
+// (e.g., subjects.id=1 vs study_materials.id=1).
 function buildStudyMediaScope(
   subject,
   subjectId,
@@ -176,16 +177,19 @@ function buildStudyMediaScope(
   subjectChapterIds,
   topicIdsByChapter,
 ) {
-  const idsToSearch = new Set();
-  if (subjectId != null) {
-    idsToSearch.add(subjectId);
+  const subjectIds = new Set();
+  if (subjectId != null && subjectId !== "") {
+    subjectIds.add(subjectId);
+    subjectIds.add(String(subjectId));
     if (
       typeof subjectId === "number" ||
       (typeof subjectId === "string" && /^\d+$/.test(String(subjectId)))
     ) {
-      idsToSearch.add(parseInt(String(subjectId), 10));
+      subjectIds.add(parseInt(String(subjectId), 10));
     }
   }
+
+  const idsToSearch = new Set();
 
   const topicIds = new Set();
   for (const cid of subjectChapterIds) {
@@ -204,6 +208,7 @@ function buildStudyMediaScope(
   }
 
   return {
+    subjectIds,
     idsToSearch,
     chapterIds: subjectChapterIds,
     topicIds: [...topicIds],
@@ -236,7 +241,7 @@ router.get(
           dbHelpers.find("subjects", { isActive: true }),
           getActiveStudyMaterials(dbHelpers),
           dbHelpers.pool.query(
-            `SELECT id, study_material_id, chapter_id, topic_id FROM subject_videos WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
+            `SELECT id, subject_id, study_material_id, chapter_id, topic_id FROM subject_videos WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
           ),
           dbHelpers.pool.query(
             `SELECT id, study_material_id, chapter_id, topic_id FROM subject_pdfs WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
@@ -358,6 +363,9 @@ router.get(
         scope.topicIds.forEach((id) => topicIdSet.add(Number(id)));
 
         const matchesScope = (item) => {
+          const itemSubjectId = item.subject_id ?? item.subjectId;
+          if (itemSubjectId != null && scope.subjectIds.has(itemSubjectId))
+            return true;
           const smId = item.study_material_id ?? item.studyMaterialId;
           if (smId != null && scope.idsToSearch.has(smId)) return true;
           const cId = item.chapter_id ?? item.chapterId;

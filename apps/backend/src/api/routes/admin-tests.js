@@ -494,7 +494,6 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
       payload.exam_id = parsedInt;
       payload.examId = parsedInt;
     } else {
-      if (!payload.sub_category) payload.sub_category = String(rawExamId);
       delete payload.exam_id;
       delete payload.examId;
     }
@@ -512,7 +511,6 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
         payload.test_category_id = parsedInt;
         payload.testCategoryId = parsedInt;
       } else {
-        if (!payload.sub_category) payload.sub_category = String(rawCatId);
         delete payload.test_category_id;
         delete payload.testCategoryId;
       }
@@ -669,7 +667,7 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
     delete payload.status;
   }
 
-  // Handle category & sub_category defaults
+  // Handle category default (keep sub_category independent of IDs/year)
   if (
     parsedYear &&
     (!payload.category ||
@@ -678,15 +676,6 @@ const normalizeTestPayloadForDb = (data = {}, options = {}) => {
     isExplicitPyp
   ) {
     payload.category = "PYPs";
-  }
-  if (
-    !payload.sub_category &&
-    !payload.subcategory &&
-    parsedYear &&
-    isExplicitPyp
-  ) {
-    payload.sub_category = String(parsedYear);
-    payload.subcategory = String(parsedYear);
   }
 
   return payload;
@@ -727,14 +716,8 @@ const withTestSeriesAliases = (test) => {
     stageId: test.stageId || test.stage_id || null,
     testCategoryId: test.testCategoryId || test.test_category_id || null,
     test_category_id: test.testCategoryId || test.test_category_id || null,
-    subCategory:
-      test.subCategory ||
-      test.sub_category ||
-      (yearVal ? String(yearVal) : null),
-    sub_category:
-      test.sub_category ||
-      test.subCategory ||
-      (yearVal ? String(yearVal) : null),
+    subCategory: test.subCategory || test.sub_category || null,
+    sub_category: test.sub_category || test.subCategory || null,
     year: yearVal ? Number(yearVal) : null,
     pyqYear: yearVal ? Number(yearVal) : null,
     pyq_year: yearVal ? Number(yearVal) : null,
@@ -852,11 +835,11 @@ router.get(
 
     const [countRows, tests] = await Promise.all([
       pool.query(
-        "SELECT COUNT(*)::int AS c FROM tests WHERE _orphaned = true AND is_active = true",
+        "SELECT COUNT(*)::int AS c FROM tests WHERE _orphaned = true AND is_active = true AND COALESCE(is_deleted, false) = false",
       ),
       dbHelpers.find(
         "tests",
-        { _orphaned: true, isActive: true },
+        { _orphaned: true, isActive: true, isDeleted: false },
         limit,
         offset,
       ),
@@ -892,7 +875,7 @@ router.get(
     );
     const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
-    const filters = { isActive: true };
+    const filters = { isActive: true, isDeleted: false };
     const countConds = [
       "is_active = true",
       "COALESCE(is_deleted, false) = false",

@@ -417,8 +417,8 @@ export default function AdminDashboard() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
             </span>
-            <span className="sm:hidden">Live (30s)</span>
-            <span className="hidden sm:inline">Live Data (30s)</span>
+            <span className="sm:hidden">Live (5m)</span>
+            <span className="hidden sm:inline">Live Data (5m)</span>
           </span>
           {lastRefreshed && (
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-gray-500 dark:text-gray-400 bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 shadow-xs whitespace-nowrap shrink-0">

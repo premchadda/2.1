@@ -186,4 +186,48 @@ describe("logout state machine", () => {
     );
     expect(hasExplicitSignOut()).toBe(false);
   });
+
+  it("purges the query cache BEFORE committing the new user on login", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["user-private"], { secret: "previous-account" });
+    let cachedDataWhenNextUserRendered = "unset";
+
+    function CacheObserver() {
+      const { user } = useAuth();
+      if (user?.name === "Next Account") {
+        cachedDataWhenNextUserRendered = queryClient.getQueryData([
+          "user-private",
+        ]);
+      }
+      return null;
+    }
+
+    post.mockResolvedValueOnce({
+      data: {
+        data: {
+          user: { id: 2, name: "Next Account" },
+          csrfToken: "c",
+        },
+      },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <CacheObserver />
+          <Probe />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Student");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Login" }));
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("user").textContent).toBe("Next Account"),
+    );
+    expect(cachedDataWhenNextUserRendered).toBeUndefined();
+  });
 });

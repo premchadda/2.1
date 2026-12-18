@@ -79,7 +79,7 @@ describe("Estimated Reading Time and Per-Question Timer", () => {
   });
 
   describe("QuestionViewer", () => {
-    it("renders estimated reading time badge alongside question timer", () => {
+    it("hides estimated reading time badge, Hint, and Save in active test mode", () => {
       const sampleQuestion = {
         id: "q-101",
         question:
@@ -104,9 +104,16 @@ describe("Estimated Reading Time and Per-Question Timer", () => {
         />,
       );
 
-      // Verify estimated reading time badge is rendered
-      expect(screen.getByTitle("Estimated reading time")).toBeInTheDocument();
-      expect(screen.getByText(/read$/i)).toBeInTheDocument();
+      expect(
+        screen.queryByTitle("Estimated reading time"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/read$/i)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "AI Hint" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Save question" }),
+      ).not.toBeInTheDocument();
     });
 
     it("hides estimated reading time badge in review mode", () => {

@@ -113,6 +113,8 @@ describe("Admin Categories Contract & Normalization Tests", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: "Exact scope",
+        stageIds: [999],
+        testSeriesId: [888],
         seriesStageScopes: [
           { seriesId: "3", stageId: 2 },
           { seriesId: 3, stageId: 2 },
@@ -127,9 +129,14 @@ describe("Admin Categories Contract & Normalization Tests", () => {
     expect(mockInsertOne).toHaveBeenCalledWith(
       "testCategories",
       expect.objectContaining({
+        stageIds: [2],
         seriesStageScopes: '[{"seriesId":3,"stageId":2}]',
       }),
       txClient,
+    );
+    expect(txClient.query).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO test_category_series"),
+      [99, 3],
     );
   });
 

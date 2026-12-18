@@ -941,8 +941,7 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 12 }] }) // topics
       .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 3 }] }) // videos
       .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 2 }] }) // pdfs
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 1 }] }) // topic_tests
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 4 }] }); // direct tests
+      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 5 }] }); // deduplicated UNION tests
 
     const smRes = await fetch(`${base}/api/admin/study-materials`);
     const smBody = await smRes.json();
@@ -950,6 +949,9 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(smBody.data[0]).toEqual(
       expect.objectContaining({ topics: 12, videos: 3, pdf: 2, tests: 5 }),
     );
+    expect(mockPoolQuery).toHaveBeenCalledTimes(4);
+    expect(mockPoolQuery.mock.calls[3][0]).toContain("UNION");
+    expect(mockPoolQuery.mock.calls[3][0]).toContain("COUNT(DISTINCT test_id)");
 
     await fetch(`${base}/api/admin/study-materials`, {
       method: "POST",

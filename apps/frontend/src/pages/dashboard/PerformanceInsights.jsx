@@ -162,7 +162,12 @@ function PerformanceInsights() {
     },
     {
       label: "Time Spent",
-      value: `${perfData?.totalHours ?? 0}h`,
+      value: `${
+        perfData?.totalHours ??
+        (perfData?.totalTimeSpent
+          ? parseFloat((Number(perfData.totalTimeSpent) / 3600).toFixed(1))
+          : 0)
+      }h`,
       change: perfData?.hoursChange
         ? `${perfData.hoursChange > 0 ? "+" : ""}${perfData.hoursChange}h`
         : null,

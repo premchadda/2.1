@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { toast } from "react-hot-toast";
 import TestInstructions from "../pages/tests/TestInstructions.jsx";
 import {
   apiClient,
@@ -149,5 +150,89 @@ describe("Test Instructions catalog lookup", () => {
     await act(async () => rejectOld(notFound));
     expect(bySeries).not.toHaveBeenCalled();
     expect(allTests).not.toHaveBeenCalled();
+  });
+
+  it("navigates to /test/default/:testId when no series slug or id is present", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      direct.mockResolvedValueOnce(reply(paper));
+      start.mockResolvedValueOnce(reply({}));
+      render(
+        <MemoryRouter initialEntries={[`/instructions/${paper.public_id}`]}>
+          <Routes>
+            <Route
+              path="/instructions/:testId"
+              element={<TestInstructions />}
+            />
+            <Route
+              path="/test/:seriesId/:testId"
+              element={<div data-testid="test-interface">Interface</div>}
+            />
+            <Route
+              path="*"
+              element={<div data-testid="not-found">Not found</div>}
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+      const agreement = await screen.findAllByRole("checkbox", {
+        name: /read and agree/i,
+      });
+      fireEvent.click(agreement[0]);
+      fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+      expect(await screen.findByTestId("test-interface")).toBeInTheDocument();
+      expect(screen.queryByTestId("not-found")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces POST /api/tests/:id/start errors instead of navigating blindly", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => {});
+    try {
+      direct.mockResolvedValueOnce(reply(paper));
+      start.mockRejectedValueOnce(new Error("Attempt limit reached"));
+      render(
+        <MemoryRouter
+          initialEntries={[`/series/cgl/${paper.public_id}/instructions`]}
+        >
+          <Routes>
+            <Route
+              path="/series/:seriesSlug/:testId/instructions"
+              element={<TestInstructions />}
+            />
+            <Route
+              path="/:seriesSlug/tests/:testId"
+              element={<div data-testid="test-interface">Interface</div>}
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+      const agreement = await screen.findAllByRole("checkbox", {
+        name: /read and agree/i,
+      });
+      fireEvent.click(agreement[0]);
+      fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+      await waitFor(() =>
+        expect(errorSpy).toHaveBeenCalledWith("Attempt limit reached", {
+          id: "start-test-error",
+        }),
+      );
+      expect(screen.queryByTestId("test-interface")).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

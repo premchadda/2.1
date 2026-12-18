@@ -69,19 +69,27 @@ function TestSeriesCard({
       ? Math.round(((attemptedTests || 0) / totalTests) * 100)
       : 0;
 
+  const numericUserCount =
+    typeof series.usersCount === "number" && series.usersCount > 0
+      ? series.usersCount
+      : typeof series.enrollmentCount === "number" && series.enrollmentCount > 0
+        ? series.enrollmentCount
+        : typeof series.users_count === "number" && series.users_count > 0
+          ? series.users_count
+          : typeof users === "number" && users > 0
+            ? users
+            : null;
   const displayUserCount =
-    typeof users === "number" && users > 0
-      ? users
-      : typeof series.usersCount === "number" && series.usersCount > 0
-        ? series.usersCount
-        : typeof series.enrollmentCount === "number" &&
-            series.enrollmentCount > 0
-          ? series.enrollmentCount
-          : typeof series.users_count === "number" && series.users_count > 0
-            ? series.users_count
-            : parseInt(
-                series.users || series.active_users || series.activeUsers || 0,
-              ) || 5;
+    numericUserCount !== null
+      ? numericUserCount
+      : typeof users === "string" && users.trim()
+        ? users
+        : typeof series.activeUsers === "string" && series.activeUsers.trim()
+          ? series.activeUsers
+          : typeof series.active_users === "string" &&
+              series.active_users.trim()
+            ? series.active_users
+            : 0;
 
   const formatUserCount = (count) => {
     if (!count) return "0";

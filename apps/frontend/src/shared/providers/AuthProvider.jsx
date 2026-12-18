@@ -229,6 +229,7 @@ export function AuthProvider({ children }) {
     async (keepGuestPublicSettings = false) => {
       resetClientAuthState();
       clearAuthTokens();
+      setHasSessionHint(false);
       saveUserCache(null);
       setUser(null);
       await purgeUserCaches(keepGuestPublicSettings);
@@ -274,6 +275,7 @@ export function AuthProvider({ children }) {
       if (!isCurrent()) return;
       if (hasExplicitSignOut()) {
         clearAuthTokens();
+        setHasSessionHint(false);
         resetClientAuthState();
         setUser(null);
         saveUserCache(null);
@@ -340,6 +342,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      authSequenceRef.current++;
       const wasLoggedIn = Boolean(user || getInitialUser());
       // A 401 is a session boundary: forget the retained rotated bearer (it
       // would outrank the next account's httpOnly cookie), the tokens and the
@@ -439,14 +442,14 @@ export function AuthProvider({ children }) {
       });
       clearExplicitSignOut();
       const frontendUser = mapUserToFrontend(userData);
+      // A successful login is a session boundary. Purge BEFORE committing
+      // authenticated state so the previous account's warmed cache (and the
+      // service worker's user-state entries) can never be served to this one.
       clearDashboardCache();
+      await endSession();
       setUser(frontendUser);
       saveUserCache(frontendUser, rememberMe);
       setAuthResolved(true);
-      // FIX 1: a successful login is a session boundary. Purge BEFORE any
-      // new-account data fetch so the previous account's warmed cache (and the
-      // service worker's user-state entries) can never be served to this one.
-      await endSession();
       return {
         success: true,
         user: frontendUser,
@@ -479,12 +482,13 @@ export function AuthProvider({ children }) {
       });
       await new Promise((resolve) => setTimeout(resolve, 200));
       const frontendUser = mapUserToFrontend(userData);
+      // Session boundary — OAuth establishes a session without ever touching
+      // login(), so purge before committing user or the previous account's cache leaks.
+      clearDashboardCache();
+      await endSession();
       setUser(frontendUser);
       saveUserCache(frontendUser, rememberMe);
       setAuthResolved(true);
-      // Session boundary — OAuth establishes a session without ever touching
-      // login(), so it needs its own purge or the previous account's cache leaks.
-      await endSession();
       return { success: true, user: frontendUser };
     } catch (err) {
       logger.error("Google Login failed:", err);
@@ -518,13 +522,13 @@ export function AuthProvider({ children }) {
       });
       await new Promise((resolve) => setTimeout(resolve, 200));
       const frontendUser = mapUserToFrontend(userData);
+      // HIGHEST IMPACT: login() bailed out earlier with `requires2FA: true`, so
+      // the session boundary is established HERE. Purge before committing user.
+      clearDashboardCache();
+      await endSession();
       setUser(frontendUser);
       saveUserCache(frontendUser, rememberMe);
       setAuthResolved(true);
-      // HIGHEST IMPACT: login() bailed out earlier with `requires2FA: true`, so
-      // the session boundary is established HERE. Without this a 2FA login
-      // completed with no purge at all.
-      await endSession();
       return { success: true, user: frontendUser };
     } catch (err) {
       logger.error("2FA verification failed:", err);
@@ -580,12 +584,13 @@ export function AuthProvider({ children }) {
         });
         await new Promise((resolve) => setTimeout(resolve, 200));
         const frontendUser = mapUserToFrontend(userData);
+        // Session boundary — a signup that returns a live session must purge the
+        // previous account's caches before committing authenticated state.
+        clearDashboardCache();
+        await endSession();
         setUser(frontendUser);
         saveUserCache(frontendUser, false);
         setAuthResolved(true);
-        // Session boundary — a signup that returns a live session must purge the
-        // previous account's caches just like login does.
-        await endSession();
         return {
           success: true,
           user: frontendUser,
@@ -621,6 +626,7 @@ export function AuthProvider({ children }) {
     clearDashboardCache();
     resetClientAuthState();
     clearAuthTokens();
+    setHasSessionHint(false);
     saveUserCache(null);
     setUser(null);
     setError(null);
@@ -731,7 +737,9 @@ export function AuthProvider({ children }) {
         currentSessionIdRef.current &&
         data.sessionId === currentSessionIdRef.current
       ) {
+        authSequenceRef.current++;
         clearAuthTokens();
+        setHasSessionHint(false);
         setUser(null);
         saveUserCache(null);
         // Server-side revocation is a session boundary too — without the purge

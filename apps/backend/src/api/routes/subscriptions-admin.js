@@ -176,9 +176,39 @@ router.get(["/admin/analytics", "/analytics"], async (req, res) => {
       params,
     );
 
-    // Revenue (approximate)
+    // Active revenue (unexpired active subscriptions, net of recorded refunds)
+    const revenueDateFilter =
+      startDate && endDate ? `AND s.created_at BETWEEN $1 AND $2` : "";
+    const refundDateFilter =
+      startDate && endDate ? `AND p.created_at BETWEEN $1 AND $2` : "";
     const revenue = await pool.query(
-      `SELECT SUM(amount_paid) as total FROM subscriptions WHERE status = 'active' ${dateFilter}`,
+      `SELECT GREATEST(
+         0,
+         COALESCE(SUM(s.amount_paid), 0)
+         - COALESCE((
+           SELECT SUM(
+             CASE
+               WHEN p.status = 'refunded' THEN p.amount
+               WHEN p.status = 'partially_refunded'
+                 AND (p.metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                 THEN (p.metadata->'refund'->>'totalRefunded')::numeric
+               WHEN p.status = 'partially_refunded'
+                 AND (p.metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                 THEN (p.metadata->'refund'->>'refundAmount')::numeric
+               ELSE 0
+             END
+           )
+           FROM payments p
+           WHERE p.status IN ('refunded', 'partially_refunded')
+             AND p.user_id IN (
+               SELECT user_id FROM subscriptions
+               WHERE status = 'active' AND expiry_date > NOW()
+             )
+             ${refundDateFilter}
+         ), 0)
+       ) as total
+       FROM subscriptions s
+       WHERE s.status = 'active' AND s.expiry_date > NOW() ${revenueDateFilter}`,
       params,
     );
 

@@ -212,36 +212,77 @@ router.get(
     // FIX PERF-4: Previously loaded every user + every test_series into JS and
     // counted/filtered in memory. Now: one COUNT(*) FILTER (..) aggregation query
     // for all pro / enrollment counts, plus one unnest+JOIN for top enrolled series.
-    const userAggResult = await pool.query(
-      `SELECT
-       COUNT(*)::int                                                       AS total_users,
-       COUNT(*) FILTER (WHERE is_pro_user = true)::int                     AS pro_users,
-       COUNT(*) FILTER (WHERE is_pro_user = true AND is_active <> false)::int AS active_pro_users,
-       COUNT(*) FILTER (WHERE is_pro_user = true
-                          AND COALESCE(updated_at, created_at) >= $1)::int   AS new_pro_last_hour,
-       COUNT(*) FILTER (WHERE is_pro_user = true
-                          AND COALESCE(updated_at, created_at) >= $2)::int   AS new_pro_today,
-       COUNT(*) FILTER (WHERE array_length(enrolled_series, 1) > 0
-                          AND COALESCE(updated_at, created_at) >= $1)::int   AS enrollments_last_hour,
-       COUNT(*) FILTER (WHERE array_length(enrolled_series, 1) > 0
-                          AND COALESCE(updated_at, created_at) >= $2)::int   AS enrollments_today,
-       COUNT(*) FILTER (WHERE array_length(enrolled_series, 1) > 0
-                          AND COALESCE(updated_at, created_at) >= $3)::int   AS enrollments_this_week
-     FROM users`,
-      [oneHourAgo, oneDayAgo, oneWeekAgo],
-    );
+    const [userAggResult, paymentAggResult, enrollmentAggResult] =
+      await Promise.all([
+        pool.query(
+          `SELECT
+           COUNT(*)::int                                                       AS total_users,
+           COUNT(*) FILTER (WHERE is_pro_user = true)::int                     AS pro_users,
+           COUNT(*) FILTER (WHERE is_pro_user = true AND is_active <> false)::int AS active_pro_users
+         FROM users
+         WHERE COALESCE(is_deleted, false) = false`,
+        ),
+        pool.query(
+          `WITH ledger AS (
+           SELECT
+             user_id,
+             created_at,
+             CASE
+               WHEN status IN ('success','paid','completed','captured','partially_refunded') THEN amount
+               ELSE 0
+             END
+             - CASE
+                 WHEN status = 'partially_refunded'
+                   AND (metadata->'refund'->>'totalRefunded') ~ '^\\d+(?:\\.\\d+)?$'
+                   THEN (metadata->'refund'->>'totalRefunded')::numeric
+                 WHEN status = 'partially_refunded'
+                   AND (metadata->'refund'->>'refundAmount') ~ '^\\d+(?:\\.\\d+)?$'
+                   THEN (metadata->'refund'->>'refundAmount')::numeric
+                 ELSE 0
+               END AS net_amount,
+             status
+           FROM payments
+         )
+         SELECT
+           COALESCE(SUM(net_amount), 0)::float AS total_revenue,
+           COALESCE(SUM(net_amount) FILTER (WHERE created_at >= $1), 0)::float AS revenue_last_hour,
+           COALESCE(SUM(net_amount) FILTER (WHERE created_at >= $2), 0)::float AS revenue_today,
+           COUNT(DISTINCT user_id) FILTER (
+             WHERE status IN ('success','paid','completed','captured','partially_refunded')
+               AND created_at >= $1
+           )::int AS new_pro_last_hour,
+           COUNT(DISTINCT user_id) FILTER (
+             WHERE status IN ('success','paid','completed','captured','partially_refunded')
+               AND created_at >= $2
+           )::int AS new_pro_today
+         FROM ledger`,
+          [oneHourAgo, oneDayAgo],
+        ),
+        pool.query(
+          `SELECT
+           COUNT(*) FILTER (WHERE COALESCE(enrolled_at, created_at) >= $1)::int AS enrollments_last_hour,
+           COUNT(*) FILTER (WHERE COALESCE(enrolled_at, created_at) >= $2)::int AS enrollments_today,
+           COUNT(*) FILTER (WHERE COALESCE(enrolled_at, created_at) >= $3)::int AS enrollments_this_week
+         FROM enrollments`,
+          [oneHourAgo, oneDayAgo, oneWeekAgo],
+        ),
+      ]);
     const agg = userAggResult.rows[0] || {};
+    const payAgg = paymentAggResult.rows[0] || {};
+    const enrAgg = enrollmentAggResult.rows[0] || {};
     const proUsersCount = agg.pro_users || 0;
     const activeProUsersCount = agg.active_pro_users || 0;
-    const newProLastHour = agg.new_pro_last_hour || 0;
-    const newProToday = agg.new_pro_today || 0;
-    const enrollmentsLastHour = agg.enrollments_last_hour || 0;
-    const enrollmentsToday = agg.enrollments_today || 0;
-    const enrollmentsThisWeek = agg.enrollments_this_week || 0;
+    const newProLastHour = payAgg.new_pro_last_hour || 0;
+    const newProToday = payAgg.new_pro_today || 0;
+    const enrollmentsLastHour = enrAgg.enrollments_last_hour || 0;
+    const enrollmentsToday = enrAgg.enrollments_today || 0;
+    const enrollmentsThisWeek = enrAgg.enrollments_this_week || 0;
 
-    // Calculate revenue using actual Pro Pass price from DB
+    // Real net revenue from payments ledger; keep proPassPrice as reference metadata
     const proPassPrice = await getProPassPrice();
-    const totalRevenue = proUsersCount * proPassPrice;
+    const totalRevenue = Number(payAgg.total_revenue || 0);
+    const revenueLastHour = Number(payAgg.revenue_last_hour || 0);
+    const revenueToday = Number(payAgg.revenue_today || 0);
 
     // Top enrolled series — unnest the array column and JOIN to test_series.
     // NULLIF guards against empty arrays producing NULL series_id rows.
@@ -272,8 +313,8 @@ router.get(
       success: true,
       data: {
         totalRevenue,
-        revenueLastHour: newProLastHour * proPassPrice,
-        revenueToday: newProToday * proPassPrice,
+        revenueLastHour,
+        revenueToday,
         totalProUsers: proUsersCount,
         activeProUsers: activeProUsersCount,
         newProLastHour,
@@ -423,12 +464,14 @@ router.get("/realtime/live-feed", async (req, res) => {
       });
     }
 
-    // Recent pro upgrades
+    // Recent pro upgrades (from payments ledger, not users.updated_at)
     const recentProResult = await pool.query(
-      `SELECT name, COALESCE(updated_at, created_at) AS upgraded_at FROM users
-       WHERE is_pro_user = true
-         AND COALESCE(updated_at, created_at) >= NOW() - INTERVAL '15 minutes'
-       ORDER BY COALESCE(updated_at, created_at) DESC
+      `SELECT u.name, p.created_at AS upgraded_at
+       FROM payments p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.status IN ('success','paid','completed','captured')
+         AND p.created_at >= NOW() - INTERVAL '15 minutes'
+       ORDER BY p.created_at DESC
        LIMIT 3`,
     );
 
@@ -512,9 +555,22 @@ const getSystemHealth = async (req, res) => {
       /* non-fatal */
     }
 
+    const dbConnected = dbStatus.rows.length > 0;
+    let status = "healthy";
+    if (!dbConnected) {
+      status = "unhealthy";
+    } else if (
+      memoryUsagePercent >= 90 ||
+      cpuUsage >= 90 ||
+      diskUsage >= 90 ||
+      dbLatency >= 1000
+    ) {
+      status = "degraded";
+    }
+
     const health = {
-      status: "healthy",
-      database: dbStatus.rows.length > 0 ? "connected" : "disconnected",
+      status,
+      database: dbConnected ? "connected" : "disconnected",
       databaseResponseTime: dbLatency,
       uptime: process.uptime(),
       memory: mem,

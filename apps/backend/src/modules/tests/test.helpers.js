@@ -18,6 +18,8 @@ import {
   getQuestionType,
   getStoredResponseKey,
   normalizeScorerOption,
+  resolveNegativeMarking,
+  resolveQuestionMarks,
 } from "../../shared/utils/scoreAttempt.js";
 import {
   testQuestionPlacementFilter,
@@ -408,27 +410,70 @@ export const fetchTestQuestions = async (test, db, options = {}) => {
 export const fetchAttemptSnapshotQuestions = async (
   attemptId,
   db = dbHelpers.pool,
+  { gradingOnly = false } = {},
 ) => {
   if (!attemptId) return [];
   try {
-    const { rows } = await db.query(
-      `SELECT aqs.*,
-              q.public_id,
-              q.public_id_uuid,
-              q.question_text_hi,
-              q.options_hi,
-              q.explanation_hi,
-              p.content AS live_passage_content,
-              p.content_hi AS live_passage_content_hi,
-              p.title AS live_passage_title
-       FROM attempt_question_snapshots aqs
-       LEFT JOIN questions q ON q.id = aqs.question_id
-       LEFT JOIN passages p
-         ON p.id = q.passage_id AND COALESCE(p.is_active, true)
-       WHERE aqs.attempt_id = $1
-       ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`,
-      [attemptId],
-    );
+    const querySql = gradingOnly
+      ? `SELECT aqs.id,
+                aqs.attempt_id,
+                aqs.question_id,
+                aqs.question_version_id,
+                aqs.question_number,
+                aqs.order_index,
+                CASE
+                  WHEN aqs.metadata->>'snapshotFormat' = '2'
+                   AND jsonb_typeof(aqs.metadata->'optionIds') = 'array'
+                   AND jsonb_typeof(aqs.options) = 'array'
+                   AND jsonb_array_length(aqs.metadata->'optionIds') = jsonb_array_length(aqs.options)
+                  THEN jsonb_array_length(aqs.options)
+                  ELSE NULL
+                END AS grading_option_count,
+                CASE
+                  WHEN aqs.metadata->>'snapshotFormat' = '2'
+                   AND jsonb_typeof(aqs.metadata->'optionIds') = 'array'
+                   AND jsonb_typeof(aqs.options) = 'array'
+                   AND jsonb_array_length(aqs.metadata->'optionIds') = jsonb_array_length(aqs.options)
+                  THEN NULL
+                  ELSE aqs.options
+                END AS options,
+                aqs.correct_answer,
+                aqs.marks,
+                aqs.negative_marks,
+                aqs.difficulty,
+                aqs.question_type,
+                aqs.section,
+                aqs.section_id,
+                (aqs.metadata - ARRAY[
+                  'questionTextHi', 'question_text_hi',
+                  'optionsHi', 'options_hi',
+                  'explanationHi', 'explanation_hi',
+                  'passage', 'passageContentHi',
+                  'directions', 'directionsHi', 'directions_hi',
+                  'passageTitle'
+                ]) AS metadata,
+                q.public_id,
+                q.public_id_uuid
+         FROM attempt_question_snapshots aqs
+         LEFT JOIN questions q ON q.id = aqs.question_id
+         WHERE aqs.attempt_id = $1
+         ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
+      : `SELECT aqs.*,
+                q.public_id,
+                q.public_id_uuid,
+                q.question_text_hi,
+                q.options_hi,
+                q.explanation_hi,
+                p.content AS live_passage_content,
+                p.content_hi AS live_passage_content_hi,
+                p.title AS live_passage_title
+         FROM attempt_question_snapshots aqs
+         LEFT JOIN questions q ON q.id = aqs.question_id
+         LEFT JOIN passages p
+           ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+         WHERE aqs.attempt_id = $1
+         ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`;
+    const { rows } = await db.query(querySql, [attemptId]);
     const parseMeta = (raw) => {
       if (typeof raw !== "string") return raw || {};
       try {
@@ -437,18 +482,20 @@ export const fetchAttemptSnapshotQuestions = async (
         return {};
       }
     };
-    // For modern standalone MCQs the snapshot has explicit passage identity.
-    // Avoid the extra read on those attempts; legacy snapshots still use the
-    // existing fallback because their provenance can be incomplete.
-    const needsPassageSnapshots = (rows || []).some((row) => {
-      const meta = parseMeta(row.metadata);
-      return (
-        meta.snapshotFormat !== 2 ||
-        meta.passageKey != null ||
-        meta.passageId != null ||
-        row.passage_id != null
-      );
-    });
+    // For modern standalone MCQs (and grading-only submit checks) skip the
+    // extra passage snapshot read; legacy snapshots still use the existing
+    // fallback because their provenance can be incomplete.
+    const needsPassageSnapshots =
+      !gradingOnly &&
+      (rows || []).some((row) => {
+        const meta = parseMeta(row.metadata);
+        return (
+          meta.snapshotFormat !== 2 ||
+          meta.passageKey != null ||
+          meta.passageId != null ||
+          row.passage_id != null
+        );
+      });
     const passageSnapshotRows = needsPassageSnapshots
       ? ((
           await db.query(
@@ -466,7 +513,7 @@ export const fetchAttemptSnapshotQuestions = async (
     // snapshots existed reconstruct the passage version contemporary with
     // the snapshot instead of silently serving today's edited content.
     const reconstructedPassages = new Map();
-    {
+    if (!gradingOnly) {
       const earliestByPassage = new Map();
       for (const row of rows || []) {
         const m = parseMeta(row.metadata);
@@ -563,6 +610,14 @@ export const fetchAttemptSnapshotQuestions = async (
                 : [];
         } catch {
           parsedOptions = [];
+        }
+        if (
+          gradingOnly &&
+          parsedOptions.length === 0 &&
+          Number.isInteger(Number(r.grading_option_count)) &&
+          Number(r.grading_option_count) > 0
+        ) {
+          parsedOptions = Array(Number(r.grading_option_count)).fill("");
         }
 
         let parsedOptionsHi = null;
@@ -677,9 +732,27 @@ export const fetchAttemptSnapshotQuestions = async (
           explanation: r.explanation,
           explanationHi: rawExplanationHi,
           explanation_hi: rawExplanationHi,
-          marks: Number(r.marks ?? 1),
-          negativeMarks: Number(r.negative_marks || 0),
-          negative_marks: Number(r.negative_marks || 0),
+          marks:
+            r.marks !== null &&
+            r.marks !== undefined &&
+            r.marks !== "" &&
+            Number.isFinite(Number(r.marks))
+              ? Number(r.marks)
+              : null,
+          negativeMarks:
+            r.negative_marks !== null &&
+            r.negative_marks !== undefined &&
+            r.negative_marks !== "" &&
+            Number.isFinite(Number(r.negative_marks))
+              ? Number(r.negative_marks)
+              : null,
+          negative_marks:
+            r.negative_marks !== null &&
+            r.negative_marks !== undefined &&
+            r.negative_marks !== "" &&
+            Number.isFinite(Number(r.negative_marks))
+              ? Number(r.negative_marks)
+              : null,
           difficulty: r.difficulty,
           questionType: r.question_type,
           question_type: r.question_type,
@@ -705,10 +778,11 @@ export const areAttemptQuestionsPinned = (questions) =>
   questions.length > 0 &&
   questions.every((question) => question.metadata?.snapshotFormat === 2);
 
-export const fetchPinnedAttemptQuestions = async (attempt, db) => {
+export const fetchPinnedAttemptQuestions = async (attempt, db, options) => {
   const questions = await fetchAttemptSnapshotQuestions(
     getInternalId(attempt),
     db,
+    options,
   );
   const expectedCount = Number(attempt?.metadata?.questionSnapshotCount);
   if (
@@ -912,6 +986,35 @@ export const saveAttemptQuestionSnapshots = async (
             answerKeyRevisionId: q.answerKeyRevisionId,
           }
         : getQuestionRevisionIds(q);
+    const rawMarks =
+      q.junctionMarks ??
+      q.junction_marks ??
+      q.marks ??
+      q.positiveMarks ??
+      q.positive_marks;
+    const snapshotMarks =
+      rawMarks !== undefined &&
+      rawMarks !== null &&
+      rawMarks !== "" &&
+      typeof rawMarks !== "boolean" &&
+      Number.isFinite(Number(rawMarks))
+        ? Number(rawMarks)
+        : null;
+    const rawNegMarks =
+      q.negativeMarks ??
+      q.negative_marks ??
+      q.junctionNegMarks ??
+      q.junction_neg_marks;
+    const snapshotNegMarks =
+      rawNegMarks !== undefined &&
+      rawNegMarks !== null &&
+      rawNegMarks !== "" &&
+      typeof rawNegMarks !== "boolean" &&
+      Number.isFinite(Number(rawNegMarks))
+        ? Math.max(0, Number(rawNegMarks))
+        : q.negativeMarking === false || q.negative_marking === false
+          ? 0
+          : null;
     const legacyAnswer = normalizeScorerOption(answerKey);
     return {
       question_id: questionId,
@@ -926,9 +1029,8 @@ export const saveAttemptQuestionSnapshots = async (
           ? legacyAnswer
           : 0,
       explanation: q.explanation || "",
-      marks: q.marks ?? q.positiveMarks ?? q.positive_marks ?? 1,
-      negative_marks:
-        q.negativeMarks ?? q.negative_marks ?? q.negativeMarking ?? 0,
+      marks: snapshotMarks,
+      negative_marks: snapshotNegMarks,
       difficulty: q.difficulty || "medium",
       question_type: getQuestionType(q),
       section: q.section || q.subject || q.section_name || null,
@@ -1558,7 +1660,7 @@ export const getRankAndPercentile = async (
            AND a.is_deleted IS NOT TRUE AND a.score IS NOT NULL
            AND COALESCE(lower(a.status), '') NOT IN ('abandoned', 'expired', 'revoked')
            AND a.test_revision_id IS NOT DISTINCT FROM $2::uuid
-         ORDER BY COALESCE(a.score, 0)::numeric DESC, COALESCE(a.time_spent, a.total_time_spent, 999999) ASC`,
+         ORDER BY COALESCE(a.score, 0)::numeric DESC, COALESCE(a.time_spent, a.total_time_spent) ASC NULLS LAST`,
         [testId, revisionId],
       );
       testAttempts = rows.map((row) => ({
@@ -1594,6 +1696,9 @@ export const getRankAndPercentile = async (
     } catch {
       // Fallback to dbHelpers.find scoped to this test if direct pool query fails
       const scopedAttempts = await dbHelpers.find("attempts", { testId });
+      const normRevision = (v) =>
+        v == null ? null : String(v).trim().toLowerCase();
+      const targetRev = normRevision(revisionId);
       testAttempts = (scopedAttempts || []).filter(
         (a) =>
           (a.isCompleted === true ||
@@ -1606,11 +1711,24 @@ export const getRankAndPercentile = async (
           !["abandoned", "expired", "revoked"].includes(
             String(a.status).toLowerCase(),
           ) &&
-          (a.testRevisionId ?? a.test_revision_id ?? null) === revisionId &&
+          normRevision(a.testRevisionId ?? a.test_revision_id) === targetRev &&
           (idsMatch(a.testId, testId) || idsMatch(a.test_id, testId)),
       );
     }
   }
+
+  const timeSpentOrInf = (value) => {
+    if (
+      value === null ||
+      value === undefined ||
+      value === "" ||
+      typeof value === "boolean"
+    ) {
+      return Infinity;
+    }
+    const num = Number(value);
+    return Number.isFinite(num) && num >= 0 ? num : Infinity;
+  };
 
   // Get best attempt per user (using string keys to avoid number/string mismatch)
   const userBestMap = new Map();
@@ -1624,66 +1742,58 @@ export const getRankAndPercentile = async (
     } else {
       const curScore = Number(current.score ?? 0);
       const newScore = Number(a.score ?? 0);
-      const curTime =
-        current.timeSpent !== null &&
-        current.timeSpent !== undefined &&
-        !isNaN(current.timeSpent)
-          ? Number(current.timeSpent)
-          : 999999;
-      const newTime =
-        a.timeSpent !== null && a.timeSpent !== undefined && !isNaN(a.timeSpent)
-          ? Number(a.timeSpent)
-          : 999999;
+      const curTime = timeSpentOrInf(current.timeSpent);
+      const newTime = timeSpentOrInf(a.timeSpent);
       if (newScore > curScore || (newScore === curScore && newTime < curTime)) {
         userBestMap.set(key, a);
       }
     }
   });
 
-  // Include the current attempt in the calculation without double-counting the user
+  // Include the current attempt without overwriting a better attempt by the same user
   const currentUserId = attempt?.userId || attempt?.user_id;
   const attemptKey = String(currentUserId || attempt?._id || attempt?.id);
   const normalizedUserCategory = normalizeReservationCategory(userCategory);
-  userBestMap.set(attemptKey, {
+  const candidateAttempt = {
     ...attempt,
     category: normalizedUserCategory,
-  });
+  };
+  const existingUserBest = userBestMap.get(attemptKey);
+  if (!existingUserBest) {
+    userBestMap.set(attemptKey, candidateAttempt);
+  } else {
+    const bestScore = Number(existingUserBest.score ?? 0);
+    const candScore = Number(candidateAttempt.score ?? 0);
+    const bestTime = timeSpentOrInf(existingUserBest.timeSpent);
+    const candTime = timeSpentOrInf(candidateAttempt.timeSpent);
+    if (
+      candScore > bestScore ||
+      (candScore === bestScore && candTime < bestTime)
+    ) {
+      userBestMap.set(attemptKey, candidateAttempt);
+    }
+  }
 
   const bestAttempts = Array.from(userBestMap.values());
   bestAttempts.sort((a, b) => {
     const scoreDiff = Number(b.score ?? 0) - Number(a.score ?? 0);
     if (scoreDiff !== 0) return scoreDiff;
-    const timeA =
-      a.timeSpent !== null && a.timeSpent !== undefined && !isNaN(a.timeSpent)
-        ? Number(a.timeSpent)
-        : 999999;
-    const timeB =
-      b.timeSpent !== null && b.timeSpent !== undefined && !isNaN(b.timeSpent)
-        ? Number(b.timeSpent)
-        : 999999;
-    return timeA - timeB;
+    const timeA = timeSpentOrInf(a.timeSpent);
+    const timeB = timeSpentOrInf(b.timeSpent);
+    if (timeA === timeB) return 0;
+    return timeA < timeB ? -1 : 1;
   });
 
   const totalParticipants = bestAttempts.length;
   let rank = 1;
   const targetScore = Number(attempt.score ?? 0);
-  const targetTime =
-    attempt.timeSpent !== null &&
-    attempt.timeSpent !== undefined &&
-    !isNaN(attempt.timeSpent)
-      ? Number(attempt.timeSpent)
-      : 999999;
+  const targetTime = timeSpentOrInf(attempt.timeSpent);
 
   // Standard competition ranking (1224 ranking)
   for (const other of bestAttempts) {
     if (idsMatch(other._id || other.id, attempt._id || attempt.id)) continue;
     const otherScore = Number(other.score ?? 0);
-    const otherTime =
-      other.timeSpent !== null &&
-      other.timeSpent !== undefined &&
-      !isNaN(other.timeSpent)
-        ? Number(other.timeSpent)
-        : 999999;
+    const otherTime = timeSpentOrInf(other.timeSpent);
     if (
       otherScore > targetScore ||
       (otherScore === targetScore && otherTime < targetTime)
@@ -1706,12 +1816,7 @@ export const getRankAndPercentile = async (
   for (const other of sameCategoryAttempts) {
     if (idsMatch(other._id || other.id, attempt._id || attempt.id)) continue;
     const otherScore = Number(other.score ?? 0);
-    const otherTime =
-      other.timeSpent !== null &&
-      other.timeSpent !== undefined &&
-      !isNaN(other.timeSpent)
-        ? Number(other.timeSpent)
-        : 999999;
+    const otherTime = timeSpentOrInf(other.timeSpent);
     if (
       otherScore > targetScore ||
       (otherScore === targetScore && otherTime < targetTime)
@@ -1759,8 +1864,9 @@ export const getRankAndPercentile = async (
     const tSpent =
       rawTimeVal !== null &&
       rawTimeVal !== undefined &&
-      !Number.isNaN(Number(rawTimeVal)) &&
-      Number(rawTimeVal) < 999999
+      rawTimeVal !== "" &&
+      Number.isFinite(Number(rawTimeVal)) &&
+      Number(rawTimeVal) >= 0
         ? Number(rawTimeVal)
         : null;
     return {
@@ -1844,7 +1950,7 @@ export const getRankAndPercentile = async (
   const cutoffMargin =
     targetCategoryCutoff !== null
       ? Number((userScore - targetCategoryCutoff).toFixed(2))
-      : 0;
+      : null;
 
   const cutoffData = {
     userCategory: normalizedUserCategory,
@@ -1885,31 +1991,79 @@ export const buildResultPayload = (
   rankData,
   communityStatsMap = {},
 ) => {
-  const userAnswers = questions.map((q, idx) => {
-    const answers = Array.isArray(attempt?.answers) ? attempt.answers : [];
+  const answers = Array.isArray(attempt?.answers) ? attempt.answers : [];
+  const answerByQuestionId = new Map();
+  const answerByQuestionIndex = new Map();
+  for (const entry of answers) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.questionId !== undefined && entry.questionId !== null) {
+      const key = String(entry.questionId).trim();
+      if (!answerByQuestionId.has(key)) {
+        answerByQuestionId.set(key, entry);
+      }
+      const lowerKey = key.toLowerCase();
+      if (!answerByQuestionId.has(lowerKey)) {
+        answerByQuestionId.set(lowerKey, entry);
+      }
+    } else if (entry.questionIndex !== undefined) {
+      const idxKey = Number(entry.questionIndex);
+      if (!answerByQuestionIndex.has(idxKey)) {
+        answerByQuestionIndex.set(idxKey, entry);
+      }
+    }
+  }
+
+  const findAnswerEntry = (q, idx) => {
     const qid = getQuestionId(q);
-    let found = null;
     if (qid !== null && qid !== undefined) {
-      found = answers.find((answer) => idsMatch(answer?.questionId, qid));
+      const qidStr = String(qid).trim();
+      const byId =
+        answerByQuestionId.get(qidStr) ??
+        answerByQuestionId.get(qidStr.toLowerCase());
+      if (byId) return byId;
     }
-    if (!found) {
-      found = answers.find(
-        (answer) =>
-          (answer?.questionId === undefined || answer?.questionId === null) &&
-          answer?.questionIndex !== undefined &&
-          Number(answer.questionIndex) === idx,
-      );
-    }
-    return {
-      selectedOption:
-        found &&
-        found.selectedOption !== undefined &&
-        found.selectedOption !== null
-          ? found.selectedOption
-          : null,
-      isCorrect: found ? Boolean(found.isCorrect) : false,
-    };
-  });
+    return answerByQuestionIndex.get(idx) ?? null;
+  };
+
+  const markedSet = new Set(
+    Array.isArray(attempt?.markedForReview)
+      ? attempt.markedForReview.map((v) => String(v).trim().toLowerCase())
+      : [],
+  );
+
+  const fallbackQuestionCount =
+    questions.length > 0
+      ? questions.length
+      : Number(test?.totalQuestions ?? test?.total_questions ?? 0);
+
+  const rawTestMarksPerQ =
+    test?.marksPerQuestion ??
+    test?.positiveMarks ??
+    test?.positive_marks ??
+    test?.marks_per_question;
+  const parsedTestMarksPerQ =
+    rawTestMarksPerQ !== undefined &&
+    rawTestMarksPerQ !== null &&
+    rawTestMarksPerQ !== "" &&
+    typeof rawTestMarksPerQ !== "boolean" &&
+    Number.isFinite(Number(rawTestMarksPerQ)) &&
+    Number(rawTestMarksPerQ) > 0
+      ? Number(rawTestMarksPerQ)
+      : 0;
+  const rawTestTotalMarks = Number(test?.totalMarks ?? test?.total_marks ?? 0);
+  const defaultMarksPerQ =
+    parsedTestMarksPerQ > 0
+      ? parsedTestMarksPerQ
+      : rawTestTotalMarks > 0 && fallbackQuestionCount > 0
+        ? rawTestTotalMarks / fallbackQuestionCount
+        : 2;
+
+  const testDefaultNeg = resolveNegativeMarking(test, undefined);
+  const defaultNegativeMarks = resolveQuestionMarks(
+    {},
+    { marksPerQuestion: defaultMarksPerQ, negativeMarking: testDefaultNeg },
+  ).negative;
+
   const questionIdMap = new Map(
     questions.map((question) => [
       String(getQuestionId(question)),
@@ -1922,50 +2076,88 @@ export const buildResultPayload = (
     ]),
   );
 
-  const defaultMarksPerQ = Number(
-    test?.marksPerQuestion ?? test?.positiveMarks ?? test?.positive_marks ?? 2,
-  );
-  const rawTestNegForPayload =
-    test?.negativeMarking ?? test?.negativeMarks ?? test?.negative_marks;
-  const defaultNegativeMarks =
-    rawTestNegForPayload !== undefined &&
-    rawTestNegForPayload !== null &&
-    rawTestNegForPayload !== ""
-      ? Number(rawTestNegForPayload)
-      : defaultMarksPerQ === 2
-        ? 0.5
-        : defaultMarksPerQ === 1
-          ? 0.33
-          : Number((defaultMarksPerQ * 0.25).toFixed(2));
-
+  const userAnswers = [];
   const questionsWithAnswers = questions.map((q, idx) => {
-    const userAnswer = getUserAnswerForQuestion(attempt, q, idx);
+    const found = findAnswerEntry(q, idx);
     const resolvedCorrect = getCorrectOption(q);
-    const qMarks = Number(
-      q.marks ??
-        q.junctionMarks ??
-        q.junction_marks ??
-        q.positiveMarks ??
-        q.positive_marks ??
-        defaultMarksPerQ,
-    );
-    const qNeg = Number(
-      q.negativeMarks ??
-        q.negative_marks ??
-        q.junctionNegMarks ??
-        q.junction_neg_marks ??
-        (rawTestNegForPayload !== undefined &&
-        rawTestNegForPayload !== null &&
-        rawTestNegForPayload !== ""
-          ? rawTestNegForPayload
-          : qMarks === 2
-            ? 0.5
-            : qMarks === 1
-              ? 0.33
-              : Number((qMarks * 0.25).toFixed(2))),
-    );
+    const { positive: qMarks, negative: qNeg } = resolveQuestionMarks(q, {
+      marksPerQuestion: defaultMarksPerQ,
+      negativeMarking: testDefaultNeg,
+    });
 
-    const qIdKey = String(getQuestionId(q) ?? q.id ?? "");
+    const selectedOption =
+      found &&
+      found.selectedOption !== undefined &&
+      found.selectedOption !== null
+        ? found.selectedOption
+        : null;
+    const selectedOptionIds = Array.isArray(found?.selectedOptionIds)
+      ? found.selectedOptionIds
+      : null;
+    const isUnattempted = found
+      ? found.isUnattempted !== undefined
+        ? Boolean(found.isUnattempted)
+        : selectedOption === null &&
+          (!selectedOptionIds || selectedOptionIds.length === 0)
+      : true;
+    const isCorrect = found ? Boolean(found.isCorrect) : false;
+    const isWrong = found
+      ? found.isWrong !== undefined
+        ? Boolean(found.isWrong)
+        : !isUnattempted && !isCorrect
+      : false;
+    const rawTime =
+      found?.timeSpent ??
+      found?.timeTaken ??
+      found?.time_spent ??
+      found?.time_taken;
+    const timeSpent =
+      rawTime !== undefined &&
+      rawTime !== null &&
+      rawTime !== "" &&
+      typeof rawTime !== "boolean" &&
+      Number.isFinite(Number(rawTime)) &&
+      Number(rawTime) >= 0
+        ? Number(rawTime)
+        : null;
+    const rawMarksObtained =
+      found?.marksObtained ?? found?.marks_obtained ?? found?.delta;
+    const marksObtained =
+      rawMarksObtained !== undefined &&
+      rawMarksObtained !== null &&
+      rawMarksObtained !== "" &&
+      typeof rawMarksObtained !== "boolean" &&
+      Number.isFinite(Number(rawMarksObtained))
+        ? Number(rawMarksObtained)
+        : isUnattempted
+          ? 0
+          : isCorrect
+            ? qMarks
+            : qNeg === 0
+              ? 0
+              : -qNeg;
+
+    const publicQuestionId = getPublicResponseId(
+      dbHelpers,
+      "questions",
+      q,
+      getQuestionId(q),
+    );
+    const qIdRaw = getQuestionId(q);
+
+    userAnswers.push({
+      questionId: publicQuestionId,
+      selectedOption,
+      selectedOptionIds,
+      isCorrect,
+      isWrong,
+      isUnattempted,
+      marksObtained,
+      timeSpent,
+      timeTaken: timeSpent,
+    });
+
+    const qIdKey = String(qIdRaw ?? q.id ?? "");
     const qAltKey = q.question_number ? `q_${q.question_number}` : null;
     const communityStats =
       communityStatsMap[qIdKey] ??
@@ -1975,7 +2167,7 @@ export const buildResultPayload = (
       null;
 
     return {
-      id: getPublicResponseId(dbHelpers, "questions", q, getQuestionId(q)),
+      id: publicQuestionId,
       text: getQuestionText(q),
       questionText: getQuestionText(q),
       imageUrl: q.imageUrl ?? q.image_url ?? null,
@@ -1995,7 +2187,14 @@ export const buildResultPayload = (
       correctAnswer: resolvedCorrect,
       correct_option: resolvedCorrect,
       correct: resolvedCorrect,
-      userAnswer,
+      userAnswer: selectedOption,
+      selectedOptionIds,
+      isCorrect,
+      isWrong,
+      isUnattempted,
+      marksObtained,
+      timeSpent,
+      timeTaken: timeSpent,
       section: q.section || q.subject || "General",
       sectionPath: q.sectionPath ?? q.section_path ?? null,
       subject: q.subject || q.section || "General",
@@ -2012,28 +2211,67 @@ export const buildResultPayload = (
       optionsHi: q.optionsHi || q.options_hi || null,
       explanationHi: q.explanationHi || q.explanation_hi || null,
       isMarked:
-        Array.isArray(attempt?.markedForReview) &&
-        attempt.markedForReview.includes(idx),
+        markedSet.has(String(idx)) ||
+        (qIdRaw !== null &&
+          qIdRaw !== undefined &&
+          markedSet.has(String(qIdRaw).trim().toLowerCase())) ||
+        (publicQuestionId !== null &&
+          publicQuestionId !== undefined &&
+          markedSet.has(String(publicQuestionId).trim().toLowerCase())),
     };
   });
 
-  const fallbackQuestionCount =
-    questions.length > 0 ? questions.length : Number(test?.totalQuestions ?? 0);
   const totalQuestions = Number(
-    attempt?.totalQuestions ?? fallbackQuestionCount,
+    attempt?.totalQuestions ??
+      attempt?.total_questions ??
+      fallbackQuestionCount,
   );
 
-  const correct = Number(attempt?.correct ?? attempt?.correctAnswers ?? 0);
-  const wrong = Number(attempt?.wrong ?? attempt?.wrongAnswers ?? 0);
+  const correct = Number(
+    attempt?.correct ??
+      attempt?.correctAnswers ??
+      attempt?.correct_answers ??
+      0,
+  );
+  const wrong = Number(
+    attempt?.wrong ?? attempt?.wrongAnswers ?? attempt?.wrong_answers ?? 0,
+  );
   const unattempted = Number(
     attempt?.unattempted ??
       attempt?.skippedQuestions ??
+      attempt?.skipped_questions ??
       Math.max(totalQuestions - correct - wrong, 0),
   );
 
   const computedAccuracy =
-    correct + wrong > 0 ? (correct / (correct + wrong)) * 100 : 0;
+    correct + wrong > 0
+      ? Number(((correct / (correct + wrong)) * 100).toFixed(1))
+      : 0;
   const accuracy = Number(attempt?.accuracy ?? computedAccuracy);
+
+  const explicitDurationSeconds =
+    test?.durationSeconds ??
+    test?.duration_seconds ??
+    attempt?.durationSeconds ??
+    attempt?.duration_seconds;
+  const totalTime =
+    explicitDurationSeconds !== undefined &&
+    explicitDurationSeconds !== null &&
+    explicitDurationSeconds !== "" &&
+    Number.isFinite(Number(explicitDurationSeconds)) &&
+    Number(explicitDurationSeconds) > 0
+      ? Number(explicitDurationSeconds)
+      : Number(test?.duration ?? attempt?.duration ?? 60) * 60;
+
+  const rawPercentile = rankData?.percentile ?? attempt?.percentile ?? null;
+  const percentile =
+    rawPercentile !== null &&
+    rawPercentile !== undefined &&
+    rawPercentile !== "" &&
+    typeof rawPercentile !== "boolean" &&
+    Number.isFinite(Number(rawPercentile))
+      ? Number(rawPercentile)
+      : null;
 
   return {
     attemptId: getPublicResponseId(
@@ -2054,9 +2292,12 @@ export const buildResultPayload = (
     score: Number(attempt?.score ?? 0),
     totalMarks: Number(
       attempt?.totalMarks ??
+        attempt?.total_marks ??
         test?.totalMarks ??
-        (questionsWithAnswers.reduce((s, q) => s + (Number(q.marks) || 0), 0) ||
-          totalQuestions * defaultMarksPerQ),
+        test?.total_marks ??
+        (questionsWithAnswers.length > 0
+          ? questionsWithAnswers.reduce((s, q) => s + (Number(q.marks) || 0), 0)
+          : totalQuestions * defaultMarksPerQ),
     ),
     marksPerQuestion: defaultMarksPerQ,
     positiveMarks: defaultMarksPerQ,
@@ -2072,15 +2313,12 @@ export const buildResultPayload = (
     )
       ? attempt.metadata.answeringTimeSeconds
       : null,
-    totalTime:
-      Number(test?.duration ?? attempt?.duration ?? 60) > 300
-        ? Number(test?.duration ?? attempt?.duration ?? 60)
-        : Number(test?.duration ?? attempt?.duration ?? 60) * 60,
+    totalTime,
     rank: rankData?.rank || attempt?.rank || null,
     totalParticipants: Number(
       rankData?.totalParticipants || attempt?.totalParticipants || 0,
     ),
-    percentile: Number(rankData?.percentile || attempt?.percentile || 0),
+    percentile,
     predictedRank: rankData?.predictedRank || null,
     isCalibrated: Boolean(rankData?.isCalibrated),
     cutoffData: rankData?.cutoffData || null,

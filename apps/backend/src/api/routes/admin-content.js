@@ -112,9 +112,8 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
     }
   };
 
-  const [topicRows, videoRows, pdfRows, topicTestRows, directTestRows] =
-    await Promise.all([
-      runGroupedCount(`
+  const [topicRows, videoRows, pdfRows, combinedTestRows] = await Promise.all([
+    runGroupedCount(`
         SELECT c.study_material_id AS mid, COUNT(t.id)::int AS cnt
         FROM subject_topics t
         INNER JOIN subject_chapters c ON t.chapter_id = c.id
@@ -123,7 +122,7 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
           AND COALESCE(t.is_deleted, false) = false
         GROUP BY c.study_material_id
       `),
-      runGroupedCount(`
+    runGroupedCount(`
         SELECT study_material_id AS mid, COUNT(*)::int AS cnt
         FROM subject_videos
         WHERE study_material_id = ANY($1::int[])
@@ -131,7 +130,7 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
           AND COALESCE(is_deleted, false) = false
         GROUP BY study_material_id
       `),
-      runGroupedCount(`
+    runGroupedCount(`
         SELECT study_material_id AS mid, COUNT(*)::int AS cnt
         FROM subject_pdfs
         WHERE study_material_id = ANY($1::int[])
@@ -139,25 +138,26 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
           AND COALESCE(is_deleted, false) = false
         GROUP BY study_material_id
       `),
-      runGroupedCount(`
-        SELECT study_material_id AS mid, COUNT(*)::int AS cnt
-        FROM topic_tests
-        WHERE study_material_id = ANY($1::int[])
-          AND COALESCE(is_active, true) = true
-          AND COALESCE(is_deleted, false) = false
-        GROUP BY study_material_id
+    runGroupedCount(`
+        SELECT mid, COUNT(DISTINCT test_id)::int AS cnt
+        FROM (
+          SELECT study_material_id AS mid, test_id
+          FROM topic_tests
+          WHERE study_material_id = ANY($1::int[])
+            AND COALESCE(is_active, true) = true
+            AND COALESCE(is_deleted, false) = false
+          UNION
+          SELECT material.id AS mid, t.id AS test_id
+          FROM study_materials material
+          JOIN tests t ON t.subject_id = material.subject_id
+          WHERE material.id = ANY($1::int[])
+            AND NOT COALESCE(material.is_deleted, false)
+            AND COALESCE(t.is_active, true)
+            AND NOT COALESCE(t.is_deleted, false)
+        ) combined_tests
+        GROUP BY mid
       `),
-      runGroupedCount(`
-        SELECT material.id AS mid, COUNT(t.id)::int AS cnt
-        FROM study_materials material
-        JOIN tests t ON t.subject_id = material.subject_id
-        WHERE material.id = ANY($1::int[])
-          AND NOT COALESCE(material.is_deleted, false)
-          AND COALESCE(t.is_active, true)
-          AND NOT COALESCE(t.is_deleted, false)
-        GROUP BY material.id
-      `),
-    ]);
+  ]);
 
   for (const r of topicRows) {
     const entry = countsById.get(Number(r.mid));
@@ -171,13 +171,9 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
     const entry = countsById.get(Number(r.mid));
     if (entry) entry.pdf = parseInt(r.cnt, 10) || 0;
   }
-  for (const r of topicTestRows) {
+  for (const r of combinedTestRows) {
     const entry = countsById.get(Number(r.mid));
-    if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
-  }
-  for (const r of directTestRows) {
-    const entry = countsById.get(Number(r.mid));
-    if (entry) entry.tests += parseInt(r.cnt, 10) || 0;
+    if (entry) entry.tests = parseInt(r.cnt, 10) || 0;
   }
 
   return countsById;
@@ -200,30 +196,29 @@ async function calculateStudyMaterialCounts(materialId) {
   }
 }
 
-// ===== FAST SUBJECTS LIST (for dropdowns — no count calculation) =====
+// ===== FAST SUBJECTS LIST (for dropdowns — canonical subjects table, no count calculation) =====
 router.get(
   "/subjects-list",
   asyncHandler(async (req, res) => {
-    // For dropdowns: if no explicit pagination, return ALL (sorted) to avoid "only 4" truncation
     const hasPagination =
       req.query.limit !== undefined || req.query.offset !== undefined;
     if (!hasPagination) {
-      const materials = await dbHelpers.find("studyMaterials", {
+      const subjects = await dbHelpers.find("subjects", {
         isActive: true,
       });
-      materials.sort((a, b) =>
-        (a.title || a.name || "").localeCompare(b.title || b.name || ""),
+      subjects.sort((a, b) =>
+        (a.name || a.title || "").localeCompare(b.name || b.title || ""),
       );
-      return res.json({ success: true, data: materials });
+      return res.json({ success: true, data: subjects });
     }
     const { limit, offset } = parsePagination(req.query);
-    const materials = await dbHelpers.find(
-      "studyMaterials",
+    const subjects = await dbHelpers.find(
+      "subjects",
       { isActive: true },
       limit,
       offset,
     );
-    res.json({ success: true, ...paginateResponse(materials, limit, offset) });
+    res.json({ success: true, ...paginateResponse(subjects, limit, offset) });
   }),
 );
 

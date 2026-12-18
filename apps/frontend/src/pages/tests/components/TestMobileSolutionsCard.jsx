@@ -40,18 +40,29 @@ const formatQuestionTimeMMSS = (rawSeconds) => {
 
 const getTimePaceMeta = (timeTaken, status, idealSec) => {
   const safeIdeal = Math.max(10, Number(idealSec || 36));
-  if (status === "skipped" && timeTaken <= 0) {
+  if (timeTaken <= 0) {
+    if (status === "skipped") {
+      return {
+        emoji: "⏱️",
+        label: "",
+        showZeroTime: true,
+        badgeCls:
+          "bg-slate-200/85 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300/80 dark:border-slate-700",
+      };
+    }
     return {
       emoji: "⏱️",
-      label: "",
+      label: "—",
+      showZeroTime: false,
       badgeCls:
-        "bg-slate-200/85 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300/80 dark:border-slate-700",
+        "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700",
     };
   }
   if (timeTaken <= safeIdeal * 0.75) {
     return {
       emoji: "⚡",
       label: "Fast",
+      showZeroTime: true,
       badgeCls:
         "bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/60",
     };
@@ -60,6 +71,7 @@ const getTimePaceMeta = (timeTaken, status, idealSec) => {
     return {
       emoji: "✅",
       label: "Within Avg",
+      showZeroTime: true,
       badgeCls:
         "bg-sky-50/90 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-800/60",
     };
@@ -67,16 +79,62 @@ const getTimePaceMeta = (timeTaken, status, idealSec) => {
   return {
     emoji: "⏳",
     label: "Late",
+    showZeroTime: true,
     badgeCls:
       "bg-amber-50/90 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/60",
   };
 };
 
+const toIdSet = (val) => {
+  const arr = Array.isArray(val) ? val : val != null && val !== "" ? [val] : [];
+  return new Set(
+    arr
+      .map((item) => (item == null ? "" : String(item).trim()))
+      .filter(Boolean),
+  );
+};
+
+const toIndexSet = (val) => {
+  const arr = Array.isArray(val) ? val : val != null && val !== "" ? [val] : [];
+  return new Set(arr.map(normalizeOptionIdx).filter((v) => v !== null));
+};
+
 const classifyQuestion = (q) => {
   const userAns =
-    q.userAnswer ?? q.selectedOption ?? q.user_answer ?? q.userChoice;
+    q.userAnswer ??
+    q.selectedOption ??
+    q.user_answer ??
+    q.userChoice ??
+    (Array.isArray(q.selectedOptionIds) && q.selectedOptionIds.length > 0
+      ? q.selectedOptionIds
+      : q.selectedOptionId);
   const isSkipped = isAttemptAnswerBlank(q, userAns);
   if (isSkipped) return "skipped";
+
+  if (typeof q.isCorrect === "boolean") {
+    return q.isCorrect ? "correct" : "wrong";
+  }
+  if (typeof q.is_correct === "boolean") {
+    return q.is_correct ? "correct" : "wrong";
+  }
+
+  const selIds = toIdSet(
+    q.selectedOptionIds ??
+      q.selected_option_ids ??
+      q.selectedOptionId ??
+      q.selected_option_id,
+  );
+  const corIds = toIdSet(
+    q.correctOptionIds ??
+      q.correct_option_ids ??
+      q.correctOptionId ??
+      q.correct_option_id,
+  );
+  if (selIds.size > 0 && corIds.size > 0) {
+    const exact =
+      selIds.size === corIds.size && [...selIds].every((id) => corIds.has(id));
+    return exact ? "correct" : "wrong";
+  }
 
   const correctAns =
     q.correctOption ??
@@ -88,12 +146,6 @@ const classifyQuestion = (q) => {
     q.correct ??
     q.answer;
 
-  if (q.isCorrect !== undefined && q.isCorrect !== null) {
-    return q.isCorrect ? "correct" : "wrong";
-  }
-  if (q.is_correct !== undefined && q.is_correct !== null) {
-    return q.is_correct ? "correct" : "wrong";
-  }
   if (correctAns !== undefined && correctAns !== null) {
     const typedMatch = matchesTypedAnswer(q, userAns, correctAns);
     if (typedMatch !== null) return typedMatch ? "correct" : "wrong";
@@ -556,13 +608,46 @@ export default function TestMobileSolutionsCard({
             const rawCorrectAns =
               item.q.correctOption ??
               item.q.correct_option ??
+              item.q.correct_option_id ??
+              item.q.correctOptionId ??
               item.q.correctAnswer ??
               item.q.correct_answer ??
               item.q.correct ??
               item.q.answer;
 
-            const userIdx = normalizeOptionIdx(rawUserAns);
-            const correctIdx = normalizeOptionIdx(rawCorrectAns);
+            const optionIdList = Array.isArray(item.q.optionIds)
+              ? item.q.optionIds
+              : Array.isArray(item.q.option_ids)
+                ? item.q.option_ids
+                : [];
+            const explicitCorrectIdSet = toIdSet(
+              item.q.correctOptionIds ??
+                item.q.correct_option_ids ??
+                item.q.correctOptionId ??
+                item.q.correct_option_id,
+            );
+            const explicitSelectedIdSet = toIdSet(
+              item.q.selectedOptionIds ??
+                item.q.selected_option_ids ??
+                item.q.selectedOptionId ??
+                item.q.selected_option_id,
+            );
+            const useCorrectIdMatch =
+              optionIdList.length > 0 && explicitCorrectIdSet.size > 0;
+            const useSelectedIdMatch =
+              optionIdList.length > 0 &&
+              explicitSelectedIdSet.size > 0 &&
+              [...explicitSelectedIdSet].some((id) =>
+                optionIdList.map(String).includes(id),
+              );
+            const selectedIdSet = useSelectedIdMatch
+              ? explicitSelectedIdSet
+              : toIdSet(rawUserAns);
+            const correctIdSet = useCorrectIdMatch
+              ? explicitCorrectIdSet
+              : toIdSet(rawCorrectAns);
+            const userIdxSet = toIndexSet(rawUserAns);
+            const correctIdxSet = toIndexSet(rawCorrectAns);
             const localizedOptions = getLocalizedField(
               item.q.options,
               language,
@@ -625,9 +710,11 @@ export default function TestMobileSolutionsCard({
                         {item.paceMeta.label && (
                           <span>{item.paceMeta.label}</span>
                         )}
-                        <span className="font-mono">
-                          {formatQuestionTimeMMSS(item.timeTaken)}
-                        </span>
+                        {item.paceMeta.showZeroTime && (
+                          <span className="font-mono">
+                            {formatQuestionTimeMMSS(item.timeTaken)}
+                          </span>
+                        )}
                       </span>
                     </div>
 
@@ -678,9 +765,22 @@ export default function TestMobileSolutionsCard({
                                   language,
                                 )
                               : String(opt);
-                          const isOptCorrect = correctIdx === optIdx;
-                          const isOptUserWrong =
-                            userIdx === optIdx && !isOptCorrect;
+                          const optId =
+                            optionIdList[optIdx] ??
+                            (typeof opt === "object" && opt !== null
+                              ? (opt.id ?? opt._id)
+                              : undefined);
+                          const optIdStr = optId != null ? String(optId) : null;
+                          const isOptCorrect = useCorrectIdMatch
+                            ? Boolean(optIdStr && correctIdSet.has(optIdStr))
+                            : Boolean(optIdStr && correctIdSet.has(optIdStr)) ||
+                              correctIdxSet.has(optIdx);
+                          const isOptSelected = useSelectedIdMatch
+                            ? Boolean(optIdStr && selectedIdSet.has(optIdStr))
+                            : Boolean(
+                                optIdStr && selectedIdSet.has(optIdStr),
+                              ) || userIdxSet.has(optIdx);
+                          const isOptUserWrong = isOptSelected && !isOptCorrect;
 
                           return (
                             <div
@@ -742,10 +842,10 @@ export default function TestMobileSolutionsCard({
                             Your Answer
                           </span>
                           <span>
-                            {rawUserAns !== undefined &&
-                            rawUserAns !== null &&
-                            rawUserAns !== ""
-                              ? String(rawUserAns)
+                            {!isAttemptAnswerBlank(item.q, rawUserAns)
+                              ? Array.isArray(rawUserAns)
+                                ? rawUserAns.join(", ")
+                                : String(rawUserAns)
                               : "Skipped"}
                           </span>
                         </div>

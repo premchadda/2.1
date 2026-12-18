@@ -112,11 +112,6 @@ router.put(
       "payment",
       "notifications",
       "allowedEmailDomains",
-      "security",
-      "appearance",
-      "payment",
-      "notifications",
-      "email",
     ];
     const allowedSettings = {};
     for (const key of ALLOWED_SETTINGS_KEYS) {
@@ -221,10 +216,11 @@ router.post(
       });
     }
 
+    const portNum = Number(smtpPort) || 587;
     const transporter = nodemailer.default.createTransport({
       host: smtpHost,
-      port: Number(smtpPort) || 587,
-      secure: false,
+      port: portNum,
+      secure: portNum === 465,
       auth: { user: smtpUsername, pass: smtpPassword },
     });
     await transporter.verify();

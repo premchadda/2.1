@@ -814,11 +814,11 @@ function DashboardContent({ user, currentUserId }) {
         st === "submitted" ||
         a.isCompleted ||
         a.is_completed ||
-        a.score !== undefined
+        (a.score !== undefined && a.score !== null)
       );
     });
 
-    const effectiveAttempts = completed.length > 0 ? completed : attemptRows;
+    const effectiveAttempts = completed;
     const totalTests = effectiveAttempts.length;
 
     let totalCorrect = 0;
@@ -830,13 +830,15 @@ function DashboardContent({ user, currentUserId }) {
     effectiveAttempts.forEach((attempt) => {
       totalCorrect += Number(attempt.correct ?? attempt.correctAnswers) || 0;
       totalWrong += Number(attempt.wrong ?? attempt.wrongAnswers) || 0;
-      totalTimeSpentSeconds += Number(
-        attempt.timeSpent ||
-          attempt.time_spent ||
-          attempt.timeTaken ||
-          attempt.duration ||
-          0,
+      const rawSeconds = Number(
+        attempt.timeSpent || attempt.time_spent || attempt.timeTaken || 0,
       );
+      totalTimeSpentSeconds +=
+        rawSeconds > 0
+          ? rawSeconds
+          : attempt.duration
+            ? Number(attempt.duration) * 60
+            : 0;
 
       const r = Number(attempt.rank);
       if (r > 0) {
@@ -882,8 +884,6 @@ function DashboardContent({ user, currentUserId }) {
       timeSpentDisplay = `${totalMinutes}m`;
     } else if (totalTimeSpentSeconds > 0) {
       timeSpentDisplay = `${totalTimeSpentSeconds}s`;
-    } else if (totalTests > 0) {
-      timeSpentDisplay = `${totalTests * 0.5}h`;
     }
 
     // Calculate streak from unique calendar days
@@ -901,9 +901,6 @@ function DashboardContent({ user, currentUserId }) {
           currentStreak++;
           cursor.setDate(cursor.getDate() - 1);
         }
-      }
-      if (currentStreak === 0 && attemptDates.size > 0) {
-        currentStreak = 1;
       }
     }
 
@@ -964,7 +961,7 @@ function DashboardContent({ user, currentUserId }) {
         ? Number(analytics.streak)
         : derivedStatsFromAttempts.streak > 0
           ? derivedStatsFromAttempts.streak
-          : Number(user?.streak) || (testsTaken > 0 ? 1 : 0);
+          : Number(user?.streak) || 0;
 
     return {
       testsTaken,

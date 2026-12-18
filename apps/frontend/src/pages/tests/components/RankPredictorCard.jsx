@@ -21,10 +21,12 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
   const observedRank =
     !isSimulating && Number(result?.rank) > 0 ? Number(result.rank) : null;
 
-  const markerPct = Math.max(
-    0,
-    Math.min(100, (displayScore / safeMaxScore) * 100),
-  );
+  const sliderMin = Math.min(0, Math.floor(actualScore));
+  const sliderSpan = Math.max(1, safeMaxScore - sliderMin);
+  const toTrackPct = (value) =>
+    Math.max(0, Math.min(100, ((value - sliderMin) / sliderSpan) * 100));
+
+  const markerPct = toTrackPct(displayScore);
   const cutoffScore =
     result?.cutoffData?.categoryCutoff !== null &&
     result?.cutoffData?.categoryCutoff !== undefined
@@ -39,11 +41,9 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
     const count = 10;
     return Array.from({ length: count + 1 }, (_, i) => ({
       pct: (i / count) * 100,
-      label: Math.round((i / count) * safeMaxScore),
+      label: Math.round(sliderMin + (i / count) * (safeMaxScore - sliderMin)),
     }));
-  }, [safeMaxScore]);
-
-  const sliderMin = Math.min(0, Math.floor(actualScore));
+  }, [sliderMin, safeMaxScore]);
 
   const updateFromClientX = (clientX) => {
     const el = trackRef.current;
@@ -156,21 +156,21 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
 
               {/* Track + Benchmark Pins */}
               <div className="relative h-2.5 rounded-full bg-gradient-to-r from-rose-200/70 via-amber-200/70 to-emerald-300/80 dark:from-rose-950/60 dark:via-amber-950/50 dark:to-emerald-950/60 border border-slate-200/80 dark:border-slate-700/70">
-                {cutoffScore !== null && cutoffScore > 0 && (
+                {cutoffScore !== null && cutoffScore > sliderMin && (
                   <div
                     title={`Cutoff: ${cutoffScore}`}
                     className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-1.5 h-4 rounded-full bg-amber-500 border border-white dark:border-slate-900"
                     style={{
-                      left: `${Math.max(0, Math.min(100, (cutoffScore / safeMaxScore) * 100))}%`,
+                      left: `${toTrackPct(cutoffScore)}%`,
                     }}
                   />
                 )}
-                {topperScore !== null && topperScore > 0 && (
+                {topperScore !== null && topperScore > sliderMin && (
                   <div
                     title={`Topper Score: ${topperScore}`}
                     className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-600 border-2 border-white dark:border-slate-900"
                     style={{
-                      left: `${Math.max(0, Math.min(100, (topperScore / safeMaxScore) * 100))}%`,
+                      left: `${toTrackPct(topperScore)}%`,
                     }}
                   />
                 )}

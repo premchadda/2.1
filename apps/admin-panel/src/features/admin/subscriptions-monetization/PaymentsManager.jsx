@@ -20,6 +20,8 @@ const STATUS_STYLES = {
   failed: "bg-red-100 dark:bg-red-900/30 text-red-700",
   pending: "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700",
   refunded: "bg-purple-100 dark:bg-purple-900/30 text-purple-700",
+  partially_refunded:
+    "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300",
 };
 
 const STATUS_ICONS = {
@@ -27,6 +29,7 @@ const STATUS_ICONS = {
   failed: XCircle,
   pending: Clock,
   refunded: RefreshCw,
+  partially_refunded: RefreshCw,
 };
 
 const STATUS_OPTIONS = [
@@ -67,6 +70,7 @@ export default function PaymentsManager() {
   const [refundTarget, setRefundTarget] = useState(null);
   const [refunding, setRefunding] = useState(false);
   const debounceRef = useRef(null);
+  const didMountFiltersRef = useRef(false);
 
   const fetchTransactions = useCallback(
     async (pageToFetch, searchToUse, statusToUse) => {
@@ -110,10 +114,14 @@ export default function PaymentsManager() {
 
   useEffect(() => {
     fetchStats();
-    fetchTransactions(1, "", "");
-  }, [fetchStats, fetchTransactions]);
+  }, [fetchStats]);
 
   useEffect(() => {
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
+      fetchTransactions(1, search, statusFilter);
+      return;
+    }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       setPage(1);
@@ -438,7 +446,8 @@ export default function PaymentsManager() {
                         {formatDate(txn.createdAt)}
                       </td>
                       <td className="px-4 py-4 text-right">
-                        {txn.status === "success" ? (
+                        {txn.status === "success" ||
+                        txn.status === "partially_refunded" ? (
                           <button
                             onClick={() => setRefundTarget(txn)}
                             className="px-3 py-1.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-700 rounded-lg hover:bg-red-200 transition"

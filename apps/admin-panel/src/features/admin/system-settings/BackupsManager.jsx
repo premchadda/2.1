@@ -113,11 +113,14 @@ export default function BackupsManager() {
         response.data instanceof Blob
       ) {
         const text = await response.data.text();
+        let json = null;
         try {
-          const json = JSON.parse(text);
-          throw { response: { data: json } };
+          json = JSON.parse(text);
         } catch (_ignored) {
-          // JSON parse failed — response is not JSON, treat as blob error downstream
+          // JSON parse failed — response is not valid JSON
+        }
+        if (json) {
+          throw { response: { data: json } };
         }
       }
       const url = window.URL.createObjectURL(new Blob([response.data]));
@@ -137,7 +140,10 @@ export default function BackupsManager() {
       if (isForbidden(error)) {
         toast.error("Admin privilege required to download backups");
       } else {
-        toast.error("Failed to download backup. File may not be available.");
+        toast.error(
+          error?.response?.data?.message ||
+            "Failed to download backup. File may not be available.",
+        );
       }
     } finally {
       setDownloading(null);

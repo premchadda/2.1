@@ -206,6 +206,33 @@ export default function Settings() {
   const [twoFARegenerating, setTwoFARegenerating] = useState(false);
   const [twoFADisabling, setTwoFADisabling] = useState(false);
   const [showTwoFABackupCodes, setShowTwoFABackupCodes] = useState(false);
+  const [regeneratedBackupCodes, setRegeneratedBackupCodes] = useState([]);
+  const [twoFAQrDataUrl, setTwoFAQrDataUrl] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const uri = twoFAEnrollment?.otpauthUri;
+    if (!uri) {
+      setTwoFAQrDataUrl("");
+      return undefined;
+    }
+    import("qrcode")
+      .then((mod) =>
+        (mod.default || mod).toDataURL(uri, { width: 180, margin: 1 }),
+      )
+      .then((url) => {
+        if (active) setTwoFAQrDataUrl(url);
+      })
+      .catch((err) => {
+        if (active) {
+          setTwoFAQrDataUrl("");
+          logger.error("Failed to generate local 2FA QR:", err?.message ?? err);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [twoFAEnrollment?.otpauthUri]);
 
   const fetchTwoFAStatus = useCallback(async () => {
     try {
@@ -225,8 +252,9 @@ export default function Settings() {
       const res = await authAPI.twoFactorEnroll();
       const data = res.data?.data;
       setTwoFAEnrollment(data);
+      setRegeneratedBackupCodes([]);
       setShowTwoFABackupCodes(true);
-      toast.success("Scan the QR code with your authenticator app");
+      toast.success("Add the setup key to your authenticator app");
     } catch (err) {
       toast.error(getErrorMessage(err) || "Failed to start 2FA enrollment");
     } finally {
@@ -245,6 +273,7 @@ export default function Settings() {
       await authAPI.twoFactorVerify(twoFAVerifyToken.trim());
       toast.success("Two-factor authentication enabled");
       setTwoFAEnrollment(null);
+      setRegeneratedBackupCodes([]);
       setTwoFAVerifyToken("");
       setShowTwoFABackupCodes(false);
       fetchTwoFAStatus();
@@ -269,14 +298,23 @@ export default function Settings() {
     try {
       setTwoFARegenerating(true);
       const res = await authAPI.twoFactorRegenerateBackupCodes();
-      const codes = res.data?.data?.backupCodes;
+      const codes = Array.isArray(res.data?.data?.backupCodes)
+        ? res.data.data.backupCodes
+        : [];
+      setRegeneratedBackupCodes(codes);
       setTwoFAEnrollment((prev) =>
         prev ? { ...prev, backupCodes: codes } : prev,
       );
       setShowTwoFABackupCodes(true);
-      toast.success(
-        "New backup codes generated. Save them now — old codes no longer work.",
-      );
+      if (codes.length > 0) {
+        toast.success(
+          "New backup codes generated. Save them now — old codes no longer work.",
+        );
+      } else {
+        toast.error(
+          "Backup codes were regenerated, but none were returned. Please try again.",
+        );
+      }
     } catch (err) {
       toast.error(getErrorMessage(err) || "Failed to regenerate backup codes");
     } finally {
@@ -297,6 +335,7 @@ export default function Settings() {
       await authAPI.twoFactorDisable();
       toast.success("Two-factor authentication disabled");
       setTwoFAEnrollment(null);
+      setRegeneratedBackupCodes([]);
       setShowTwoFABackupCodes(false);
       fetchTwoFAStatus();
     } catch (err) {
@@ -309,6 +348,31 @@ export default function Settings() {
   const copyToClipboard = (text) => {
     navigator.clipboard?.writeText(text);
     toast.success("Copied to clipboard");
+  };
+
+  const downloadBackupCodes = (codes) => {
+    if (!codes?.length) return;
+    try {
+      const content = [
+        "Trstprep Two-Factor Authentication Backup Codes",
+        "Each code can be used once. Keep these safe.",
+        "",
+        ...codes,
+      ].join("\n");
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "trstprep-2fa-backup-codes.txt";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Backup codes downloaded");
+    } catch (err) {
+      logger.error("Failed to download backup codes:", err?.message ?? err);
+      toast.error("Could not download backup codes. Use Copy all instead.");
+    }
   };
 
   // URL search params sync handler
@@ -1103,7 +1167,7 @@ export default function Settings() {
                           htmlFor="target-exam-and-bio"
                           className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider"
                         >
-                          Target Exam & Bio
+                          Target Exam &amp; Bio
                         </label>
                         <span className="text-[10px] text-slate-400">
                           {profileForm.bio.length} / 250
@@ -1585,6 +1649,63 @@ export default function Settings() {
                           Disable 2FA
                         </button>
                       </div>
+                      {regeneratedBackupCodes.length > 0 && (
+                        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div className="flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <p className="text-sm font-bold text-amber-800 dark:text-amber-300">
+                                Save these new backup codes now
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyToClipboard(
+                                    regeneratedBackupCodes.join("\n"),
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                Copy all
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadBackupCodes(regeneratedBackupCodes)
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Download .txt
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRegeneratedBackupCodes([])}
+                                className="px-2.5 py-1 rounded-lg text-xs font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                          <p className="text-xs text-amber-700 dark:text-amber-400 mb-3">
+                            Previous backup codes no longer work. Each code can
+                            be used once if you lose your authenticator app.
+                          </p>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {regeneratedBackupCodes.map((code) => (
+                              <code
+                                key={code}
+                                className="text-xs bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg font-mono tracking-wider border border-amber-200 dark:border-amber-800 text-center"
+                              >
+                                {code}
+                              </code>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : !twoFAEnrollment ? (
                     <div className="space-y-3">
@@ -1617,51 +1738,42 @@ export default function Settings() {
                   ) : (
                     <div className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700 min-h-[200px]">
-                          {twoFAEnrollment?.otpauthUri ? (
-                            <img
-                              alt="2FA QR code"
-                              loading="lazy"
-                              decoding="async"
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(twoFAEnrollment.otpauthUri)}`}
-                              className="w-44 h-44 rounded-xl bg-white p-2 shadow-sm"
-                            />
-                          ) : (
-                            <div
-                              className="w-44 h-44 rounded-xl p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col justify-between shadow-sm"
-                              role="status"
-                              aria-busy="true"
-                              aria-label="Generating 2FA QR code"
-                            >
-                              <span className="sr-only">Generating QR...</span>
-                              <div
-                                aria-hidden="true"
-                                className="flex justify-between"
-                              >
-                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
-                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
-                              </div>
-                              <div
-                                aria-hidden="true"
-                                className="h-12 w-full rounded-md skeleton-enhanced"
+                        <div className="flex flex-col items-center justify-center p-5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700 min-h-[200px] text-center">
+                          {twoFAQrDataUrl ? (
+                            <>
+                              <img
+                                src={twoFAQrDataUrl}
+                                alt="Two-factor authentication QR code"
+                                width={180}
+                                height={180}
+                                className="rounded-xl bg-white p-1.5 border border-slate-200"
                               />
-                              <div
-                                aria-hidden="true"
-                                className="flex justify-between items-end"
-                              >
-                                <div className="w-8 h-8 rounded-md skeleton-enhanced" />
-                                <div className="w-14 h-5 rounded skeleton-enhanced" />
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5 max-w-[240px] leading-relaxed">
+                                Generated locally in your browser — your secret
+                                key never leaves your device.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 mb-3">
+                                <QrCode className="w-7 h-7" />
                               </div>
-                            </div>
+                              <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                                Enter setup key manually
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 max-w-[240px] leading-relaxed">
+                                To keep your secret key private, it is never
+                                sent to a third-party QR service. Copy the setup
+                                key into Google Authenticator / Authy or use the
+                                link.
+                              </p>
+                            </>
                           )}
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 text-center">
-                            Scan with Google Authenticator / Authy
-                          </p>
                         </div>
                         <div className="space-y-3">
                           <div>
                             <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
-                              Manual secret (if you cannot scan)
+                              Manual setup key
                             </label>
                             <div className="flex items-center gap-2">
                               <code className="flex-1 text-xs bg-slate-100 dark:bg-slate-800 p-2.5 rounded-xl font-mono break-all border border-slate-200 dark:border-slate-700">
@@ -1679,16 +1791,33 @@ export default function Settings() {
                               </button>
                             </div>
                           </div>
-                          <a
-                            href={twoFAEnrollment.otpauthUri}
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" /> Open in
-                            authenticator app
-                          </a>
+                          {twoFAEnrollment?.otpauthUri && (
+                            <div className="space-y-2">
+                              <div className="flex items-center gap-2">
+                                <a
+                                  href={twoFAEnrollment.otpauthUri}
+                                  className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" /> Open
+                                  in authenticator app
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyToClipboard(twoFAEnrollment.otpauthUri)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300"
+                                  aria-label="Copy otpauth URI"
+                                >
+                                  <Copy className="w-3 h-3" /> Copy URI
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            After scanning, enter the 6-digit code below to
-                            confirm and activate.
+                            After adding the account to your authenticator app,
+                            enter the 6-digit code below to confirm and
+                            activate.
                           </p>
                         </div>
                       </div>
@@ -2003,7 +2132,7 @@ export default function Settings() {
                         </h3>
                       </div>
                       <p className="text-xs sm:text-sm text-indigo-200/90 font-medium">
-                        All-in-one preparation pass for 50+ Central & State
+                        All-in-one preparation pass for 50+ Central &amp; State
                         Exams
                       </p>
                     </div>

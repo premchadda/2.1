@@ -97,21 +97,21 @@ const defaultStatementTimeout = isDev ? 30000 : 15000;
 // as a placeholder GUC even when pgvector is absent on self-hosted DBs).
 const vectorSessionOptions = "-c hnsw.ef_search=100";
 
-// Primary pool (read/write) - max 8 connections to stay within Supabase session pool limit (15)
+// Primary pool (read/write) - max 10 connections to stay within Supabase session pool limit (15)
 const writePool = new Pool({
   connectionString: writeConnectionUrl,
   ssl: sslConfig,
   options: vectorSessionOptions,
   connectionTimeoutMillis: parsePositiveInt(
     process.env.PG_CONNECTION_TIMEOUT_MS,
-    20000,
+    10000,
   ),
   idleTimeoutMillis: parsePositiveInt(process.env.PG_IDLE_TIMEOUT_MS, 60000),
   query_timeout: parsePositiveInt(
     process.env.PG_QUERY_TIMEOUT_MS,
     defaultQueryTimeout,
   ),
-  max: parsePositiveInt(process.env.PG_POOL_MAX, 20),
+  max: parsePositiveInt(process.env.PG_POOL_MAX, 10),
   keepAlive: true,
   application_name: "trstprep-backend-write",
   statement_timeout: parsePositiveInt(
@@ -130,7 +130,7 @@ const readPool =
         options: vectorSessionOptions,
         connectionTimeoutMillis: parsePositiveInt(
           process.env.PG_CONNECTION_TIMEOUT_MS,
-          20000,
+          10000,
         ),
         idleTimeoutMillis: parsePositiveInt(
           process.env.PG_IDLE_TIMEOUT_MS,
@@ -140,7 +140,7 @@ const readPool =
           process.env.PG_QUERY_TIMEOUT_MS,
           defaultQueryTimeout,
         ),
-        max: parsePositiveInt(process.env.PG_READ_POOL_MAX, 12),
+        max: parsePositiveInt(process.env.PG_READ_POOL_MAX, 8),
         keepAlive: true,
         application_name: "trstprep-backend-read",
         statement_timeout: parsePositiveInt(
@@ -402,7 +402,6 @@ export function createMigrationPool() {
   });
   return migrationPool;
 }
-
 
 /**
  * Sets transaction-local service-role GUCs on a worker transaction client so

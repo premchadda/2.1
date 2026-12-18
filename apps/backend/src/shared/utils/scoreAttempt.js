@@ -61,41 +61,85 @@ export function normalizeScorerOption(value) {
   return null;
 }
 
+const parseFiniteNumber = (value) => {
+  if (
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    typeof value === "boolean"
+  ) {
+    return null;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+
+/**
+ * Safely resolve negative marking penalty from a test/config object.
+ * - `false` disables negative marking (`0`)
+ * - `true` falls through to explicit numeric fields (`negativeMarks`, `negative_marks`, junction fields), else `defaultFallback`
+ * - finite numeric >= 0 is returned directly
+ * - missing/empty/NaN values fall through to explicit fields, else `defaultFallback`
+ */
+export function resolveNegativeMarking(
+  source = {},
+  defaultFallback = undefined,
+) {
+  if (!source || typeof source !== "object") return defaultFallback;
+  const rawFlag = source.negativeMarking ?? source.negative_marking;
+  if (rawFlag === false) return 0;
+
+  if (rawFlag !== true) {
+    const flagNum = parseFiniteNumber(rawFlag);
+    if (flagNum !== null) return Math.max(0, flagNum);
+  }
+
+  const explicitNum =
+    parseFiniteNumber(source.negativeMarks) ??
+    parseFiniteNumber(source.negative_marks) ??
+    parseFiniteNumber(source.junctionNegMarks) ??
+    parseFiniteNumber(source.junction_neg_marks);
+  if (explicitNum !== null) return Math.max(0, explicitNum);
+
+  return defaultFallback;
+}
+
 export function resolveQuestionMarks(question, testDefaults = {}) {
-  const positive = Number(
-    question?.junctionMarks ??
-      question?.junction_marks ??
-      question?.marks ??
-      question?.positiveMarks ??
-      question?.positive_marks ??
-      testDefaults?.marksPerQuestion ??
-      testDefaults?.positiveMarks ??
-      testDefaults?.positive_marks ??
-      testDefaults?.marks ??
-      2,
-  );
+  const positiveCandidate =
+    parseFiniteNumber(question?.junctionMarks) ??
+    parseFiniteNumber(question?.junction_marks) ??
+    parseFiniteNumber(question?.marks) ??
+    parseFiniteNumber(question?.positiveMarks) ??
+    parseFiniteNumber(question?.positive_marks) ??
+    parseFiniteNumber(testDefaults?.marksPerQuestion) ??
+    parseFiniteNumber(testDefaults?.marks_per_question) ??
+    parseFiniteNumber(testDefaults?.positiveMarks) ??
+    parseFiniteNumber(testDefaults?.positive_marks) ??
+    parseFiniteNumber(testDefaults?.marks);
+  const positive = positiveCandidate !== null ? positiveCandidate : 2;
+
+  const defaultNegative =
+    positive === 2
+      ? 0.5
+      : positive === 1
+        ? 0.33
+        : Number((positive * 0.25).toFixed(2));
 
   // `0` is a valid configuration: it means negative marking is disabled.
-  // Using nullish coalescing `??` prevents 0 from being overridden by fallbacks.
-  const configuredNegative =
-    question?.negativeMarks ??
-    question?.negative_marks ??
-    question?.junctionNegMarks ??
-    question?.junction_neg_marks ??
-    testDefaults?.negativeMarking ??
-    testDefaults?.negativeMarks ??
-    testDefaults?.negative_marks;
+  // Explicit question-level penalty wins over test defaults.
+  const questionNeg =
+    parseFiniteNumber(question?.negativeMarks) ??
+    parseFiniteNumber(question?.negative_marks) ??
+    parseFiniteNumber(question?.junctionNegMarks) ??
+    parseFiniteNumber(question?.junction_neg_marks) ??
+    (question?.negativeMarking === false || question?.negative_marking === false
+      ? 0
+      : null);
 
   const negative =
-    configuredNegative !== undefined &&
-    configuredNegative !== null &&
-    configuredNegative !== ""
-      ? Math.max(0, Number(configuredNegative))
-      : positive === 2
-        ? 0.5
-        : positive === 1
-          ? 0.33
-          : Number((positive * 0.25).toFixed(2));
+    questionNeg !== null
+      ? Math.max(0, questionNeg)
+      : resolveNegativeMarking(testDefaults, defaultNegative);
 
   return { positive, negative };
 }
@@ -173,6 +217,20 @@ export function scoreMcqAnswer({
   negative = 0.5,
   allowPartial = false,
 }) {
+  if (
+    selectedOption === -1 ||
+    (typeof selectedOption === "string" && selectedOption.trim() === "-1")
+  ) {
+    return {
+      delta: 0,
+      correct: 0,
+      wrong: 0,
+      unattempted: 1,
+      isCorrect: false,
+      isWrong: false,
+    };
+  }
+
   const normSelectedIds = normalizeIdList(selectedOptionIds);
   const normCorrectIds = normalizeIdList(correctOptionIds);
   if (normSelectedIds.length && normCorrectIds.length) {
@@ -186,7 +244,8 @@ export function scoreMcqAnswer({
   const normSelected = normalizeScorerOption(selectedOption);
   const normCorrect = normalizeScorerOption(correctOption);
 
-  if (normSelected === null) {
+  // Treat missing/unparseable answer key as ungraded (never penalize the learner).
+  if (normSelected === null || normCorrect === null) {
     return {
       delta: 0,
       correct: 0,
@@ -348,13 +407,46 @@ export function scoreQuestionAnswer({
   }
 
   const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-  const isCorrect =
-    type === "numeric"
-      ? decimal.test(selected) &&
-        decimal.test(key) &&
-        Number.isFinite(Number(selected)) &&
-        Number(selected) === Number(key)
-      : key !== "" && key !== null && selected === key;
+  if (
+    key === null ||
+    key === "" ||
+    (type === "numeric" &&
+      (!decimal.test(key) || !Number.isFinite(Number(key))))
+  ) {
+    return {
+      delta: 0,
+      correct: 0,
+      wrong: 0,
+      unattempted: 1,
+      isCorrect: false,
+      isWrong: false,
+    };
+  }
+
+  const normalizeDecimal = (raw) => {
+    if (/[eE]/.test(raw)) return null;
+    const sign = raw.startsWith("-") ? "-" : "";
+    const unsigned = raw.replace(/^[+-]/, "");
+    const [intRaw = "0", fracRaw = ""] = unsigned.split(".");
+    const intPart = intRaw.replace(/^0+/, "") || "0";
+    const fracPart = fracRaw.replace(/0+$/, "");
+    if (intPart === "0" && fracPart === "") return "0";
+    return fracPart ? `${sign}${intPart}.${fracPart}` : `${sign}${intPart}`;
+  };
+
+  let isCorrect = false;
+  if (type === "numeric") {
+    if (decimal.test(selected) && Number.isFinite(Number(selected))) {
+      const selNorm = normalizeDecimal(selected);
+      const keyNorm = normalizeDecimal(key);
+      isCorrect =
+        selNorm !== null && keyNorm !== null
+          ? selNorm === keyNorm
+          : Number(selected) === Number(key);
+    }
+  } else {
+    isCorrect = selected === key;
+  }
   return {
     delta: isCorrect ? positive : negative === 0 ? 0 : -negative,
     correct: Number(isCorrect),

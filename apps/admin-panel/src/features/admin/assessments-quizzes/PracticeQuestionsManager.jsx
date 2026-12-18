@@ -1219,7 +1219,7 @@ export default function PracticeQuestionsManager() {
                 Practice Question Bank
               </h1>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                Manage subject-wise, chapter-wise & topic-wise adaptive
+                Manage subject-wise, chapter-wise &amp; topic-wise adaptive
                 questions for Practice Lab
               </p>
             </div>

@@ -249,6 +249,8 @@ export function readRecordedNumber(...values) {
 export function getRecordedMarking(question, test) {
   return {
     positive: readRecordedNumber(
+      question?.junctionMarks,
+      question?.junction_marks,
       question?.marks,
       question?.positiveMarks,
       question?.positive_marks,
@@ -258,8 +260,12 @@ export function getRecordedMarking(question, test) {
       test?.positive_marks,
     ),
     negative: readRecordedNumber(
+      question?.junctionNegMarks,
+      question?.junction_neg_marks,
       question?.negativeMarks,
       question?.negative_marks,
+      question?.negativeMarking,
+      question?.negative_marking,
       test?.negativeMarking,
       test?.negative_marking,
       test?.negativeMarks,
@@ -274,6 +280,16 @@ export function getRecordedMaxScore(test) {
     test?.totalMarks,
     test?.total_marks,
   );
+  if (saved !== null && saved > 0) return saved;
+  if (Array.isArray(test?.questions) && test.questions.length > 0) {
+    const questionMarks = test.questions.map(
+      (q) => getRecordedMarking(q, test).positive,
+    );
+    if (questionMarks.every((m) => m !== null)) {
+      const sum = questionMarks.reduce((total, m) => total + m, 0);
+      if (sum > 0) return Number(sum.toFixed(2));
+    }
+  }
   if (saved !== null) return saved;
   const count = readRecordedNumber(test?.totalQuestions, test?.total_questions);
   const { positive } = getRecordedMarking(null, test);
@@ -285,12 +301,20 @@ export function getRecordedQuestionScore(question, test, { skipped, correct }) {
   const saved = readRecordedNumber(
     question?.marksObtained,
     question?.marks_obtained,
+    question?.marksAwarded,
+    question?.marks_awarded,
     question?.earnedMarks,
     question?.earned_marks,
   );
   if (saved !== null) return saved;
   const { positive, negative } = getRecordedMarking(question, test);
-  return correct ? positive : negative === null ? null : -Math.abs(negative);
+  return correct
+    ? positive
+    : negative === null
+      ? null
+      : negative === 0
+        ? 0
+        : -Math.abs(negative);
 }
 
 export function getRecordedInstructionSections(test, count, sectional) {

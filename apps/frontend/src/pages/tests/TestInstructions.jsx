@@ -16,6 +16,7 @@ import {
   getAttemptQuestions,
   apiClient,
   getErrorDetails,
+  getErrorMessage,
   getErrorStatus,
   testsAPI,
 } from "../../shared/lib/dataService";
@@ -295,7 +296,7 @@ function TestInstructions() {
       fetchData();
     }
     return () => controller.abort();
-  }, [testId, seriesId, viewerId]);
+  }, [testId, seriesId, viewerId, navigate]);
 
   // Pro & Free access resolution
   const entitlement = useMemo(() => {
@@ -363,8 +364,23 @@ function TestInstructions() {
             isReattempt,
           };
         } catch (err) {
-          if (import.meta.env.DEV) logger.warn("Preload test error:", err);
-          return null;
+          const isCanceled =
+            err?.name === "AbortError" ||
+            err?.name === "CanceledError" ||
+            err?.code === "ERR_CANCELED";
+          if (!isCanceled) {
+            logger.warn("Start test error:", err);
+          }
+          return {
+            startError: isCanceled
+              ? null
+              : getErrorMessage(err) ||
+                err?.message ||
+                (isHindi
+                  ? "टेस्ट शुरू करने में विफल। कृपया पुनः प्रयास करें।"
+                  : "Failed to start test. Please try again."),
+            canceled: isCanceled,
+          };
         }
       })();
 
@@ -394,7 +410,13 @@ function TestInstructions() {
           ? await prefetchPromiseRef.current
           : null;
         if (!isSubscribed) return;
+        prefetchPromiseRef.current = null;
         setCountdown(null);
+        if (preloaded?.canceled) return;
+        if (preloaded?.startError) {
+          toast.error(preloaded.startError, { id: "start-test-error" });
+          return;
+        }
         const targetTestId =
           test?.public_id || test?.publicId || test?.public_id_uuid || testId;
         const searchParams = new URLSearchParams(location.search);
@@ -414,7 +436,7 @@ function TestInstructions() {
         } else if (seriesId) {
           targetUrl = `/test/${seriesId}/${targetTestId}?${searchParams.toString()}`;
         } else {
-          targetUrl = `/tests/${targetTestId}?${searchParams.toString()}`;
+          targetUrl = `/test/${test?.seriesId || test?.series_id || "default"}/${targetTestId}?${searchParams.toString()}`;
         }
         navigate(targetUrl, {
           replace: true,

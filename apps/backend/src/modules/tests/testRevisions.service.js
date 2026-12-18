@@ -203,11 +203,21 @@ export const ensureInitialRevision = async (client, testId, userId = null) => {
   return publishTestRevision(client, testId, userId, { source: "backfill" });
 };
 
-export const getTestRevisionById = async (client, revisionId) => {
+export const getTestRevisionById = async (
+  client,
+  revisionId,
+  { includePlacements = true } = {},
+) => {
   if (!revisionId) return null;
-  const { rows } = await client.query(
-    "SELECT * FROM test_revisions WHERE id = $1",
-    [revisionId],
-  );
+  const sql = includePlacements
+    ? "SELECT * FROM test_revisions WHERE id = $1"
+    : `SELECT id, test_id, version_number, status, changed_by, created_at,
+              CASE
+                WHEN jsonb_typeof(snapshot) = 'object' THEN snapshot - 'placements'
+                ELSE snapshot
+              END AS snapshot
+       FROM test_revisions
+       WHERE id = $1`;
+  const { rows } = await client.query(sql, [revisionId]);
   return rows[0] || null;
 };

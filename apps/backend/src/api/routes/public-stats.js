@@ -17,12 +17,7 @@ const optionalNumber = (value) =>
     ? null
     : Number(value);
 
-// Public counters are computed from the catalog, not from marketing estimates
-// or sums of enrollments/attempts that count the same learner many times.
-router.get("/", responseCache("public-stats-v2", 600), async (_req, res) => {
-  try {
-    const [countsRes, settingsList] = await Promise.all([
-      pool.query(`
+const buildPublicStatsQuery = (usersExpr) => `
         WITH catalog_tests AS (
           SELECT t.exam_id, t.is_pyq, t.tags, t.is_live,
                  LOWER(CONCAT_WS(' ', t.type, t.test_type, t.category, t.sub_category)) AS classification
@@ -37,10 +32,7 @@ router.get("/", responseCache("public-stats-v2", 600), async (_req, res) => {
           SELECT exam_id, COUNT(*)::int AS total FROM catalog_series GROUP BY exam_id
         )
         SELECT
-          (SELECT COUNT(*)::int FROM users u
-             WHERE (to_jsonb(u)->>'is_deleted') IS DISTINCT FROM 'true'
-               AND (to_jsonb(u)->>'is_active') IS DISTINCT FROM 'false'
-               AND COALESCE(to_jsonb(u)->>'role', 'user') NOT IN ('admin', 'super_admin', 'staff')) AS users,
+          ${usersExpr} AS users,
           (SELECT COUNT(*)::int FROM catalog_series) AS test_series,
           (SELECT COUNT(*)::int FROM catalog_tests) AS tests,
           (SELECT COUNT(*)::int FROM catalog_tests t
@@ -48,7 +40,7 @@ router.get("/", responseCache("public-stats-v2", 600), async (_req, res) => {
                AND NOT COALESCE(t.tags && ARRAY['pyp', 'pyq', 'previous-year', 'quiz', 'live-tests']::text[], false)
                AND t.classification ~ '(^|[^a-z])mock([^a-z]|$)'
                AND t.classification !~ '(^|[^a-z])(pyps?|pyqs?|previous[ -]year|quiz(z?es)?|live)([^a-z]|$)') AS mock_tests,
-          (SELECT COUNT(*)::int FROM questions WHERE is_active = true AND NOT COALESCE(is_deleted, false)) AS questions,
+          (SELECT COUNT(*)::int FROM questions WHERE is_active = true AND status = 'active' AND NOT COALESCE(is_deleted, false)) AS questions,
           (SELECT COUNT(*)::int FROM exam_categories ec
              WHERE (to_jsonb(ec)->>'is_active') IS DISTINCT FROM 'false'
                AND (to_jsonb(ec)->>'is_deleted') IS DISTINCT FROM 'true') AS exam_categories,
@@ -63,7 +55,32 @@ router.get("/", responseCache("public-stats-v2", 600), async (_req, res) => {
                         LEFT JOIN series_by_exam se ON se.exam_id::text = e.id::text
            WHERE (to_jsonb(e)->>'is_active') IS DISTINCT FROM 'false'
              AND (to_jsonb(e)->>'is_deleted') IS DISTINCT FROM 'true') AS exam_totals
-      `),
+      `;
+
+const USERS_COUNT_FALLBACK_EXPR = `(SELECT COUNT(*)::int FROM users u
+             WHERE (to_jsonb(u)->>'is_deleted') IS DISTINCT FROM 'true'
+               AND (to_jsonb(u)->>'is_active') IS DISTINCT FROM 'false'
+               AND COALESCE(to_jsonb(u)->>'role', 'user') NOT IN ('admin', 'super_admin', 'staff'))`;
+
+const queryPublicStats = async () => {
+  try {
+    return await pool.query(
+      buildPublicStatsQuery("public.count_active_learners()"),
+    );
+  } catch (error) {
+    if (error?.code === "42883") {
+      return pool.query(buildPublicStatsQuery(USERS_COUNT_FALLBACK_EXPR));
+    }
+    throw error;
+  }
+};
+
+// Public counters are computed from the catalog, not from marketing estimates
+// or sums of enrollments/attempts that count the same learner many times.
+router.get("/", responseCache("public-stats-v2", 600), async (_req, res) => {
+  try {
+    const [countsRes, settingsList] = await Promise.all([
+      queryPublicStats(),
       dbHelpers.find("appSettings").catch(() => []),
     ]);
 

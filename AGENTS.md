@@ -53,18 +53,19 @@ and cross-cutting connections.
 
 These are real, graph-surfaced landmines. Check them every session:
 
-1. **Active credential / PII leaks in git history**
-   (`docs/SECURITY_AI_REMEDIATION.md`, `docs/SECURITY_POSTURE.md`, `.github/workflows/data-guard.yml`)
-   - `apps/backend/.env` with Supabase `DATABASE_URL`, `JWT_SECRET` /
-     `JWT_REFRESH_SECRET`, Razorpay keys was committed → DB takeover + JWT
-     forgery risk. Never log, echo, or commit secrets. (The file is untracked
-     now, but history still holds it — rotation + `git filter-repo` scrub per
-     `docs/REMEDIATION_PLAN.md` Phase 0/2.1 stays OPEN.)
+1. **Credential / PII hygiene & historical exposure notes**
+   (`docs/SECURITY_AI_REMEDIATION.md`, `docs/SECURITY_POSTURE.md`, `docs/TRSTPREP_SECURITY_AUDIT_2026-11-13.md`, `.github/workflows/data-guard.yml`)
+   - Earlier docs reported `apps/backend/.env` and `M3 Key.txt` in git history.
+     Re-verified on 2026-12-18 across the full 593-commit history
+     (`is-shallow-repository = false`): **0 commits** contain any `.env` file
+     (other than `.env.example`) or `M3 Key.txt` — consistent with
+     `docs/TRSTPREP_SECURITY_AUDIT_2026-11-13.md` (either history was previously
+     rewritten/replaced or earlier notes were stale). Never log, echo, or commit
+     secrets; treat pre-rewrite credential rotation as an ops attestation per
+     `docs/REMEDIATION_PLAN.md` `T0.6`.
    - Legacy `test_attempts` data (528 rows, later converted to a VIEW in
-     migrations 039/048) + 196 real user IDs (Indian names) were
-     committed → DPDP Act 2023 "Notice" obligation.
-   - A MiniMax key was committed in a since-removed `M3 Key.txt`; verify any
-     key you might read is rotated, not live.
+     migrations 039/048) + 196 real user IDs (Indian names) were flagged in
+     earlier audits → keep DPDP Act 2023 "Notice" obligations verified.
    - Guard rails: `.gitignore` + pre-commit PII hook + CI `data-guard.yml`
      (fails build on PII keys). After any secret touch, run
      `git filter-repo` scrub + rotation runbook.

@@ -27,7 +27,7 @@ import { apiClient as api } from "../../../shared/lib/dataService";
 
 function SystemHealthMonitor() {
   const [health, setHealth] = useState({
-    status: "healthy",
+    status: "unknown",
     uptime: "0h 0m",
     lastChecked: new Date().toISOString(),
     services: [],
@@ -129,19 +129,31 @@ function SystemHealthMonitor() {
         services: [
           {
             name: "API Server",
-            status: "operational",
+            status:
+              data.status === "healthy"
+                ? "operational"
+                : data.status === "degraded"
+                  ? "degraded"
+                  : data.status
+                    ? "down"
+                    : "unknown",
             latency: `${latency}ms`,
             uptime: formatUptime(data.uptime),
           },
           {
             name: "Database",
-            status: data.database === "connected" ? "operational" : "down",
+            status:
+              data.database === "connected"
+                ? "operational"
+                : data.database
+                  ? "down"
+                  : "unknown",
             latency: dbResponseTime ? `${dbResponseTime}ms` : "n/a",
             uptime: "n/a",
           },
           {
             name: "Static Assets",
-            status: "operational",
+            status: data.staticAssets?.status || "unknown",
             latency: "n/a",
             uptime: "n/a",
           },
@@ -164,6 +176,33 @@ function SystemHealthMonitor() {
     } catch (error) {
       logger.error("Failed to fetch system health:", error);
       setFetchError(true);
+      setHealth((prev) => ({
+        ...prev,
+        status: "error",
+        lastChecked: new Date().toISOString(),
+        responseTime: null,
+        services: [
+          {
+            name: "API Server",
+            status: "down",
+            latency: "n/a",
+            uptime: "n/a",
+          },
+          {
+            name: "Database",
+            status: "unknown",
+            latency: "n/a",
+            uptime: "n/a",
+          },
+          {
+            name: "Static Assets",
+            status: "unknown",
+            latency: "n/a",
+            uptime: "n/a",
+          },
+        ],
+        _raw: undefined,
+      }));
       if (showToast) toast.error("Failed to fetch system health");
     } finally {
       setLoading(false);
@@ -244,7 +283,11 @@ function SystemHealthMonitor() {
                     ? "Healthy"
                     : health.status === "degraded"
                       ? "Degraded"
-                      : "Unhealthy"}
+                      : health.status === "unknown"
+                        ? "Unknown"
+                        : health.status === "error"
+                          ? "Error"
+                          : "Unhealthy"}
                 </span>
               </h1>
               <p className="hidden sm:block text-[11px] text-gray-500 dark:text-gray-400 font-medium leading-none mt-0.5 truncate">

@@ -410,7 +410,7 @@ function HomeSections(props) {
               </div>
               <div>
                 <h2 className="text-lg md:text-2xl font-extrabold text-gray-900 dark:text-white">
-                  Live Tests & Quizzes
+                  Live Tests &amp; Quizzes
                 </h2>
                 <p className="text-gray-500 dark:text-gray-400 text-xs md:text-sm hidden sm:block">
                   Real-time tests happening now
@@ -665,8 +665,8 @@ function HomeSections(props) {
                     Study Materials & Notes
                   </h2>
                   <p className="text-gray-500 dark:text-gray-400 text-xs md:text-sm mt-0.5 hidden sm:block">
-                    Topic-wise video explanations, comprehensive theory PDFs &
-                    high-yield revision handouts
+                    Topic-wise video explanations, comprehensive theory PDFs
+                    &amp; high-yield revision handouts
                   </p>
                 </div>
                 <Link

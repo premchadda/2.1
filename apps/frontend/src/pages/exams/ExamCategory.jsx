@@ -172,7 +172,12 @@ export default function ExamCategory() {
       const seriesCounts = {};
       for (const exam of categoryInfo.exams || []) {
         const id = exam.id || exam.examId;
-        const totals = stats?.examTotals?.[id];
+        const lookupKeys = [exam.examId, exam.slug, exam.id].filter(
+          (k) => k !== undefined && k !== null && k !== "",
+        );
+        const totals = lookupKeys
+          .map((k) => stats?.examTotals?.[k])
+          .find(Boolean);
         if (totals) {
           testCounts[id] = totals.tests;
           seriesCounts[id] = totals.series;

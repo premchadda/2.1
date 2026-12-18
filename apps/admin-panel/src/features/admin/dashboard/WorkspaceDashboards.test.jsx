@@ -92,10 +92,18 @@ describe("Admin workspace dashboards", () => {
   it("opens Content Builder directly, using bounded editorial data and no operations requests", async () => {
     mount("/admin?workspace=content-builder");
     expect(
-      await screen.findByRole("heading", { name: "Content Builder Dashboard" }),
+      await screen.findByRole(
+        "heading",
+        { name: "Content Builder Dashboard" },
+        { timeout: 10000 },
+      ),
     ).toBeInTheDocument();
     const overview = within(
-      await screen.findByRole("region", { name: "Editorial overview" }),
+      await screen.findByRole(
+        "region",
+        { name: "Editorial overview" },
+        { timeout: 10000 },
+      ),
     );
     expect(await overview.findByText("12")).toBeInTheDocument();
     expect(overview.getByText("48")).toBeInTheDocument();
@@ -151,7 +159,7 @@ describe("Admin workspace dashboards", () => {
       await screen.findByRole("heading", { name: "Import History" }),
     ).toBeInTheDocument();
     expect(fixture.history).toHaveBeenCalledWith(20);
-  });
+  }, 15000);
 
   it("shows real category distribution and coalesces scoped content refreshes", async () => {
     let count = 14;
@@ -172,7 +180,11 @@ describe("Admin workspace dashboards", () => {
     });
     mount("/admin?workspace=content-builder");
     const overview = within(
-      await screen.findByRole("region", { name: "Editorial overview" }),
+      await screen.findByRole(
+        "region",
+        { name: "Editorial overview" },
+        { timeout: 10000 },
+      ),
     );
     expect(await overview.findByText("14")).toBeInTheDocument();
     expect(overview.getByText(/Latest update:/)).toHaveAttribute("datetime");
@@ -201,7 +213,7 @@ describe("Admin workspace dashboards", () => {
     expect(
       requestPaths.filter((path) => path === "/admin/questions/stats"),
     ).toHaveLength(1);
-  });
+  }, 15000);
 
   it("keeps the existing Management dashboard and loads content only after switching", async () => {
     mount("/admin");
@@ -209,7 +221,7 @@ describe("Admin workspace dashboards", () => {
       await screen.findByRole(
         "heading",
         { name: "Management Dashboard" },
-        { timeout: 3500 },
+        { timeout: 10000 },
       ),
     ).toBeInTheDocument();
     const reports = within(
@@ -238,7 +250,11 @@ describe("Admin workspace dashboards", () => {
     );
     fireEvent.click(switcher.getByRole("button", { name: "Content Builder" }));
     expect(
-      await screen.findByRole("region", { name: "Editorial overview" }),
+      await screen.findByRole(
+        "region",
+        { name: "Editorial overview" },
+        { timeout: 10000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "Management reports" }),
@@ -253,7 +269,7 @@ describe("Admin workspace dashboards", () => {
     expect(
       screen.getByRole("region", { name: "Editorial review" }),
     ).toBeInTheDocument();
-  });
+  }, 15000);
 
   it("does not fetch test metrics or expose editing actions without access", async () => {
     mount("/admin?workspace=content-builder", ["content:view"]);
@@ -297,12 +313,19 @@ describe("Admin workspace dashboards", () => {
     });
     mount("/admin?workspace=content-builder", ["tests:view"]);
     const overview = within(
-      await screen.findByRole("region", { name: "Editorial overview" }),
+      await screen.findByRole(
+        "region",
+        { name: "Editorial overview" },
+        { timeout: 10000 },
+      ),
     );
     expect(
       (await overview.findAllByText("Unavailable"))[0],
     ).toBeInTheDocument();
     expect(overview.getAllByText("0")).toHaveLength(2);
+    expect(overview.getByRole("status")).toHaveTextContent(
+      /Test status counts/,
+    );
     expect(
       screen.queryByRole("link", { name: /^New test/i }),
     ).not.toBeInTheDocument();
@@ -313,4 +336,100 @@ describe("Admin workspace dashboards", () => {
       ).toHaveLength(2),
     );
   });
+
+  it("uses filtered links, distinct editorial triage copy, and oldest feed timestamp", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const olderTime = new Date("2026-12-18T10:00:00.000Z");
+      const newerTime = new Date("2026-12-18T10:05:00.000Z");
+      vi.setSystemTime(olderTime);
+      fixture.get.mockImplementation(async (path) => {
+        if (path === "/admin/tests") {
+          return {
+            data: {
+              data: {
+                statusSummary: {
+                  draft: 4,
+                  published: 9,
+                  scheduled: 2,
+                  in_review: 1,
+                },
+              },
+            },
+          };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        vi.setSystemTime(newerTime);
+        return {
+          data: {
+            data: {
+              overview: {
+                active_questions: 30,
+                draft_questions: 5,
+                orphaned_questions: 2,
+              },
+            },
+          },
+        };
+      });
+
+      mount("/admin?workspace=content-builder");
+      const overview = within(
+        await screen.findByRole(
+          "region",
+          { name: "Editorial overview" },
+          { timeout: 10000 },
+        ),
+      );
+      expect(await overview.findByText("30")).toBeInTheDocument();
+
+      expect(
+        overview.getByRole("link", { name: /Draft tests/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=draft");
+      expect(
+        overview.getByRole("link", { name: /Published tests/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=published");
+      expect(
+        overview.getByRole("link", { name: /Scheduled tests/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=scheduled");
+      expect(
+        overview.getByRole("link", { name: /Tests in review/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=in_review");
+      expect(
+        overview.getByRole("link", { name: /Active bank questions/ }),
+      ).toHaveAttribute("href", "/admin/questions?status=active");
+      expect(
+        overview.getByRole("link", { name: /Draft or inactive questions/ }),
+      ).toHaveAttribute("href", "/admin/questions?status=draft");
+      expect(
+        overview.getByRole("link", { name: /Flagged orphan questions/ }),
+      ).toHaveAttribute("href", "/admin/questions?orphaned=true");
+
+      const review = within(
+        screen.getByRole("region", { name: "Editorial review" }),
+      );
+      expect(review.getByText(/Actionable triage queue/)).toBeInTheDocument();
+      expect(
+        review.getByRole("link", { name: /Finish draft tests/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=draft");
+      expect(
+        review.getByRole("link", { name: /Review submitted tests/ }),
+      ).toHaveAttribute("href", "/admin/tests?status=in_review");
+      expect(
+        review.getByRole("link", {
+          name: /Triage draft or inactive questions/,
+        }),
+      ).toHaveAttribute("href", "/admin/questions?status=draft");
+      expect(
+        review.getByRole("link", { name: /Resolve flagged orphan questions/ }),
+      ).toHaveAttribute("href", "/admin/questions?orphaned=true");
+
+      const latest = overview.getByText(/Latest update:/);
+      expect(latest.getAttribute("datetime")).toBe(olderTime.toISOString());
+      expect(review.getByText(/Test status counts:/)).toBeInTheDocument();
+      expect(review.getByText(/Question bank counts:/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15000);
 });

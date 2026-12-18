@@ -43,7 +43,7 @@ export default function Bookmarks() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
   const [reportError, setReportError] = useState(null);
-  const [_totalCount, setTotalCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -397,6 +397,11 @@ export default function Bookmarks() {
               <div>
                 <h1 className="text-base sm:text-xl font-black text-gray-900 dark:text-white tracking-tight flex items-center gap-2">
                   <span>Saved Questions & Revision Hub</span>
+                  {totalCount > 0 && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-extrabold border border-indigo-200/70 dark:border-indigo-800/60">
+                      {totalCount} total
+                    </span>
+                  )}
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold border border-emerald-200/70 dark:border-emerald-800/60 hidden sm:inline-block">
                     Active Recall
                   </span>
@@ -415,7 +420,13 @@ export default function Bookmarks() {
                 className="px-3 py-1.5 sm:py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center gap-1.5 shrink-0 transition transform hover:scale-[1.02] justify-center"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Practice Saved ({questionBookmarks.length})</span>
+                <span>
+                  Practice Saved (
+                  {totalCount > bookmarks.length
+                    ? totalCount
+                    : questionBookmarks.length}
+                  )
+                </span>
               </Link>
             )}
           </div>
@@ -453,7 +464,9 @@ export default function Bookmarks() {
             <span>Saved Questions</span>
             {questionBookmarks.length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-extrabold">
-                {questionBookmarks.length}
+                {totalCount > bookmarks.length
+                  ? `${questionBookmarks.length}/${totalCount}`
+                  : questionBookmarks.length}
               </span>
             )}
           </button>
@@ -928,7 +941,7 @@ export default function Bookmarks() {
               <div className="text-center pt-2">
                 {bookmarks.length >= 200 ? (
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Showing 200 of {_totalCount || bookmarks.length} — refine
+                    Showing 200 of {totalCount || bookmarks.length} — refine
                     filters to narrow results.
                   </p>
                 ) : (

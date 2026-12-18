@@ -72,10 +72,9 @@ export function createTestUploadStaging(
     let handle;
     try {
       // Inspect, read and touch the same open file, not separate path lookups.
-      handle = await fs.open(
-        file,
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-      );
+      // Windows requires write access (O_RDWR) on the handle to call futime via handle.utimes.
+      const accessFlag = refresh ? constants.O_RDWR : constants.O_RDONLY;
+      handle = await fs.open(file, accessFlag | (constants.O_NOFOLLOW ?? 0));
       const stat = await handle.stat();
       const now = new Date();
       if (!stat.isFile() || stat.mtimeMs < now.getTime() - idleMs) return null;

@@ -21,6 +21,38 @@ const ATTEMPT_LIMITS = {
   FREE_MAX: 3,
 };
 
+const resolveTestNegativeMarking = (test) => {
+  if (!test || typeof test !== "object") return undefined;
+  const primary =
+    test.negativeMarking !== undefined && test.negativeMarking !== null
+      ? test.negativeMarking
+      : test.negative_marking;
+  if (primary === false) return 0;
+  if (
+    primary !== undefined &&
+    primary !== null &&
+    typeof primary !== "boolean" &&
+    String(primary).trim() !== ""
+  ) {
+    const num = Number(primary);
+    if (Number.isFinite(num) && num >= 0) return num;
+  }
+  const fallback =
+    test.negativeMarks !== undefined && test.negativeMarks !== null
+      ? test.negativeMarks
+      : test.negative_marks;
+  if (
+    fallback !== undefined &&
+    fallback !== null &&
+    typeof fallback !== "boolean" &&
+    String(fallback).trim() !== ""
+  ) {
+    const num = Number(fallback);
+    if (Number.isFinite(num) && num >= 0) return num;
+  }
+  return undefined;
+};
+
 async function assertMutableAttempt(attempt, { checkLivePause = false } = {}) {
   // Canonical closed/expired guard shared with sync replay and the managed
   // sub-router (attemptGuards.js).
@@ -142,17 +174,63 @@ export const attemptService = {
 
     const questions = await testRepo.getQuestions(test.id);
     const totalQuestions = questions.length;
-    const totalMarks = Number(test.totalMarks ?? totalQuestions * 2);
+    const rawTestTotalMarks = Number(test.totalMarks ?? test.total_marks);
+    const hasExplicitTestTotalMarks =
+      Number.isFinite(rawTestTotalMarks) && rawTestTotalMarks > 0;
+    let totalMarks;
+    let hasAnyQuestionMarks = false;
+    if (hasExplicitTestTotalMarks) {
+      totalMarks = rawTestTotalMarks;
+    } else if (totalQuestions > 0) {
+      let sum = 0;
+      for (const q of questions) {
+        const qm =
+          q.marks ??
+          q.junctionMarks ??
+          q.junction_marks ??
+          q.positiveMarks ??
+          q.positive_marks;
+        if (qm !== undefined && qm !== null && String(qm).trim() !== "") {
+          const num = Number(qm);
+          if (Number.isFinite(num) && num >= 0) {
+            hasAnyQuestionMarks = true;
+            sum += num;
+            continue;
+          }
+        }
+        sum += 2;
+      }
+      totalMarks = hasAnyQuestionMarks ? sum : totalQuestions * 2;
+    } else {
+      totalMarks = 0;
+    }
     const fallbackMarksPerQ =
-      totalQuestions > 0 ? totalMarks / totalQuestions : 2;
-    const testNegRaw =
-      test.negativeMarking !== undefined && test.negativeMarking !== null
-        ? Number(test.negativeMarking)
-        : test.negativeMarks !== undefined && test.negativeMarks !== null
-          ? Number(test.negativeMarks)
-          : test.negative_marks !== undefined && test.negative_marks !== null
-            ? Number(test.negative_marks)
-            : undefined;
+      totalQuestions > 0
+        ? totalMarks > 0
+          ? totalMarks / totalQuestions
+          : hasAnyQuestionMarks
+            ? 0
+            : 2
+        : 2;
+    const testNegRaw = resolveTestNegativeMarking(test);
+
+    const answerById = new Map();
+    const answerByIndex = new Map();
+    for (const a of answers) {
+      if (!a || typeof a !== "object") continue;
+      const hasQid =
+        a.questionId !== undefined &&
+        a.questionId !== null &&
+        a.questionId !== "";
+      if (hasQid) {
+        answerById.set(String(a.questionId), a);
+      } else if (a.questionIndex !== undefined && a.questionIndex !== null) {
+        const idx = Number(a.questionIndex);
+        if (Number.isInteger(idx) && idx >= 0) {
+          answerByIndex.set(idx, a);
+        }
+      }
+    }
 
     let correct = 0,
       wrong = 0,
@@ -162,11 +240,8 @@ export const attemptService = {
 
     for (let qIdx = 0; qIdx < questions.length; qIdx++) {
       const question = questions[qIdx];
-      const answer = answers.find(
-        (a) =>
-          String(a.questionId) === String(question.id) ||
-          (a.questionIndex !== undefined && Number(a.questionIndex) === qIdx),
-      );
+      const answer =
+        answerById.get(String(question.id)) ?? answerByIndex.get(qIdx);
       const rawSelected =
         answer?.selectedOption !== undefined
           ? answer.selectedOption
@@ -328,7 +403,15 @@ export const attemptService = {
             .reduce((sum, a) => sum + (a.marks || 0), 0);
           const secTotalMarks = sectionQuestions.reduce(
             (sum, q) =>
-              sum + Number(q.marks ?? q.junction_marks ?? fallbackMarksPerQ),
+              sum +
+              Number(
+                q.marks ??
+                  q.junctionMarks ??
+                  q.junction_marks ??
+                  q.positiveMarks ??
+                  q.positive_marks ??
+                  fallbackMarksPerQ,
+              ),
             0,
           );
           sectionScores[sectionId] = {

@@ -285,41 +285,76 @@ const rankingService = {
 
     try {
       client = await pool.connect();
-      // Get user's score
+      // Get user's best completed non-deleted attempt
       const userScore = await client.query(
-        `SELECT score, total_marks FROM attempts
-         WHERE user_id = $1 AND test_id = $2 AND is_active = true
-         ORDER BY completed_at DESC LIMIT 1`,
+        `SELECT score, total_marks, test_revision_id
+         FROM attempts
+         WHERE user_id = $1
+           AND test_id = $2
+           AND is_active = true
+           AND is_deleted IS NOT TRUE
+           AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted'))
+           AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+           AND score IS NOT NULL
+         ORDER BY score DESC, COALESCE(time_spent, 1e18) ASC, completed_at DESC NULLS LAST, id ASC
+         LIMIT 1`,
         [userId, testId],
       );
 
       if (userScore.rows.length === 0) return null;
 
-      const score = userScore.rows[0].score;
+      const { score, test_revision_id: testRevisionId = null } =
+        userScore.rows[0];
+      if (
+        score === null ||
+        score === undefined ||
+        !Number.isFinite(Number(score))
+      ) {
+        return null;
+      }
 
-      // Calculate percentile
+      // Dedupe best completed non-deleted attempt per user within the same revision cohort
       const result = await client.query(
         `
+        WITH best_attempts AS (
+          SELECT DISTINCT ON (user_id)
+            user_id,
+            score
+          FROM attempts
+          WHERE test_id = $2
+            AND test_revision_id IS NOT DISTINCT FROM $3::uuid
+            AND is_active = true
+            AND is_deleted IS NOT TRUE
+            AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted'))
+            AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+            AND score IS NOT NULL
+          ORDER BY user_id, score DESC, COALESCE(time_spent, 1e18) ASC, id ASC
+        )
         SELECT
-          COUNT(*) as total_users,
-          COUNT(CASE WHEN score < $1 THEN 1 END) as users_below
-        FROM attempts
-        WHERE test_id = $2
-          AND is_completed = true
-          AND is_active = true
+          COUNT(*)::int AS total_users,
+          COUNT(*) FILTER (WHERE score < $1)::int AS users_below,
+          COUNT(*) FILTER (WHERE score = $1)::int AS users_tied
+        FROM best_attempts
       `,
-        [score, testId],
+        [score, testId, testRevisionId],
       );
 
-      const { total_users, users_below } = result.rows[0];
+      const totalUsers = Number.parseInt(result.rows[0]?.total_users, 10) || 0;
+      const usersBelow = Number.parseInt(result.rows[0]?.users_below, 10) || 0;
+      const usersTied = Number.parseInt(result.rows[0]?.users_tied, 10) || 0;
       const percentile =
-        total_users > 0 ? Math.round((users_below / total_users) * 100) : 0;
+        totalUsers < 2
+          ? null
+          : Number(
+              (((usersBelow + usersTied / 2) / totalUsers) * 100).toFixed(2),
+            );
 
       return {
         score,
         percentile,
-        totalUsers: parseInt(total_users),
-        usersBelow: parseInt(users_below),
+        totalUsers,
+        usersBelow,
+        usersTied,
       };
     } finally {
       if (client) client.release();

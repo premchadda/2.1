@@ -5,6 +5,7 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import logger from "../../infrastructure/logger/logger.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import {
   invalidateStudyCaches,
@@ -562,7 +563,11 @@ const purgeAllTrash = async (req, res) => {
           return deletedInTable;
         });
         purged += count;
-      } catch {
+      } catch (tableErr) {
+        logger.warn(
+          `[RecycleBin] Failed to purge table "${physicalTable}":`,
+          tableErr?.message || tableErr,
+        );
         // Non-fatal: continue purging remaining tables
       }
     }

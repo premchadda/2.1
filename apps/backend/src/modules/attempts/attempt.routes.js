@@ -34,11 +34,41 @@ import logger from "../../infrastructure/logger/logger.js";
 const router = express.Router();
 
 const ATTEMPT_STATUS = {
-  NOT_STARTED: "NOT_STARTED",
-  IN_PROGRESS: "IN_PROGRESS",
-  PAUSED: "PAUSED",
-  SUBMITTED: "SUBMITTED",
-  EXPIRED: "EXPIRED",
+  NOT_STARTED: "not_started",
+  IN_PROGRESS: "in_progress",
+  PAUSED: "paused",
+  SUBMITTED: "submitted",
+  COMPLETED: "completed",
+  EXPIRED: "expired",
+  ABANDONED: "abandoned",
+  REVOKED: "revoked",
+};
+
+const CLOSED_ATTEMPT_STATUSES = [
+  ATTEMPT_STATUS.SUBMITTED,
+  ATTEMPT_STATUS.COMPLETED,
+  ATTEMPT_STATUS.REVOKED,
+  ATTEMPT_STATUS.EXPIRED,
+  ATTEMPT_STATUS.ABANDONED,
+];
+
+const normalizeStatus = (status) => String(status || "").toLowerCase();
+
+const parseMetadata = (rawMeta) => {
+  if (rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)) {
+    return rawMeta;
+  }
+  if (typeof rawMeta === "string") {
+    try {
+      const parsed = JSON.parse(rawMeta);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
 };
 
 const EVENT_TYPES = {
@@ -73,6 +103,54 @@ const findAttemptByIdentifier = (attemptId) =>
 
 // Maximum cumulative pause duration allowed per attempt (anti-freeze guard - VULN-CLIENT-05)
 const MAX_CUMULATIVE_PAUSE_SECONDS = 900; // 15 minutes
+
+const getCappedPausedSeconds = (meta) => {
+  const raw = Number(meta?.pausedSeconds ?? meta?.cumulativePauseDuration ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(raw, MAX_CUMULATIVE_PAUSE_SECONDS);
+};
+
+const computeServerRemainingTime = (
+  attempt,
+  meta,
+  referenceTimeMs = Date.now(),
+) => {
+  const rawDuration = Number(
+    attempt?.duration ?? attempt?.durationMinutes ?? 0,
+  );
+  const durationSeconds =
+    Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration * 60 : null;
+  const rawStarted =
+    attempt?.started_at ??
+    attempt?.startedAt ??
+    attempt?.start_time ??
+    attempt?.startTime;
+  const startedMs = rawStarted ? new Date(rawStarted).getTime() : NaN;
+  if (durationSeconds !== null && Number.isFinite(startedMs)) {
+    const pausedSeconds = getCappedPausedSeconds(meta);
+    const elapsedSeconds = Math.max(
+      0,
+      (referenceTimeMs - startedMs) / 1000 - pausedSeconds,
+    );
+    return Math.max(
+      0,
+      Math.min(durationSeconds, Math.round(durationSeconds - elapsedSeconds)),
+    );
+  }
+  const stored =
+    attempt?.remaining_time_seconds ?? attempt?.remainingTimeSeconds;
+  if (
+    stored !== null &&
+    stored !== undefined &&
+    Number.isFinite(Number(stored))
+  ) {
+    const val = Number(stored);
+    return durationSeconds !== null
+      ? Math.max(0, Math.min(durationSeconds, val))
+      : Math.max(0, val);
+  }
+  return null;
+};
 
 // PERF: lastActivityAt/heartbeat writes are only used for coarse liveness
 // tracking (session cleaners poll at 60s intervals), so writing on every
@@ -259,7 +337,7 @@ router.post("/pause", protect, async (req, res) => {
         .json({ success: false, message: "Attempt ID is required" });
     }
 
-    // Verify ownership
+    // Resolve identifier before acquiring the row lock.
     const attempt = await findAttemptByIdentifier(attemptId);
     if (!attempt) {
       return res
@@ -278,138 +356,240 @@ router.post("/pause", protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
 
-    // Validate client-provided remaining time (anti-tamper): reject values
-    // that would increase the remaining time or exceed the test duration.
-    const safeRemainingTime = sanitizeRemainingTime(remainingTime, attempt);
-    if (safeRemainingTime === null) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid remaining time value" });
-    }
-
-    // Closed attempts reject pause: only live attempts can transition state.
-    const pauseStatus = String(attempt.status || "").toLowerCase();
-    if (
-      attempt.isCompleted ||
-      attempt.is_completed ||
-      ["submitted", "completed", "revoked", "expired", "abandoned"].includes(
-        pauseStatus,
-      )
-    ) {
-      return res.status(409).json({
-        success: false,
-        code: "ATTEMPT_CLOSED",
-        message: "Attempt is no longer active and cannot be paused",
-      });
-    }
-
-    // Disallow pausing if the attempt belongs to a live competitive test series
-    // (test.is_live or test.category === 'live' / 'live_mock')
+    // Lookup test metadata & normalize question timers before holding FOR UPDATE lock.
     const testId = attempt.testId || attempt.test_id;
     let test = null;
     if (testId) {
       test = await dbHelpers.findById("tests", testId);
     }
-    const isLiveAttempt = Boolean(attempt.isLive || attempt.is_live);
-    const isLiveTest = Boolean(
-      isLiveAttempt ||
-      test?.isLive ||
-      test?.is_live ||
-      test?.category === "live" ||
-      test?.category === "live_mock" ||
-      test?.type === "live" ||
-      test?.testType === "live" ||
-      test?.test_type === "live",
-    );
-    if (isLiveTest) {
-      return res.status(400).json({
-        success: false,
-        code: "LIVE_TEST_PAUSE_DISALLOWED",
-        message: "Pausing is not allowed during live competitive tests.",
-      });
-    }
-
-    // Cumulative pause duration guard: enforce a maximum cumulative pause duration (15 min)
-    let cumulativePauseDuration = 0;
-    const existingMeta =
-      typeof attempt.metadata === "object" && attempt.metadata !== null
-        ? attempt.metadata
-        : {};
-    if (Number.isFinite(Number(existingMeta.cumulativePauseDuration))) {
-      cumulativePauseDuration = Number(existingMeta.cumulativePauseDuration);
-    } else {
-      try {
-        const pauseEventsRes = await pool.query(
-          `SELECT COALESCE(SUM((event_data::jsonb->>'pauseDuration')::numeric), 0) AS total_pause
-           FROM attempt_events
-           WHERE attempt_id = $1 AND event_type = 'resume'`,
-          [internalAttemptId],
-        );
-        cumulativePauseDuration = Number(
-          pauseEventsRes.rows[0]?.total_pause || 0,
-        );
-      } catch {
-        cumulativePauseDuration = 0;
-      }
-    }
-
-    if (cumulativePauseDuration >= MAX_CUMULATIVE_PAUSE_SECONDS) {
-      return res.status(400).json({
-        success: false,
-        code: "MAX_PAUSE_LIMIT_EXCEEDED",
-        message: `Maximum cumulative pause duration of ${Math.round(MAX_CUMULATIVE_PAUSE_SECONDS / 60)} minutes has been reached for this attempt.`,
-      });
-    }
-
-    // Update attempt with paused state
-    const pausedAtTime =
-      attempt.status === ATTEMPT_STATUS.PAUSED && attempt.pausedAt
-        ? attempt.pausedAt
-        : new Date().toISOString();
-
-    const updated = await dbHelpers.updateById("attempts", internalAttemptId, {
-      status: ATTEMPT_STATUS.PAUSED,
-      pausedAt: pausedAtTime,
-      remainingTimeSeconds: safeRemainingTime,
-      lastActivityAt: new Date().toISOString(),
-      metadata: {
-        ...existingMeta,
-        cumulativePauseDuration,
-      },
-    });
-
-    // Save question attempts with current timers
     const normalizedQuestionTimers =
       await normalizeQuestionTimers(questionTimers);
 
-    // PERF: batch all per-question inserts into a single multi-row statement
-    // instead of N individual INSERTs (fixes N+1 in the pause path).
-    if (normalizedQuestionTimers.length > 0) {
-      await withTransaction(async (client) => {
-        const values = [];
-        const params = [];
-        let i = 1;
+    const outcome = await withTransaction(async (client) => {
+      const { rows: lockedRows } = await client.query(
+        "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
+        [internalAttemptId],
+      );
+      const locked = lockedRows[0];
+      if (!locked) {
+        return {
+          status: 404,
+          body: { success: false, message: "Attempt not found" },
+        };
+      }
+
+      const lockedUserId = locked.user_id ?? locked.userId;
+      if (
+        String(lockedUserId) !== String(userId) &&
+        req.user.role !== "admin"
+      ) {
+        return {
+          status: 403,
+          body: { success: false, message: "Not authorized" },
+        };
+      }
+
+      // Closed attempts reject pause: only live attempts can transition state.
+      const pauseStatus = normalizeStatus(locked.status);
+      if (
+        locked.is_completed ||
+        locked.isCompleted ||
+        CLOSED_ATTEMPT_STATUSES.includes(pauseStatus)
+      ) {
+        return {
+          status: 409,
+          body: {
+            success: false,
+            code: "ATTEMPT_CLOSED",
+            message: "Attempt is no longer active and cannot be paused",
+          },
+        };
+      }
+
+      // Disallow pausing if the attempt belongs to a live competitive test series
+      const isLiveAttempt = Boolean(locked.is_live || locked.isLive);
+      const isLiveTest = Boolean(
+        isLiveAttempt ||
+        test?.isLive ||
+        test?.is_live ||
+        test?.category === "live" ||
+        test?.category === "live_mock" ||
+        test?.type === "live" ||
+        test?.testType === "live" ||
+        test?.test_type === "live",
+      );
+      if (isLiveTest) {
+        return {
+          status: 400,
+          body: {
+            success: false,
+            code: "LIVE_TEST_PAUSE_DISALLOWED",
+            message: "Pausing is not allowed during live competitive tests.",
+          },
+        };
+      }
+
+      // Cumulative pause duration guard: enforce a maximum cumulative pause duration (15 min)
+      const existingMeta = parseMetadata(locked.metadata);
+      let cumulativePauseDuration = 0;
+      if (
+        existingMeta.cumulativePauseDuration !== undefined &&
+        existingMeta.cumulativePauseDuration !== null &&
+        Number.isFinite(Number(existingMeta.cumulativePauseDuration))
+      ) {
+        cumulativePauseDuration = Math.max(
+          0,
+          Number(existingMeta.cumulativePauseDuration),
+        );
+      } else if (
+        existingMeta.pausedSeconds !== undefined &&
+        existingMeta.pausedSeconds !== null &&
+        Number.isFinite(Number(existingMeta.pausedSeconds))
+      ) {
+        cumulativePauseDuration = Math.max(
+          0,
+          Number(existingMeta.pausedSeconds),
+        );
+      } else {
+        try {
+          await client.query("SAVEPOINT pause_events_sp");
+          const pauseEventsRes = await client.query(
+            `SELECT COALESCE(SUM((event_data::jsonb->>'pauseDuration')::numeric), 0) AS total_pause
+             FROM attempt_events
+             WHERE attempt_id = $1 AND event_type = 'resume'`,
+            [internalAttemptId],
+          );
+          await client.query("RELEASE SAVEPOINT pause_events_sp");
+          cumulativePauseDuration = Math.max(
+            0,
+            Number(pauseEventsRes.rows[0]?.total_pause || 0),
+          );
+        } catch {
+          await client
+            .query("ROLLBACK TO SAVEPOINT pause_events_sp")
+            .catch(() => {});
+          cumulativePauseDuration = 0;
+        }
+      }
+
+      if (cumulativePauseDuration >= MAX_CUMULATIVE_PAUSE_SECONDS) {
+        return {
+          status: 400,
+          body: {
+            success: false,
+            code: "MAX_PAUSE_LIMIT_EXCEEDED",
+            message: `Maximum cumulative pause duration of ${Math.round(MAX_CUMULATIVE_PAUSE_SECONDS / 60)} minutes has been reached for this attempt.`,
+          },
+        };
+      }
+
+      // Compute remaining time server-side from startedAt, duration, and pausedSeconds.
+      const existingPausedAt = locked.paused_at ?? locked.pausedAt;
+      const alreadyPaused =
+        pauseStatus === ATTEMPT_STATUS.PAUSED && Boolean(existingPausedAt);
+      const parsedPausedAtMs = alreadyPaused
+        ? new Date(existingPausedAt).getTime()
+        : Date.now();
+      const safeRefMs = Number.isFinite(parsedPausedAtMs)
+        ? parsedPausedAtMs
+        : Date.now();
+      const pausedAtTime = new Date(safeRefMs).toISOString();
+      const clampedCumulativePause = Math.min(
+        MAX_CUMULATIVE_PAUSE_SECONDS,
+        cumulativePauseDuration,
+      );
+      const nextMeta = {
+        ...existingMeta,
+        cumulativePauseDuration: clampedCumulativePause,
+        pausedSeconds: clampedCumulativePause,
+      };
+      const serverRemainingTime = computeServerRemainingTime(
+        locked,
+        nextMeta,
+        safeRefMs,
+      );
+
+      const { rows: updatedRows } = await client.query(
+        `UPDATE attempts
+           SET status = $1,
+               paused_at = $2,
+               remaining_time_seconds = COALESCE($3, remaining_time_seconds),
+               last_activity_at = NOW(),
+               metadata = $4::jsonb
+         WHERE id = $5
+         RETURNING *`,
+        [
+          ATTEMPT_STATUS.PAUSED,
+          pausedAtTime,
+          serverRemainingTime,
+          JSON.stringify(nextMeta),
+          internalAttemptId,
+        ],
+      );
+
+      // Dedupe question timers by questionId so multi-row ON CONFLICT never touches a row twice.
+      if (normalizedQuestionTimers.length > 0) {
+        const deduped = new Map();
         for (const qt of normalizedQuestionTimers) {
-          values.push(`($${i++}, $${i++}, $${i++}, $${i++}, NOW())`);
-          params.push(
-            internalAttemptId,
-            qt.questionId,
-            qt.timeSpent || 0,
-            qt.visits || 1,
+          if (!qt || qt.questionId === undefined || qt.questionId === null) {
+            continue;
+          }
+          const key = String(qt.questionId);
+          const timeSpent = Math.max(0, Number(qt.timeSpent) || 0);
+          const visits = Math.max(1, Number(qt.visits) || 1);
+          const prev = deduped.get(key);
+          if (prev) {
+            prev.timeSpent = Math.max(prev.timeSpent, timeSpent);
+            prev.visits = Math.max(prev.visits, visits);
+          } else {
+            deduped.set(key, {
+              questionId: qt.questionId,
+              timeSpent,
+              visits,
+            });
+          }
+        }
+
+        if (deduped.size > 0) {
+          const values = [];
+          const params = [];
+          let i = 1;
+          for (const qt of deduped.values()) {
+            values.push(`($${i++}, $${i++}, $${i++}, $${i++}, NOW())`);
+            params.push(
+              internalAttemptId,
+              qt.questionId,
+              qt.timeSpent,
+              qt.visits,
+            );
+          }
+          await client.query(
+            `INSERT INTO question_attempts (attempt_id, question_id, time_spent_seconds, visits_count, last_viewed_at)
+             VALUES ${values.join(", ")}
+             ON CONFLICT (attempt_id, question_id) DO UPDATE SET
+               time_spent_seconds = GREATEST(question_attempts.time_spent_seconds, EXCLUDED.time_spent_seconds),
+               visits_count = GREATEST(question_attempts.visits_count, EXCLUDED.visits_count),
+               last_viewed_at = NOW()`,
+            params,
           );
         }
-        await client.query(
-          `INSERT INTO question_attempts (attempt_id, question_id, time_spent_seconds, visits_count, last_viewed_at)
-           VALUES ${values.join(", ")}
-           ON CONFLICT (attempt_id, question_id) DO NOTHING`,
-          params,
-        );
-      });
+      }
+
+      return {
+        status: 200,
+        updated: updatedRows[0],
+        serverRemainingTime,
+        pausedAtTime,
+      };
+    });
+
+    if (outcome.status !== 200) {
+      return res.status(outcome.status).json(outcome.body);
     }
 
-    // Log pause event
+    // Log pause event (best-effort, outside transaction)
     await logAttemptEvent(internalAttemptId, EVENT_TYPES.PAUSE, null, {
-      remainingTime,
+      remainingTime: outcome.serverRemainingTime ?? remainingTime,
       currentQuestionIndex,
     });
 
@@ -419,11 +599,12 @@ router.post("/pause", protect, async (req, res) => {
         attemptId: getPublicResponseId(
           dbHelpers,
           "attempts",
-          updated,
-          updated.id,
+          outcome.updated,
+          outcome.updated.id,
         ),
         status: ATTEMPT_STATUS.PAUSED,
-        pausedAt: updated.pausedAt,
+        pausedAt: outcome.updated.paused_at ?? outcome.updated.pausedAt,
+        remainingTime: outcome.serverRemainingTime,
       },
     });
   } catch (error) {
@@ -448,7 +629,7 @@ router.post("/resume", protect, async (req, res) => {
         .json({ success: false, message: "Attempt ID is required" });
     }
 
-    // Verify ownership
+    // Resolve identifier before acquiring the row lock.
     const attempt = await findAttemptByIdentifier(attemptId);
     if (!attempt) {
       return res
@@ -467,46 +648,116 @@ router.post("/resume", protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
 
-    if (
-      attempt.status !== ATTEMPT_STATUS.PAUSED &&
-      attempt.status !== ATTEMPT_STATUS.IN_PROGRESS
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: `Attempt cannot be resumed (status: ${attempt.status})`,
-      });
-    }
+    const outcome = await withTransaction(async (client) => {
+      const { rows: lockedRows } = await client.query(
+        "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
+        [internalAttemptId],
+      );
+      const locked = lockedRows[0];
+      if (!locked) {
+        return {
+          status: 404,
+          body: { success: false, message: "Attempt not found" },
+        };
+      }
 
-    // Calculate additional time spent during pause
-    const pauseDuration = attempt.pausedAt
-      ? Math.floor((new Date() - new Date(attempt.pausedAt)) / 1000)
-      : 0;
+      const lockedUserId = locked.user_id ?? locked.userId;
+      if (
+        String(lockedUserId) !== String(userId) &&
+        req.user.role !== "admin"
+      ) {
+        return {
+          status: 403,
+          body: { success: false, message: "Not authorized" },
+        };
+      }
 
-    const existingMeta =
-      typeof attempt.metadata === "object" && attempt.metadata !== null
-        ? attempt.metadata
-        : {};
-    const updatedCumulativePause =
-      (Number(existingMeta.cumulativePauseDuration) || 0) +
-      Math.max(0, pauseDuration);
+      const currentStatus = normalizeStatus(locked.status);
+      if (
+        locked.is_completed ||
+        locked.isCompleted ||
+        (currentStatus !== ATTEMPT_STATUS.PAUSED &&
+          currentStatus !== ATTEMPT_STATUS.IN_PROGRESS)
+      ) {
+        return {
+          status: 400,
+          body: {
+            success: false,
+            message: `Attempt cannot be resumed (status: ${locked.status})`,
+          },
+        };
+      }
 
-    // Update attempt with resumed state if it was paused
-    let updated = attempt;
-    if (attempt.status === ATTEMPT_STATUS.PAUSED) {
-      updated = await dbHelpers.updateById("attempts", internalAttemptId, {
-        status: ATTEMPT_STATUS.IN_PROGRESS,
-        resumedAt: new Date().toISOString(),
-        lastActivityAt: new Date().toISOString(),
-        metadata: {
+      const existingMeta = parseMetadata(locked.metadata);
+      const priorPause = Math.max(
+        0,
+        Number(
+          existingMeta.cumulativePauseDuration ??
+            existingMeta.pausedSeconds ??
+            0,
+        ) || 0,
+      );
+
+      let pauseDuration = 0;
+      let updated = locked;
+
+      if (currentStatus === ATTEMPT_STATUS.PAUSED) {
+        const pausedAtRaw = locked.paused_at ?? locked.pausedAt;
+        const pausedAtMs = pausedAtRaw ? new Date(pausedAtRaw).getTime() : NaN;
+        const rawPauseDuration = Number.isFinite(pausedAtMs)
+          ? Math.max(0, Math.floor((Date.now() - pausedAtMs) / 1000))
+          : 0;
+        const remainingPauseBudget = Math.max(
+          0,
+          MAX_CUMULATIVE_PAUSE_SECONDS - priorPause,
+        );
+        pauseDuration = Math.min(rawPauseDuration, remainingPauseBudget);
+        const updatedCumulativePause = Math.min(
+          MAX_CUMULATIVE_PAUSE_SECONDS,
+          priorPause + pauseDuration,
+        );
+        const nextMeta = {
           ...existingMeta,
           cumulativePauseDuration: updatedCumulativePause,
-        },
-      });
-    } else {
-      updated = await dbHelpers.updateById("attempts", internalAttemptId, {
-        lastActivityAt: new Date().toISOString(),
-      });
+          pausedSeconds: updatedCumulativePause,
+        };
+
+        const { rows: updatedRows } = await client.query(
+          `UPDATE attempts
+             SET status = $1,
+                 paused_at = NULL,
+                 resumed_at = NOW(),
+                 last_activity_at = NOW(),
+                 metadata = $2::jsonb
+           WHERE id = $3
+           RETURNING *`,
+          [
+            ATTEMPT_STATUS.IN_PROGRESS,
+            JSON.stringify(nextMeta),
+            internalAttemptId,
+          ],
+        );
+        updated = updatedRows[0];
+      } else {
+        const { rows: updatedRows } = await client.query(
+          `UPDATE attempts
+             SET paused_at = NULL,
+                 last_activity_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [internalAttemptId],
+        );
+        updated = updatedRows[0];
+      }
+
+      return { status: 200, updated, pauseDuration };
+    });
+
+    if (outcome.status !== 200) {
+      return res.status(outcome.status).json(outcome.body);
     }
+
+    const { updated, pauseDuration } = outcome;
 
     // Get question attempts for this attempt
     const questionAttempts = await dbHelpers.find("questionAttempts", {
@@ -541,7 +792,8 @@ router.post("/resume", protect, async (req, res) => {
           updated.id,
         ),
         status: ATTEMPT_STATUS.IN_PROGRESS,
-        remainingTime: updated.remainingTimeSeconds,
+        remainingTime:
+          updated.remaining_time_seconds ?? updated.remainingTimeSeconds,
         questionAttempts: serializedQuestionAttempts,
       },
     });
@@ -619,11 +871,18 @@ router.post("/save-progress", protect, async (req, res) => {
       });
     }
 
-    // Calculate total time spent
-    const previousTimeSpent = attempt.totalTimeSpent || 0;
-    const timeSinceLastActivity = attempt.lastActivityAt
-      ? Math.floor((new Date() - new Date(attempt.lastActivityAt)) / 1000)
-      : 0;
+    // Calculate total time spent (never advance while paused)
+    const isPaused = saveStatus === ATTEMPT_STATUS.PAUSED;
+    const previousTimeSpent = Number(
+      attempt.totalTimeSpent ?? attempt.total_time_spent ?? 0,
+    );
+    const timeSinceLastActivity =
+      !isPaused && attempt.lastActivityAt
+        ? Math.max(
+            0,
+            Math.floor((new Date() - new Date(attempt.lastActivityAt)) / 1000),
+          )
+        : 0;
 
     // Update attempt
     const normalizedAnswers = await normalizeAttemptAnswers(answers);
@@ -655,18 +914,26 @@ router.post("/save-progress", protect, async (req, res) => {
           [internalAttemptId],
         );
         const existingMap = new Map(
-          existingRes.rows.map((r) => [r.question_id, r]),
+          existingRes.rows.map((r) => [String(r.question_id), r]),
         );
 
         const values = [];
         const params = [];
         let i = 1;
         for (const qt of normalizedQuestionTimers) {
-          const ex = existingMap.get(qt.questionId);
+          const ex = existingMap.get(String(qt.questionId));
+          const existingTimeSpent = Number(
+            ex?.time_spent_seconds ?? ex?.timeSpentSeconds ?? 0,
+          );
+          const existingVisits = Number(
+            ex?.visits_count ?? ex?.visitsCount ?? 0,
+          );
           const timeSpent = ex
-            ? (ex.timeSpentSeconds || 0) + (qt.timeSpentDelta || 0)
-            : qt.timeSpent || 0;
-          const visits = ex ? (ex.visitsCount || 0) + (qt.newVisit ? 1 : 0) : 1;
+            ? existingTimeSpent + Number(qt.timeSpentDelta || 0)
+            : Number(qt.timeSpent || 0);
+          const visits = ex
+            ? existingVisits + (qt.newVisit ? 1 : 0)
+            : Number(qt.visits || 1);
           values.push(
             `($${i++}, $${i++}, $${i++}, $${i++}, $${i++}, $${i++}, NOW())`,
           );
@@ -750,7 +1017,12 @@ router.get("/:attemptId/state", protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
 
-    if (attempt.status === ATTEMPT_STATUS.SUBMITTED) {
+    const stateStatus = normalizeStatus(attempt.status);
+    if (
+      attempt.isCompleted ||
+      attempt.is_completed ||
+      CLOSED_ATTEMPT_STATUSES.includes(stateStatus)
+    ) {
       return res
         .status(400)
         .json({ success: false, message: "Attempt already submitted" });
@@ -1096,7 +1368,7 @@ router.post("/:attemptId/events", protect, async (req, res) => {
                  flagged = true,
                  flag_reason = $2,
                  last_activity_at = NOW()
-           WHERE id = $1 AND status NOT IN ('revoked', 'submitted')`,
+           WHERE id = $1 AND LOWER(COALESCE(status, '')) NOT IN ('revoked', 'submitted', 'completed', 'expired')`,
           [internalAttemptId, revokeReason],
         );
       }
@@ -1171,17 +1443,23 @@ router.post("/:attemptId/heartbeat", protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
 
+    const hbStatus = normalizeStatus(attempt.status);
     let attemptStatus = "active";
     if (
       attempt.isCompleted ||
       attempt.is_completed ||
-      attempt.status === "completed"
+      hbStatus === ATTEMPT_STATUS.COMPLETED ||
+      hbStatus === ATTEMPT_STATUS.SUBMITTED
     ) {
       attemptStatus = "submitted";
-    } else if (attempt.status === "expired") {
+    } else if (hbStatus === ATTEMPT_STATUS.PAUSED) {
+      attemptStatus = "paused";
+    } else if (hbStatus === ATTEMPT_STATUS.EXPIRED) {
       attemptStatus = "expired";
-    } else if (attempt.status === "revoked") {
+    } else if (hbStatus === ATTEMPT_STATUS.REVOKED) {
       attemptStatus = "revoked";
+    } else if (hbStatus === ATTEMPT_STATUS.ABANDONED) {
+      attemptStatus = "abandoned";
     }
 
     // Update last activity and heartbeat if attempt is still active

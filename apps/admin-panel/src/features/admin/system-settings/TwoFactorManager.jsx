@@ -357,7 +357,9 @@ export default function TwoFactorManager() {
   }
 
   const enabled = status?.enabled === true;
-  const globalEnabled = status?.globalEnabled !== false;
+  const globalKnown =
+    status !== null && typeof status.globalEnabled === "boolean";
+  const globalEnabled = globalKnown ? status.globalEnabled : false;
   const filteredUsers = usersOverview.filter((u) => {
     if (!userSearch.trim()) return true;
     const q = userSearch.toLowerCase();
@@ -372,11 +374,23 @@ export default function TwoFactorManager() {
   return (
     <div className="p-3 sm:p-4 space-y-4">
       <div
-        className={`flex flex-row items-center justify-between gap-2 sm:gap-3 rounded-xl border p-2.5 sm:p-4 ${globalEnabled ? "bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300" : "bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300"}`}
+        className={`flex flex-row items-center justify-between gap-2 sm:gap-3 rounded-xl border p-2.5 sm:p-4 ${
+          !globalKnown
+            ? "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300"
+            : globalEnabled
+              ? "bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300"
+              : "bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300"
+        }`}
       >
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           <div
-            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 border ${globalEnabled ? "bg-emerald-100 dark:bg-emerald-900/30 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400" : "bg-amber-100 dark:bg-amber-900/30 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400"}`}
+            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+              !globalKnown
+                ? "bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400"
+                : globalEnabled
+                  ? "bg-emerald-100 dark:bg-emerald-900/30 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400"
+                  : "bg-amber-100 dark:bg-amber-900/30 border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400"
+            }`}
           >
             <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </div>
@@ -385,35 +399,66 @@ export default function TwoFactorManager() {
               Two-Factor for Students
             </p>
             <p className="text-[11px] sm:text-xs opacity-80 leading-tight truncate">
-              {globalEnabled ? "ON — OTP on login" : "OFF — no enrollment/OTP"}
-              <span className="hidden sm:inline">
-                {" "}
-                •{" "}
-                {globalEnabled
-                  ? "students can enroll"
-                  : "turn on to allow registration"}
-              </span>
+              {!globalKnown
+                ? "Status unavailable — could not load global 2FA setting"
+                : globalEnabled
+                  ? "ON — OTP on login"
+                  : "OFF — no enrollment/OTP"}
+              {globalKnown && (
+                <span className="hidden sm:inline">
+                  {" "}
+                  •{" "}
+                  {globalEnabled
+                    ? "students can enroll"
+                    : "turn on to allow registration"}
+                </span>
+              )}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {!globalKnown && (
+            <button
+              type="button"
+              onClick={fetchStatus}
+              className="text-xs font-bold px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700"
+            >
+              Retry
+            </button>
+          )}
           <span
-            className={`hidden sm:inline text-xs font-bold px-2 py-1 rounded-full border whitespace-nowrap ${globalEnabled ? "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800" : "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700"}`}
+            className={`hidden sm:inline text-xs font-bold px-2 py-1 rounded-full border whitespace-nowrap ${
+              !globalKnown
+                ? "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700"
+                : globalEnabled
+                  ? "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                  : "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700"
+            }`}
           >
-            {globalEnabled ? "Enabled" : "Disabled"}
+            {!globalKnown
+              ? "Unavailable"
+              : globalEnabled
+                ? "Enabled"
+                : "Disabled"}
           </span>
           <span
-            className={`sm:hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${globalEnabled ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-white text-gray-600 border-gray-200"}`}
+            className={`sm:hidden text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${
+              !globalKnown
+                ? "bg-white text-gray-600 border-gray-200"
+                : globalEnabled
+                  ? "bg-emerald-100 text-emerald-700 border-emerald-200"
+                  : "bg-white text-gray-600 border-gray-200"
+            }`}
           >
-            {globalEnabled ? "ON" : "OFF"}
+            {!globalKnown ? "—" : globalEnabled ? "ON" : "OFF"}
           </span>
           <button
             type="button"
             role="switch"
-            aria-checked={globalEnabled}
-            disabled={togglingGlobal}
+            aria-checked={globalKnown ? globalEnabled : undefined}
+            disabled={togglingGlobal || !globalKnown}
             onClick={() => handleGlobalToggle(!globalEnabled)}
-            className={`relative inline-flex h-5 w-9 sm:h-6 sm:w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900 ${globalEnabled ? "bg-indigo-600" : "bg-gray-300 dark:bg-gray-600"} ${togglingGlobal ? "opacity-50 cursor-wait" : ""}`}
+            className={`relative inline-flex h-5 w-9 sm:h-6 sm:w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900 ${globalEnabled ? "bg-indigo-600" : "bg-gray-300 dark:bg-gray-600"} ${togglingGlobal || !globalKnown ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
           >
             <span
               className={`pointer-events-none inline-block h-4 w-4 sm:h-5 sm:w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${globalEnabled ? "translate-x-4 sm:translate-x-5" : "translate-x-0"}`}
@@ -572,9 +617,11 @@ export default function TwoFactorManager() {
         <div className="p-3 bg-gray-50 dark:bg-gray-800/30 border-t border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between">
           <span>
             Global 2FA{" "}
-            {globalEnabled
-              ? "ON — new enrollments allowed"
-              : "OFF — enroll blocked, login won’t ask OTP"}
+            {!globalKnown
+              ? "status unavailable"
+              : globalEnabled
+                ? "ON — new enrollments allowed"
+                : "OFF — enroll blocked, login won’t ask OTP"}
           </span>
           <span>{usersOverview.length} students total</span>
         </div>
@@ -589,11 +636,18 @@ export default function TwoFactorManager() {
           </span>
         </summary>
         <div className="mt-4 space-y-4">
-          {!globalEnabled && (
-            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-300">
-              Global 2FA is OFF — personal enrollment is blocked until admin
-              enables <b>Settings → Security → Enable 2FA</b>.
+          {!globalKnown ? (
+            <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-300">
+              Global 2FA status is currently unavailable. Retry fetching status
+              above before enrolling.
             </div>
+          ) : (
+            !globalEnabled && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-300">
+                Global 2FA is OFF — personal enrollment is blocked until admin
+                enables <b>Settings → Security → Enable 2FA</b>.
+              </div>
+            )
           )}
           <div className="flex items-center gap-2">
             <ShieldCheck

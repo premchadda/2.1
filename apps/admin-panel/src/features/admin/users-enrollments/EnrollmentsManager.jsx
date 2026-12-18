@@ -100,6 +100,7 @@ const userStatusBadge = (isActive, isProUser) => {
 export default function EnrollmentsManager() {
   const [enrollments, setEnrollments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [totalCount, setTotalCount] = useState(null);
@@ -125,6 +126,7 @@ export default function EnrollmentsManager() {
   const load = async (refresh = false, signal) => {
     if (refresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(null);
     try {
       const config = { params: { limit: 500, page: 1 } };
       if (signal) config.signal = signal;
@@ -140,7 +142,14 @@ export default function EnrollmentsManager() {
     } catch (err) {
       if (signal?.aborted) return;
       logger.error("Enrollments fetch failed:", err);
-      if (refresh) toast.error("Failed to update enrollments");
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        "Failed to load enrollments";
+      setLoadError(msg);
+      toast.error(
+        refresh ? "Failed to update enrollments" : "Failed to load enrollments",
+      );
     } finally {
       if (!signal?.aborted) {
         setLoading(false);
@@ -246,9 +255,9 @@ export default function EnrollmentsManager() {
   // Chart data calculations
   const passDistributionData = useMemo(() => {
     return [
-      { name: "Pro Members", value: stats.pro || 1, color: "#f59e0b" },
-      { name: "Free Users", value: stats.free || 1, color: "#6366f1" },
-    ];
+      { name: "Pro Members", value: stats.pro, color: "#f59e0b" },
+      { name: "Free Users", value: stats.free, color: "#6366f1" },
+    ].filter((slice) => slice.value > 0);
   }, [stats]);
 
   const topEnrolledSeriesData = useMemo(() => {
@@ -925,32 +934,38 @@ export default function EnrollmentsManager() {
             </div>
 
             <div className="h-44 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={passDistributionData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={45}
-                    outerRadius={70}
-                    paddingAngle={4}
-                    dataKey="value"
-                  >
-                    {passDistributionData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#18181b",
-                      borderRadius: "12px",
-                      border: "1px solid #27272a",
-                      color: "#fff",
-                      fontSize: "12px",
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
+              {passDistributionData.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={passDistributionData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={45}
+                      outerRadius={70}
+                      paddingAngle={4}
+                      dataKey="value"
+                    >
+                      {passDistributionData.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#18181b",
+                        borderRadius: "12px",
+                        border: "1px solid #27272a",
+                        color: "#fff",
+                        fontSize: "12px",
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-gray-400">
+                  No membership data available
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
@@ -972,6 +987,27 @@ export default function EnrollmentsManager() {
               </div>
             </div>
           </div>
+        </div>
+      ) : loadError && enrollments.length === 0 ? (
+        <div
+          role="alert"
+          className="p-6 sm:p-8 text-center bg-red-50 dark:bg-red-900/20 rounded-2xl border border-red-200 dark:border-red-800"
+        >
+          <AlertTriangle className="w-10 h-10 text-red-500 mx-auto mb-3" />
+          <h3 className="text-base font-bold text-red-800 dark:text-red-300">
+            Failed to load enrollments
+          </h3>
+          <p className="text-xs text-red-600 dark:text-red-400 mt-1 mb-4">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => load(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
         </div>
       ) : filtered.length === 0 ? (
         <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">

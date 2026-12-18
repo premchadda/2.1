@@ -309,7 +309,7 @@ export default function Notifications() {
                 : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             }`}
           >
-            All ({notifications.length})
+            {filter === "all" ? `All (${notifications.length})` : "All"}
           </button>
           <button
             onClick={() => setFilter("unread")}
@@ -329,7 +329,9 @@ export default function Notifications() {
                 : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             }`}
           >
-            Read ({notifications.filter((n) => n.isRead || n.read).length})
+            {filter === "all" || filter === "read"
+              ? `Read (${notifications.filter((n) => n.isRead || n.read).length})`
+              : "Read"}
           </button>
         </div>
 
@@ -430,7 +432,11 @@ export default function Notifications() {
                             </span>
                             {targetUrl && (
                               <span className="text-brand-start font-bold flex items-center gap-1 group-hover:underline">
-                                View Result & Analysis →
+                                {notification.type === "result" ||
+                                notification.type === "test_result" ||
+                                /\/result(\?|$)/.test(targetUrl)
+                                  ? "View Result & Analysis →"
+                                  : "View Details →"}
                               </span>
                             )}
                           </div>

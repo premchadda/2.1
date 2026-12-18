@@ -3038,7 +3038,12 @@ router.put(
           .json({ success: false, error: "Invalid report ID" });
       }
       const safeStatus = status || "resolved";
-      const VALID_REPORT_STATUSES = ["pending", "resolved", "rejected"];
+      const VALID_REPORT_STATUSES = [
+        "pending",
+        "resolved",
+        "rejected",
+        "dismissed",
+      ];
       if (!VALID_REPORT_STATUSES.includes(safeStatus)) {
         return res
           .status(400)

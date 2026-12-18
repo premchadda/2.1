@@ -1,5 +1,9 @@
 import { useMemo } from "react";
 import { TrendingUp, BarChart3 } from "lucide-react";
+import {
+  getRecordedMaxScore,
+  readRecordedNumber,
+} from "../../../shared/lib/questionUtils.js";
 
 const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
 
@@ -62,22 +66,45 @@ export default function DistributionChartsSection({
   correctCount = 0,
   wrongCount = 0,
   skippedCount = 0,
-  maxScore = 200,
+  maxScore,
   formatScoreValue,
 }) {
   const fmt = (val) =>
     formatScoreValue ? formatScoreValue(val) : Number(val || 0).toFixed(1);
 
-  const effectiveMaxScore = Math.max(10, Number(maxScore || 200));
   const userScore = Number(result?.score ?? 0);
+  const recordedMax = readRecordedNumber(maxScore, getRecordedMaxScore(result));
+  const cohortScores = useMemo(
+    () =>
+      leaderboardEntries
+        .map((e) => Number(e?.score))
+        .filter((n) => Number.isFinite(n)),
+    [leaderboardEntries],
+  );
+  const scaleMin = Math.floor(
+    Math.min(
+      0,
+      userScore,
+      ...cohortScores,
+      readRecordedNumber(result?.comparisonStats?.overall?.avgScore) ?? 0,
+    ),
+  );
+  const effectiveMaxScore =
+    recordedMax != null && recordedMax > scaleMin
+      ? recordedMax
+      : Math.max(
+          scaleMin + 1,
+          Math.ceil(Math.max(userScore, ...cohortScores, 1)),
+        );
 
   // ── 1. Marks Distribution Model (Live Cohort when N>=5, Calibrated Bell otherwise) ──
   const marksModel = useMemo(() => {
     const numBins = 9;
-    const binSize = effectiveMaxScore / numBins;
+    const span = Math.max(1, effectiveMaxScore - scaleMin);
+    const binSize = span / numBins;
     const bins = Array.from({ length: numBins }, (_, i) => {
-      const start = Math.round(i * binSize);
-      const end = Math.round((i + 1) * binSize);
+      const start = Math.round(scaleMin + i * binSize);
+      const end = Math.round(scaleMin + (i + 1) * binSize);
       return {
         index: i,
         start,
@@ -88,23 +115,16 @@ export default function DistributionChartsSection({
       };
     });
 
-    const cohortScores = leaderboardEntries
-      .map((e) => Number(e?.score))
-      .filter((n) => Number.isFinite(n));
-
     const hasLiveCohort = cohortScores.length >= 5;
     const pred = result?.rankPredictor;
     const calibratedMean =
       pred?.meanRatio && Number.isFinite(Number(pred.meanRatio))
-        ? Number(pred.meanRatio) * effectiveMaxScore
-        : effectiveMaxScore * 0.45;
+        ? scaleMin + Number(pred.meanRatio) * span
+        : scaleMin + span * 0.45;
     const calibratedStd =
       pred?.stdRatio && Number.isFinite(Number(pred.stdRatio))
-        ? Math.max(
-            effectiveMaxScore * 0.08,
-            Number(pred.stdRatio) * effectiveMaxScore,
-          )
-        : effectiveMaxScore * 0.16;
+        ? Math.max(span * 0.08, Number(pred.stdRatio) * span)
+        : span * 0.16;
 
     const avgScore =
       cohortScores.length >= 2
@@ -120,7 +140,11 @@ export default function DistributionChartsSection({
 
     if (hasLiveCohort) {
       for (const score of cohortScores) {
-        const idx = clamp(Math.floor(score / binSize), 0, numBins - 1);
+        const idx = clamp(
+          Math.floor((score - scaleMin) / binSize),
+          0,
+          numBins - 1,
+        );
         bins[idx].value += 1;
       }
     } else {
@@ -143,10 +167,18 @@ export default function DistributionChartsSection({
       ? niceCeiling(peakVal)
       : Math.min(100, niceCeiling(peakVal + 4));
 
-    const userBinIdx = clamp(Math.floor(userScore / binSize), 0, numBins - 1);
-    const avgBinIdx = clamp(Math.floor(avgScore / binSize), 0, numBins - 1);
+    const userBinIdx = clamp(
+      Math.floor((userScore - scaleMin) / binSize),
+      0,
+      numBins - 1,
+    );
+    const avgBinIdx = clamp(
+      Math.floor((avgScore - scaleMin) / binSize),
+      0,
+      numBins - 1,
+    );
     const medianBinIdx = clamp(
-      Math.floor(medianScore / binSize),
+      Math.floor((medianScore - scaleMin) / binSize),
       0,
       numBins - 1,
     );
@@ -163,16 +195,17 @@ export default function DistributionChartsSection({
       avgBinIdx,
       medianBinIdx,
     };
-  }, [effectiveMaxScore, leaderboardEntries, result, userScore]);
+  }, [effectiveMaxScore, scaleMin, cohortScores, result, userScore]);
 
   // ── 2. Question Distribution Model (Per-section Incorrect / Partial / Correct / Skipped) ──
   const questionDist = useMemo(() => {
     const partialMap = new Map();
     for (const q of questions || []) {
       const secKey = String(q.subject || q.section || "Overall");
+      const awarded = Number(q.marksObtained ?? q.marksAwarded ?? 0);
       const isPartial =
         Boolean(q.isPartial || q.partiallyCorrect) ||
-        (Number(q.marksAwarded || 0) > 0 && !q.isCorrect);
+        (awarded > 0 && !q.isCorrect);
       if (isPartial) {
         partialMap.set(secKey, (partialMap.get(secKey) || 0) + 1);
       }
@@ -505,7 +538,7 @@ export default function DistributionChartsSection({
                 textAnchor="middle"
                 className="fill-slate-400 dark:fill-slate-500 text-[9px] font-semibold italic"
               >
-                Marks ({0} – {effectiveMaxScore})
+                Marks ({scaleMin} – {effectiveMaxScore})
               </text>
             </svg>
           </div>

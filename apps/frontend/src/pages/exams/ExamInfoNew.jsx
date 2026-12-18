@@ -23,6 +23,7 @@ import {
   getExamUpdates,
   getExamYearlyData,
 } from "../../shared/lib/dataService";
+import { getErrorStatus } from "../../shared/lib/apiClient.js";
 import { toast } from "react-hot-toast";
 import ExamDetailSkeleton from "../../shared/components/common/ExamDetailSkeleton";
 import {
@@ -169,13 +170,16 @@ function ExamInfoNew() {
   useEffect(() => {
     if (activeTab !== "faq") return undefined;
     const controller = new AbortController();
-    api.get("/api/faqs", { signal: controller.signal }).then(({ data }) => {
-      if (controller.signal.aborted) return;
-      const items = data?.data ?? data;
-      setFaqs(Array.isArray(items) ? items : []);
-    }).catch(() => {
-      if (!controller.signal.aborted) setFaqs([]);
-    });
+    api
+      .get("/api/faqs", { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        const items = data?.data ?? data;
+        setFaqs(Array.isArray(items) ? items : []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFaqs([]);
+      });
     return () => controller.abort();
   }, [activeTab]);
 
@@ -199,7 +203,8 @@ function ExamInfoNew() {
         getExamUpdates(examId).catch(() => ({ data: { data: [] } })),
         getExamYearlyData(examId).catch(() => ({ data: { data: {} } })),
         fetchExamSeasons({ examId, signal }).catch(() => []),
-        api.get(`/api/exam-info/${encodeURIComponent(examId)}`, { signal })
+        api
+          .get(`/api/exam-info/${encodeURIComponent(examId)}`, { signal })
           .then((response) => {
             const data = response.data?.data;
             return { data: data && !Array.isArray(data) ? data : null };
@@ -219,8 +224,11 @@ function ExamInfoNew() {
       );
 
       if (!exam && !dynamicInfo) {
-        setError(infoResult.error?.response?.status === 404
-          ? "Exam not found" : "Failed to load exam information");
+        setError(
+          getErrorStatus(infoResult.error) === 404
+            ? "Exam not found"
+            : "Failed to load exam information",
+        );
         setLoading(false);
         return;
       }
@@ -396,7 +404,11 @@ function ExamInfoNew() {
     if (!dateStr) return "TBA";
     if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
       const [year, month, day] = dateStr.split("-").map(Number);
-      return new Date(year, month - 1, day).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+      return new Date(year, month - 1, day).toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
     }
     const date = new Date(dateStr);
     if (Number.isNaN(date.getTime())) return String(dateStr);
@@ -863,7 +875,10 @@ function ExamInfoNew() {
                     About This Exam
                   </h2>
                   <div className="max-w-prose space-y-3 break-words text-sm leading-relaxed text-gray-600 dark:text-gray-300 sm:text-base">
-                    {(publishedContent.overview || "Exam overview is not published yet.")
+                    {(
+                      publishedContent.overview ||
+                      "Exam overview is not published yet."
+                    )
                       .split(/\r?\n+/)
                       .map((para) => para.trim())
                       .filter(Boolean)
@@ -924,7 +939,10 @@ function ExamInfoNew() {
                     Selection Process
                   </h2>
                   <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                    {(publishedContent.selectionProcess || "Selection process is not published for this cycle.")
+                    {(
+                      publishedContent.selectionProcess ||
+                      "Selection process is not published for this cycle."
+                    )
                       .split(" → ")
                       .map((step, idx, arr) => (
                         <div
@@ -1388,7 +1406,8 @@ function ExamInfoNew() {
                         Educational Qualification
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {publishedContent.basicEligibility || "Not published for this cycle."}
+                        {publishedContent.basicEligibility ||
+                          "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1401,7 +1420,8 @@ function ExamInfoNew() {
                         Age Limit
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {publishedContent.basicAgeLimit || "Not published for this cycle."}
+                        {publishedContent.basicAgeLimit ||
+                          "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1414,7 +1434,8 @@ function ExamInfoNew() {
                         Age Relaxation
                       </h3>
                       <p className="text-gray-600 dark:text-gray-300 mt-1">
-                        {publishedContent.ageRelaxation || "Not published for this cycle."}
+                        {publishedContent.ageRelaxation ||
+                          "Not published for this cycle."}
                       </p>
                     </div>
                   </div>
@@ -1441,7 +1462,9 @@ function ExamInfoNew() {
                             className={`w-3 h-3 rounded-full shrink-0 ${
                               item.status === "upcoming"
                                 ? "bg-yellow-500"
-                                : item.status === "completed" ? "bg-green-500" : "bg-gray-400"
+                                : item.status === "completed"
+                                  ? "bg-green-500"
+                                  : "bg-gray-400"
                             }`}
                           ></div>
                           <span className="font-medium text-gray-900 dark:text-white break-words">

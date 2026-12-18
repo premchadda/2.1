@@ -54,7 +54,16 @@ router.use(loadAdminPermissions);
 router.use(requireAdminPermission);
 router.use(auditMiddleware({ includeBody: true }));
 
-router.get("/", protect, admin, async (req, res) => {
+const getErrorStatus = (error, fallback = 400) => {
+  if (error?.statusCode && Number.isInteger(error.statusCode)) {
+    return error.statusCode;
+  }
+  if (/not found/i.test(error?.message || "")) return 404;
+  if (/draft/i.test(error?.message || "")) return 409;
+  return fallback;
+};
+
+router.get("/", async (req, res) => {
   try {
     const { status, difficulty, seriesId, limit = 50, offset = 0 } = req.query;
     const query = { limit, offset };
@@ -134,18 +143,18 @@ router.post("/blueprint-advice", blueprintAdviceLimiter, async (req, res) => {
   }
 });
 
-router.get("/:id", protect, admin, async (req, res) => {
+router.get("/:id", async (req, res) => {
   try {
     const test = await testBuilderService.getById(req.params.id);
     res.json({ success: true, data: test });
   } catch (error) {
     res
-      .status(404)
+      .status(getErrorStatus(error, 500))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.post("/", protect, admin, async (req, res) => {
+router.post("/", async (req, res) => {
   try {
     const validation = testBuilderService.validate(req.body);
     if (!validation.valid) {
@@ -165,7 +174,7 @@ router.post("/", protect, admin, async (req, res) => {
   }
 });
 
-router.post("/from-template/:templateId", protect, admin, async (req, res) => {
+router.post("/from-template/:templateId", async (req, res) => {
   try {
     const test = await testBuilderService.createFromTemplate(
       req.params.templateId,
@@ -174,45 +183,45 @@ router.post("/from-template/:templateId", protect, admin, async (req, res) => {
     res.status(201).json({ success: true, data: test });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.put("/:id", protect, admin, async (req, res) => {
+router.put("/:id", async (req, res) => {
   try {
     const test = await testBuilderService.update(req.params.id, req.body);
     res.json({ success: true, data: test });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.post("/:id/clone", protect, admin, async (req, res) => {
+router.post("/:id/clone", async (req, res) => {
   try {
     const test = await testBuilderService.clone(req.params.id, req.body);
     res.status(201).json({ success: true, data: test });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.get("/:id/questions", protect, admin, async (req, res) => {
+router.get("/:id/questions", async (req, res) => {
   try {
     const questions = await testBuilderService.getQuestions(req.params.id);
     res.json({ success: true, data: questions });
   } catch (error) {
     res
-      .status(500)
+      .status(getErrorStatus(error, 500))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.post("/:id/questions", protect, admin, async (req, res) => {
+router.post("/:id/questions", async (req, res) => {
   try {
     const { questionIds } = req.body;
     if (!questionIds || !Array.isArray(questionIds)) {
@@ -226,24 +235,24 @@ router.post("/:id/questions", protect, admin, async (req, res) => {
     res.json({ success: true, message: "Questions linked" });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.delete("/:id/questions", protect, admin, async (req, res) => {
+router.delete("/:id/questions", async (req, res) => {
   try {
     const { questionIds } = req.body;
     await testBuilderService.unlinkQuestions(req.params.id, questionIds);
     res.json({ success: true, message: "Questions unlinked" });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.post("/:id/sections", protect, admin, async (req, res) => {
+router.post("/:id/sections", async (req, res) => {
   try {
     const section = await testBuilderService.createSection(
       req.params.id,
@@ -252,18 +261,24 @@ router.post("/:id/sections", protect, admin, async (req, res) => {
     res.status(201).json({ success: true, data: section });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-router.put("/:id/sections", protect, admin, async (req, res) => {
+router.put("/:id/sections", async (req, res) => {
   try {
+    if (!Array.isArray(req.body?.sections)) {
+      return res.status(400).json({
+        success: false,
+        message: "sections array is required",
+      });
+    }
     await testBuilderService.updateSections(req.params.id, req.body.sections);
     res.json({ success: true, message: "Sections updated" });
   } catch (error) {
     res
-      .status(400)
+      .status(getErrorStatus(error, 400))
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });

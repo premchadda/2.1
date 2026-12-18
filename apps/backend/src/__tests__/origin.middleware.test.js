@@ -2,6 +2,7 @@ import { jest, describe, test, expect, beforeEach } from "@jest/globals";
 import {
   validateOrigin,
   restrictAdminOrigin,
+  validateAdminApiKey,
 } from "../middleware/origin.middleware.js";
 
 describe("Origin Validation Middleware", () => {
@@ -95,6 +96,69 @@ describe("Origin Validation Middleware", () => {
       mockReq.headers.origin = "https://admin.trstprep.com";
       mockReq.headers.host = "api.trstprep.com";
       restrictAdminOrigin(mockReq, mockRes, nextFunction);
+      expect(nextFunction).toHaveBeenCalled();
+    });
+  });
+
+  describe("validateAdminApiKey", () => {
+    const prevKey = process.env.ADMIN_API_KEY;
+    const prevAllowed = process.env.ADMIN_ALLOWED_ORIGINS;
+
+    beforeEach(() => {
+      process.env.NODE_ENV = "production";
+      process.env.ADMIN_API_KEY = "super-secret-admin-key";
+      delete process.env.ADMIN_ALLOWED_ORIGINS;
+    });
+
+    afterEach(() => {
+      if (prevKey === undefined) delete process.env.ADMIN_API_KEY;
+      else process.env.ADMIN_API_KEY = prevKey;
+      if (prevAllowed === undefined) delete process.env.ADMIN_ALLOWED_ORIGINS;
+      else process.env.ADMIN_ALLOWED_ORIGINS = prevAllowed;
+    });
+
+    test("rejects spoofed x-forwarded-host matching attacker origin", () => {
+      mockReq.headers.origin = "https://evil.example.com";
+      mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers["x-forwarded-host"] = "evil.example.com";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
+      expect(nextFunction).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "ADMIN_API_KEY" }),
+      );
+    });
+
+    test("allows same-origin request using normalized origin and protocol", () => {
+      mockReq.headers.origin = "https://trstprep-admin.vercel.app";
+      mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers["x-forwarded-host"] = "trstprep-admin.vercel.app";
+      mockReq.headers["x-forwarded-proto"] = "https";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
+      expect(nextFunction).toHaveBeenCalled();
+    });
+
+    test("allows same-origin host match when origin matches canonical host and protocol", () => {
+      mockReq.headers.origin = "https://api.trstprep.com";
+      mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers["x-forwarded-proto"] = "https";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
+      expect(nextFunction).toHaveBeenCalled();
+    });
+
+    test("rejects same-origin host match with scheme downgrade in production", () => {
+      mockReq.headers.origin = "http://api.trstprep.com";
+      mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers["x-forwarded-proto"] = "https";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
+      expect(nextFunction).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+    });
+
+    test("normalizes Referer with path before checking ADMIN_VERCEL_ALLOWLIST", () => {
+      mockReq.headers.referer = "https://trstprep-admin.vercel.app/users/123";
+      mockReq.headers.host = "api.trstprep.com";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
       expect(nextFunction).toHaveBeenCalled();
     });
   });

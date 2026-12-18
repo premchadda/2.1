@@ -7,8 +7,10 @@ import {
   ChevronRight,
   CheckCircle,
   XCircle,
+  MinusCircle,
 } from "lucide-react";
 import { api } from "../../shared/lib/dataService";
+import { isAttemptAnswerBlank } from "../../shared/utils/attemptAnswers.js";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../shared/components/MathRenderer";
 import PassagePanel from "../../shared/components/PassagePanel";
@@ -24,14 +26,25 @@ const optionLabel = (option) =>
 
 const matchesLegacyOption = (raw, option, index) => {
   const answers = Array.isArray(raw) ? raw : [raw];
-  return answers.some(
-    (value) =>
-      value != null &&
-      value !== "" &&
-      (optionLabel(option) === String(value) ||
-        index === Number(value) ||
-        String.fromCharCode(65 + index) === String(value).toUpperCase()),
-  );
+  return answers.some((value) => {
+    if (value == null) return false;
+    const trimmed = String(value).trim();
+    if (!trimmed) return false;
+    if (
+      optionLabel(option) === String(value) ||
+      optionLabel(option).trim() === trimmed
+    ) {
+      return true;
+    }
+    if (/^-?\d+$/.test(trimmed) && index === Number(trimmed)) return true;
+    if (
+      /^[A-Za-z]$/.test(trimmed) &&
+      String.fromCharCode(65 + index) === trimmed.toUpperCase()
+    ) {
+      return true;
+    }
+    return false;
+  });
 };
 
 export default function LiveTestReview() {
@@ -231,9 +244,13 @@ export default function LiveTestReview() {
               <div className="w-12 h-12 rounded-2xl bg-green-50 flex items-center justify-center">
                 <CheckCircle className="w-6 h-6 text-green-600" />
               </div>
-            ) : (
+            ) : currentQuestion.answered ? (
               <div className="w-12 h-12 rounded-2xl bg-red-50 flex items-center justify-center">
                 <XCircle className="w-6 h-6 text-red-600" />
+              </div>
+            ) : (
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center">
+                <MinusCircle className="w-6 h-6 text-slate-500" />
               </div>
             )}
             <div>
@@ -281,13 +298,19 @@ export default function LiveTestReview() {
             <div className="mb-3 text-sm space-y-2">
               <div>
                 Your answer:{" "}
-                {currentQuestion.userAnswer == null
+                {isAttemptAnswerBlank(
+                  currentQuestion,
+                  currentQuestion.userAnswer,
+                )
                   ? "Not answered"
                   : String(currentQuestion.userAnswer)}
               </div>
               <div>
                 Correct answer:{" "}
-                {currentQuestion.correctOption == null
+                {isAttemptAnswerBlank(
+                  currentQuestion,
+                  currentQuestion.correctOption,
+                )
                   ? "Unavailable"
                   : String(currentQuestion.correctOption)}
               </div>
@@ -304,9 +327,9 @@ export default function LiveTestReview() {
                 currentQuestion.correct_answer ??
                 currentQuestion.correct ??
                 currentQuestion.answer;
-              const optionId =
-                currentQuestion.optionIds?.[index] ??
-                currentQuestion.option_ids?.[index];
+              const optionIdList =
+                currentQuestion.optionIds ?? currentQuestion.option_ids ?? [];
+              const optionId = optionIdList[index];
               const correctIds =
                 currentQuestion.correctOptionIds ??
                 currentQuestion.correct_option_ids;
@@ -319,10 +342,13 @@ export default function LiveTestReview() {
               const selected = Array.isArray(rawUserAns)
                 ? rawUserAns
                 : [rawUserAns];
-              const isSelectedOption =
-                optionId && currentQuestion.attemptQuestionId
-                  ? selected.includes(optionId)
-                  : matchesLegacyOption(rawUserAns, option, index);
+              const hasOptionIdSelection =
+                optionId &&
+                currentQuestion.attemptQuestionId &&
+                selected.some((val) => optionIdList.includes(val));
+              const isSelectedOption = hasOptionIdSelection
+                ? selected.includes(optionId)
+                : matchesLegacyOption(rawUserAns, option, index);
 
               let optionClasses = "border-slate-200 bg-white";
               if (isCorrectOption)

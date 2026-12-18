@@ -373,6 +373,7 @@ function Profile({ initialTab = "personal" }) {
         const attemptRowsData = attemptsResponse?.data?.data || [];
         setAttemptRows(attemptRowsData);
         const liveStreak =
+          streakResponse?.data?.data?.currentStreak ??
           streakResponse?.data?.data?.current ??
           data.streak ??
           user?.streak ??

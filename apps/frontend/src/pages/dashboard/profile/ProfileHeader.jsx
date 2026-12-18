@@ -384,7 +384,11 @@ function ProfileHeader({
                     value: userStats.rank || "--",
                     icon: "🏆",
                   },
-                  { label: "Hours", value: userStats.timeSpent, icon: "⏱️" },
+                  {
+                    label: "Hours",
+                    value: `${userStats.timeSpent}h`,
+                    icon: "⏱️",
+                  },
                   {
                     label: "Streak",
                     value: `${userStats.streak}d`,

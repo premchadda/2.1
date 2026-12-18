@@ -78,6 +78,9 @@ export default function AttemptedTests() {
 
   // Fetch attempts and series
   useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
     const fetchData = async () => {
       try {
         setLoading(true);
@@ -85,27 +88,38 @@ export default function AttemptedTests() {
 
         const [series, attemptsRes] = await Promise.all([
           getTestSeries().catch(() => []),
-          apiClient.get("/api/users/attempts").catch((err) => {
-            return { data: { data: [], error: err.message } };
-          }),
+          apiClient.get("/api/users/attempts", { signal: controller.signal }),
         ]);
+
+        if (cancelled || controller.signal.aborted) return;
 
         setSeriesData(series || []);
         const attempts = attemptsRes.data?.data || [];
         setAttemptedTests(attempts);
       } catch (err) {
+        if (cancelled || controller.signal.aborted) return;
         logger.error("[AttemptedTests] Failed to fetch data:", err);
+        setAttemptedTests([]);
         setError("Unable to load your attempted tests. Please try again.");
       } finally {
-        setLoading(false);
+        if (!cancelled && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
 
     if (user) {
       fetchData();
     } else {
+      setAttemptedTests([]);
+      setError(null);
       setLoading(false);
     }
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [user]);
 
   // Series options for dropdown filter
@@ -144,18 +158,32 @@ export default function AttemptedTests() {
       (t) => !checkIsQuiz(t) && !checkIsLive(t),
     ).length;
 
-    const avgAccuracy = Math.round(
-      attemptedTests.reduce((sum, t) => sum + (Number(t.accuracy) || 0), 0) /
-        total,
+    const scoredAccuracyRows = attemptedTests.filter(
+      (t) =>
+        t.accuracy !== undefined &&
+        t.accuracy !== null &&
+        t.accuracy !== "" &&
+        !Number.isNaN(Number(t.accuracy)),
     );
+    const avgAccuracy =
+      scoredAccuracyRows.length > 0
+        ? Math.round(
+            scoredAccuracyRows.reduce((sum, t) => sum + Number(t.accuracy), 0) /
+              scoredAccuracyRows.length,
+          )
+        : 0;
 
-    const avgScorePct = Math.round(
-      attemptedTests.reduce((sum, t) => {
-        const marks = Number(t.totalMarks) || 200;
-        const score = Number(t.score) || 0;
-        return sum + (marks > 0 ? (score / marks) * 100 : 0);
-      }, 0) / total,
-    );
+    const scoredTests = attemptedTests.filter((t) => Number(t.totalMarks) > 0);
+    const avgScorePct =
+      scoredTests.length > 0
+        ? Math.round(
+            scoredTests.reduce((sum, t) => {
+              const marks = Number(t.totalMarks);
+              const score = Number(t.score) || 0;
+              return sum + (score / marks) * 100;
+            }, 0) / scoredTests.length,
+          )
+        : null;
 
     const ranks = attemptedTests
       .map((t) => Number(t.rank))
@@ -396,7 +424,7 @@ export default function AttemptedTests() {
                   Avg Score %
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-tight mt-0.5">
-                  {stats.avgScorePct}%
+                  {stats.avgScorePct === null ? "—" : `${stats.avgScorePct}%`}
                 </div>
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
                   Across all formats
@@ -675,7 +703,10 @@ export default function AttemptedTests() {
                 {filteredTests.map((test) => {
                   const testId = test.testSlug || test.testId || test.id;
                   const seriesId = test.seriesSlug || test.seriesId || "all";
-                  const totalMarks = test.totalMarks || 200;
+                  const totalMarks =
+                    Number(test.totalMarks) > 0
+                      ? Number(test.totalMarks)
+                      : null;
                   const score = test.score || 0;
                   const accuracy = Math.round(test.accuracy || 0);
 
@@ -821,8 +852,10 @@ export default function AttemptedTests() {
                             </span>
                             <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
                               {test.type === "quiz"
-                                ? totalMarks
-                                : `${score}/${totalMarks}`}
+                                ? (totalMarks ?? "—")
+                                : totalMarks !== null
+                                  ? `${score}/${totalMarks}`
+                                  : "—"}
                             </span>
                           </div>
                           <div className="border-x border-slate-200/80 dark:border-slate-800">
@@ -1020,8 +1053,10 @@ export default function AttemptedTests() {
                             {/* Score */}
                             <td className="py-3 px-3 whitespace-nowrap font-black text-slate-900 dark:text-white text-xs sm:text-sm">
                               {test.type === "quiz"
-                                ? test.totalMarks || "0"
-                                : `${test.score || 0}/${test.totalMarks || 200}`}
+                                ? test.totalMarks || "—"
+                                : Number(test.totalMarks) > 0
+                                  ? `${test.score || 0}/${test.totalMarks}`
+                                  : "—"}
                             </td>
 
                             {/* Accuracy */}

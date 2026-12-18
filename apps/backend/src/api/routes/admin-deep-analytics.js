@@ -34,21 +34,30 @@ router.get("/funnel", async (req, res) => {
   try {
     const funnel = await dbHelpers.pool.query(`
       SELECT 
-        'registered' as stage, COUNT(*) as users FROM users WHERE is_active = true
+        'registered' as stage, COUNT(*) as users FROM users WHERE is_active = true AND COALESCE(is_deleted, false) = false
       UNION ALL
       SELECT 
         'enrolled' as stage, COUNT(DISTINCT user_id) as users FROM enrollments
       UNION ALL
       SELECT 
-        'attempted_test' as stage, COUNT(DISTINCT user_id) as users FROM attempts
+        'attempted_test' as stage, COUNT(DISTINCT user_id) as users FROM attempts WHERE COALESCE(is_deleted, false) = false
       UNION ALL
       SELECT 
-        'completed_test' as stage, COUNT(DISTINCT user_id) as users FROM attempts WHERE status = 'completed' OR is_completed = true
+        'completed_test' as stage, COUNT(DISTINCT user_id) as users FROM attempts WHERE (status = 'completed' OR is_completed = true) AND COALESCE(is_deleted, false) = false
       UNION ALL
       SELECT 
-        'pro_subscriber' as stage, COUNT(*) as users FROM users u
-        JOIN enrollments e ON u.id = e.user_id 
-        WHERE e.status = 'active' AND u.is_active = true
+        'pro_subscriber' as stage, COUNT(DISTINCT u.id) as users FROM users u
+        WHERE u.is_active = true
+          AND COALESCE(u.is_deleted, false) = false
+          AND (
+            u.is_pro_user = true
+            OR EXISTS (
+              SELECT 1 FROM subscriptions s
+              WHERE s.user_id = u.id
+                AND s.status = 'active'
+                AND s.expiry_date > NOW()
+            )
+          )
     `);
 
     const funnelData = funnel.rows.reduce((acc, row) => {
@@ -88,9 +97,9 @@ router.get("/funnel", async (req, res) => {
     });
   } catch (error) {
     logger.error("Funnel analytics error:", error);
-    res.json({
-      success: true,
-      data: { funnel: {}, conversionRates: {}, totalUsers: 0 },
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to fetch funnel analytics",
     });
   }
 });
@@ -107,7 +116,7 @@ router.get("/cohort", async (req, res) => {
           TO_CHAR(COALESCE(a.started_at, a.created_at), 'YYYY-MM') as activity_month
         FROM users u
         LEFT JOIN attempts a ON u.id = a.user_id
-        WHERE u.is_active = true
+        WHERE u.is_active = true AND COALESCE(u.is_deleted, false) = false
       ),
       cohort_sizes AS (
         SELECT cohort_month, COUNT(DISTINCT user_id) as size
@@ -156,7 +165,10 @@ router.get("/cohort", async (req, res) => {
     });
   } catch (error) {
     logger.error("Cohort analytics error:", error);
-    res.json({ success: true, data: { cohorts: [], totalCohorts: 0 } });
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to fetch cohort analytics",
+    });
   }
 });
 
@@ -168,7 +180,17 @@ router.get("/engagement", async (req, res) => {
         u.id,
         u.name,
         u.email,
-        CASE WHEN EXISTS (SELECT 1 FROM enrollments e WHERE e.user_id = u.id AND e.status = 'active') THEN 'pro' ELSE 'free' END as subscription_status,
+        CASE
+          WHEN u.is_pro_user = true
+            OR EXISTS (
+              SELECT 1 FROM subscriptions s
+              WHERE s.user_id = u.id
+                AND s.status = 'active'
+                AND s.expiry_date > NOW()
+            )
+          THEN 'pro'
+          ELSE 'free'
+        END as subscription_status,
         COUNT(DISTINCT a.id) as tests_attempted,
         COUNT(DISTINCT CASE WHEN a.is_completed = true THEN a.id END) as tests_completed,
         AVG(a.score) as avg_score,
@@ -179,7 +201,7 @@ router.get("/engagement", async (req, res) => {
       LEFT JOIN attempts a ON u.id = a.user_id
       LEFT JOIN bookmarks b ON u.id = b.user_id
       LEFT JOIN enrollments e ON u.id = e.user_id
-      WHERE u.is_active = true
+      WHERE u.is_active = true AND COALESCE(u.is_deleted, false) = false
       GROUP BY u.id
       ORDER BY tests_completed DESC
       LIMIT 100
@@ -235,7 +257,10 @@ router.get("/engagement", async (req, res) => {
     });
   } catch (error) {
     logger.error("Engagement analytics error:", error);
-    res.json({ success: true, data: { users: [], summary: {} } });
+    res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to fetch engagement analytics",
+    });
   }
 });
 

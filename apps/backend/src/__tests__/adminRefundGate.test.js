@@ -46,12 +46,14 @@ jest.unstable_mockModule(
     },
   }),
 );
+const invalidateUserCache = jest.fn(async () => {});
 jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
   protect: (req, _res, next) => {
     req.user = { id: 1 };
     next();
   },
   admin: (_req, _res, next) => next(),
+  invalidateUserCache,
 }));
 jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
   responseCache: () => (_req, _res, next) => next(),

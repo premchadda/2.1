@@ -257,7 +257,7 @@ function Login() {
           <div className="hidden lg:flex lg:col-span-7 flex-col justify-center space-y-6 pr-4">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-500/10 dark:to-purple-500/10 border border-indigo-200/80 dark:border-indigo-500/20 text-xs font-semibold text-indigo-700 dark:text-indigo-300 w-fit backdrop-blur-sm">
               <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              Unified Examination & Curriculum OS
+              Unified Examination &amp; Curriculum OS
             </div>
 
             <div className="space-y-3">
@@ -284,7 +284,7 @@ function Login() {
                   Zero-Trust Auth
                 </h2>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
-                  Real-time multi-device conflict arbitration & session
+                  Real-time multi-device conflict arbitration &amp; session
                   lockouts.
                 </p>
               </div>

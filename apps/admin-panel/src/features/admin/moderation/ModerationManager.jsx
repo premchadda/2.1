@@ -420,23 +420,30 @@ export default function ModerationManager() {
       "Bookmarked Date",
     ];
 
+    const escapeCsvCell = (val) => {
+      const raw = String(val ?? "");
+      const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+
     const rows = savedItems.map((item) => [
-      item.id || item.itemId,
+      item.id || item.itemId || "",
       item.itemType || "question",
-      `"${(item.userName || "").replace(/"/g, '""')}"`,
-      `"${(item.userEmail || "").replace(/"/g, '""')}"`,
-      `"${extractCleanText(item.questionText || item.title).replace(/"/g, '""')}"`,
-      `"${(item.subject || "").replace(/"/g, '""')}"`,
-      `"${(item.topic || "").replace(/"/g, '""')}"`,
+      item.userName || "",
+      item.userEmail || "",
+      extractCleanText(item.questionText || item.title),
+      item.subject || "",
+      item.topic || "",
       item.difficulty || "Medium",
       item.createdAt ? new Date(item.createdAt).toISOString() : "",
     ]);
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(","))
+      .join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", url);
     link.setAttribute(
       "download",
       `trstprep_saved_items_${new Date().toISOString().slice(0, 10)}.csv`,
@@ -444,6 +451,7 @@ export default function ModerationManager() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     toast.success("Exported saved items as CSV");
   };
 
@@ -613,9 +621,8 @@ export default function ModerationManager() {
           </div>
           <p className="text-sm sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1 sm:mt-1.5 truncate">
             {stats.total > 0
-              ? Math.round((stats.resolved / stats.total) * 100)
-              : 100}
-            %
+              ? `${Math.round((stats.resolved / stats.total) * 100)}%`
+              : "—"}
           </p>
           <p className="text-[8px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
             Turnaround

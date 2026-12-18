@@ -1,3 +1,4 @@
+import { getRecordedMaxScore } from "../../../shared/lib/questionUtils.js";
 import { savedReservationCategory } from "../../../shared/utils/reservationCategory.js";
 import { Link } from "react-router-dom";
 import { Award, CheckCircle, XCircle } from "lucide-react";
@@ -23,20 +24,29 @@ export default function CutoffBenchmarkCard({
     cutoffData?.hasCategoryCutoffs &&
     Boolean(userCat) &&
     Object.hasOwn(cutoffData?.cutoffs ?? {}, userCat);
-  const maxScore =
-    result?.maxScore ||
-    result?.totalMarks ||
-    (result?.totalQuestions || 0) *
-      (result?.marksPerQuestion || result?.positiveMarks || 2) ||
-    100;
+  const recordedMaxScore = getRecordedMaxScore(result);
   const categoryCutoffVal = Number(cutoffData?.categoryCutoff ?? 0);
+  const scaleMin = Math.min(
+    0,
+    Number(score),
+    hasSingleCutoff ? categoryCutoffVal : 0,
+  );
+  const scaleMax =
+    recordedMaxScore != null && recordedMaxScore > scaleMin
+      ? recordedMaxScore
+      : Math.max(
+          scaleMin + 1,
+          Number(score),
+          hasSingleCutoff ? categoryCutoffVal : 0,
+        );
+  const span = Math.max(1, scaleMax - scaleMin);
   const scoreProgressPct = Math.max(
     0,
-    Math.min(100, (Number(score) / Math.max(1, maxScore)) * 100),
+    Math.min(100, ((Number(score) - scaleMin) / span) * 100),
   );
   const cutoffMarkerPct = Math.max(
     0,
-    Math.min(100, (categoryCutoffVal / Math.max(1, maxScore)) * 100),
+    Math.min(100, ((categoryCutoffVal - scaleMin) / span) * 100),
   );
 
   return (
@@ -145,7 +155,7 @@ export default function CutoffBenchmarkCard({
               </div>
             </div>
 
-            {userCat && result?.categoryRank ? (
+            {userCat && Number(result?.categoryRank) > 0 ? (
               <div className="inline-flex items-center gap-1.5 self-start bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-[11px] font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
                 <Award className="w-3.5 h-3.5 text-sky-500" />
                 <span>
@@ -226,9 +236,9 @@ export default function CutoffBenchmarkCard({
                 />
               </div>
               <div className="flex justify-between text-[10px] font-semibold text-slate-400 dark:text-slate-500 mt-1 tabular-nums">
-                <span>0</span>
+                <span>{scaleMin}</span>
                 <span>Cutoff: {cutoffData.categoryCutoff}</span>
-                <span>Max: {maxScore}</span>
+                <span>Max: {recordedMaxScore ?? "—"}</span>
               </div>
             </div>
           ) : null}

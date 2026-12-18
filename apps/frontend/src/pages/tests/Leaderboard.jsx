@@ -251,37 +251,34 @@ export default function Leaderboard() {
     [filteredRankings],
   );
 
+  const isMatchingUser = (entry, currentUser) => {
+    if (!entry || !currentUser) return false;
+    const entryId = entry.userId ?? entry.user_id ?? null;
+    const currentId = currentUser.id ?? currentUser._id ?? null;
+    if (entryId !== null && currentId !== null) {
+      return String(entryId) === String(currentId);
+    }
+    return Boolean(
+      entry.userName && currentUser.name && entry.userName === currentUser.name,
+    );
+  };
+
   const userRanking = useMemo(() => {
     if (!user) return null;
-    return rankings.find(
-      (r) =>
-        r.userId === user.id ||
-        r.userId === user._id ||
-        r.userName === user.name,
-    );
+    return rankings.find((r) => isMatchingUser(r, user));
   }, [rankings, user]);
 
   const _rivalRanking = useMemo(() => {
     if (compareRival) return compareRival;
     if (!userRanking || rankings.length === 0) return null;
-    const userIndex = rankings.findIndex(
-      (r) =>
-        r.userId === user?.id ||
-        r.userId === user?._id ||
-        r.userName === user?.name,
-    );
+    const userIndex = rankings.findIndex((r) => isMatchingUser(r, user));
     if (userIndex <= 0) return null;
     return rankings[userIndex - 1];
   }, [rankings, userRanking, user, compareRival]);
 
   const nearbyUsers = useMemo(() => {
     if (!userRanking) return [];
-    const userIndex = rankings.findIndex(
-      (r) =>
-        r.userId === user?.id ||
-        r.userId === user?._id ||
-        r.userName === user?.name,
-    );
+    const userIndex = rankings.findIndex((r) => isMatchingUser(r, user));
     if (userIndex === -1) return [];
     const start = Math.max(0, userIndex - 5);
     const end = Math.min(rankings.length, userIndex + 6);
@@ -290,12 +287,7 @@ export default function Leaderboard() {
 
   const comparisonStats = useMemo(() => {
     if (!userRanking || rankings.length === 0) return null;
-    const userIndex = rankings.findIndex(
-      (r) =>
-        r.userId === user?.id ||
-        r.userId === user?._id ||
-        r.userName === user?.name,
-    );
+    const userIndex = rankings.findIndex((r) => isMatchingUser(r, user));
     if (userIndex === -1) return null;
 
     const totalParticipants = rankings.length || 1;
@@ -392,17 +384,17 @@ export default function Leaderboard() {
       return [];
     }
     return attemptsData.map((a) => ({
-      id: a.testId || a._id,
-      name: a.testTitle || "Mock Test Attempt",
+      id: a.id || a._id || a.attemptId || a.testId,
+      name: a.title ?? a.testTitle ?? "Mock Test Attempt",
       date: new Date(
-        a.completedAt || a.createdAt || Date.now(),
+        a.submittedAt ?? a.date ?? a.completedAt ?? a.createdAt ?? Date.now(),
       ).toLocaleDateString(),
       score: a.score || 0,
-      maxScore: a.maxScore || 100,
+      maxScore: a.totalMarks ?? a.maxScore ?? 100,
       rank: a.rank || "—",
       totalParticipants: a.totalParticipants || "—",
-      percentile: a.percentile || 0,
-      timeTaken: formatTime(a.timeSpentSeconds),
+      percentile: a.percentile ?? null,
+      timeTaken: formatTime(a.timeSpent ?? a.timeSpentSeconds),
       accuracy: a.accuracy || 0,
     }));
   }, [attemptsData]);
@@ -717,14 +709,14 @@ export default function Leaderboard() {
                   .map((n) => n[0])
                   .join("")
                   .substring(0, 2)
-                  .toUpperCase() || "AU"}
+                  .toUpperCase() || "L"}
               </div>
               <div className="min-w-0">
                 <p className="font-extrabold text-white text-xs sm:text-sm truncate">
-                  {user?.name || "Admin User"}
+                  {user?.name || "Learner"}
                 </p>
                 <p className="text-[11px] sm:text-xs text-white/80 font-medium truncate mt-0.5">
-                  @{user?.email?.split("@")[0] || "admin"} ·{" "}
+                  @{user?.email?.split("@")[0] || "learner"} ·{" "}
                   {user?.targetExam || "Competitive Exam"}
                 </p>
               </div>
@@ -739,7 +731,9 @@ export default function Leaderboard() {
                   className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-white/20 backdrop-blur-md border border-white/30 flex items-center justify-center text-amber-300 font-black text-xs sm:text-sm shadow-inner shrink-0"
                   style={{ fontFamily: "'JetBrains Mono', monospace" }}
                 >
-                  #{perfData?.rank || userRanking?.rank || "1"}
+                  {perfData?.rank || userRanking?.rank
+                    ? `#${perfData?.rank || userRanking?.rank}`
+                    : "—"}
                 </div>
                 <div>
                   <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-white/70">
@@ -750,21 +744,23 @@ export default function Leaderboard() {
                     {(
                       leaderboardData?.total ||
                       rankings.length ||
-                      1
+                      0
                     ).toLocaleString()}{" "}
                     aspirants ·{" "}
                     <span className="text-amber-300">
-                      Top{" "}
-                      {comparisonStats?.topPercent ??
-                        (userRanking?.rank && rankings.length
-                          ? Math.max(
-                              1,
-                              Math.round(
-                                (userRanking.rank / rankings.length) * 100,
-                              ),
-                            )
-                          : 25)}
-                      %
+                      {(() => {
+                        const topPct =
+                          comparisonStats?.topPercent ??
+                          (userRanking?.rank && rankings.length
+                            ? Math.max(
+                                1,
+                                Math.round(
+                                  (userRanking.rank / rankings.length) * 100,
+                                ),
+                              )
+                            : null);
+                        return topPct !== null ? `Top ${topPct}%` : "Unranked";
+                      })()}
                     </span>
                   </p>
                 </div>
@@ -1041,7 +1037,7 @@ export default function Leaderboard() {
                   {filteredTestHistory.length > 0 ? (
                     filteredTestHistory.map((t, i) => (
                       <tr
-                        key={t.id || i}
+                        key={t.id || `${t.name}-${t.date}-${i}`}
                         className="hover:bg-gray-50/80 dark:hover:bg-gray-700/80 transition-colors"
                       >
                         <td className="py-3.5 px-3">
@@ -1589,7 +1585,9 @@ export default function Leaderboard() {
                             </span>
                           </div>
                           <p className="text-[10px] text-gray-500 dark:text-gray-400 font-semibold mt-0.5 truncate">
-                            Top {entry.percentile || 100}% percentile
+                            {entry.percentile != null
+                              ? `${Number(entry.percentile).toFixed(1)}%ile`
+                              : "—"}
                           </p>
                         </div>
                       </div>
@@ -1720,14 +1718,11 @@ export default function Leaderboard() {
                       ))
                     ) : filteredRankings.length > 0 ? (
                       filteredRankings.map((r, i) => {
-                        const isCurrentUser =
-                          r.userId === user?.id ||
-                          r.userId === user?._id ||
-                          r.userName === user?.name;
+                        const isCurrentUser = isMatchingUser(r, user);
                         const rankNum = r.rank || i + 1;
                         return (
                           <tr
-                            key={r.userId || i}
+                            key={r.userId ?? r.id ?? `${r.userName}-${rankNum}`}
                             className={`hover:bg-gray-50/80 dark:hover:bg-gray-700/80 transition-colors ${isCurrentUser ? "bg-indigo-50/70 dark:bg-indigo-900/30 font-semibold" : ""}`}
                           >
                             <td className="px-4 py-2.5">

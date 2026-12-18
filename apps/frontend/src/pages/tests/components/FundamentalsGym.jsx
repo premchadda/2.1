@@ -930,14 +930,14 @@ export default function FundamentalsGym({ onBack }) {
                 </span>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/30 px-2.5 py-0.5 rounded-full">
-                    Square & Cube Roots
+                    Square &amp; Cube Roots
                   </span>
                   <h2 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
                     Roots Reference Table
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-gray-400">
-                    Perfect square roots (1 to 40) & perfect cube roots (1 to
-                    30).
+                    Perfect square roots (1 to 40) &amp; perfect cube roots (1
+                    to 30).
                   </p>
                 </div>
               </div>
@@ -1422,8 +1422,8 @@ export default function FundamentalsGym({ onBack }) {
                     Mathematical Triplets Master Grid
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-gray-400">
-                    Every Pythagorean triplet tested in SSC CGL, Railway & Bank
-                    exams.
+                    Every Pythagorean triplet tested in SSC CGL, Railway &amp;
+                    Bank exams.
                   </p>
                 </div>
               </div>

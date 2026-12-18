@@ -231,3 +231,66 @@ it("labels comparable rows without exposing comparison inputs, and caps the fami
   expect(result.variants[1]).not.toHaveProperty("anchorText");
   expect(result.variants[1]).not.toHaveProperty("sameOptions");
 });
+
+it("returns all unique families within the 50-row cap with the anchor family first", async () => {
+  const rows = [
+    {
+      familyId: "family-b",
+      familyTitle: "Secondary Family",
+      id: "v-1",
+      questionId: 2,
+      isAnchor: false,
+    },
+    {
+      familyId: "family-a",
+      familyTitle: "Anchor Family",
+      id: "v-2",
+      questionId: 1,
+      isAnchor: true,
+    },
+    {
+      familyId: "family-b",
+      familyTitle: "Secondary Family",
+      id: "v-3",
+      questionId: 3,
+      isAnchor: false,
+    },
+    {
+      familyId: "family-c",
+      familyTitle: "Third Family",
+      id: "v-4",
+      questionId: 4,
+      isAnchor: false,
+    },
+    ...Array.from({ length: 46 }, (_, index) => ({
+      familyId: "family-a",
+      familyTitle: "Anchor Family",
+      id: `filler-${index}`,
+      questionId: 100 + index,
+      isAnchor: false,
+    })),
+    {
+      familyId: "family-z",
+      familyTitle: "Beyond Cap Family",
+      id: "v-51",
+      questionId: 999,
+      isAnchor: false,
+    },
+  ];
+  const db = {
+    query: jest.fn(async (sql) => {
+      if (sql.includes("to_regclass")) return { rows: [{ enabled: true }] };
+      if (sql.includes("FROM public.question_variants own")) return { rows };
+      return { rows: [] };
+    }),
+  };
+
+  const result = await readQuestionRelationships(db, { id: 1 });
+  expect(result.identityGraphTruncated).toBe(true);
+  expect(result.variants).toHaveLength(50);
+  expect(result.families).toEqual([
+    { id: "family-a", title: "Anchor Family" },
+    { id: "family-b", title: "Secondary Family" },
+    { id: "family-c", title: "Third Family" },
+  ]);
+});

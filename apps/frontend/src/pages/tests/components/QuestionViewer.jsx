@@ -17,7 +17,6 @@ import {
   Check,
   X,
   Tag,
-  BookOpen,
   Sparkles,
 } from "lucide-react";
 import SocraticHintModal from "./SocraticHintModal";
@@ -33,10 +32,6 @@ import {
   getRecordedMarking,
   getRecordedQuestionScore,
 } from "../../../shared/lib/questionUtils.js";
-import {
-  getEstimatedReadingSeconds,
-  formatReadingTime,
-} from "@trstprep/shared-config";
 
 const normalizeOptionIndex = (val) => {
   if (val === undefined || val === null || val === "") return null;
@@ -287,19 +282,6 @@ export default function QuestionViewer({
                 );
               })()}
 
-          {/* Estimated Reading Time - hidden in review mode */}
-          {!reviewMode && currentQ && (
-            <span
-              className="flex items-center gap-1 text-gray-600 dark:text-gray-300 text-[10px] sm:text-[11px] font-medium bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded shrink-0"
-              title="Estimated reading time"
-            >
-              <BookOpen className="w-3 h-3 text-gray-500 dark:text-gray-400 shrink-0" />
-              <span>
-                ~{formatReadingTime(getEstimatedReadingSeconds(currentQ))}
-              </span>
-            </span>
-          )}
-
           {/* Question Timer */}
           {(!reviewMode ||
             !interactiveReviewEnabled ||
@@ -331,18 +313,18 @@ export default function QuestionViewer({
           )}
         </div>
 
-        {/* Right: Socratic Hint, Save Question (and Discuss in Review mode) */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            onClick={() => setShowSocraticHint(true)}
-            aria-label="AI Hint"
-            title="AI Socratic Hint"
-            className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-800/40 transition-colors shadow-2xs cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span className="hidden xs:inline">Hint</span>
-          </button>
-          {reviewMode && (
+        {/* Right: Socratic Hint, Discuss, and Save Question — review mode only */}
+        {reviewMode && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => setShowSocraticHint(true)}
+              aria-label="AI Hint"
+              title="AI Socratic Hint"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-800/40 transition-colors shadow-2xs cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span className="hidden xs:inline">Hint</span>
+            </button>
             <button
               onClick={() => setShowDiscussions(true)}
               aria-label="Open discussions for this question"
@@ -351,23 +333,23 @@ export default function QuestionViewer({
               <MessageSquare className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               <span>Discuss</span>
             </button>
-          )}
-          <button
-            onClick={() => toggleSaveQuestion(currentQId)}
-            aria-label="Save question"
-            title={isQuestionSaved ? "Saved" : "Save Question"}
-            className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md border text-xs font-bold transition-colors shadow-2xs cursor-pointer ${
-              isQuestionSaved
-                ? "bg-amber-100 dark:bg-amber-900/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
-                : "bg-gray-50 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:border-amber-300 hover:text-amber-700"
-            }`}
-          >
-            <Bookmark
-              className={`w-3.5 h-3.5 ${isQuestionSaved ? "fill-amber-500 text-amber-500" : ""}`}
-            />
-            <span>{isQuestionSaved ? "Saved" : "Save"}</span>
-          </button>
-        </div>
+            <button
+              onClick={() => toggleSaveQuestion(currentQId)}
+              aria-label="Save question"
+              title={isQuestionSaved ? "Saved" : "Save Question"}
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md border text-xs font-bold transition-colors shadow-2xs cursor-pointer ${
+                isQuestionSaved
+                  ? "bg-amber-100 dark:bg-amber-900/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
+                  : "bg-gray-50 dark:bg-gray-700/50 border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:border-amber-300 hover:text-amber-700"
+              }`}
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 ${isQuestionSaved ? "fill-amber-500 text-amber-500" : ""}`}
+              />
+              <span>{isQuestionSaved ? "Saved" : "Save"}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Directions (separate from the question stem) */}
@@ -1145,7 +1127,7 @@ export default function QuestionViewer({
         </div>
       )}
 
-      {showSocraticHint && (
+      {reviewMode && showSocraticHint && (
         <SocraticHintModal
           isOpen={showSocraticHint}
           onClose={() => setShowSocraticHint(false)}

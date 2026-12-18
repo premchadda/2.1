@@ -526,7 +526,10 @@ function Videos() {
     const result = allVideos.filter((video) => {
       if (selectedSubject !== "all") {
         const subj = hierarchicalData.find(
-          (s) => s._id === selectedSubject || s.slug === selectedSubject,
+          (s) =>
+            String(s._id) === String(selectedSubject) ||
+            String(s.id) === String(selectedSubject) ||
+            s.slug === selectedSubject,
         );
         if (video.subject !== subj?.title) return false;
       }
@@ -723,7 +726,8 @@ function Videos() {
                 </button>
                 {hierarchicalData.map((subject) => {
                   const isActive =
-                    selectedSubject === subject._id ||
+                    String(selectedSubject) === String(subject._id) ||
+                    String(selectedSubject) === String(subject.id) ||
                     selectedSubject === subject.slug;
                   const count = subject.totalVideos || 0;
                   return (

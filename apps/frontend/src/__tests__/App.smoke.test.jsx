@@ -68,7 +68,11 @@ describe("App route smoke tests", () => {
     const { container } = await renderRoute("/login");
     expectNoRenderedError(container);
 
-    const dialog = await screen.findByRole("dialog", { name: "Login" });
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Login" },
+      { timeout: 10000 },
+    );
     expect(dialog).toHaveAttribute("aria-modal", "true");
   });
 

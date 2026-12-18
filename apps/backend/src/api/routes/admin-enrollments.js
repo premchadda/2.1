@@ -467,12 +467,10 @@ router.get("/results", async (req, res) => {
     ]) {
       if (value !== undefined && value !== "all") {
         if (typeof value !== "string" || !value.trim() || value.length > 128) {
-          return res
-            .status(400)
-            .json({
-              success: false,
-              message: "Invalid assessment scope identifier",
-            });
+          return res.status(400).json({
+            success: false,
+            message: "Invalid assessment scope identifier",
+          });
         }
         conditions.push(`${column} = ${addParam(value.trim())}`);
       }
@@ -481,11 +479,11 @@ router.get("/results", async (req, res) => {
       const st = String(status).trim().toLowerCase();
       if (st === "passed" || st === "pass") {
         conditions.push(
-          `(LOWER(COALESCE(a.qualifying_status, '')) = 'passed' OR (t.passing_marks IS NOT NULL AND a.score >= t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (a.score / COALESCE(a.total_marks, t.total_marks)) >= 0.4))`,
+          `(LOWER(COALESCE(a.qualifying_status, '')) = 'passed' OR (t.passing_marks IS NOT NULL AND a.score >= t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (a.score / COALESCE(a.total_marks, t.total_marks)) >= 0.5))`,
         );
       } else if (st === "failed" || st === "fail") {
         conditions.push(
-          `(LOWER(COALESCE(a.qualifying_status, '')) = 'failed' OR (t.passing_marks IS NOT NULL AND COALESCE(a.score, 0) < t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (COALESCE(a.score, 0) / COALESCE(a.total_marks, t.total_marks)) < 0.4))`,
+          `(LOWER(COALESCE(a.qualifying_status, '')) = 'failed' OR (t.passing_marks IS NOT NULL AND COALESCE(a.score, 0) < t.passing_marks) OR (t.passing_marks IS NULL AND COALESCE(a.total_marks, t.total_marks, 0) > 0 AND (COALESCE(a.score, 0) / COALESCE(a.total_marks, t.total_marks)) < 0.5))`,
         );
       } else {
         conditions.push(
@@ -508,7 +506,10 @@ router.get("/results", async (req, res) => {
       }
     }
     if (to) {
-      const toDate = new Date(to);
+      const toStr = String(to).trim();
+      const toDate = /^\d{4}-\d{2}-\d{2}$/.test(toStr)
+        ? new Date(`${toStr}T23:59:59.999Z`)
+        : new Date(toStr);
       if (!Number.isNaN(toDate.getTime())) {
         conditions.push(
           `COALESCE(a.submitted_at, a.created_at) <= ${addParam(toDate.toISOString())}::timestamptz`,

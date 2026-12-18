@@ -46,37 +46,56 @@ router.get(
         client = await pool.connect();
         // Stage 1: Total registered users
         const totalUsersResult = await client.query(
-          "SELECT COUNT(*) as count FROM users WHERE role = $1",
+          "SELECT COUNT(*) as count FROM users WHERE role = $1 AND COALESCE(is_deleted, false) = false",
           ["user"],
         );
         const totalUsers = parseInt(totalUsersResult.rows[0].count);
 
         // Stage 2: Active users (logged in within last 30 days)
         const activeUsersResult = await client.query(
-          `SELECT COUNT(DISTINCT user_id) as count 
-         FROM user_sessions 
-         WHERE created_at > NOW() - INTERVAL '30 days'`,
+          `SELECT COUNT(DISTINCT s.user_id) as count
+         FROM user_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.created_at > NOW() - INTERVAL '30 days'
+           AND u.role = $1
+           AND COALESCE(u.is_deleted, false) = false`,
+          ["user"],
         );
         const activeUsers = parseInt(activeUsersResult.rows[0].count) || 0;
 
         // Stage 3: Enrolled users (have at least one enrollment)
         const enrolledUsersResult = await client.query(
-          "SELECT COUNT(DISTINCT user_id) as count FROM enrollments",
+          `SELECT COUNT(DISTINCT e.user_id) as count
+         FROM enrollments e
+         JOIN users u ON u.id = e.user_id
+         WHERE u.role = $1
+           AND COALESCE(u.is_deleted, false) = false`,
+          ["user"],
         );
         const enrolledUsers = parseInt(enrolledUsersResult.rows[0].count);
 
         // Stage 4: Test takers (have attempted at least one test)
         const testTakersResult = await client.query(
-          "SELECT COUNT(DISTINCT user_id) as count FROM attempts",
+          `SELECT COUNT(DISTINCT a.user_id) as count
+         FROM attempts a
+         JOIN users u ON u.id = a.user_id
+         WHERE u.role = $1
+           AND COALESCE(u.is_deleted, false) = false
+           AND COALESCE(a.is_deleted, false) = false`,
+          ["user"],
         );
         const testTakers = parseInt(testTakersResult.rows[0].count);
 
         // Stage 5: Subscribed users (active subscription)
         const subscribedUsersResult = await client.query(
-          `SELECT COUNT(DISTINCT user_id) as count 
-         FROM subscriptions 
-         WHERE status = 'active' 
-         AND expiry_date > NOW()`,
+          `SELECT COUNT(DISTINCT s.user_id) as count
+         FROM subscriptions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.status = 'active'
+           AND s.expiry_date > NOW()
+           AND u.role = $1
+           AND COALESCE(u.is_deleted, false) = false`,
+          ["user"],
         );
         const subscribedUsers =
           parseInt(subscribedUsersResult.rows[0].count) || 0;
@@ -216,6 +235,7 @@ router.get(
             COUNT(*) as user_count
           FROM users
           WHERE role = 'user'
+          AND COALESCE(is_deleted, false) = false
           AND created_at > NOW() - make_interval(days => $2)
           GROUP BY DATE_TRUNC($1, created_at)
           ORDER BY cohort_period DESC
@@ -255,6 +275,8 @@ router.get(
                 FROM user_sessions s
                 JOIN users u ON s.user_id = u.id
                 WHERE DATE_TRUNC($1, u.created_at) = $2
+                AND u.role = 'user'
+                AND COALESCE(u.is_deleted, false) = false
                 AND s.created_at >= $3
                 AND s.created_at < $4
               `;
@@ -355,6 +377,7 @@ router.get(
           AVG(score) as avg_score
         FROM attempts
         WHERE created_at > NOW() - make_interval(days => $2)
+          AND COALESCE(is_deleted, false) = false
         GROUP BY DATE_TRUNC($1, created_at)
         ORDER BY date ASC
       `;
