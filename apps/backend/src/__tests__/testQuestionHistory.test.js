@@ -145,6 +145,18 @@ describe("test question history", () => {
     ).resolves.toEqual([{ questionId: 40, selectedOption: false }]);
   });
 
+  it("normalizes canonical numeric-string autosave IDs without bank lookups", async () => {
+    await expect(
+      normalizeSubmittedAnswers([
+        { questionId: "42", selectedOption: 0 },
+        { questionId: 43, selectedOption: 1 },
+      ]),
+    ).resolves.toEqual([
+      { questionId: 42, selectedOption: 0 },
+      { questionId: 43, selectedOption: 1 },
+    ]);
+  });
+
   it("keeps explicit identities when duplicate or bilingual choices are edited and reordered", () => {
     const oldQuestion = { id: 2, optionsHi: ["पहला", "पहला"] };
     const oldIds = getQuestionOptionIds(oldQuestion);
@@ -267,6 +279,35 @@ describe("test question history", () => {
     expect(sanitizeQuestionForAttempt(saved)).not.toHaveProperty("metadata");
     expect(sanitizeQuestionForAttempt(saved)).not.toHaveProperty(
       "answerKeyRevisionId",
+    );
+  });
+
+  it("skips the existence probe only for a newly inserted attempt", async () => {
+    const questions = [
+      {
+        id: 14,
+        questionText: "Question",
+        options: ["A", "B"],
+        correctOption: 0,
+      },
+    ];
+    const fresh = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 21 }] }),
+    };
+    await saveAttemptQuestionSnapshots(fresh, 21, questions, {
+      newlyInsertedAttempt: true,
+    });
+    expect(fresh.query).toHaveBeenCalledTimes(1);
+    expect(fresh.query.mock.calls[0][0]).toContain(
+      "INSERT INTO attempt_question_snapshots",
+    );
+    const resumed = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 1 }] }),
+    };
+    await saveAttemptQuestionSnapshots(resumed, 21, questions);
+    expect(resumed.query).toHaveBeenCalledTimes(1);
+    expect(resumed.query.mock.calls[0][0]).toContain(
+      "SELECT 1 FROM attempt_question_snapshots",
     );
   });
 

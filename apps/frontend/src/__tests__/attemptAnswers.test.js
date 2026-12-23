@@ -89,3 +89,27 @@ it("keeps typed legacy rows and submits true/false option identities in display 
     ),
   ).toBeNull();
 });
+
+it("uses canonical numeric identity for saves without changing final submission", () => {
+  const rows = [
+    mapQuestionToFrontend({
+      id: 42,
+      public_id: "q_123",
+      optionIds: ["a", "b"],
+    }),
+    { id: "file-local", _id: "file-local", options: ["A", "B"] },
+  ];
+  const answers = { 0: 1, 1: 0 };
+  expect(
+    serializeAttemptAnswers(rows, answers, {}, { preferInternalId: true }),
+  ).toEqual([
+    {
+      questionId: 42,
+      questionIndex: 0,
+      selectedOption: 1,
+      selectedOptionId: "b",
+    },
+    { questionId: "file-local", questionIndex: 1, selectedOption: 0 },
+  ]);
+  expect(serializeAttemptAnswers(rows, answers)[0].questionId).toBe("q_123");
+});

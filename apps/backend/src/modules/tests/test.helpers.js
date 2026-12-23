@@ -927,14 +927,18 @@ export const saveAttemptQuestionSnapshots = async (
   client,
   attemptId,
   questions,
-  { jsonContent = false } = {},
+  { jsonContent = false, newlyInsertedAttempt = false } = {},
 ) => {
   if (!attemptId || !Array.isArray(questions) || questions.length === 0) return;
-  const existing = await client.query(
-    `SELECT 1 FROM attempt_question_snapshots WHERE attempt_id = $1 LIMIT 1`,
-    [attemptId],
-  );
-  if (existing.rows?.length) return;
+  // Only the caller that successfully inserted the attempt in this same
+  // transaction can skip the existence lookup. Resume/recovery keeps it.
+  if (!newlyInsertedAttempt) {
+    const existing = await client.query(
+      `SELECT 1 FROM attempt_question_snapshots WHERE attempt_id = $1 LIMIT 1`,
+      [attemptId],
+    );
+    if (existing.rows?.length) return;
+  }
 
   const imageIds = [
     ...new Set(
@@ -1207,6 +1211,16 @@ export const normalizeSubmittedAnswers = async (answers, questions = null) => {
       // ID on a hit and keep it on a miss. String aliases still need resolving.
       if (!questions && Number.isSafeInteger(rawQuestionId)) {
         return { ...entry };
+      }
+      // The question mapper serializes canonical numeric IDs as strings.
+      // They denote the same integer PK and need no database round trip.
+      if (
+        !questions &&
+        typeof rawQuestionId === "string" &&
+        /^[1-9][0-9]*$/.test(rawQuestionId) &&
+        Number.isSafeInteger(Number(rawQuestionId))
+      ) {
+        return { ...entry, questionId: Number(rawQuestionId) };
       }
 
       const cacheKey = String(rawQuestionId);

@@ -761,8 +761,7 @@ router.get("/:testId", optionalAuth, async (req, res) => {
   }
 });
 
-const resolveOwnedTestAttempt = async (identifier, user, test) => {
-  const attempt = await findAttemptByIdentifier(identifier);
+const validateOwnedTestAttempt = (attempt, user, test) => {
   if (!attempt) return { status: 404, message: "Attempt not found" };
   if (
     !idsMatch(attempt.userId ?? attempt.user_id, user.id) &&
@@ -775,6 +774,12 @@ const resolveOwnedTestAttempt = async (identifier, user, test) => {
   }
   return { attempt };
 };
+const resolveOwnedTestAttempt = async (identifier, user, test) =>
+  validateOwnedTestAttempt(
+    await findAttemptByIdentifier(identifier),
+    user,
+    test,
+  );
 
 // @route   GET /api/tests/:testId/questions
 // @desc    Get test questions (for taking test)
@@ -1234,7 +1239,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           },
           null,
           null,
-          null,
+          ["id", "test_id", "status", "is_completed"],
           startClient,
         );
         const limitCheck = checkAttemptLimit(req.user, allUserAttempts, test);
@@ -1394,6 +1399,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           questions,
           effectiveTest,
           pinnedRevision,
+          { newlyInsertedAttempt: true },
         );
         attempt.metadata = { ...parseAttemptMeta(attempt), ...snapshotMeta };
         if (!isLiveTest) {
@@ -2359,7 +2365,13 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       });
     }
     req.assessmentTrace?.mark("validationMs");
-    const located = await findAttemptByIdentifier(attemptId);
+    // Independent identifier reads share no transaction client; avoid paying
+    // two database round trips in sequence. No response or write is allowed
+    // until the attempt ownership and test match are checked below.
+    const [located, test] = await Promise.all([
+      findAttemptByIdentifier(attemptId),
+      findTestByIdentifier(req.params.testId, dbHelpers),
+    ]);
     if (!located) {
       return res
         .status(404)
@@ -2374,7 +2386,6 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
     const internalAttemptId = getInternalId(located);
-    const test = await findTestByIdentifier(req.params.testId, dbHelpers);
     if (!test) {
       return res
         .status(404)
@@ -2457,7 +2468,10 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     let ctx;
     try {
       req.assessmentTrace?.mark("rowLockMs");
-      ctx = await loadAttemptTimingContext(test, attempt, client);
+      ctx = await loadAttemptTimingContext(test, attempt, client, null, {
+        lightweight:
+          Number(parseAttemptMeta(attempt).questionSnapshotCount) > 0,
+      });
       req.assessmentTrace?.mark("timingContextMs");
     } catch (ctxErr) {
       await settle(false);
@@ -2736,7 +2750,10 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       });
     }
 
-    const test = await findTestByIdentifier(req.params.testId, dbHelpers);
+    const [test, locatedAttempt] = await Promise.all([
+      findTestByIdentifier(req.params.testId, dbHelpers),
+      findAttemptByIdentifier(attemptId),
+    ]);
 
     if (!test) {
       return res.status(404).json({
@@ -2782,7 +2799,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
 
     // Resolve the attempt first: timing and marking come from the pinned
     // published revision when present, never silently from live config.
-    const resolved = await resolveOwnedTestAttempt(attemptId, req.user, test);
+    const resolved = validateOwnedTestAttempt(locatedAttempt, req.user, test);
     if (!resolved.attempt) {
       return res.status(resolved.status).json({
         success: false,
@@ -3348,13 +3365,11 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
             .toLowerCase() === "paused"
         ) {
           await client.query("ROLLBACK");
-          return res
-            .status(409)
-            .json({
-              success: false,
-              code: "ATTEMPT_PAUSED",
-              message: "Resume this attempt before submitting",
-            });
+          return res.status(409).json({
+            success: false,
+            code: "ATTEMPT_PAUSED",
+            message: "Resume this attempt before submitting",
+          });
         }
         if (
           isSourceSessionEvicted(
@@ -3363,13 +3378,11 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           )
         ) {
           await client.query("ROLLBACK");
-          return res
-            .status(409)
-            .json({
-              success: false,
-              code: "SESSION_HANDED_OFF",
-              message: "This attempt session was handed off to another device",
-            });
+          return res.status(409).json({
+            success: false,
+            code: "SESSION_HANDED_OFF",
+            message: "This attempt session was handed off to another device",
+          });
         }
         // Autosave/section transition might have committed while submit was grading.
         // Recheck sealed answers against the locked row, and preserve its latest metadata.
@@ -3390,14 +3403,12 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           );
           if (sealed) {
             await client.query("ROLLBACK");
-            return res
-              .status(409)
-              .json({
-                success: false,
-                code: sealed.code,
-                message: sealed.message,
-                sectionId: sealed.sectionId,
-              });
+            return res.status(409).json({
+              success: false,
+              code: sealed.code,
+              message: sealed.message,
+              sectionId: sealed.sectionId,
+            });
           }
         }
         attemptData.metadata = {
@@ -3734,18 +3745,19 @@ router.get(
         test,
         resultRevision,
       );
-      const questions =
-        snapshotQuestions.length > 0
-          ? await refreshPinnedQuestionImages(snapshotQuestions)
-          : resultRevision
-            ? await fetchTestQuestions(effectiveResultTest, dbHelpers.pool, {
-                revision: resultRevision,
-              })
-            : await fetchTestQuestions(test);
-
       const isAdmin = req.user?.role === "admin";
 
-      const [rankData, communityStats, series] = await Promise.all([
+      // Ranking, community stats and series resolution do not depend on image
+      // URL refresh. Keep the exact snapshot and ownership checks, but remove
+      // this artificial sequential wait from the result critical path.
+      const [questions, rankData, communityStats, series] = await Promise.all([
+        snapshotQuestions.length > 0
+          ? refreshPinnedQuestionImages(snapshotQuestions)
+          : resultRevision
+            ? fetchTestQuestions(effectiveResultTest, dbHelpers.pool, {
+                revision: resultRevision,
+              })
+            : fetchTestQuestions(test),
         getRankAndPercentile(
           resolvedTestId || test._id || test.id || req.params.testId,
           attempt,
