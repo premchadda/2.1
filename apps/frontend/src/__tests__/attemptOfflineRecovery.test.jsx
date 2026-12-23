@@ -6,7 +6,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import TestInterface from "../pages/tests/TestInterface";
@@ -60,14 +66,29 @@ function ResultFixture() {
   const { state } = useLocation();
   return <div>Result for attempt {state?.attemptId}</div>;
 }
-const mount = (state) =>
+function ConfirmRetakeFixture() {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() =>
+        navigate("/series/tests/10", { state: { isReattempt: true } })
+      }
+    >
+      Confirm reattempt
+    </button>
+  );
+}
+const mount = (state, pathname = "/series/tests/10") =>
   render(
     <HelmetProvider>
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter
-          initialEntries={[{ pathname: "/series/tests/10", state }]}
-        >
+        <MemoryRouter initialEntries={[{ pathname, state }]}>
           <Routes>
+            <Route path="/fixture-retake" element={<ConfirmRetakeFixture />} />
+            <Route
+              path="/test-review/:seriesId/:testId"
+              element={<TestInterface />}
+            />
             <Route
               path="/:seriesSlug/tests/:testId"
               element={<TestInterface />}
@@ -532,6 +553,82 @@ describe("Standard attempt recovery", () => {
     }
   });
 
+  it("an explicit fresh reattempt navigation still starts a new attempt", async () => {
+    const view = mount(undefined, "/fixture-retake");
+    try {
+      fireEvent.click(screen.getByText("Confirm reattempt"));
+      await screen.findByText("Alpha");
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/api/tests/10/start",
+        { isReattempt: true, includeQuestions: true },
+        expect.anything(),
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("legacy review URL never creates a test if the result is unavailable", async () => {
+    const view = mount(undefined, "/test-review/series/10");
+    try {
+      await waitFor(() =>
+        expect(mocks.get).toHaveBeenCalledWith(
+          "/api/tests/10/result",
+          expect.anything(),
+        ),
+      );
+      expect(
+        await screen.findByText(
+          "No completed attempt questions are available for review",
+        ),
+      ).toBeInTheDocument();
+      expect(mocks.post).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("a direct restored route requests resume only and cannot silently create an attempt", async () => {
+    const view = mount();
+    try {
+      await screen.findByText("Alpha");
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/api/tests/10/start",
+        expect.objectContaining({ resumeOnly: true, isReattempt: false }),
+        expect.anything(),
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("keeps the local journal if the server reports the exact attempt no longer active", async () => {
+    setLocal({ base: 12, answers: { 0: 1 }, markedForReview: [] });
+    mocks.post.mockRejectedValueOnce(
+      Object.assign(new Error("No active attempt"), {
+        status: 409,
+        details: {
+          code: "ATTEMPT_RESUME_UNAVAILABLE",
+          message: "This attempt is no longer active.",
+        },
+      }),
+    );
+    const view = mount({ preloadedAttemptData: prior({ clientSeq: 11 }) });
+    try {
+      await waitFor(() =>
+        expect(mocks.post).toHaveBeenCalledWith(
+          "/api/tests/10/start",
+          expect.objectContaining({ resumeOnly: true, resumeAttemptId: 200 }),
+          expect.anything(),
+        ),
+      );
+      expect(localStorage.getItem(key)).not.toBeNull();
+      expect(mocks.put).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("revalidates preloaded attempt state before applying pending changes on a retake", async () => {
     setLocal({ base: 12, answers: {}, markedForReview: [] });
     mount({
@@ -541,7 +638,12 @@ describe("Standard attempt recovery", () => {
     await waitFor(() =>
       expect(mocks.post).toHaveBeenCalledWith(
         "/api/tests/10/start",
-        { isReattempt: false, includeQuestions: true },
+        {
+          isReattempt: false,
+          includeQuestions: true,
+          resumeOnly: true,
+          resumeAttemptId: 200,
+        },
         expect.anything(),
       ),
     );

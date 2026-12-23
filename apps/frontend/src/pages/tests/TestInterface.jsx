@@ -420,7 +420,9 @@ function TestInterface() {
   const queryClient = useQueryClient();
   const { user, refreshUser } = useAuth();
   // Auto-detect /review route or explicit reviewMode in state
-  const isReviewRoute = location.pathname.endsWith("/review");
+  const isReviewRoute =
+    location.pathname.endsWith("/review") ||
+    location.pathname.startsWith("/test-review/");
   const reviewMode = Boolean(location.state?.reviewMode) || isReviewRoute;
   const reviewResultData = location.state?.resultData || null;
   const sectionalTimerParam = new URLSearchParams(location.search).get(
@@ -1098,6 +1100,10 @@ function TestInterface() {
             questionStartTimeRef.current = null;
             return;
           }
+          // An unavailable result is not permission to start a fresh attempt.
+          throw new Error(
+            "No completed attempt questions are available for review",
+          );
         }
 
         const testData = preloadedTest || (await getTestById(testId));
@@ -1116,21 +1122,43 @@ function TestInterface() {
         const isReload =
           !freshHandoff &&
           navigationType === "POP" &&
-          navigationEntry?.type === "reload";
+          ["reload", "back_forward"].includes(navigationEntry?.type);
         const buffered =
           preloadId != null &&
           readLocalAnswers(offlineScope(accountKey, preloadId));
         const needsServerStart = !preloadId || isReload || buffered;
         if (needsServerStart) {
+          // A newly confirmed reattempt is an explicit navigation from the
+          // result page. A refresh/back/resume route must never create a test.
+          const explicitReattempt =
+            location.state?.isReattempt === true &&
+            isReattempt &&
+            !preloadId &&
+            !isReload &&
+            navigationType === "PUSH";
           const response = await apiClient.post(
             `/api/tests/${requestTestId}/start`,
             {
-              isReattempt: isReattempt && !preloadId && !isReload,
+              isReattempt: explicitReattempt,
               includeQuestions: true,
+              ...(!explicitReattempt
+                ? {
+                    resumeOnly: true,
+                    ...(preloadId != null
+                      ? { resumeAttemptId: preloadId }
+                      : {}),
+                  }
+                : {}),
             },
             { signal: controller.signal },
           );
           attemptData = response.data?.data;
+          if (
+            preloadId != null &&
+            String(attemptData?.attemptId) !== String(preloadId)
+          ) {
+            throw new Error("The requested attempt is no longer active");
+          }
         }
         if (!attemptData?.attemptId) {
           throw new Error("Could not start the test attempt");
@@ -1375,6 +1403,23 @@ function TestInterface() {
         // (the backend JSON body) for branching instead of error.response.*.
         const status = getErrorStatus(error);
         const data = getErrorDetails(error);
+        if (
+          status === 409 &&
+          data?.code === "ATTEMPT_RESUME_UNAVAILABLE" &&
+          !reviewMode
+        ) {
+          // A known stale attempt may have unsynced local responses. Keep them
+          // intact and surface the error instead of silently starting over.
+          if (preloadedAttemptData?.attemptId == null) {
+            toast.error(
+              data.message || "No active attempt. Open instructions to start.",
+            );
+            navigate(`/${seriesId}/tests/${testId}/instructions`, {
+              replace: true,
+            });
+            return;
+          }
+        }
 
         // Track a general error state for non-auth failures (500, network, etc.)
         if (
@@ -3061,6 +3106,7 @@ function TestInterface() {
         );
       }
       navigate(`/${targetSeriesSlug}/tests/${targetTestId}/result`, {
+        replace: true,
         state: { attemptId: submittedAttemptId },
       });
       // Profile metadata is not part of the confirmed result. Keep it fresh
