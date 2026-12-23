@@ -155,14 +155,18 @@ const ACHIEVEMENT_DEFINITIONS = [
 // @access  Private
 router.get("/", async (req, res) => {
   try {
-    // Get user's earned achievements
-    const userAchievements = await dbHelpers.find("userAchievements", {
-      userId: req.user.id,
-      isActive: true,
-    });
-
-    // Get user's stats for progress calculation
-    const userStats = await calculateUserStats(req.user.id);
+    // Progress only depends on the badge identity/time and user stats.
+    // Run these independent owner-scoped reads together.
+    const [userAchievements, userStats] = await Promise.all([
+      dbHelpers.find(
+        "userAchievements",
+        { userId: req.user.id, isActive: true },
+        null,
+        null,
+        ["achievement_id", "earned_at"],
+      ),
+      calculateUserStats(req.user.id),
+    ]);
 
     // Combine definitions with user progress
     const achievements = ACHIEVEMENT_DEFINITIONS.map((def) => {
@@ -297,11 +301,28 @@ async function calculateUserStats(userId) {
   };
 
   try {
-    // Get completed attempts (attempts table has is_completed, accuracy columns)
-    const attempts = await dbHelpers.find("attempts", {
-      userId,
-      isCompleted: true,
-    });
+    // The full attempt row includes every saved answer, solution, timer and
+    // question-result blob. Achievement progress only reads score/accuracy
+    // and timestamps. Keep the existing helper's owner/active predicates,
+    // ID order and default limit; don't transfer any of the unused blobs.
+    //
+    // Await both outcomes without throwing early: previously a bookmark
+    // failure retained the attempt-derived stats, while an attempt failure
+    // returned the all-zero fallback. Preserve those same outcomes.
+    const [attemptRead, bookmarkRead] = await Promise.allSettled([
+      dbHelpers.find("attempts", { userId, isCompleted: true }, null, null, [
+        "accuracy",
+        "score",
+        "total_marks",
+        "submitted_at",
+        "created_at",
+      ]),
+      dbHelpers.find("bookmarks", { userId, isActive: true }, null, null, [
+        "id",
+      ]),
+    ]);
+    if (attemptRead.status === "rejected") throw attemptRead.reason;
+    const attempts = attemptRead.value;
 
     stats.testsCompleted = attempts.length;
 
@@ -347,12 +368,10 @@ async function calculateUserStats(userId) {
       stats.consecutiveHighScores = maxConsecutiveHigh;
     }
 
-    // Get bookmarks count
-    const bookmarks = await dbHelpers.find("bookmarks", {
-      userId,
-      isActive: true,
-    });
-    stats.bookmarks = bookmarks.length;
+    // As before, leave bookmark progress at zero if this individual read
+    // failed, while preserving the successfully calculated test progress.
+    if (bookmarkRead.status === "rejected") throw bookmarkRead.reason;
+    stats.bookmarks = bookmarkRead.value.length;
   } catch (error) {
     logger.error("Error calculating user stats:", error);
   }
