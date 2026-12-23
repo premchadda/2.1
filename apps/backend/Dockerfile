@@ -1,7 +1,7 @@
 FROM node:22-alpine3.25@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 WORKDIR /repo
 
-RUN npm install -g pnpm@11.25.0
+RUN npm install -g pnpm@11.29.1
 
 # Copy monorepo lockfile and workspace manifests for frozen-lockfile production install
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./

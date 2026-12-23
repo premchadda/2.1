@@ -2,6 +2,7 @@ packages:
   - "apps/*"
   - "packages/*"
 allowBuilds:
+  '@parcel/watcher': false
   '@scarf/scarf': false
   bcrypt: true
   esbuild: true
@@ -46,4 +47,7 @@ overrides:
   "bullmq@5.81.3>cron-parser": ^5.10.1
 patchedDependencies:
   bullmq@5.81.3: patches/bullmq@5.81.3.patch
+peerDependencyRules:
+  allowedVersions:
+    "eslint-plugin-react>eslint": "10"
 

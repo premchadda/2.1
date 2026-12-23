@@ -15,7 +15,7 @@ ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 ENV VITE_SUPPORT_EMAIL=${VITE_SUPPORT_EMAIL}
 ENV VITE_SITE_URL=${VITE_SITE_URL}
 
-RUN npm install -g pnpm@11.25.0
+RUN npm install -g pnpm@11.29.1
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches/ ./patches/

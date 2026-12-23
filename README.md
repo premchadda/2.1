@@ -32,7 +32,7 @@ Every AI agent puts one-off scripts, sample inputs, logs, screenshots, and gener
 
 ## Local setup
 
-1. Install Node.js 22 or later and use the workspace’s pinned pnpm version, `11.25.0`. Run `pnpm install` at the repository root.
+1. Install Node.js 22 or later and use the workspace’s pinned pnpm version, `11.29.1`. Run `pnpm install` at the repository root.
 2. Create a local `.env` for each app using its `.env.example`. The following PowerShell commands are for a fresh checkout.
 
    ```powershell
