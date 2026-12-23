@@ -30,6 +30,10 @@ import {
 import { processSyncReplay } from "../../services/core/syncReplayService.js";
 import attemptControllerRouter from "./attempt.controller.js";
 import logger from "../../infrastructure/logger/logger.js";
+import {
+  insertAttemptEventBatch,
+  resolveAttemptEventQuestions,
+} from "./attemptEventBatch.js";
 
 const router = express.Router();
 
@@ -198,8 +202,10 @@ async function logAttemptEvent(
   try {
     let resolvedQuestionId = null;
     if (questionId !== null && questionId !== undefined && questionId !== "") {
-      const question = await findQuestionByIdentifier(questionId);
-      resolvedQuestionId = getInternalId(question) ?? null;
+      const map = await resolveAttemptEventQuestions(pool, attemptId, [
+        questionId,
+      ]);
+      resolvedQuestionId = map.get(String(questionId).trim()) ?? null;
     }
 
     await dbHelpers.insertOne("attemptEvents", {
@@ -1155,16 +1161,10 @@ router.post("/:attemptId/event", protect, async (req, res) => {
     }
 
     // Log the event
-    const question = questionId
-      ? await findQuestionByIdentifier(questionId)
-      : null;
-    const mappedQuestionId = getInternalId(question) ?? null;
-    await logAttemptEvent(
-      internalAttemptId,
-      eventType,
-      mappedQuestionId,
-      eventData,
-    );
+    await logAttemptEvent(internalAttemptId, eventType, questionId, {
+      ...eventData,
+      ...(questionId != null ? { sourceQuestionId: questionId } : {}),
+    });
 
     // Update last activity (throttled: autosave already touches this column)
     if (shouldWriteActivity(internalAttemptId)) {
@@ -1273,27 +1273,43 @@ router.post("/:attemptId/events", protect, async (req, res) => {
 
     const validEvents = Object.values(EVENT_TYPES);
 
-    // Pre-resolve distinct question ids BEFORE opening the transaction: a
-    // 100-event batch must not hold the write txn open across up to 100
-    // sequential lookups (lock contention + latency).
-    const distinctQids = [
-      ...new Set(
-        events
-          .map((e) => e?.questionId)
-          .filter((q) => q !== undefined && q !== null && String(q) !== ""),
-      ),
-    ];
-    const qidMap = new Map();
-    await Promise.all(
-      distinctQids.map(async (qid) => {
-        try {
-          const q = await findQuestionByIdentifier(qid);
-          qidMap.set(String(qid), getInternalId(q) ?? null);
-        } catch {
-          qidMap.set(String(qid), null);
-        }
-      }),
+    // Only valid events need identity resolution. Resolve the pinned aliases
+    // in one bounded read; never issue a query per question.
+    const validBatch = events.filter(
+      (e) => e && validEvents.includes(e.eventType),
     );
+    const qidMap = await resolveAttemptEventQuestions(
+      pool,
+      internalAttemptId,
+      validBatch.map((e) => e.questionId),
+    );
+
+    const rows = validBatch.map((e) => {
+      const sourceQuestionId = e.questionId ?? null;
+      const mapped =
+        sourceQuestionId != null
+          ? (qidMap.get(String(sourceQuestionId).trim()) ?? null)
+          : null;
+      return {
+        event_uuid: e.id || null,
+        event_type: e.eventType,
+        question_id: mapped,
+        event_data: {
+          ...(e.metadata || {}),
+          ...(sourceQuestionId != null ? { sourceQuestionId } : {}),
+          clientTime: e.clientTime,
+          serverOffset: e.serverOffset,
+          severity: e.severity,
+          timeLeft: e.timeLeft,
+          sessionId: req.user?.sessionId || e.sessionId || null,
+          sdkVersion: e.sdkVersion || null,
+          batchUuid: e.batchUuid || null,
+        },
+        event_timestamp: e.clientTime
+          ? new Date(e.clientTime).toISOString()
+          : new Date().toISOString(),
+      };
+    });
 
     // Batch insert using raw connection transaction
     let client;
@@ -1302,43 +1318,7 @@ router.post("/:attemptId/events", protect, async (req, res) => {
     try {
       client = await pool.connect();
       await client.query("BEGIN");
-      for (const e of events) {
-        if (!validEvents.includes(e.eventType)) {
-          continue; // skip invalid events dynamically
-        }
-
-        // Pre-resolved above (outside the txn). IMPORTANT: question_id is an
-        // INTEGER FK in attempt_events — null when unresolvable, never the
-        // raw string, or PostgreSQL throws an invalid input syntax error.
-        const mappedQuestionId = e.questionId
-          ? (qidMap.get(String(e.questionId)) ?? null)
-          : null;
-
-        const eventData = {
-          ...(e.metadata || {}),
-          clientTime: e.clientTime,
-          serverOffset: e.serverOffset,
-          severity: e.severity,
-          timeLeft: e.timeLeft,
-          sessionId: req.user?.sessionId || e.sessionId || null,
-          sdkVersion: e.sdkVersion || null,
-          batchUuid: e.batchUuid || null,
-        };
-
-        await client.query(
-          `INSERT INTO attempt_events (attempt_id, event_uuid, event_type, question_id, event_data, event_timestamp)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (event_uuid) DO NOTHING`,
-          [
-            internalAttemptId,
-            e.id || null,
-            e.eventType,
-            mappedQuestionId,
-            JSON.stringify(eventData),
-            e.clientTime ? new Date(e.clientTime) : new Date(),
-          ],
-        );
-      }
+      await insertAttemptEventBatch(client, internalAttemptId, rows);
 
       // Auto-revoke check INSIDE the transaction — atomic with the inserts so
       // two concurrent batches cannot each slip under the threshold and then

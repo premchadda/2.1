@@ -29,6 +29,28 @@ describe("TelemetryService - Real-Time Timer Sync & Reconnection Recovery", () =
     TelemetryService.stop();
   });
 
+  it("batches rapid question changes instead of one HTTP request per question", async () => {
+    mockPost.mockResolvedValue({ data: { success: true } });
+    TelemetryService.start({ attemptId: "att-5501", testId: "test-7701" });
+    for (let i = 1; i <= 9; i++)
+      TelemetryService.logEvent(
+        "question_change",
+        { from: i - 1, to: i },
+        "low",
+        "source-" + i,
+      );
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    expect(mockPost.mock.calls[0][0]).toBe("/api/attempt/att-5501/events");
+    const changes = mockPost.mock.calls[0][1].events.filter(
+      (e) => e.eventType === "question_change",
+    );
+    expect(changes).toHaveLength(9);
+    expect(changes[8]).toMatchObject({
+      questionId: "source-9",
+      metadata: { from: 8, to: 9 },
+    });
+  });
+
   it("authenticates final beacon via the existing body CSRF contract", async () => {
     setCsrfToken("fixture-csrf-token");
     TelemetryService.start({ attemptId: "att-5501", testId: "test-7701" });

@@ -607,75 +607,89 @@ describe("Answer save receipts and section transactions", () => {
     expect(mockDbUpdateById).not.toHaveBeenCalled();
   });
 
-  it("uses the same submit receipt time for attempt, result row and response", async () => {
-    const receivedAt = Date.now();
-    const clock = jest.spyOn(Date, "now").mockReturnValue(receivedAt);
-    const attempt = {
-      ...row(),
-      userId: 42,
-      testId: 10,
-      started_at: new Date(receivedAt - 58_000).toISOString(),
-    };
-    mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
-      collection === "attempts" ? attempt : null,
-    );
-    mockFindTest.mockImplementationOnce(async () => {
-      clock.mockReturnValue(receivedAt + 20_000);
-      return { id: 10, duration: 60, isActive: true, totalQuestions: 1 };
-    });
-    mockClientQuery.mockImplementation(async (sql) => ({
-      rows: sql.includes("FOR UPDATE") ? [attempt] : [],
-    }));
-    mockPoolQuery.mockImplementation(async (sql) => ({
-      rows: sql.includes("FROM attempt_question_snapshots")
-        ? [
-            {
-              id: 1,
-              question_id: 9,
-              metadata: { snapshotFormat: 2 },
-              options: ["A", "B"],
-            },
-          ]
-        : [],
-    }));
-    try {
-      const result = await invokeFinalHandler(
-        testRouter,
-        "put",
-        "/:testId/submit",
-        {
-          params: { testId: 10 },
-          body: { attemptId: 200, answers: [], timeSpent: 26 },
-        },
+  it.each([false, true])(
+    "uses the same submit receipt time for attempt, result row and response (compact=%s)",
+    async (receiptOnly) => {
+      const receivedAt = Date.now();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(receivedAt);
+      const attempt = {
+        ...row(),
+        userId: 42,
+        testId: 10,
+        started_at: new Date(receivedAt - 58_000).toISOString(),
+      };
+      mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
+        collection === "attempts" ? attempt : null,
       );
-      expect(result.body).toMatchObject({
-        success: true,
-        data: { timeSpent: 58 },
+      mockFindTest.mockImplementationOnce(async () => {
+        clock.mockReturnValue(receivedAt + 20_000);
+        return { id: 10, duration: 60, isActive: true, totalQuestions: 1 };
       });
-      expect(mockDbUpdateById).toHaveBeenCalledWith(
-        "attempts",
-        200,
-        expect.objectContaining({ timeSpent: 58 }),
-        mockClient,
-      );
-      expect(mockClientQuery).toHaveBeenCalledWith(
-        expect.stringContaining("INSERT INTO results"),
-        [200, 42, 10, null, 0, expect.any(Number), 0, 58],
-      );
-      expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
-        expect.arrayContaining([
-          expect.stringContaining("SELECT id FROM results"),
-        ]),
-      );
-      expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
-        expect.arrayContaining([
-          expect.stringContaining("FROM attempt_question_snapshots"),
-        ]),
-      );
-    } finally {
-      clock.mockRestore();
-    }
-  });
+      mockClientQuery.mockImplementation(async (sql) => ({
+        rows: sql.includes("FOR UPDATE") ? [attempt] : [],
+      }));
+      mockPoolQuery.mockImplementation(async (sql) => ({
+        rows: sql.includes("FROM attempt_question_snapshots")
+          ? [
+              {
+                id: 1,
+                question_id: 9,
+                metadata: { snapshotFormat: 2 },
+                options: ["A", "B"],
+              },
+            ]
+          : [],
+      }));
+      try {
+        const result = await invokeFinalHandler(
+          testRouter,
+          "put",
+          "/:testId/submit",
+          {
+            params: { testId: 10 },
+            body: { attemptId: 200, answers: [], timeSpent: 26, receiptOnly },
+          },
+        );
+        expect(result.body).toMatchObject({
+          success: true,
+          data: { timeSpent: 58, isCompleted: true },
+        });
+        if (receiptOnly) {
+          expect(result.body.data).not.toHaveProperty("answers");
+          expect(result.body.data).not.toHaveProperty("metadata");
+          expect(result.body.data).toMatchObject({
+            correct: 0,
+            status: "completed",
+            userId: 42,
+          });
+        } else {
+          expect(result.body.data).toHaveProperty("answers");
+        }
+        expect(mockDbUpdateById).toHaveBeenCalledWith(
+          "attempts",
+          200,
+          expect.objectContaining({ timeSpent: 58 }),
+          mockClient,
+        );
+        expect(mockClientQuery).toHaveBeenCalledWith(
+          expect.stringContaining("INSERT INTO results"),
+          [200, 42, 10, null, 0, expect.any(Number), 0, 58],
+        );
+        expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("SELECT id FROM results"),
+          ]),
+        );
+        expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("FROM attempt_question_snapshots"),
+          ]),
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("finishes the pool-backed section lookups before reserving the write client", async () => {
     const result = await invokeFinalHandler(

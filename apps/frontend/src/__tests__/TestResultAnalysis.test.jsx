@@ -9,6 +9,10 @@ import {
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import TestResult from "../pages/tests/TestResult";
+import { markCommittedResultReceipt } from "../shared/utils/committedResultReceipt.js";
+vi.mock("../shared/providers/AuthContext", () => ({
+  useAuth: () => ({ user: { id: 42 } }),
+}));
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
 vi.mock("../shared/components/MathRenderer", () => ({
@@ -37,11 +41,11 @@ vi.mock("../shared/lib/dataService", () => ({
   },
 }));
 
-const renderTestResult = () =>
+const renderTestResult = (state) =>
   render(
     <HelmetProvider>
       <MemoryRouter
-        initialEntries={["/ssc-cgl/tests/test-123/result"]}
+        initialEntries={[{ pathname: "/ssc-cgl/tests/test-123/result", state }]}
         future={ROUTER_FUTURE_FLAGS}
       >
         <Routes>
@@ -55,6 +59,91 @@ const renderTestResult = () =>
   );
 
 describe("TestResult Analysis View", () => {
+  it("shows confirmed receipt while detailed analysis is pending, without inventing rank", () => {
+    mockGet.mockImplementation(() => new Promise(() => {}));
+    markCommittedResultReceipt(42, "test-123", "att-1", {
+      userId: 42,
+      attemptId: "att-1",
+      status: "completed",
+      isCompleted: true,
+      score: 9,
+      totalMarks: 60,
+      totalQuestions: 20,
+      correct: 3,
+      wrong: 0,
+      accuracy: 100,
+      timeSpent: 24,
+      answeringTimeSeconds: 20,
+      testTitle: "Confirmed paper",
+    });
+    renderTestResult({ attemptId: "att-1" });
+    expect(screen.getByText("Confirmed paper")).toBeInTheDocument();
+    expect(screen.getByLabelText("Confirmed score")).toHaveTextContent("9");
+    expect(
+      screen.getByText("Submission confirmed. Loading detailed analysis…"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Rank 1/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a committed submission safe if detailed result loading fails", async () => {
+    mockGet.mockImplementation((url) =>
+      url.includes("/api/subscriptions/status")
+        ? Promise.resolve({ data: { isProUser: false } })
+        : Promise.reject(new Error("Temporary database error")),
+    );
+    markCommittedResultReceipt(42, "test-123", "att-error", {
+      userId: 42,
+      attemptId: "att-error",
+      status: "completed",
+      isCompleted: true,
+      score: 9,
+      totalMarks: 60,
+      totalQuestions: 20,
+      correct: 3,
+      wrong: 0,
+      accuracy: 100,
+      timeSpent: 24,
+      answeringTimeSeconds: 20,
+      testTitle: "Saved paper",
+    });
+    renderTestResult({ attemptId: "att-error" });
+    expect(await screen.findByText("Submission saved")).toBeInTheDocument();
+    expect(screen.queryByText("Take Test")).not.toBeInTheDocument();
+    const before = mockGet.mock.calls.filter(([url]) =>
+      url.includes("/result/att-error"),
+    ).length;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry loading result" }),
+    );
+    await waitFor(() =>
+      expect(
+        mockGet.mock.calls.filter(([url]) => url.includes("/result/att-error"))
+          .length,
+      ).toBe(before + 1),
+    );
+  });
+
+  it("does not disclose a receipt from another account or attempt", () => {
+    mockGet.mockImplementation(() => new Promise(() => {}));
+    markCommittedResultReceipt(99, "test-123", "att-2", {
+      userId: 99,
+      attemptId: "att-2",
+      status: "completed",
+      isCompleted: true,
+      score: 9,
+      totalMarks: 60,
+      totalQuestions: 20,
+      correct: 3,
+      wrong: 0,
+      accuracy: 100,
+      timeSpent: 20,
+      testTitle: "Other account",
+    });
+    renderTestResult({ attemptId: "att-2" });
+    expect(screen.queryByText("Other account")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Loading Test Result")).toBeInTheDocument();
+  });
+
   it("renders full-layout skeleton while loading instead of spinner text screen", () => {
     mockGet.mockImplementation(() => new Promise(() => {}));
 
