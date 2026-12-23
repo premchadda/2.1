@@ -63,3 +63,24 @@ describe("queue outbox fallback (#93)", () => {
     expect(JSON.parse(params[1])).toEqual(envelope.payload);
   });
 });
+
+// Exercise both BullMQ v5 scheduling entry points after the security upgrade
+// to cron-parser v5; the patch deliberately retains v5 queue/Redis semantics.
+describe("queue scheduling compatibility", () => {
+  it("keeps the existing six-hour fixed reminder schedule", async () => {
+    const { getNextMillis } = await import("bullmq");
+    const now = Date.parse("2026-12-23T01:00:00Z");
+    expect(
+      new Date(getNextMillis(now, { every: 21600000 })).toISOString(),
+    ).toBe("2026-12-23T06:00:00.000Z");
+  });
+
+  it("calculates timezone-aware cron dates using both scheduling paths", async () => {
+    const { getNextMillis, defaultRepeatStrategy } = await import("bullmq");
+    const now = Date.parse("2026-12-23T01:00:00Z");
+    const options = { pattern: "0 9 * * *", tz: "Asia/Kolkata" };
+    const next = Date.parse("2026-12-23T03:30:00Z");
+    expect(getNextMillis(now, options)).toBe(next);
+    expect(defaultRepeatStrategy(now, options)).toBe(next);
+  });
+});

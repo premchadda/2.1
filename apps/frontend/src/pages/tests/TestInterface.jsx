@@ -1052,7 +1052,10 @@ function TestInterface() {
         if (!preloadId || isReload || buffered) {
           const response = await apiClient.post(
             `/api/tests/${requestTestId}/start`,
-            { isReattempt: isReattempt && !preloadId && !isReload },
+            {
+              isReattempt: isReattempt && !preloadId && !isReload,
+              includeQuestions: true,
+            },
             { signal: controller.signal },
           );
           attemptData = response.data?.data;
@@ -1068,11 +1071,18 @@ function TestInterface() {
         let questionsPinned =
           reuseQuestions && preloadedQuestionsPinned === true;
         if (finalQuestions.length === 0) {
-          const questionSet = await getAttemptQuestions(
-            requestTestId,
-            attemptData.attemptId,
-            { signal: controller.signal },
-          );
+          const bundled =
+            attemptData.questionsPinned === true &&
+            Array.isArray(attemptData.preloadedQuestions) &&
+            attemptData.preloadedQuestions.length > 0;
+          const questionSet = bundled
+            ? {
+                questions: attemptData.preloadedQuestions,
+                questionsPinned: true,
+              }
+            : await getAttemptQuestions(requestTestId, attemptData.attemptId, {
+                signal: controller.signal,
+              });
           if (controller.signal.aborted) return;
           questionsPinned = questionSet.questionsPinned;
           finalQuestions = normalizeTestQuestions(
@@ -1502,6 +1512,7 @@ function TestInterface() {
     if (
       !session ||
       session.conflict ||
+      session.permanentError ||
       !state.attemptId ||
       !state.test ||
       session.scope !== offlineScope(state.accountKey, state.attemptId) ||
@@ -1569,6 +1580,7 @@ function TestInterface() {
       return;
     }
     autosaveInFlightRef.current = true;
+    const sendingSession = autosaveSessionRef.current;
     try {
       do {
         autosaveDirtyRef.current = false;
@@ -1609,8 +1621,22 @@ function TestInterface() {
           persistLocalAnswers(session.scope, session.pending);
         }
       } while (autosaveDirtyRef.current);
-    } catch {
-      // Keep the unconfirmed local snapshot for the next online flush/resume.
+    } catch (error) {
+      // Preserve the local journal; don't repeatedly send a rejected payload.
+      const status = getErrorStatus(error);
+      if (
+        sendingSession &&
+        sendingSession === autosaveSessionRef.current &&
+        [400, 401, 403, 404, 409].includes(status)
+      ) {
+        sendingSession.permanentError = true;
+        toast.error(
+          "Answer save rejected (" +
+            status +
+            "). Local answers kept; reload to reconcile.",
+          { id: "autosave-rejected" },
+        );
+      }
     } finally {
       autosaveInFlightRef.current = false;
     }
@@ -1695,6 +1721,7 @@ function TestInterface() {
     } else if (
       autosaveEnabled &&
       !session.conflict &&
+      !session.permanentError &&
       autosaveEditTimerRef.current === null
     ) {
       // Bound the wait from the first edit; quick changes share one write.
@@ -2436,7 +2463,6 @@ function TestInterface() {
     const now = Date.now();
     flushActiveQuestionTime(now, activeQuestionIndexRef.current);
     setCurrentSection(section);
-    recordSectionStart(section);
     // Find first question of this section (prefer matching filter in review mode)
     let targetIdx = -1;
     if (reviewMode && isReviewFilterActive(reviewFilter)) {
@@ -2713,9 +2739,9 @@ function TestInterface() {
           Math.max(0, Math.ceil((endTimeRef.current - now) / 1000)),
       );
 
-      const response = await apiClient.put(
-        `/api/tests/${actualTestId}/submit`,
-        {
+      let response;
+      try {
+        response = await apiClient.put(`/api/tests/${actualTestId}/submit`, {
           attemptId,
           timeSpent: calculatedTimeSpent,
           ...(summary && summary.attemptId === attemptId
@@ -2728,8 +2754,34 @@ function TestInterface() {
           sectionTimers: sectionTimersData,
           currentSection,
           disableNegativeMarking: false,
-        },
-      );
+        });
+        if (response?.data?.success !== true)
+          throw new Error("Submission was not confirmed");
+      } catch (submitError) {
+        const status = getErrorStatus(submitError);
+        if (status && status !== 409 && status !== 429 && status < 500)
+          throw submitError;
+        try {
+          const receipt = await apiClient.get(
+            `/api/tests/${actualTestId}/result/${encodeURIComponent(attemptId)}`,
+          );
+          const recovered = receipt?.data?.data;
+          if (
+            receipt?.data?.success !== true ||
+            recovered?.isCompleted !== true ||
+            String(recovered.attemptId) !== String(attemptId)
+          )
+            throw submitError;
+          response = receipt;
+        } catch {
+          throw submitError;
+        }
+      }
+      if (
+        !mountedRef.current ||
+        String(lastAttemptIdRef.current) !== String(attemptId)
+      )
+        return;
 
       // Clear client-side dashboard cache & invalidate queries so dashboard, test series, and analytics update immediately
       clearDashboardCache();

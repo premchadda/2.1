@@ -80,6 +80,54 @@ import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
 
+const assessmentTrace = (operation) => (req, res, next) => {
+  const started = performance.now();
+  let last = started;
+  const phases = {};
+  let resultCode = null;
+  req.assessmentTrace = {
+    mark(phase) {
+      const now = performance.now();
+      phases[phase] = Math.round(now - last);
+      last = now;
+    },
+  };
+  const originalJson = res.json;
+  res.json = function (body) {
+    const code = body?.code;
+    if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code))
+      resultCode = code;
+    return originalJson.call(this, body);
+  };
+  res.once("finish", () => {
+    const durationMs = Math.round(performance.now() - started);
+    if (res.statusCode >= 400 || durationMs >= 1000) {
+      const requestId = req.id ?? req.requestId;
+      logger.info(
+        {
+          operation,
+          status: res.statusCode,
+          durationMs,
+          resultCode:
+            resultCode ??
+            (res.statusCode >= 400 ? "UNCLASSIFIED_REJECTION" : null),
+          phases,
+          ...(typeof requestId === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(requestId)
+            ? { requestId }
+            : {}),
+        },
+        "[assessment] request timing",
+      );
+    }
+  });
+  next();
+};
+
+const traceStart = assessmentTrace("start");
+const traceAutosave = assessmentTrace("autosave");
+const traceSubmit = assessmentTrace("submit");
+
 // Wire previously-unmounted test.controller.js as a sub-router (single admin tier).
 // Mounted under /managed to avoid collisions with the inline handlers below.
 // Registered FIRST so Express matches /managed before the `/:testId` param routes
@@ -898,10 +946,29 @@ router.get("/:testId/questions", protect, async (req, res) => {
   }
 });
 
+const isCommittedStandardAttempt = (row) =>
+  ["completed", "submitted"].includes(
+    String(row?.status ?? "")
+      .trim()
+      .toLowerCase(),
+  ) && Boolean(row?.submittedAt ?? row?.submitted_at);
+
+const isResumableStandardAttempt = (row) => {
+  const status = String(row?.status ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    !row?.isCompleted &&
+    !row?.is_completed &&
+    ["", "in_progress", "paused"].includes(status)
+  );
+};
+
 // @route   POST /api/tests/:testId/start
 // @desc    Start a test attempt
 // @access  Private
-router.post("/:testId/start", protect, async (req, res) => {
+router.post("/:testId/start", traceStart, protect, async (req, res) => {
+  req.assessmentTrace?.mark("authAndMiddlewareMs");
   try {
     const test = await findTestByIdentifier(req.params.testId, dbHelpers);
 
@@ -987,7 +1054,9 @@ router.post("/:testId/start", protect, async (req, res) => {
     // a transaction holding a user-row lock (mirrors
     // TestAttemptController.createAttempt BEGIN + SELECT ... FOR UPDATE, and
     // the submit handler below which passes a connected client to dbHelpers).
+    req.assessmentTrace?.mark("testAndEntitlementMs");
     const startClient = await dbHelpers.pool.connect();
+    req.assessmentTrace?.mark("poolWaitMs");
     let startSettled = false;
     const finalizeStartTxn = async (commit) => {
       if (startSettled) return;
@@ -1002,6 +1071,7 @@ router.post("/:testId/start", protect, async (req, res) => {
     let attempt = null;
     let wasResumed = false;
     let questionsPinned = false;
+    let frozenForPreload = null;
     let pinnedRevision = null;
     try {
       await startClient.query("BEGIN");
@@ -1048,12 +1118,13 @@ router.post("/:testId/start", protect, async (req, res) => {
         startClient,
       );
 
+      req.assessmentTrace?.mark("lockAndAttemptLookupMs");
       // Find the in-progress attempt for this specific test
       attempt = existingAttempts.find(
         (a) =>
           (idsMatch(a.testId, test._id || test.id) ||
             idsMatch(a.test_id, test._id || test.id)) &&
-          !a.isCompleted,
+          isResumableStandardAttempt(a),
       );
 
       // Check Live Test eligibility rules (Authoritative Server Time Check):
@@ -1259,8 +1330,9 @@ router.post("/:testId/start", protect, async (req, res) => {
             );
             attempt = retryExisting.find(
               (a) =>
-                idsMatch(a.testId, test._id || test.id) ||
-                idsMatch(a.test_id, test._id || test.id),
+                (idsMatch(a.testId, test._id || test.id) ||
+                  idsMatch(a.test_id, test._id || test.id)) &&
+                isResumableStandardAttempt(a),
             );
             if (!attempt) {
               throw insertErr; // Shouldn't happen — re-throw if no existing attempt found
@@ -1309,15 +1381,32 @@ router.post("/:testId/start", protect, async (req, res) => {
           pinnedRevision,
         );
         attempt.metadata = { ...parseAttemptMeta(attempt), ...snapshotMeta };
+        if (!isLiveTest) {
+          const readyIso = new Date().toISOString();
+          await dbHelpers.updateById(
+            "attempts",
+            attemptDbId,
+            { startTime: readyIso, startedAt: readyIso },
+            startClient,
+          );
+          Object.assign(attempt, {
+            startTime: readyIso,
+            start_time: readyIso,
+            startedAt: readyIso,
+            started_at: readyIso,
+          });
+        }
         if (pinnedRevision) {
           attempt.testRevisionId = pinnedRevision.id;
           attempt.test_revision_id = pinnedRevision.id;
         }
         questionsPinned = questions.length > 0;
       } else {
-        questionsPinned = areAttemptQuestionsPinned(
-          await fetchPinnedAttemptQuestions(attempt, startClient),
+        frozenForPreload = await fetchPinnedAttemptQuestions(
+          attempt,
+          startClient,
         );
+        questionsPinned = areAttemptQuestionsPinned(frozenForPreload);
       }
 
       // Server timing snapshot for create/resume: deadlines + persisted section
@@ -1405,6 +1494,38 @@ router.post("/:testId/start", protect, async (req, res) => {
       }
 
       await finalizeStartTxn(true);
+      req.assessmentTrace?.mark("snapshotTimingAndCommitMs");
+      // Optional attempt-scoped preload. Keep the legacy question endpoint as
+      // a fallback; refuse to expose any keys/solutions or bypass its gate.
+      let preloadedQuestions;
+      if (
+        req.body?.includeQuestions === true &&
+        questionsPinned &&
+        !isLiveTest
+      ) {
+        try {
+          const series = await findSeriesByIdentifier(
+            test.seriesId || test.series_id,
+          );
+          const allowed = EntitlementService.getTestEntitlement(
+            req.user,
+            test,
+            series,
+          );
+          if (allowed.canAttempt) {
+            const frozen =
+              frozenForPreload ?? (await fetchPinnedAttemptQuestions(attempt));
+            if (areAttemptQuestionsPinned(frozen)) {
+              preloadedQuestions = (
+                await refreshPinnedQuestionImages(frozen)
+              ).map(sanitizeQuestionForAttempt);
+            }
+          }
+        } catch {
+          // The attempt is committed. The existing GET is the safe retry path.
+        }
+      }
+      req.assessmentTrace?.mark("questionDeliveryMs");
       if (startEventPayload) {
         // Dispatch after commit without holding the start response on Redis/outbox RTT.
         void publishEvent("test_started", startEventPayload);
@@ -1459,6 +1580,7 @@ router.post("/:testId/start", protect, async (req, res) => {
           currentSection: attempt.currentSection || null,
           questions: responseTest.totalQuestions ?? test.totalQuestions,
           questionsPinned,
+          ...(preloadedQuestions ? { preloadedQuestions } : {}),
           ...timingInfo,
         },
       });
@@ -1742,8 +1864,10 @@ function getAnswerSaveReceipt(attempt) {
 // @access  Private
 router.post(
   "/:testId/attempts/:attemptId/sections/:sectionKey/start",
+  assessmentTrace("section-start"),
   protect,
   async (req, res) => {
+    req.assessmentTrace?.mark("authAndMiddlewareMs");
     let client;
     let settled = false;
     const settle = async (commit) => {
@@ -1771,7 +1895,9 @@ router.post(
       const internalAttemptId = getInternalId(located);
 
       // Finish both pool-backed lookups before reserving the write client.
+      req.assessmentTrace?.mark("testAndAttemptLookupMs");
       client = await dbHelpers.pool.connect();
+      req.assessmentTrace?.mark("poolWaitMs");
       await client.query("BEGIN");
       const { rows } = await client.query(
         "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
@@ -1806,7 +1932,9 @@ router.post(
           .json({ success: false, message: "Test already submitted" });
       }
 
+      req.assessmentTrace?.mark("rowLockMs");
       const ctx = await loadAttemptTimingContext(test, attempt, client);
+      req.assessmentTrace?.mark("timingContextMs");
       const policy = ctx.policy;
       const meta = parseAttemptMeta(attempt);
       const pausedSeconds = getAttemptPausedSeconds(attempt, meta);
@@ -1845,6 +1973,7 @@ router.post(
         [JSON.stringify(nextMeta), internalAttemptId],
       );
       await settle(true);
+      req.assessmentTrace?.mark("writeAndCommitMs");
 
       res.json({
         success: true,
@@ -2069,7 +2198,8 @@ const findSealedSectionMutation = (
 // @route   PUT /api/tests/:testId/autosave
 // @desc    Autosave test attempt
 // @access  Private
-router.put("/:testId/autosave", protect, async (req, res) => {
+router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
+  req.assessmentTrace?.mark("authAndMiddlewareMs");
   let client;
   let settled = false;
   const settle = async (commit) => {
@@ -2093,9 +2223,11 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       baseClientSeq,
     } = req.body;
     if (!attemptId) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Attempt ID required" });
+      return res.status(400).json({
+        success: false,
+        code: "ATTEMPT_ID_REQUIRED",
+        message: "Attempt ID required",
+      });
     }
 
     if (
@@ -2127,6 +2259,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       });
     }
 
+    req.assessmentTrace?.mark("validationMs");
     const located = await findAttemptByIdentifier(attemptId);
     if (!located) {
       return res
@@ -2152,7 +2285,9 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     // Resolve legacy question aliases before taking the write connection.
     // The section checks below still use the pinned attempt inside the lock.
     const normalizedAnswers = await normalizeSubmittedAnswers(answers);
+    req.assessmentTrace?.mark("testAndAttemptLookupMs");
     client = await dbHelpers.pool.connect();
+    req.assessmentTrace?.mark("poolWaitMs");
     await client.query("BEGIN");
     // Row lock serializes concurrent autosaves / multiple tabs: the
     // clientSeq guard and metadata merges below are race-free.
@@ -2222,7 +2357,9 @@ router.put("/:testId/autosave", protect, async (req, res) => {
     // accept answers.
     let ctx;
     try {
+      req.assessmentTrace?.mark("rowLockMs");
       ctx = await loadAttemptTimingContext(test, attempt, client);
+      req.assessmentTrace?.mark("timingContextMs");
     } catch (ctxErr) {
       await settle(false);
       if (ctxErr.code === "REVISION_UNAVAILABLE") {
@@ -2302,7 +2439,11 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       (incomingClientSeq !== null && incomingClientSeq <= receipt.clientSeq)
     ) {
       await settle(false);
-      return res.json({ success: true, skipped: "stale_autosave", ...receipt });
+      return res.json({
+        success: true,
+        skipped: "stale_autosave",
+        ...receipt,
+      });
     }
 
     if (
@@ -2387,6 +2528,7 @@ router.put("/:testId/autosave", protect, async (req, res) => {
       });
     }
     await settle(true);
+    req.assessmentTrace?.mark("writeAndCommitMs");
 
     res.json({
       success: true,
@@ -2407,7 +2549,8 @@ router.put("/:testId/autosave", protect, async (req, res) => {
 // @route   PUT /api/tests/:testId/submit
 // @desc    Submit test answers
 // @access  Private
-router.put("/:testId/submit", protect, async (req, res) => {
+router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
+  req.assessmentTrace?.mark("authAndMiddlewareMs");
   const receivedAtMs = Date.now();
   const submittedRequestStart = performance.now();
   let lastPhaseAt = submittedRequestStart;
@@ -2415,6 +2558,7 @@ router.put("/:testId/submit", protect, async (req, res) => {
   const markSubmitPhase = (phase) => {
     const now = performance.now();
     submitPhases[phase] = Math.round(now - lastPhaseAt);
+    req.assessmentTrace?.mark(phase);
     lastPhaseAt = now;
   };
   try {
@@ -2519,6 +2663,27 @@ router.put("/:testId/submit", protect, async (req, res) => {
         success: false,
         code: "SESSION_HANDED_OFF",
         message: "This attempt session was handed off to another device",
+      });
+    }
+    if (isCommittedStandardAttempt(attemptRow)) {
+      return res.json({
+        success: true,
+        data: {
+          attemptId: getPublicResponseId(
+            dbHelpers,
+            "attempts",
+            attemptRow,
+            attemptId,
+          ),
+          status: "already_submitted",
+        },
+      });
+    }
+    if (!isResumableStandardAttempt(attemptRow)) {
+      return res.status(409).json({
+        success: false,
+        code: "ATTEMPT_CLOSED",
+        message: "This attempt is closed. Start a new attempt.",
       });
     }
     const attemptMeta = parseAttemptMeta(attemptRow);
@@ -2974,7 +3139,6 @@ router.put("/:testId/submit", protect, async (req, res) => {
         existingAttempt = attemptRows[0];
         if (!existingAttempt) {
           await client?.query("ROLLBACK");
-          client?.release();
           return res.status(404).json({
             success: false,
             message: "Attempt not found",
@@ -2988,7 +3152,6 @@ router.put("/:testId/submit", protect, async (req, res) => {
           req.user.role !== "admin"
         ) {
           await client?.query("ROLLBACK");
-          client?.release();
           return res.status(403).json({
             success: false,
             message: "Not authorized to submit this attempt",
@@ -3001,26 +3164,33 @@ router.put("/:testId/submit", protect, async (req, res) => {
           )
         ) {
           await client?.query("ROLLBACK");
-          client?.release();
           return res.status(400).json({
             success: false,
             message: "Attempt does not belong to this test",
           });
         }
-        if (
-          existingAttempt.status === "completed" ||
-          existingAttempt.is_completed ||
-          existingAttempt.isCompleted
-        ) {
-          await client?.query("ROLLBACK");
-          client?.release();
+        if (isCommittedStandardAttempt(existingAttempt)) {
+          await client.query("ROLLBACK");
           return res.json({
             success: true,
             message: "This attempt has already been submitted",
             data: {
-              attemptId: existingAttempt.id,
+              attemptId: getPublicResponseId(
+                dbHelpers,
+                "attempts",
+                existingAttempt,
+                attemptId,
+              ),
               status: "already_submitted",
             },
+          });
+        }
+        if (!isResumableStandardAttempt(existingAttempt)) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            success: false,
+            code: "ATTEMPT_CLOSED",
+            message: "This attempt is closed. Start a new attempt.",
           });
         }
         const existingSectionTimers =
@@ -3373,6 +3543,7 @@ router.get(
         communityStats,
       );
       result.questionsPinned = areAttemptQuestionsPinned(snapshotQuestions);
+      result.isCompleted = isCommittedStandardAttempt(attempt);
       result.seriesId = getPublicResponseId(
         dbHelpers,
         "testSeries",

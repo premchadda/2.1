@@ -347,14 +347,23 @@ function TestInstructions() {
             reuseExact ? test : getTestById(targetTestId).catch(() => test),
             apiClient.post(`/api/tests/${requestTestId}/start`, {
               isReattempt,
+              includeQuestions: true,
             }),
           ]);
           const attempt = attemptResponse.data?.data;
-          const questionSet = attempt?.attemptId
-            ? await getAttemptQuestions(requestTestId, attempt.attemptId).catch(
-                () => null,
-              )
-            : null;
+          const bundled =
+            attempt?.attemptId &&
+            attempt.questionsPinned === true &&
+            Array.isArray(attempt.preloadedQuestions) &&
+            attempt.preloadedQuestions.length > 0;
+          const questionSet = bundled
+            ? { questions: attempt.preloadedQuestions, questionsPinned: true }
+            : attempt?.attemptId
+              ? await getAttemptQuestions(
+                  requestTestId,
+                  attempt.attemptId,
+                ).catch(() => null)
+              : null;
           return {
             preloadedTest: fetchedTestData || test,
             preloadedQuestions: questionSet?.questions,

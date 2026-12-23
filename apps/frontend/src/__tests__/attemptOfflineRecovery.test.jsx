@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   put: vi.fn(),
   get: vi.fn(),
   refresh: vi.fn(),
+  questions: vi.fn(),
   user: { id: 42, name: "Learner" },
 }));
 const question = {
@@ -35,10 +36,7 @@ vi.mock("../shared/lib/dataService", () => ({
     duration: 60,
     totalQuestions: 1,
   }),
-  getAttemptQuestions: async () => ({
-    questions: [question],
-    questionsPinned: true,
-  }),
+  getAttemptQuestions: (...args) => mocks.questions(...args),
   bookmarksAPI: {
     check: vi.fn(),
     getAll: vi.fn().mockResolvedValue({ data: [] }),
@@ -106,6 +104,10 @@ describe("Standard attempt recovery", () => {
     localStorage.clear();
     mocks.user = { id: 42, name: "Learner" };
     mocks.get.mockResolvedValue({ data: { data: {} } });
+    mocks.questions.mockResolvedValue({
+      questions: [question],
+      questionsPinned: true,
+    });
     mocks.post.mockResolvedValue({ data: { data: prior() } });
     mocks.put.mockImplementation(async (_url, payload) => ({
       data: { success: true, clientSeq: payload.clientSeq },
@@ -176,6 +178,107 @@ describe("Standard attempt recovery", () => {
     } finally {
       finishRefresh?.();
       attempt.unmount();
+    }
+  });
+
+  it("recovers only the exact completed attempt after a lost submit receipt", async () => {
+    mocks.put.mockImplementation(async (url, body) => {
+      if (url.endsWith("/submit"))
+        throw Object.assign(new Error("Lost response"), { status: 409 });
+      return { data: { success: true, clientSeq: body.clientSeq } };
+    });
+    mocks.get.mockImplementation(async (url) =>
+      url === "/api/tests/10/result/200"
+        ? {
+            data: {
+              success: true,
+              data: { isCompleted: true, attemptId: 200 },
+            },
+          }
+        : { data: { data: {} } },
+    );
+    const view = mount();
+    try {
+      fireEvent.click(await screen.findByText("Alpha"));
+      fireEvent.click(await screen.findByText("Submit Test"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Confirm & Submit" }),
+      );
+      expect(
+        await screen.findByText(
+          "Result for attempt 200",
+          {},
+          { timeout: 5000 },
+        ),
+      ).toBeInTheDocument();
+      expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/result/200");
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    { isCompleted: false, attemptId: 200 },
+    { isCompleted: true, attemptId: 201 },
+  ])("retains local answer for unconfirmed receipt %o", async (receipt) => {
+    mocks.put.mockRejectedValue(
+      Object.assign(new Error("Conflict"), { status: 409 }),
+    );
+    mocks.get.mockImplementation(async (url) =>
+      url === "/api/tests/10/result/200"
+        ? { data: { success: true, data: receipt } }
+        : { data: { data: {} } },
+    );
+    const view = mount();
+    try {
+      fireEvent.click(await screen.findByText("Alpha"));
+      fireEvent.click(await screen.findByText("Submit Test"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Confirm & Submit" }),
+      );
+      await waitFor(() =>
+        expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/result/200"),
+      );
+      expect(
+        screen.queryByText("Result for attempt 200"),
+      ).not.toBeInTheDocument();
+      expect(localStorage.getItem(key)).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("uses the bundled pinned questions from start", async () => {
+    mocks.post.mockImplementation(async (url) =>
+      url === "/api/tests/10/start"
+        ? {
+            data: {
+              data: prior({
+                questionsPinned: true,
+                preloadedQuestions: [
+                  {
+                    ...question,
+                    questionText: "Bundled question",
+                    options: ["Bundled Alpha", "Bundled Beta"],
+                  },
+                ],
+              }),
+            },
+          }
+        : { data: { success: true, data: {} } },
+    );
+    const view = mount();
+    try {
+      expect(await screen.findByText("Bundled Alpha")).toBeInTheDocument();
+      expect(mocks.questions).not.toHaveBeenCalled();
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/api/tests/10/start",
+        expect.objectContaining({ includeQuestions: true }),
+        expect.anything(),
+      );
+    } finally {
+      view.unmount();
     }
   });
 
@@ -337,7 +440,7 @@ describe("Standard attempt recovery", () => {
     await waitFor(() =>
       expect(mocks.post).toHaveBeenCalledWith(
         "/api/tests/10/start",
-        { isReattempt: false },
+        { isReattempt: false, includeQuestions: true },
         expect.anything(),
       ),
     );
