@@ -1036,7 +1036,15 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       slug: "custom-slug",
       publishedAt: "2026-01-01T00:00:00.000Z",
     });
-    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: 99 }] });
+    // The sections router also runs a delayed startup SQL check. Select by
+    // query and arguments so that unrelated work cannot consume this fixture.
+    mockPoolQuery.mockImplementation(async (sql, params) =>
+      /SELECT id FROM blogs WHERE slug = \$1 AND id != \$2/.test(String(sql)) &&
+      params?.[0] === "taken-slug" &&
+      String(params?.[1]) === "3"
+        ? { rows: [{ id: 99 }], rowCount: 1 }
+        : { rows: [], rowCount: 0 },
+    );
     const dupSlugRes = await fetch(`${base}/api/blogs/3`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1068,5 +1076,26 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(blogUpdateArg.featured_image).toBe("/img/b.png");
     expect(blogUpdateArg.author_name).toBe("Editor");
     expect(blogUpdateArg.is_featured).toBe(true);
+  });
+
+  it("returns 409 if the database rejects a duplicate blog slug after the preflight check", async () => {
+    const base = await startTestApp();
+    mockFindById.mockResolvedValue({ id: 3, slug: "old-slug" });
+    mockUpdateById.mockRejectedValueOnce(
+      Object.assign(new Error("unique index conflict"), {
+        code: "23505",
+        constraint: "blogs_slug_unique_active",
+      }),
+    );
+    const response = await fetch(`${base}/api/blogs/3`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "competing-slug" }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      success: false,
+      message: "A blog post with this slug already exists",
+    });
   });
 });
