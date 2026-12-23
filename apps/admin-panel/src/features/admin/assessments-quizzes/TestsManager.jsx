@@ -385,6 +385,22 @@ const buildCategorySelectionRefs = (categoryId, flatCategories = []) => {
 
 const recordMatchesTestCategory = (record, refs) =>
   valueMatchesRefs(getTestCategoryValues(record), refs);
+// Root membership is catalog-scoped: compute it once per tab, never per row.
+export function getTestCategoryTabCounts(tests, flatTestCategories) {
+  return TEST_CATEGORY_TABS.reduce((counts, { id }) => {
+    const refs = buildTestCategoryRefs(id, flatTestCategories);
+    let count = 0;
+    for (const test of tests) {
+      if (
+        (id === "live-tests" && test.isLive) ||
+        recordMatchesTestCategory(test, refs)
+      )
+        count++;
+    }
+    counts[id] = count;
+    return counts;
+  }, {});
+}
 const seriesMatchesTestCategory = (series, refs, testsInSeries = []) =>
   valueMatchesRefs(getSeriesCategoryValues(series), refs) ||
   testsInSeries.some((test) => recordMatchesTestCategory(test, refs));
@@ -1566,21 +1582,29 @@ function TestsManager() {
     activeTestCategory,
   ]);
 
-  // Test matches selected subcategory (including descendants)
-  const testMatchesSubCategory = useCallback(
-    (test, selectedId) => {
+  // Resolve a selected branch once per taxonomy snapshot, not once per test.
+  const testMatchesSubCategory = useMemo(() => {
+    const refsById = new Map();
+    const matchBranch = (test, categoryId) => {
+      if (!refsById.has(categoryId)) {
+        refsById.set(
+          categoryId,
+          buildCategorySelectionRefs(categoryId, flatTestCategories),
+        );
+      }
+      return recordMatchesTestCategory(test, refsById.get(categoryId));
+    };
+    return (test, selectedId) => {
       if (!selectedId || selectedId === "all") return true;
       if (selectedId === UNASSIGNED_SUBCATEGORY_ID) {
         return !activeTestSubCategories.some((category) => {
           const categoryId = getEntityId(category);
-          return categoryId && testMatchesSubCategory(test, categoryId);
+          return categoryId && matchBranch(test, categoryId);
         });
       }
-      const refs = buildCategorySelectionRefs(selectedId, flatTestCategories);
-      return recordMatchesTestCategory(test, refs);
-    },
-    [activeTestSubCategories, flatTestCategories],
-  );
+      return matchBranch(test, selectedId);
+    };
+  }, [activeTestSubCategories, flatTestCategories]);
 
   // Get test count for a category (including its descendants)
   // NOTE: Must count from seriesTests (pre-subcategory filter), not workspaceTests,
@@ -1652,9 +1676,6 @@ function TestsManager() {
     ? stages.find((stage) => idsEqual(getEntityId(stage), activeStageId))
         ?.name || activeStageId
     : "No stage selected";
-  const _unassignedSubCategoryCount = getCategoryTestCount(
-    UNASSIGNED_SUBCATEGORY_ID,
-  );
   const selectedTestSubCategoryLabel =
     selectedTestSubCategoryId === "all"
       ? "All test subcategories"
@@ -1683,81 +1704,9 @@ function TestsManager() {
   };
 
   const categoryCounts = useMemo(
-    () =>
-      TEST_CATEGORY_TABS.reduce((acc, tab) => {
-        if (tab.id === "live-tests") {
-          acc[tab.id] = tests.filter(
-            (test) =>
-              test.isLive ||
-              recordMatchesTestCategory(
-                test,
-                buildTestCategoryRefs(tab.id, flatTestCategories),
-              ),
-          ).length;
-        } else {
-          const refs = buildTestCategoryRefs(tab.id, flatTestCategories);
-          acc[tab.id] = tests.filter((test) =>
-            recordMatchesTestCategory(test, refs),
-          ).length;
-        }
-        return acc;
-      }, {}),
+    () => getTestCategoryTabCounts(tests, flatTestCategories),
     [tests, flatTestCategories],
   );
-
-  const _tabScopedStats = useMemo(() => {
-    const tabTests = tests.filter((test) => {
-      if (activeTestCategory === "live-tests") {
-        return (
-          test.isLive || recordMatchesTestCategory(test, activeTestCategoryRefs)
-        );
-      }
-      return recordMatchesTestCategory(test, activeTestCategoryRefs);
-    });
-    const tabPublished = tabTests.filter(
-      (test) => test.status === "published",
-    ).length;
-    const tabSeries = seriesList.filter((series) => {
-      if (!(series.isActive !== false && series.is_active !== false))
-        return false;
-      const seriesId = String(getSeriesId(series) || "");
-      const testsInSeries = testsBySeriesId.get(seriesId) || [];
-      if (activeTestCategory === "live-tests") {
-        return (
-          series.isLive ||
-          seriesMatchesTestCategory(
-            series,
-            activeTestCategoryRefs,
-            testsInSeries,
-          )
-        );
-      }
-      return seriesMatchesTestCategory(
-        series,
-        activeTestCategoryRefs,
-        testsInSeries,
-      );
-    });
-    const tabCategoryIds = new Set();
-    flatTestCategories.forEach((cat) => {
-      if (categoryRecordMatchesRefs(cat, activeTestCategoryRefs)) {
-        tabCategoryIds.add(String(getEntityId(cat) || ""));
-      }
-    });
-    return {
-      totalTests: tabTests.length,
-      activeSeries: tabSeries.length,
-      testCategories: tabCategoryIds.size,
-      publishedTests: tabPublished,
-    };
-  }, [
-    tests,
-    seriesList,
-    testsBySeriesId,
-    flatTestCategories,
-    activeTestCategoryRefs,
-    activeTestCategory,
-  ]);
 
   // Stats further scoped by exam category / exam / stage / selected series.
   // This is what the user sees in the four top cards.
