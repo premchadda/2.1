@@ -86,14 +86,32 @@ export const persistAttemptSnapshot = async (
   questions,
   testConfig,
   revision,
-  { newlyInsertedAttempt = false, onFreshDeliveryQuestions } = {},
+  {
+    newlyInsertedAttempt = false,
+    onFreshDeliveryQuestions,
+    allowArtifact = false,
+    ownerId,
+    testId,
+  } = {},
 ) => {
+  let artifactHash;
   const deliveryQuestions = await saveAttemptQuestionSnapshots(
     client,
     attemptId,
     questions,
     {
       newlyInsertedAttempt,
+      ...(allowArtifact && revision?.preparedArtifact
+        ? {
+            ownerId,
+            testId,
+            preparedArtifact: revision.preparedArtifact,
+            revisionId: revision.id,
+            onArtifactPinned: (hash) => {
+              artifactHash = hash;
+            },
+          }
+        : {}),
       returnDeliveryQuestions: typeof onFreshDeliveryQuestions === "function",
       jsonContent:
         (testConfig.contentSource ?? testConfig.content_source) === "json-file",
@@ -102,6 +120,7 @@ export const persistAttemptSnapshot = async (
   if (deliveryQuestions?.length) onFreshDeliveryQuestions?.(deliveryQuestions);
   return {
     ...attemptRevisionMetadata(revision),
+    ...(artifactHash ? { artifactSnapshot: true, artifactHash } : {}),
     ...(questions.length > 0
       ? { questionSnapshotCount: questions.length }
       : {}),

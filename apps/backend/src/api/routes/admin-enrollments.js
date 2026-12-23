@@ -2,6 +2,10 @@ import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
+import {
+  readRevisionArtifactRows,
+  artifactError,
+} from "../../modules/tests/revisionArtifact.js";
 import { sanitizeUser } from "../../shared/utils/user-utils.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
 
@@ -697,7 +701,7 @@ router.get("/results/:id", async (req, res) => {
 
     const attemptResult = await dbHelpers.pool.query(
       `SELECT
-         a.id, a.user_id, a.test_id,
+         a.id, a.user_id, a.test_id, a.artifact_hash,
          COALESCE(a.series_id, t.series_id) AS series_id,
          a.score, a.total_marks, a.rank, a.percentile,
          a.time_spent, a.answers, a.status, a.is_completed,
@@ -772,14 +776,55 @@ router.get("/results/:id", async (req, res) => {
       [attemptId],
     );
 
-    const questions = answersResult.rows.map((row) => {
+    const compact = a.artifact_hash
+      ? await readRevisionArtifactRows(
+          dbHelpers.pool,
+          attemptId,
+          a.artifact_hash,
+          { ownerId: a.user_id, testId: a.test_id },
+        )
+      : null;
+    const frozenById = new Map(
+      compact?.questions.map((q) => [String(q.id), q]) ?? [],
+    );
+    if (
+      compact &&
+      (answersResult.rows.length !== frozenById.size ||
+        new Set(answersResult.rows.map((r) => String(r.snapshot_id))).size !==
+          frozenById.size ||
+        answersResult.rows.some((r) => !frozenById.has(String(r.snapshot_id))))
+    )
+      throw artifactError();
+    const questions = answersResult.rows.map((sourceRow) => {
+      const frozen = compact
+        ? frozenById.get(String(sourceRow.snapshot_id))
+        : null;
+      const row = frozen
+        ? {
+            ...sourceRow,
+            snap_text: frozen.text,
+            snap_explanation: frozen.explanation,
+            snap_metadata: frozen.metadata,
+            snap_options: frozen.options,
+            snap_correct_answer: frozen.correct_answer,
+            snap_marks: frozen.marks,
+            snap_negative_marks: frozen.negative_marks,
+            live_question_text: null,
+            live_options: null,
+            live_correct_option: null,
+            live_correct_answer: null,
+            live_marks: null,
+            live_negative_marks: null,
+            live_explanation: null,
+          }
+        : sourceRow;
       const snapMeta =
         row.snap_metadata && typeof row.snap_metadata === "object"
           ? row.snap_metadata
           : {};
       const snapOpts = extractSnapshotOptions(row.snap_options);
       const liveOpts = extractSnapshotOptions(row.live_options);
-      const options = snapOpts.length > 0 ? snapOpts : liveOpts;
+      const options = frozen || snapOpts.length > 0 ? snapOpts : liveOpts;
       const optionIds = Array.isArray(snapMeta.optionIds)
         ? snapMeta.optionIds
         : [];
@@ -797,6 +842,7 @@ router.get("/results/:id", async (req, res) => {
           : jsonFallbackAnswer);
 
       const rawCorrect =
+        (frozen ? snapMeta.answerKey : undefined) ??
         row.snap_correct_answer ??
         snapMeta.correctAnswer ??
         row.live_correct_option ??
@@ -901,6 +947,12 @@ router.get("/results/:id", async (req, res) => {
       },
     });
   } catch (error) {
+    if (error?.code === "REVISION_UNAVAILABLE")
+      return res.status(409).json({
+        success: false,
+        code: error.code,
+        message: "Pinned attempt questions are unavailable",
+      });
     logger.error("Failed to fetch result detail", error);
     res.status(500).json({ success: false, message: "Internal server error" });
   }

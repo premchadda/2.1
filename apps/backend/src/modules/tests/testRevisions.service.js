@@ -229,11 +229,14 @@ function discardPreparedSnapshot(key) {
   preparedSnapshots.delete(key);
 }
 
-function rememberPreparedSnapshot(testId, revision) {
+function rememberPreparedSnapshot(testId, revision, artifact) {
   if (!revision?.id || !revision.snapshot_version || !revision.snapshot) return;
   const key = String(testId);
   const serialized = JSON.stringify(revision.snapshot);
-  const bytes = Buffer.byteLength(serialized, "utf8");
+  const artifactSerialized = artifact ? JSON.stringify(artifact) : null;
+  const bytes =
+    Buffer.byteLength(serialized, "utf8") +
+    (artifactSerialized ? Buffer.byteLength(artifactSerialized, "utf8") : 0);
   if (bytes > PREPARED_SNAPSHOT_BYTES) return;
   discardPreparedSnapshot(key);
   while (
@@ -246,6 +249,7 @@ function rememberPreparedSnapshot(testId, revision) {
     id: String(revision.id),
     version: String(revision.snapshot_version),
     serialized,
+    artifactSerialized,
     bytes,
     expiresAt: Date.now() + PREPARED_SNAPSHOT_TTL_MS,
   });
@@ -280,10 +284,19 @@ export const getLatestPublishedRevision = async (
       String(row.id) === cached.id &&
       String(row.snapshot_version) === cached.version
     ) {
-      return Object.defineProperty(
+      return Object.defineProperties(
         { ...row, snapshot: JSON.parse(cached.serialized) },
-        "preparedSnapshotHit",
-        { value: true, enumerable: false },
+        {
+          preparedSnapshotHit: { value: true, enumerable: false },
+          ...(cached.artifactSerialized
+            ? {
+                preparedArtifact: {
+                  value: JSON.parse(cached.artifactSerialized),
+                  enumerable: false,
+                },
+              }
+            : {}),
+        },
       );
     }
     discardPreparedSnapshot(key);
@@ -351,7 +364,12 @@ const PREPARE_COOLDOWN_MS = 60_000;
 const PREPARE_MAX_USERS = 256;
 let preparationBusy = false;
 
-export async function prepareInitialTestRevision(pool, testId, userId) {
+export async function prepareInitialTestRevision(
+  pool,
+  testId,
+  userId,
+  { prepareArtifact } = {},
+) {
   const now = Date.now();
   const key = String(userId);
   if (
@@ -386,9 +404,14 @@ export async function prepareInitialTestRevision(pool, testId, userId) {
       includeSnapshot: true,
       usePreparedSnapshot: true,
     });
+    const artifact =
+      revision?.preparedArtifact ??
+      (revision?.id && revision?.snapshot && prepareArtifact
+        ? await prepareArtifact(client, revision)
+        : null);
     await client.query("COMMIT");
     began = false;
-    rememberPreparedSnapshot(testId, revision);
+    rememberPreparedSnapshot(testId, revision, artifact);
     return { prepared: Boolean(revision?.id) };
   } catch (error) {
     if (began) await client.query("ROLLBACK").catch(() => {});

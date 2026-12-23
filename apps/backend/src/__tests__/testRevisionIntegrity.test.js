@@ -580,6 +580,7 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
         testId: 10,
         userId: 42,
         status: "in_progress",
+        artifactHash: null,
         startTime: new Date().toISOString(),
       },
     ]);
@@ -1471,5 +1472,104 @@ describe("Answer save receipts and section transactions", () => {
     });
     expect(mockDbUpdateById).not.toHaveBeenCalled();
     expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+  });
+});
+
+describe("staging artifact owner and result availability", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFindTest.mockResolvedValue({ id: 10, _id: 10, status: "published" });
+    mockPoolQuery.mockResolvedValue({ rows: [] });
+    mockClientQuery.mockResolvedValue({ rows: [] });
+    mockDbFind.mockImplementation(async (collection) =>
+      collection === "results"
+        ? [
+            {
+              id: 999,
+              attemptId: 200,
+              testId: 10,
+              userId: 42,
+              isCompleted: true,
+              createdAt: new Date().toISOString(),
+            },
+          ]
+        : [],
+    );
+  });
+  it("rejects a result-row link to another owner before any snapshot read", async () => {
+    mockFindEntityByIdentifier.mockResolvedValue({
+      id: 200,
+      userId: 99,
+      testId: 10,
+      isCompleted: true,
+      status: "completed",
+    });
+    const result = await invokeFinalHandler(
+      testRouter,
+      "GET",
+      "/:testId/result",
+      { params: { testId: "10" } },
+    );
+    expect(result.statusCode).toBe(404);
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("attempt_question_snapshots"),
+      ),
+    ).toBe(false);
+  });
+  it("returns 409 for an owned completed attempt whose artifact is missing", async () => {
+    mockFindEntityByIdentifier.mockResolvedValue({
+      id: 200,
+      userId: 42,
+      testId: 10,
+      isCompleted: true,
+      status: "completed",
+      artifactHash: "a".repeat(64),
+      metadata: { artifactSnapshot: true, questionSnapshotCount: 2 },
+    });
+    const result = await invokeFinalHandler(
+      testRouter,
+      "GET",
+      "/:testId/result",
+      { params: { testId: "10" } },
+    );
+    expect(result).toMatchObject({
+      statusCode: 409,
+      body: { code: "REVISION_UNAVAILABLE" },
+    });
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("a.user_id=$5 AND a.test_id=$6"),
+      ),
+    ).toBe(true);
+  });
+  it("strips private artifact markers recursively before public serialization", async () => {
+    const { publicIdResponseMiddleware } =
+      await import("../middleware/public-id-response.middleware.js");
+    const original = jest.fn();
+    const res = { json: original };
+    publicIdResponseMiddleware({}, res, () => {});
+    res.json({
+      data: {
+        id: 200,
+        artifact_hash: "hash",
+        artifactHash: "hash",
+        metadata: { artifactSnapshot: true, questionSnapshotCount: 2 },
+        questions: [
+          {
+            sourcePlacementOrdinal: 1,
+            content_ordinal: 1,
+            questionText: "Safe",
+          },
+        ],
+      },
+    });
+    expect(original).toHaveBeenCalledWith({
+      data: {
+        id: 200,
+        metadata: { questionSnapshotCount: 2 },
+        questions: [{ questionText: "Safe" }],
+      },
+    });
   });
 });

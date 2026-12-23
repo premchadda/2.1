@@ -41,6 +41,14 @@ import {
   resolveTimingPolicy,
 } from "../../shared/utils/timingPolicy.js";
 import logger from "../../infrastructure/logger/logger.js";
+import {
+  artifactWriteEnabled,
+  artifactManifest,
+  registerRevisionArtifact,
+  readRevisionArtifactRows,
+  artifactError,
+  validArtifactIdentity,
+} from "./revisionArtifact.js";
 
 export {
   getQuestionCorrectOptionIds,
@@ -344,13 +352,15 @@ export const extractQuestionsFromRevisionSnapshot = (revision) => {
       .map((s) => [String(s.id), s]),
   );
 
-  return snap.placements.map((row) => {
+  return snap.placements.map((row, sourcePlacementOrdinal) => {
     const camel = camelizeSnapshotRow(row);
     const qId = row.question_id ?? row.id ?? camel.id;
     camel.id = qId;
     camel._id = qId;
     camel.questionId = qId;
     camel.question_id = qId;
+    if (artifactWriteEnabled())
+      camel.sourcePlacementOrdinal = sourcePlacementOrdinal;
 
     const sec =
       row.section_id != null ? sectionById.get(String(row.section_id)) : null;
@@ -410,10 +420,42 @@ export const fetchTestQuestions = async (test, db, options = {}) => {
 export const fetchAttemptSnapshotQuestions = async (
   attemptId,
   db = dbHelpers.pool,
-  { gradingOnly = false, deliveryOnly = false } = {},
+  {
+    gradingOnly = false,
+    deliveryOnly = false,
+    artifactHash = null,
+    artifactExpected = false,
+    artifactPinKnown = false,
+    ownerId,
+    testId,
+  } = {},
 ) => {
   if (!attemptId) return [];
+  let compactDetected = Boolean(artifactHash || artifactExpected);
   try {
+    const requireIdentity = () => {
+      if (!validArtifactIdentity(ownerId) || !validArtifactIdentity(testId))
+        throw artifactError();
+    };
+    if (compactDetected) requireIdentity();
+    const readArtifact = async () => {
+      compactDetected = true;
+      requireIdentity();
+      const frozen = await readRevisionArtifactRows(
+        db,
+        attemptId,
+        artifactHash,
+        { deliveryOnly, ownerId, testId },
+      );
+      return mapAttemptSnapshotRows(
+        frozen.questions,
+        new Map(frozen.passages.map((p) => [p.passage_key, p])),
+        new Map(),
+        false,
+      );
+    };
+    if (!gradingOnly && (artifactHash || artifactExpected))
+      return await readArtifact();
     const querySql = gradingOnly
       ? `SELECT aqs.id,
                 aqs.attempt_id,
@@ -421,6 +463,8 @@ export const fetchAttemptSnapshotQuestions = async (
                 aqs.question_version_id,
                 aqs.question_number,
                 aqs.order_index,
+                aqs.content_ordinal,
+                ${artifactHash ? "ar.question_count AS artifact_question_count," : ""}
                 CASE
                   WHEN aqs.metadata->>'snapshotFormat' = '2'
                    AND jsonb_typeof(aqs.metadata->'optionIds') = 'array'
@@ -455,12 +499,13 @@ export const fetchAttemptSnapshotQuestions = async (
                 q.public_id,
                 q.public_id_uuid
          FROM attempt_question_snapshots aqs
+         ${artifactHash ? "JOIN attempts a ON a.id=aqs.attempt_id JOIN assessment_revision_artifacts ar ON ar.artifact_hash=a.artifact_hash AND ar.revision_id=a.test_revision_id" : ""}
          LEFT JOIN questions q ON q.id = aqs.question_id
-         WHERE aqs.attempt_id = $1
+         WHERE aqs.attempt_id = $1 ${artifactHash ? "AND a.artifact_hash=$2 AND a.user_id=$3 AND a.test_id=$4 AND a.is_deleted IS NOT TRUE" : ""}
          ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
       : deliveryOnly
         ? `SELECT aqs.id, aqs.attempt_id, aqs.question_id, aqs.question_version_id,
-                  aqs.question_number, aqs.order_index, aqs.text, aqs.options,
+                  aqs.question_number, aqs.order_index, aqs.content_ordinal, aqs.text, aqs.options,
                   aqs.marks, aqs.negative_marks, aqs.difficulty, aqs.question_type,
                   aqs.section, aqs.section_id, aqs.created_at,
                   (COALESCE(aqs.metadata, '{}'::jsonb) - ARRAY[
@@ -494,7 +539,51 @@ export const fetchAttemptSnapshotQuestions = async (
            AND aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb
          WHERE aqs.attempt_id = $1
          ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`;
-    const { rows } = await db.query(querySql, [attemptId]);
+    const { rows } = await db.query(
+      querySql,
+      gradingOnly && artifactHash
+        ? [attemptId, artifactHash, Number(ownerId), Number(testId)]
+        : [attemptId],
+    );
+    const hasArtifactRows = rows.some((row) => row.content_ordinal != null);
+    compactDetected ||= hasArtifactRows;
+    if (
+      !rows.length &&
+      !artifactPinKnown &&
+      !compactDetected &&
+      validArtifactIdentity(ownerId) &&
+      validArtifactIdentity(testId)
+    ) {
+      const pin = await db.query(
+        "SELECT artifact_hash FROM attempts WHERE id=$1 AND user_id=$2 AND test_id=$3 AND is_deleted IS NOT TRUE",
+        [attemptId, Number(ownerId), Number(testId)],
+      );
+      if (!pin.rows[0] || pin.rows[0].artifact_hash != null)
+        throw artifactError();
+    }
+    if (!gradingOnly && hasArtifactRows) return await readArtifact();
+    if (gradingOnly && (artifactHash || artifactExpected || hasArtifactRows)) {
+      requireIdentity();
+      let expected = rows[0]?.artifact_question_count;
+      if (!artifactHash) {
+        const result = await db.query(
+          `SELECT ar.question_count FROM attempts a JOIN assessment_revision_artifacts ar ON ar.artifact_hash=a.artifact_hash AND ar.revision_id=a.test_revision_id WHERE a.id=$1 AND a.user_id=$2 AND a.test_id=$3 AND a.is_deleted IS NOT TRUE`,
+          [attemptId, Number(ownerId), Number(testId)],
+        );
+        expected = result.rows[0]?.question_count;
+      }
+      const ords = new Set(rows.map((r) => r.content_ordinal));
+      if (
+        !Number.isInteger(Number(expected)) ||
+        Number(expected) <= 0 ||
+        rows.length !== Number(expected) ||
+        ords.size !== rows.length ||
+        [...ords].some(
+          (n) => !Number.isInteger(n) || n < 0 || n >= Number(expected),
+        )
+      )
+        throw artifactError();
+    }
     const parseMeta = (raw) => {
       if (typeof raw !== "string") return raw || {};
       try {
@@ -599,6 +688,8 @@ export const fetchAttemptSnapshotQuestions = async (
       );
     }
   } catch (err) {
+    if (err?.code === "REVISION_UNAVAILABLE") throw err;
+    if (compactDetected) throw artifactError();
     throw new Error("The attempt questions could not be loaded", {
       cause: err,
     });
@@ -810,18 +901,35 @@ export const areAttemptQuestionsPinned = (questions) =>
   questions.every((question) => question.metadata?.snapshotFormat === 2);
 
 export const fetchPinnedAttemptQuestions = async (attempt, db, options) => {
+  let meta = attempt?.metadata ?? {};
+  if (typeof meta === "string") {
+    try {
+      meta = JSON.parse(meta);
+    } catch {
+      meta = {};
+    }
+  }
   const questions = await fetchAttemptSnapshotQuestions(
     getInternalId(attempt),
     db,
-    options,
+    {
+      ...options,
+      artifactHash: attempt?.artifactHash ?? attempt?.artifact_hash ?? null,
+      artifactExpected: meta?.artifactSnapshot === true,
+      artifactPinKnown:
+        Object.hasOwn(attempt ?? {}, "artifactHash") ||
+        Object.hasOwn(attempt ?? {}, "artifact_hash"),
+      ownerId: attempt?.userId ?? attempt?.user_id,
+      testId: attempt?.testId ?? attempt?.test_id,
+    },
   );
-  const expectedCount = Number(attempt?.metadata?.questionSnapshotCount);
+  const expectedCount = Number(meta?.questionSnapshotCount);
   if (
     expectedCount > 0 &&
     (questions.length !== expectedCount ||
       !areAttemptQuestionsPinned(questions))
   ) {
-    throw new Error("The pinned questions for this attempt are unavailable");
+    throw artifactError();
   }
   return questions;
 };
@@ -954,6 +1062,117 @@ export const prepareAttemptQuestions = (questions, test, attemptId) => {
   });
 };
 
+const passageKeyFor = (question) => {
+  const passageId = question.passageId ?? question.passage_id ?? null;
+  if (passageId != null) return `p:${passageId}`;
+  const content =
+    question.passage ?? question.passageText ?? question.comprehension ?? null;
+  return content
+    ? `t:${createHash("sha256").update(String(content)).digest("hex").slice(0, 16)}`
+    : null;
+};
+
+const buildSnapshotPassages = (questions) => {
+  const passageRows = [];
+  const seenPassages = new Set();
+  for (const q of questions) {
+    const passageKey = passageKeyFor(q);
+    if (!passageKey || seenPassages.has(passageKey)) continue;
+    const content = q.passage ?? q.passageText ?? q.comprehension ?? null;
+    if (!content) continue;
+    seenPassages.add(passageKey);
+    passageRows.push({
+      passage_id: q.passageId ?? q.passage_id ?? null,
+      passage_version_id: q.passageVersionId ?? q.passage_version_id ?? null,
+      passage_key: passageKey,
+      title: q.passageTitle ?? q.passage_title ?? null,
+      content,
+      content_hi: q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
+      metadata: { source: "attempt" },
+    });
+  }
+  return { passageRows, seenPassages };
+};
+const frozenQuestionContent = (q) => ({
+  text: getQuestionText(q) || q.question || "",
+  explanation: q.explanation || "",
+  metadata: {
+    passageTitle: q.passageTitle ?? q.passage_title ?? null,
+    passageContentHi: q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
+    directions: q.directions ?? null,
+    directionsHi: q.directionsHi ?? q.directions_hi ?? null,
+    questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
+    explanationHi: q.explanationHi ?? q.explanation_hi ?? null,
+  },
+});
+// Stage first on unambiguous text-only single-choice placements. Media,
+// multiple-answer and duplicate-bank placements remain on the legacy writer.
+const artifactEligibleQuestions = (questions, seenPassages) => {
+  const ids = new Set();
+  return (
+    questions.length > 0 &&
+    questions.every((q) => {
+      const id = Number(getQuestionId(q));
+      const alias = q.publicId ?? q.public_id;
+      const uuid = q.publicIdUuid ?? q.public_id_uuid;
+      const media =
+        q.imageAssetId ||
+        q.image_asset_id ||
+        q.imageUrl ||
+        q.image_url ||
+        q.image ||
+        q.solutionImageUrl ||
+        q.solution_image_url ||
+        (q.sourceConfig ?? q.source_config)?.portableMedia;
+      const visibleAndReview = JSON.stringify([
+        frozenQuestionContent(q),
+        q.passage,
+        q.passageText,
+        q.comprehension,
+        getQuestionOptions(q),
+        q.optionsHi ?? q.options_hi,
+      ]);
+      if (
+        !Number.isSafeInteger(id) ||
+        id <= 0 ||
+        ids.has(id) ||
+        !["single_correct", "single-correct", "mcq"].includes(
+          getQuestionType(q),
+        ) ||
+        getQuestionResponseType(q) !== "choice" ||
+        media ||
+        /<img\b|https?:\/\/|data:image|!\[/i.test(visibleAndReview) ||
+        typeof alias !== "string" ||
+        !alias.trim() ||
+        typeof uuid !== "string" ||
+        !uuid.trim() ||
+        (passageKeyFor(q) != null && !seenPassages.has(passageKeyFor(q)))
+      )
+        return false;
+      ids.add(id);
+      return true;
+    })
+  );
+};
+export async function prepareFrozenRevisionArtifact(client, revision) {
+  if (
+    !artifactWriteEnabled() ||
+    !revision?.snapshot ||
+    (revision.snapshot.test?.content_source ??
+      revision.snapshot.test?.contentSource) === "json-file"
+  )
+    return null;
+  const questions = extractQuestionsFromRevisionSnapshot(revision);
+  const { passageRows, seenPassages } = buildSnapshotPassages(questions);
+  if (!artifactEligibleQuestions(questions, seenPassages)) return null;
+  return registerRevisionArtifact(
+    client,
+    revision.id,
+    questions.map(frozenQuestionContent),
+    passageRows,
+  );
+}
+
 export const saveAttemptQuestionSnapshots = async (
   client,
   attemptId,
@@ -962,6 +1181,11 @@ export const saveAttemptQuestionSnapshots = async (
     jsonContent = false,
     newlyInsertedAttempt = false,
     returnDeliveryQuestions = false,
+    preparedArtifact = null,
+    ownerId,
+    testId,
+    revisionId = null,
+    onArtifactPinned,
   } = {},
 ) => {
   if (!attemptId || !Array.isArray(questions) || questions.length === 0) return;
@@ -995,19 +1219,6 @@ export const saveAttemptQuestionSnapshots = async (
     );
     for (const asset of rows) imageVersions.set(Number(asset.id), asset);
   }
-
-  const passageKeyFor = (question) => {
-    const passageId = question.passageId ?? question.passage_id ?? null;
-    if (passageId != null) return `p:${passageId}`;
-    const content =
-      question.passage ??
-      question.passageText ??
-      question.comprehension ??
-      null;
-    return content
-      ? `t:${createHash("sha256").update(String(content)).digest("hex").slice(0, 16)}`
-      : null;
-  };
 
   // Keep one statement as well as one transaction, even for multi-question papers.
   const snapshotRows = questions.map((q, index) => {
@@ -1055,11 +1266,12 @@ export const saveAttemptQuestionSnapshots = async (
           ? 0
           : null;
     const legacyAnswer = normalizeScorerOption(answerKey);
+    const content = frozenQuestionContent(q);
     return {
       question_id: questionId,
       question_version_id: q.questionVersionId ?? q.question_version_id ?? null,
       question_number: q.questionNumber ?? q.question_number ?? index + 1,
-      text: getQuestionText(q) || q.question || "",
+      text: content.text,
       options: getQuestionOptions(q),
       correct_answer:
         Number.isInteger(legacyAnswer) &&
@@ -1067,7 +1279,7 @@ export const saveAttemptQuestionSnapshots = async (
         legacyAnswer <= 2147483647
           ? legacyAnswer
           : 0,
-      explanation: q.explanation || "",
+      explanation: content.explanation,
       marks: snapshotMarks,
       negative_marks: snapshotNegMarks,
       difficulty: q.difficulty || "medium",
@@ -1075,7 +1287,11 @@ export const saveAttemptQuestionSnapshots = async (
       section: q.section || q.subject || q.section_name || null,
       section_id: Number(q.sectionId ?? q.section_id) || null,
       order_index: index,
+      ...(preparedArtifact
+        ? { content_ordinal: q.sourcePlacementOrdinal }
+        : {}),
       metadata: {
+        ...content.metadata,
         snapshotFormat: 2,
         ...revisions,
         reviewSpeedGuidance: getReviewSpeedGuidance(q),
@@ -1100,12 +1316,7 @@ export const saveAttemptQuestionSnapshots = async (
         optionIds: getQuestionOptionIds(q),
         answerOptionIds: getQuestionCorrectOptionIds(q),
         passageId: q.passageId ?? q.passage_id ?? null,
-        passageTitle: q.passageTitle ?? q.passage_title ?? null,
         passageKey: passageKeyFor(q),
-        passageContentHi:
-          q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
-        directions: q.directions ?? null,
-        directionsHi: q.directionsHi ?? q.directions_hi ?? null,
         questionFormat: q.questionFormat ?? q.question_format ?? null,
         questionVersionNumber:
           q.questionVersionNumber ??
@@ -1121,9 +1332,7 @@ export const saveAttemptQuestionSnapshots = async (
         solutionImageUrl: q.solutionImageUrl ?? q.solution_image_url ?? null,
         sectionPath: q.sectionPath ?? q.section_path ?? null,
         sectionLevel: q.sectionLevel ?? q.section_level ?? null,
-        questionTextHi: q.questionTextHi ?? q.question_text_hi ?? null,
         optionsHi: q.optionsHi ?? q.options_hi ?? null,
-        explanationHi: q.explanationHi ?? q.explanation_hi ?? null,
         imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
         versionedImageAsset:
           imageVersions.get(Number(q.imageAssetId ?? q.image_asset_id)) ?? null,
@@ -1132,27 +1341,36 @@ export const saveAttemptQuestionSnapshots = async (
     };
   });
 
-  const passageRows = [];
-  const seenPassages = new Set();
-  for (const q of questions) {
-    const passageKey = passageKeyFor(q);
-    if (!passageKey || seenPassages.has(passageKey)) continue;
-    const content = q.passage ?? q.passageText ?? q.comprehension ?? null;
-    if (!content) continue;
-    seenPassages.add(passageKey);
-    passageRows.push({
-      passage_id: q.passageId ?? q.passage_id ?? null,
-      passage_version_id: q.passageVersionId ?? q.passage_version_id ?? null,
-      passage_key: passageKey,
-      title: q.passageTitle ?? q.passage_title ?? null,
-      content,
-      content_hi: q.passageHi ?? q.passage_hi ?? q.passageContentHi ?? null,
-      metadata: { source: "attempt" },
-    });
-  }
+  const { passageRows, seenPassages } = buildSnapshotPassages(questions);
   // Persist questions, unique passages and the pin marker in one database round trip.
-  const persisted = await client.query(
-    `WITH inserted AS (
+  const manifest =
+    newlyInsertedAttempt &&
+    !jsonContent &&
+    preparedArtifact &&
+    validArtifactIdentity(ownerId) &&
+    validArtifactIdentity(testId) &&
+    artifactEligibleQuestions(questions, seenPassages)
+      ? artifactManifest(
+          preparedArtifact,
+          revisionId,
+          snapshotRows,
+          passageRows,
+        )
+      : null;
+  const persisted = manifest
+    ? await client.query(
+        `SELECT * FROM public.persist_revision_manifest($1,$2,$3,$4,$5::jsonb,$6::jsonb)`,
+        [
+          attemptId,
+          Number(ownerId),
+          Number(testId),
+          manifest.hash,
+          JSON.stringify(manifest.questions),
+          JSON.stringify(manifest.passages),
+        ],
+      )
+    : await client.query(
+        `WITH inserted AS (
        INSERT INTO attempt_question_snapshots (
          attempt_id, question_id, question_version_id, question_number, text, options,
          correct_answer, explanation, marks, negative_marks, difficulty, question_type,
@@ -1185,10 +1403,18 @@ export const saveAttemptQuestionSnapshots = async (
        jsonb_build_object('questionSnapshotCount', (SELECT COUNT(*) FROM inserted))
      WHERE id = $1
      RETURNING id, (SELECT COUNT(*) FROM inserted_passages) AS passage_count`,
-    [attemptId, JSON.stringify(snapshotRows), JSON.stringify(passageRows)],
-  );
+        [attemptId, JSON.stringify(snapshotRows), JSON.stringify(passageRows)],
+      );
   if (!persisted.rows?.length) {
     throw new Error("The attempt snapshot marker could not be saved");
+  }
+  if (manifest) {
+    if (
+      Number(persisted.rows[0].question_count) !== snapshotRows.length ||
+      Number(persisted.rows[0].passage_count) !== passageRows.length
+    )
+      throw artifactError();
+    onArtifactPinned?.(manifest.hash);
   }
 
   // Fresh snapshots can be delivered from the exact rows just persisted
@@ -1496,6 +1722,7 @@ export const sanitizeQuestionForAttempt = (question) => {
     trap,
     targetSeconds,
     target_seconds,
+    sourcePlacementOrdinal,
     ...safeQuestion
   } = question;
 
