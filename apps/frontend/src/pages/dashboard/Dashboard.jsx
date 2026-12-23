@@ -23,6 +23,7 @@ import {
 import { getSeriesTestStats } from "../../shared/lib/testSeriesStats";
 import { handleAvatarError } from "../../shared/utils/avatarFallback.js";
 import RecentActivity from "./RecentActivity";
+import { historyAttemptId } from "../../shared/utils/resultNavigation.js";
 import TopPerformers from "./TopPerformers";
 import {
   checkIsLiveExpired,
@@ -814,8 +815,12 @@ function DashboardContent({ user, currentUserId }) {
 
       return {
         id: attempt.id || attempt._id || attempt.testId,
+        attemptId: historyAttemptId(attempt),
         testId: attempt.testId || attempt.test_id,
+        testSlug: attempt.testSlug,
         seriesId: attempt.seriesId || attempt.series_id,
+        seriesSlug: attempt.seriesSlug,
+        type: attempt.type,
         action: attempt.title || attempt.testTitle || "Test Completed",
         detail: attempt.seriesTitle || attempt.category || "Practice Test",
         time: timeLabel,

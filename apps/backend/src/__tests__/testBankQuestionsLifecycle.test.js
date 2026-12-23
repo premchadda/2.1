@@ -6,6 +6,8 @@ import express from "express";
 // contest before its scheduled start. Published tests keep working.
 
 const mockFindTest = jest.fn();
+const mockSeriesLookup = jest.fn(async () => null);
+const mockSeriesQuery = jest.fn();
 const mockFetchTestQuestions = jest.fn();
 const mockEnrichQuestionsWithImageAssets = jest.fn(
   async (questions) => questions,
@@ -16,7 +18,11 @@ jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
     dbHelpers: {
-      pool: { query: jest.fn(), connect: jest.fn() },
+      pool: {
+        query: (...args) => mockSeriesQuery(...args),
+        connect: jest.fn(),
+      },
+      toCamel: (row) => row,
       find: jest.fn(async () => []),
     },
     pool: { query: jest.fn(), connect: jest.fn() },
@@ -95,7 +101,7 @@ jest.unstable_mockModule("../modules/tests/test.helpers.js", () => ({
   saveAttemptQuestionSnapshots: jest.fn(),
   prepareAttemptQuestions: jest.fn(),
   findAttemptByIdentifier: jest.fn(),
-  findSeriesByIdentifier: jest.fn(async () => null),
+  findSeriesByIdentifier: (...args) => mockSeriesLookup(...args),
   getTestSeriesId: jest.fn(() => null),
   normalizeSubmittedAnswers: jest.fn(),
   publishEvent: jest.fn(),
@@ -332,4 +338,111 @@ it("starts result community stats during snapshot loading, only for the owner", 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+describe("public series catalog exact lookup", () => {
+  const uuid = "36430bc2-3c15-44db-baed-d6d0ede73588";
+  const publicId = `ser_${uuid}`;
+  const papers = [
+    { id: 21, title: "One" },
+    { id: 22, title: "Two" },
+  ];
+  const serve = (seriesId, query = {}) =>
+    invokeFinalHandler(testRouter, "GET", "/series/:seriesId", {
+      params: { seriesId },
+      query,
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSeriesLookup.mockResolvedValue(null);
+    mockSeriesQuery.mockReset();
+  });
+
+  it.each([
+    [publicId, [null, publicId, null]],
+    [uuid, [null, publicId, null]],
+    ["42", [42, null, null]],
+    ["0042", [42, null, null]],
+    ["ssc-cgl-2026-tier-2", [null, null, "ssc-cgl-2026-tier-2"]],
+  ])(
+    "reads exact %s with one SQL call and preserves JS pagination",
+    async (identifier, params) => {
+      mockSeriesQuery.mockResolvedValue({ rows: papers });
+      const result = await serve(identifier, { page: "2", limit: "1" });
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toEqual({
+        success: true,
+        count: 1,
+        total: 2,
+        data: [papers[1]],
+      });
+      expect(mockSeriesQuery).toHaveBeenCalledTimes(1);
+      expect(mockSeriesQuery).toHaveBeenCalledWith(
+        expect.stringContaining("LEFT JOIN LATERAL"),
+        params,
+      );
+      expect(mockSeriesLookup).not.toHaveBeenCalled();
+      expect(mockSeriesQuery.mock.calls[0][0]).toContain(
+        "status = 'published'",
+      );
+    },
+  );
+
+  it("returns a genuinely empty exact series without fallback", async () => {
+    mockSeriesQuery.mockResolvedValue({ rows: [{ id: null, title: null }] });
+    expect((await serve(publicId)).body).toEqual({
+      success: true,
+      count: 0,
+      total: 0,
+      data: [],
+    });
+    expect(mockSeriesQuery).toHaveBeenCalledTimes(1);
+    expect(mockSeriesLookup).not.toHaveBeenCalled();
+  });
+
+  it("preserves case-insensitive or other legacy alias resolution after a miss", async () => {
+    mockSeriesQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: papers });
+    mockSeriesLookup.mockResolvedValue({ id: 42 });
+    expect((await serve("SSC-CGL-2026-TIER-2")).body).toEqual({
+      success: true,
+      count: 2,
+      total: 2,
+      data: papers,
+    });
+    expect(mockSeriesLookup).toHaveBeenCalledWith("SSC-CGL-2026-TIER-2");
+    expect(mockSeriesQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("AND series_id = $1"),
+      [42],
+    );
+  });
+
+  it("keeps numeric orphan fallback if no exact series resolves", async () => {
+    mockSeriesQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: papers });
+    expect((await serve("42")).body).toMatchObject({ total: 2, data: papers });
+    expect(mockSeriesQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("AND series_id = $1"),
+      [42],
+    );
+  });
+
+  it("falls back safely on unsupported schema", async () => {
+    mockSeriesQuery
+      .mockRejectedValueOnce(
+        Object.assign(new Error("column missing"), { code: "42703" }),
+      )
+      .mockResolvedValueOnce({ rows: papers });
+    mockSeriesLookup.mockResolvedValue({ id: 42 });
+    expect((await serve(publicId)).body).toMatchObject({
+      total: 2,
+      data: papers,
+    });
+    expect(mockSeriesLookup).toHaveBeenCalledWith(publicId);
+  });
 });

@@ -84,6 +84,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
+import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
@@ -97,6 +98,9 @@ const assessmentTrace = (operation) => (req, res, next) => {
   const phases = {};
   let resultCode = null;
   req.assessmentTrace = {
+    recordDuration(phase, durationMs) {
+      phases[phase] = durationMs;
+    },
     mark(phase) {
       const now = performance.now();
       phases[phase] = Math.round(now - last);
@@ -324,6 +328,59 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
   }
 });
 
+// Resolve the common exact identifier and read its test rows in one round
+// trip. A left join distinguishes a real empty series (one null test row)
+// from an unresolved alias (no rows). Unresolved or unusual identifiers still
+// follow the legacy lookup below, including its case-insensitive fallback.
+const EXACT_SERIES_TESTS_SQL = `
+  SELECT t.*
+  FROM (
+    SELECT id FROM test_series
+    WHERE ($1::int IS NOT NULL AND id = $1)
+       OR ($2::text IS NOT NULL AND public_id = $2)
+       OR ($3::text IS NOT NULL AND slug = $3 AND is_active = true)
+    ORDER BY id ASC LIMIT 1
+  ) s
+  LEFT JOIN LATERAL (
+    SELECT * FROM tests
+    WHERE is_active = true
+      AND (status = 'published' OR status = 'active' OR status IS NULL)
+      AND series_id = s.id
+    OFFSET 0
+  ) t ON true
+`;
+
+async function readExactSeriesTests(seriesId) {
+  const identifier = String(seriesId).trim();
+  const params = [null, null, null];
+  if (PUBLIC_ID_PATTERNS.test_series.test(identifier)) {
+    params[1] = identifier;
+  } else if (PUBLIC_ID_PATTERNS.test_series.test(`ser_${identifier}`)) {
+    params[1] = `ser_${identifier}`;
+  } else if (/^\d+$/.test(identifier)) {
+    const numeric = Number(identifier);
+    if (!Number.isSafeInteger(numeric) || numeric > 2147483647) return null;
+    params[0] = numeric;
+  } else if (identifier) {
+    // findOne's primary exact slug lookup is active-only; its historical
+    // case-insensitive fallback remains in findSeriesByIdentifier.
+    params[2] = identifier;
+  } else {
+    return null;
+  }
+  try {
+    const { rows } = await dbHelpers.pool.query(EXACT_SERIES_TESTS_SQL, params);
+    if (!rows.length) return null;
+    return rows.filter((row) => row.id != null);
+  } catch (error) {
+    logger.warn(
+      { code: error?.code || "SERIES_CATALOG_LOOKUP_FAILED" },
+      "Exact series catalog lookup deferred to legacy resolver",
+    );
+    return null;
+  }
+}
+
 // @route   GET /api/tests/series/:seriesId
 // @desc    Get published tests by series ID
 // @access  Public
@@ -334,31 +391,34 @@ router.get(
     try {
       const { seriesId } = req.params;
       const { page, limit } = req.query;
-      const series = await findSeriesByIdentifier(seriesId);
-      const resolvedSeriesId = getInternalId(series) ?? seriesId;
-      const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
+      let rows = await readExactSeriesTests(seriesId);
+      if (rows === null) {
+        const series = await findSeriesByIdentifier(seriesId);
+        const resolvedSeriesId = getInternalId(series) ?? seriesId;
+        const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
 
-      let querySql;
-      let queryParams;
-      if (!Number.isNaN(numSeriesId)) {
-        querySql = `SELECT * FROM tests 
-          WHERE is_active = true 
-            AND (status = 'published' OR status = 'active' OR status IS NULL)
-            AND series_id = $1`;
-        queryParams = [numSeriesId];
-      } else {
-        querySql = `SELECT * FROM tests 
-          WHERE is_active = true 
-            AND (status = 'published' OR status = 'active' OR status IS NULL)
-            AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
-        queryParams = [
-          String(resolvedSeriesId),
-          String(seriesId),
-          String(series?.slug || seriesId),
-        ];
+        let querySql;
+        let queryParams;
+        if (!Number.isNaN(numSeriesId)) {
+          querySql = `SELECT * FROM tests
+            WHERE is_active = true
+              AND (status = 'published' OR status = 'active' OR status IS NULL)
+              AND series_id = $1`;
+          queryParams = [numSeriesId];
+        } else {
+          querySql = `SELECT * FROM tests
+            WHERE is_active = true
+              AND (status = 'published' OR status = 'active' OR status IS NULL)
+              AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
+          queryParams = [
+            String(resolvedSeriesId),
+            String(seriesId),
+            String(series?.slug || seriesId),
+          ];
+        }
+
+        ({ rows } = await dbHelpers.pool.query(querySql, queryParams));
       }
-
-      const { rows } = await dbHelpers.pool.query(querySql, queryParams);
 
       let allTests = rows.map((row) => dbHelpers.toCamel(row));
       const totalCount = allTests.length;
@@ -2967,6 +3027,16 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
     req.assessmentTrace?.mark(phase);
     lastPhaseAt = now;
   };
+  const timeSubmitStep = async (phase, run) => {
+    const began = performance.now();
+    try {
+      return await run();
+    } finally {
+      const duration = Math.round(performance.now() - began);
+      submitPhases[phase] = duration;
+      req.assessmentTrace?.recordDuration?.(phase, duration);
+    }
+  };
   try {
     const {
       answers,
@@ -3007,15 +3077,19 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
 
     const pairKey = canonicalAssessmentLookup(req.params.testId, attemptId);
     const pair = pairKey
-      ? await readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user })
+      ? await timeSubmitStep("pairLookupMs", () =>
+          readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user }),
+        )
       : null;
     const [test, locatedAttempt] =
       pair?.test && pair?.attempt
         ? [dbHelpers.toCamel(pair.test), dbHelpers.toCamel(pair.attempt)]
-        : await Promise.all([
-            findTestByIdentifier(req.params.testId, dbHelpers),
-            findAttemptByIdentifier(attemptId),
-          ]);
+        : await timeSubmitStep("fallbackLookupMs", () =>
+            Promise.all([
+              findTestByIdentifier(req.params.testId, dbHelpers),
+              findAttemptByIdentifier(attemptId),
+            ]),
+          );
 
     if (!test) {
       return res.status(404).json({
@@ -3120,14 +3194,15 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
     const attemptInternalId = getInternalId(attemptRow);
     const hasPinnedSnapshot = Number(attemptMeta.questionSnapshotCount) > 0;
     const antiCheatPromise = attemptInternalId
-      ? dbHelpers.pool
-          .query(
+      ? timeSubmitStep("antiCheatReadMs", () =>
+          dbHelpers.pool.query(
             `SELECT event_type, COUNT(*) as count
              FROM attempt_events
              WHERE attempt_id = $1 AND event_type IN ('tab_switch', 'window_blur', 'visibility_hidden')
              GROUP BY event_type`,
             [attemptInternalId],
-          )
+          ),
+        )
           .then(({ rows: events = [] }) => {
             const tabSwitches = events
               .filter(
@@ -3151,19 +3226,21 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           })
       : Promise.resolve({ tabSwitches: 0, windowBlurs: 0, flagged: false });
 
-    const frozenPromise = fetchPinnedAttemptQuestions(
-      resolved.attempt,
-      dbHelpers.pool,
-      { gradingOnly: hasPinnedSnapshot },
+    const frozenPromise = timeSubmitStep("gradingSnapshotReadMs", () =>
+      fetchPinnedAttemptQuestions(resolved.attempt, dbHelpers.pool, {
+        gradingOnly: hasPinnedSnapshot,
+      }),
     );
 
     const [timingOutcome, frozenOutcome] = await Promise.allSettled([
-      loadAttemptTimingContext(
-        test,
-        attemptRow,
-        dbHelpers.pool,
-        hasPinnedSnapshot ? pair?.revision : null,
-        { lightweight: hasPinnedSnapshot },
+      timeSubmitStep("timingContextReadMs", () =>
+        loadAttemptTimingContext(
+          test,
+          attemptRow,
+          dbHelpers.pool,
+          hasPinnedSnapshot ? pair?.revision : null,
+          { lightweight: hasPinnedSnapshot },
+        ),
       ),
       frozenPromise,
     ]);
@@ -3546,7 +3623,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
     try {
       client = await dbHelpers.pool.connect();
       markSubmitPhase("poolWaitMs");
-      await client.query("BEGIN");
+      await timeSubmitStep("beginAndIdentityMs", () => client.query("BEGIN"));
       // patchPoolConnect() automatically applies identity GUCs on BEGIN.
 
       if (attemptId) {
@@ -3567,7 +3644,10 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
             "SELECT * FROM attempts WHERE public_id_uuid = $1::uuid OR public_id = $1";
         }
         attemptQuery += " FOR UPDATE";
-        const { rows: attemptRows } = await client.query(attemptQuery, params);
+        const { rows: attemptRows } = await timeSubmitStep(
+          "attemptLockMs",
+          () => client.query(attemptQuery, params),
+        );
         existingAttempt = attemptRows[0];
         if (!existingAttempt) {
           await client?.query("ROLLBACK");
@@ -3741,17 +3821,19 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
             : null;
         // Anti-cheat summary was already fetched concurrently outside the lock,
         // avoiding 3 extra SAVEPOINT/SELECT/RELEASE round-trips inside BEGIN.
-        result = await dbHelpers.updateById(
-          "attempts",
-          existingAttempt.id,
-          {
-            ...attemptData,
-            sectionTimers:
-              Object.keys(attemptData.sectionTimers).length > 0
-                ? attemptData.sectionTimers
-                : existingSectionTimers,
-          },
-          client,
+        result = await timeSubmitStep("attemptUpdateMs", () =>
+          dbHelpers.updateById(
+            "attempts",
+            existingAttempt.id,
+            {
+              ...attemptData,
+              sectionTimers:
+                Object.keys(attemptData.sectionTimers).length > 0
+                  ? attemptData.sectionTimers
+                  : existingSectionTimers,
+            },
+            client,
+          ),
         );
       } else {
         result = await dbHelpers.insertOne("attempts", attemptData, client);
@@ -3776,7 +3858,9 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       // SELECT-then-UPDATE/INSERT shape; a results failure warns instead of
       // failing the submit.
       try {
-        await client.query("SAVEPOINT results_persist");
+        await timeSubmitStep("resultsSavepointMs", () =>
+          client.query("SAVEPOINT results_persist"),
+        );
         const resolvedAttemptDbId = targetAttemptId;
         const percentageScore =
           attemptData.totalMarks > 0
@@ -3789,8 +3873,9 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           // The attempt row lock serializes submits for this ID. Keep the
           // update-or-insert behavior (no UNIQUE on results.attempt_id) in one
           // round trip, including updating every legacy matching result.
-          await client.query(
-            `WITH existing AS (
+          await timeSubmitStep("resultsWriteMs", () =>
+            client.query(
+              `WITH existing AS (
                UPDATE results
                SET score = $5, total_marks = $6, percentage = $7,
                    time_taken = $8, submitted_at = NOW()
@@ -3803,16 +3888,17 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
              )
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
              WHERE NOT EXISTS (SELECT 1 FROM existing)`,
-            [
-              resolvedAttemptDbId,
-              req.user.id,
-              test._id || test.id,
-              test.seriesId || test.series_id || null,
-              attemptData.score,
-              attemptData.totalMarks,
-              percentageScore,
-              attemptData.timeSpent,
-            ],
+              [
+                resolvedAttemptDbId,
+                req.user.id,
+                test._id || test.id,
+                test.seriesId || test.series_id || null,
+                attemptData.score,
+                attemptData.totalMarks,
+                percentageScore,
+                attemptData.timeSpent,
+              ],
+            ),
           );
         }
         // COMMIT releases this savepoint; no additional network round trip
@@ -3829,7 +3915,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
         );
       }
 
-      await client.query("COMMIT");
+      await timeSubmitStep("commitMs", () => client.query("COMMIT"));
     } catch (err) {
       await client?.query("ROLLBACK").catch(() => {});
       throw err;

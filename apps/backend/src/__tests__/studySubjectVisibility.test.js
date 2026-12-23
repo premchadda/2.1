@@ -56,8 +56,11 @@ jest.unstable_mockModule("../services/EntitlementService.js", () => ({
   EntitlementService: { isPro: () => false },
 }));
 
+let resetStudyCache;
 jest.unstable_mockModule("../utils/cache.js", () => ({
-  registerStudyCacheReset: jest.fn(),
+  registerStudyCacheReset: (callback) => {
+    resetStudyCache = callback;
+  },
   invalidateStudyCaches: jest.fn(),
 }));
 
@@ -77,6 +80,7 @@ const startServer = async () => {
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  resetStudyCache();
   mockFind.mockResolvedValue([]);
   mockFindOne.mockResolvedValue(null);
   mockFindByPublicId.mockResolvedValue(null);
@@ -186,33 +190,124 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
         ],
       };
     }
+    if (sql.includes("FROM subject_pdfs")) {
+      return { rows: [{ id: 1, chapter_id: 101, study_material_id: null }] };
+    }
+    if (sql.includes("FROM topic_tests")) {
+      return { rows: [{ id: 1, topic_id: 1001, study_material_id: null }] };
+    }
     if (sql.includes("FROM subject_chapters")) {
       return {
         rows: [
-          { id: 101, subject_id: 4, study_material_id: 4 },
-          { id: 102, subject_id: 8, study_material_id: 4 },
+          { id: 101, topic_ids: [1001], subject_id: 4, study_material_id: 4 },
+          { id: 102, topic_ids: [], subject_id: 8, study_material_id: 4 },
         ],
       };
-    }
-    if (sql.includes("FROM subject_topics")) {
-      return { rows: [{ id: 1001, chapter_id: 101 }] };
     }
     return { rows: [] };
   });
   const response = await fetch(base);
   expect(response.status).toBe(200);
   const { data } = await response.json();
+  expect(mockPoolQuery).toHaveBeenCalledTimes(4);
+  expect(mockPoolQuery).toHaveBeenCalledWith(
+    expect.stringContaining("LEFT JOIN subject_topics"),
+    [[4, 8, 169, 173, 177], [4]],
+  );
   expect(
-    data.map(({ title, subjectGroup, chapters, videos }) => [
-      title,
-      subjectGroup,
-      chapters,
-      videos,
-    ]),
+    data.map(
+      ({ title, subjectGroup, chapters, topics, videos, pdf, tests }) => [
+        title,
+        subjectGroup,
+        chapters,
+        topics,
+        videos,
+        pdf,
+        tests,
+      ],
+    ),
   ).toEqual([
-    ["History", "General Knowledge", 1, 2],
-    ["Physics", "General Science", 1, 1],
+    ["History", "General Knowledge", 1, 1, 2, 1, 1],
+    ["Physics", "General Science", 1, 0, 1, 0, 0],
   ]);
+});
+
+it("preserves standalone notes and redacts Pro content", async () => {
+  mockFind.mockImplementation(async (collection) =>
+    collection === "studyMaterials"
+      ? [
+          {
+            id: 55,
+            title: "Premium notes",
+            slug: "premium-notes",
+            isPro: true,
+            content: "paid",
+            topics: 8,
+          },
+        ]
+      : [],
+  );
+  mockPoolQuery.mockImplementation(async (sql) => ({
+    rows: sql.includes("FROM subject_videos")
+      ? [{ id: 7, study_material_id: 55 }]
+      : [],
+  }));
+  const response = await fetch(base);
+  expect(response.status).toBe(200);
+  const { data } = await response.json();
+  expect(data).toHaveLength(1);
+  expect(data[0]).toMatchObject({
+    id: 55,
+    isStandalone: true,
+    isPro: true,
+    isLocked: true,
+    content: null,
+    videos: 1,
+    topics: 8,
+  });
+  expect(mockPoolQuery).toHaveBeenCalledWith(
+    expect.stringContaining("LEFT JOIN subject_topics"),
+    [[], [55]],
+  );
+  const cached = await (await fetch(base)).json();
+  expect(cached.data).toEqual(data);
+  expect(mockPoolQuery).toHaveBeenCalledTimes(4);
+});
+
+it("skips hierarchy reads for an empty visible catalog", async () => {
+  const response = await fetch(base);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ success: true, count: 0, data: [] });
+  expect(mockPoolQuery).toHaveBeenCalledTimes(3);
+});
+
+it("does not cache a failed hierarchy read as an empty successful catalog", async () => {
+  mockFind.mockImplementation(async (collection) =>
+    collection === "subjects"
+      ? [{ id: 7, name: "English", slug: "english" }]
+      : [],
+  );
+  mockPoolQuery
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockRejectedValueOnce(new Error("temporary hierarchy failure"))
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({
+      rows: [{ id: 77, subject_id: 7, topic_ids: [701] }],
+    });
+  const failed = await fetch(base);
+  expect(failed.status).toBe(500);
+  const recovered = await fetch(base);
+  expect(recovered.status).toBe(200);
+  expect((await recovered.json()).data[0]).toMatchObject({
+    title: "English",
+    chapters: 1,
+    topics: 1,
+  });
+  expect(mockPoolQuery).toHaveBeenCalledTimes(8);
 });
 
 it("returns one enriched chapter and preserves ordered sibling navigation in the compact view", async () => {

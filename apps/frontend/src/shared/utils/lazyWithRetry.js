@@ -1,4 +1,9 @@
-import { lazy } from 'react'
+import { lazy } from "react";
+import {
+  isActiveTestPath,
+  isAuthUpdatePath,
+  isUserEditing,
+} from "../lib/pwaUpdate.js";
 
 /**
  * Resilient dynamic component loader with automatic retries and reload fallback.
@@ -18,60 +23,67 @@ import { lazy } from 'react'
  * @param {number} interval
  */
 
-// Paths that must NEVER trigger an automatic page reload — reloading here would
-// kill an in-progress test attempt. Covers new-style (/:seriesSlug/tests/:testId)
-// AND legacy (/test/:seriesId/:testId, /test-result/..., /test-review/...)
-// routes; the legacy prefix was previously missed by the regex.
-const TEST_PATH_RE = /(\/tests\/|\/live-tests\/|\/pyp\/.*\/test|\/test\/|\/test-result\/|\/test-review\/)/i
+// Never auto-reload an assessment, auth flow or active form. Reuse the
+// PWA's actual route guard (including practice/quiz/legacy routes).
+export const canAutoReloadChunk = (pathname) =>
+  !isActiveTestPath(pathname) &&
+  !isAuthUpdatePath(pathname) &&
+  !isUserEditing() &&
+  document.visibilityState !== "hidden" &&
+  navigator.onLine !== false;
 
-const reloadKeyFor = (path) => `chunk_reload_${path}`
+const reloadKeyFor = (path) => `chunk_reload_${path}`;
 
 const hasReloaded = (path) => {
   try {
-    return window.sessionStorage.getItem(reloadKeyFor(path)) === 'true'
+    return window.sessionStorage.getItem(reloadKeyFor(path)) === "true";
   } catch {
     // Storage unavailable (private mode, blocked cookies…) — never auto-reload.
-    return true
+    return true;
   }
-}
+};
 
 const markReloaded = (path) => {
   try {
-    window.sessionStorage.setItem(reloadKeyFor(path), 'true')
+    window.sessionStorage.setItem(reloadKeyFor(path), "true");
   } catch {
     // Ignore — the reload still runs once for this page load.
   }
-}
+};
 
 const clearReloadGuard = () => {
   try {
-    window.sessionStorage.removeItem(reloadKeyFor(window.location.pathname || ''))
+    window.sessionStorage.removeItem(
+      reloadKeyFor(window.location.pathname || ""),
+    );
   } catch {
     // Ignore
   }
-}
+};
 
 export function lazyWithRetry(componentImport, retries = 2, interval = 1000) {
   return lazy(async () => {
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const mod = await componentImport()
+        const mod = await componentImport();
         // Load succeeded — clear the guard so a future (transient) failure can
         // still get its one-time recovery reload.
-        clearReloadGuard()
-        return mod
+        clearReloadGuard();
+        return mod;
       } catch (error) {
-        const errorMsg = error?.message || ''
+        const errorMsg = error?.message || "";
         const isDynamicImportError =
-          error?.name === 'TypeError' ||
+          error?.name === "TypeError" ||
           /Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError|Loading chunk/i.test(
-            errorMsg
-          )
+            errorMsg,
+          );
 
         // If it's a transient network or module fetch error and we still have attempts left:
         if (attempt < retries && isDynamicImportError) {
-          await new Promise((resolve) => setTimeout(resolve, interval * Math.pow(1.5, attempt)))
-          continue
+          await new Promise((resolve) =>
+            setTimeout(resolve, interval * Math.pow(1.5, attempt)),
+          );
+          continue;
         }
 
         // All retries exhausted and it's a dynamic import failure in the browser:
@@ -80,20 +92,19 @@ export function lazyWithRetry(componentImport, retries = 2, interval = 1000) {
         // - Other pages: one-time auto-reload per path per session to recover
         //   from stale chunk hashes after a deployment. The guard is only cleared
         //   on success, so a persistent failure can never loop reloads.
-        if (typeof window !== 'undefined' && isDynamicImportError) {
-          const path = window.location.pathname || ''
-          const isTestPath = TEST_PATH_RE.test(path)
-          if (!isTestPath && !hasReloaded(path)) {
-            markReloaded(path)
-            window.location.reload()
-            return new Promise(() => {}) // Suspend until browser reloads
+        if (typeof window !== "undefined" && isDynamicImportError) {
+          const path = window.location.pathname || "";
+          if (canAutoReloadChunk(path) && !hasReloaded(path)) {
+            markReloaded(path);
+            window.location.reload();
+            return new Promise(() => {}); // Suspend until browser reloads
           }
         }
 
-        throw error
+        throw error;
       }
     }
-  })
+  });
 }
 
-export default lazyWithRetry
+export default lazyWithRetry;

@@ -183,6 +183,15 @@ describe("AttemptedTests page tabs and actions", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("links the completed report to its exact attempt using the canonical test id", async () => {
+    renderComponent();
+    await screen.findByText("SSC CGL Full Mock 01");
+    const reports = screen.getAllByRole("link", { name: "View Report" });
+    expect(reports.map((link) => link.getAttribute("href"))).toContain(
+      "/test-result/ssc-cgl/test-mock-1?attemptId=attempt-1",
+    );
+  });
+
   it("shows both 'View Report' and 'Retake' text on test cards", async () => {
     renderComponent();
 

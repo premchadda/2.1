@@ -1,4 +1,8 @@
 import {
+  readResultAttempt,
+  reviewHref,
+} from "../../shared/utils/resultNavigation.js";
+import {
   getRecordedMarking,
   getRecordedMaxScore,
   getRecordedQuestionScore,
@@ -198,7 +202,7 @@ const lookupSectionTimer = (sectionTimers, label) => {
   return 0;
 };
 
-const buildSubjectBreakdown = (result) => {
+export const buildSubjectBreakdown = (result) => {
   if (!result?.questions) return {};
   const breakdown = {};
 
@@ -236,10 +240,20 @@ const buildSubjectBreakdown = (result) => {
     addRecordedQuestion(breakdown[section], q, result);
   });
 
-  // If per-question times sum to 0, check sectionTimers/sectionTimings (case-insensitive / General aware)
+  // The recorded section total includes visited unanswered questions and is
+  // rounded once per section. Per-answer times can be partial or round differently.
   const sectionTimers = result.sectionTimers || result.sectionTimings || {};
   Object.keys(breakdown).forEach((sec) => {
-    if (breakdown[sec].timeSpent === 0) {
+    const raw = Object.hasOwn(sectionTimers, sec)
+      ? sectionTimers[sec]
+      : undefined;
+    const recorded =
+      typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")
+        ? Number(raw)
+        : NaN;
+    if (Number.isFinite(recorded) && recorded >= 0) {
+      breakdown[sec].timeSpent = recorded;
+    } else if (breakdown[sec].timeSpent === 0) {
       const fallback = lookupSectionTimer(sectionTimers, sec);
       if (fallback > 0) breakdown[sec].timeSpent = fallback;
     }
@@ -462,6 +476,29 @@ export const buildSectionSubjectRollup = (result) => {
 };
 
 function TestResult() {
+  const { testId, seriesSlug, seriesId } = useParams();
+  const location = useLocation();
+  const { user } = useAuth();
+  const { attemptId, invalid } = readResultAttempt(
+    location.search,
+    location.state,
+  );
+  // A result belongs to one specific attempt/account. Never briefly display
+  // a previous route's score while loading the next one.
+  return (
+    <TestResultContent
+      key={JSON.stringify([
+        testId,
+        seriesSlug ?? seriesId,
+        attemptId,
+        invalid,
+        user?.id ?? user?._id,
+      ])}
+    />
+  );
+}
+
+function TestResultContent() {
   const routeParams = useParams();
   const testId = routeParams.testId;
   const seriesId = routeParams.seriesSlug || routeParams.seriesId;
@@ -483,18 +520,41 @@ function TestResult() {
     return lang;
   });
 
-  const attemptIdFromState = location.state?.attemptId;
+  const { attemptId: selectedAttemptId, invalid: invalidAttemptId } =
+    readResultAttempt(location.search, location.state);
   const { user } = useAuth();
   const ownerId = user?.id ?? user?._id ?? null;
+  useEffect(() => {
+    if (!selectedAttemptId || invalidAttemptId) return;
+    const params = new URLSearchParams(location.search);
+    if (params.has("attemptId")) return;
+    params.set("attemptId", selectedAttemptId);
+    navigate(
+      {
+        pathname: location.pathname,
+        search: `?${params.toString()}`,
+        hash: location.hash,
+      },
+      { replace: true, state: location.state },
+    );
+  }, [
+    selectedAttemptId,
+    invalidAttemptId,
+    location.pathname,
+    location.search,
+    location.hash,
+    location.state,
+    navigate,
+  ]);
   const committedReceipt = readCommittedResultReceipt(
     ownerId,
     testId,
-    attemptIdFromState,
+    selectedAttemptId,
   );
   useEffect(() => {
     if (result)
-      discardCommittedResultReceipt(ownerId, testId, attemptIdFromState);
-  }, [result, ownerId, testId, attemptIdFromState]);
+      discardCommittedResultReceipt(ownerId, testId, selectedAttemptId);
+  }, [result, ownerId, testId, selectedAttemptId]);
   const [showConfetti, setShowConfetti] = useState(false);
   const [winSize, setWinSize] = useState({
     w: window.innerWidth,
@@ -521,7 +581,7 @@ function TestResult() {
   };
 
   // Only trust an attempt number the server actually supplied. The old
-  // fallback (`attemptIdFromState ? 2 : 1`) guessed attempt 1 whenever the
+  // fallback (`selectedAttemptId ? 2 : 1`) guessed attempt 1 whenever the
   // payload carried neither attemptNumber nor attemptCount, so a user on
   // their 4th attempt was handed `?attempt=2` and could overwrite a real
   // attempt record. When the server omits it we omit the param too and let
@@ -574,7 +634,7 @@ function TestResult() {
       const maxScore = getRecordedMaxScore(result);
       const pct = maxScore > 0 ? (result.score / maxScore) * 100 : 0;
       const attemptKey =
-        attemptIdFromState ||
+        selectedAttemptId ||
         `${testId}-${result.score}-${result.totalQuestions}`;
       if (pct >= 90 && !confettiShownRef.current.has(attemptKey)) {
         confettiShownRef.current.add(attemptKey);
@@ -585,7 +645,7 @@ function TestResult() {
     // overlay is shown; its lifetime is the auto-hide timer's, which is owned by
     // the effect below. A cleanup here used to clear the one and only timer
     // while leaving showConfetti===true, so any dependency change inside the 6s
-    // window (result refetch, attemptIdFromState undefined -> id) pinned the
+    // window (result refetch, selectedAttemptId undefined -> id) pinned the
     // confetti canvas on the page forever — confettiShownRef then blocked any
     // re-arm.
   }, [
@@ -593,7 +653,7 @@ function TestResult() {
     result?.maxScore,
     result?.totalMarks,
     result?.totalQuestions,
-    attemptIdFromState,
+    selectedAttemptId,
     testId,
   ]);
 
@@ -623,14 +683,16 @@ function TestResult() {
       try {
         setLoading(true);
         setError(null);
+        setResult(null);
 
-        const endpoint = attemptIdFromState
-          ? `/api/tests/${testId}/result/${attemptIdFromState}`
-          : `/api/tests/${testId}/result`;
+        const endpoint = selectedAttemptId
+          ? `/api/tests/${encodeURIComponent(testId)}/result/${encodeURIComponent(selectedAttemptId)}`
+          : `/api/tests/${encodeURIComponent(testId)}/result`;
 
         const response = await apiClient.get(endpoint, {
           signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         const resultData = response.data?.data;
 
         if (resultData) {
@@ -751,23 +813,23 @@ function TestResult() {
           setError("Test result not found");
         }
       } catch (err) {
-        if (axios.isCancel(err)) return;
+        if (controller.signal.aborted || axios.isCancel(err)) return;
         setError(err.message || "Failed to load test result");
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     };
 
-    if (testId) {
+    if (testId && !invalidAttemptId) {
       setSubscriptionResolved(false);
       fetchResult();
       fetchSubscriptionStatus(controller.signal);
     } else {
       setLoading(false);
-      setError("Invalid test ID");
+      setError(invalidAttemptId ? "Invalid attempt ID" : "Invalid test ID");
     }
     return () => controller.abort();
-  }, [testId, seriesId, attemptIdFromState, resultRetry]);
+  }, [testId, seriesId, selectedAttemptId, invalidAttemptId, resultRetry]);
 
   useEffect(() => {
     if (!result || !subscriptionResolved) return undefined;
@@ -1254,79 +1316,89 @@ function TestResult() {
   ) => {
     const seriesSlug = result?.seriesSlug || seriesId || "pyp";
     const targetTestId = result?.testId || result?.id || testId;
-    navigate(`/${seriesSlug}/tests/${targetTestId}/review`, {
-      state: {
-        reviewMode: true,
-        solutionMode: true,
-        attemptId: attemptIdFromState,
-        ...(Number.isInteger(initialQuestionIndex) && initialQuestionIndex >= 0
-          ? { initialQuestionIndex }
-          : {}),
-        ...(initialFilter ? { initialFilter } : {}),
-        resultData: {
-          ...result,
-          testTitle: result.testTitle || "Test Review",
-          questions: questions.map((q) => {
-            const userAns = q.userAnswer;
-            const isSkipped = isAttemptAnswerBlank(q, userAns);
-            return {
-              id: q.id || q._id,
-              _id: q._id || q.id,
-              text: q.text,
-              questionText: q.questionText,
-              options: q.options,
-              correctOption:
-                q.correctAnswer !== undefined
-                  ? q.correctAnswer
-                  : q.correct !== undefined
-                    ? q.correct
-                    : q.correct_option,
-              correctOptionId: q.correctOptionId ?? q.correct_option_id,
-              correct_option_id: q.correct_option_id ?? q.correctOptionId,
-              correctOptionIds: q.correctOptionIds ?? q.correct_option_ids,
-              correctAnswer: q.correctAnswer,
-              correct_answer: q.correct_answer ?? q.correctAnswer,
-              answer: q.answer,
-              explanation: q.explanation,
-              passage: q.passage,
-              passageHi: q.passageHi ?? q.passage_hi,
-              passageTitle: q.passageTitle,
-              passageId: q.passageId,
-              directions: q.directions,
-              directionsHi: q.directionsHi ?? q.directions_hi,
-              targetSeconds: q.targetSeconds,
-              speedTip: q.speedTip,
-              predictedWeight: q.predictedWeight,
-              method: q.method,
-              trap: q.trap,
-              section: q.section || q.subject || "General",
-              sectionPath: q.sectionPath ?? q.section_path,
-              subject: q.subject || q.section || "General",
-              difficulty: q.difficulty || "Medium",
-              topic: q.topic || "General",
-              userAnswer: isSkipped ? null : userAns,
-              selectedOptionId: isSkipped ? null : q.selectedOptionId,
-              selectedOptionIds: isSkipped ? null : q.selectedOptionIds,
-              type: q.type,
-              questionType: q.questionType ?? q.type,
-              optionIds: q.optionIds,
-              questionNumber: q.questionNumber,
-              isCorrect: q.isCorrect ?? q.is_correct,
-              isMarked: q.isMarked ?? q.is_marked ?? false,
-              marks: q.marks,
-              negativeMarks: q.negativeMarks,
-              marksObtained: q.marksObtained,
-              marksAwarded: q.marksAwarded,
-              isPartial: q.isPartial,
-              communityStats: q.communityStats,
-              avgTime: q.avgTime,
-              timeTaken: q.timeTaken || q.timeSpent || 0,
-              timeSpent: q.timeSpent || q.timeTaken || 0,
-            };
-          }),
+    const reviewAttemptId = selectedAttemptId ?? result?.attemptId;
+    navigate(
+      reviewHref(`/${seriesSlug}/tests/${targetTestId}/review`, {
+        attemptId: reviewAttemptId,
+        initialQuestionIndex,
+        initialFilter,
+      }),
+      {
+        state: {
+          reviewMode: true,
+          solutionMode: true,
+          attemptId: reviewAttemptId,
+          reviewOwnerId: ownerId,
+          ...(Number.isInteger(initialQuestionIndex) &&
+          initialQuestionIndex >= 0
+            ? { initialQuestionIndex }
+            : {}),
+          ...(initialFilter ? { initialFilter } : {}),
+          resultData: {
+            ...result,
+            testTitle: result.testTitle || "Test Review",
+            questions: questions.map((q) => {
+              const userAns = q.userAnswer;
+              const isSkipped = isAttemptAnswerBlank(q, userAns);
+              return {
+                id: q.id || q._id,
+                _id: q._id || q.id,
+                text: q.text,
+                questionText: q.questionText,
+                options: q.options,
+                correctOption:
+                  q.correctAnswer !== undefined
+                    ? q.correctAnswer
+                    : q.correct !== undefined
+                      ? q.correct
+                      : q.correct_option,
+                correctOptionId: q.correctOptionId ?? q.correct_option_id,
+                correct_option_id: q.correct_option_id ?? q.correctOptionId,
+                correctOptionIds: q.correctOptionIds ?? q.correct_option_ids,
+                correctAnswer: q.correctAnswer,
+                correct_answer: q.correct_answer ?? q.correctAnswer,
+                answer: q.answer,
+                explanation: q.explanation,
+                passage: q.passage,
+                passageHi: q.passageHi ?? q.passage_hi,
+                passageTitle: q.passageTitle,
+                passageId: q.passageId,
+                directions: q.directions,
+                directionsHi: q.directionsHi ?? q.directions_hi,
+                targetSeconds: q.targetSeconds,
+                speedTip: q.speedTip,
+                predictedWeight: q.predictedWeight,
+                method: q.method,
+                trap: q.trap,
+                section: q.section || q.subject || "General",
+                sectionPath: q.sectionPath ?? q.section_path,
+                subject: q.subject || q.section || "General",
+                difficulty: q.difficulty || "Medium",
+                topic: q.topic || "General",
+                userAnswer: isSkipped ? null : userAns,
+                selectedOptionId: isSkipped ? null : q.selectedOptionId,
+                selectedOptionIds: isSkipped ? null : q.selectedOptionIds,
+                type: q.type,
+                questionType: q.questionType ?? q.type,
+                optionIds: q.optionIds,
+                questionNumber: q.questionNumber,
+                isCorrect: q.isCorrect ?? q.is_correct,
+                isMarked: q.isMarked ?? q.is_marked ?? false,
+                marks: q.marks,
+                negativeMarks: q.negativeMarks,
+                marksObtained: q.marksObtained,
+                marksAwarded: q.marksAwarded,
+                isPartial: q.isPartial,
+                communityStats: q.communityStats,
+                avgTime: q.avgTime,
+                timeTaken: q.timeTaken || q.timeSpent || 0,
+                timeSpent: q.timeSpent || q.timeTaken || 0,
+              };
+            }),
+          },
         },
       },
-    });
+    );
   };
 
   const maxScore = getRecordedMaxScore(result);
@@ -2072,7 +2144,7 @@ function TestResult() {
             <div className="mb-6 text-left">
               <ReattemptOptions
                 testId={result?.testId || result?.id || testId}
-                attemptId={attemptIdFromState}
+                attemptId={selectedAttemptId ?? result?.attemptId}
                 isProUser={isProUser}
                 seriesId={result?.seriesSlug || seriesId}
               />

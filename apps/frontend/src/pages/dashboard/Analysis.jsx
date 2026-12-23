@@ -1,3 +1,4 @@
+import { historicalResultHref } from "../../shared/utils/resultNavigation.js";
 import { useState, useEffect, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
@@ -203,8 +204,7 @@ function AnalysisContent({ user, userId }) {
       if (idx < 10) {
         recentTests.push({
           id: attempt.id || attempt._id || attempt.testId || `test-${idx}`,
-          testId:
-            attempt.testId || attempt.test_id || attempt.test?.id || attempt.id,
+          testId: attempt.testId || attempt.test_id || attempt.test?.id,
           seriesId:
             attempt.seriesId ||
             attempt.series_id ||
@@ -991,7 +991,7 @@ function AnalysisContent({ user, userId }) {
               <div className="space-y-2.5">
                 {(effectiveAnalytics.recentTests || []).length > 0 ? (
                   effectiveAnalytics.recentTests.map((test) => {
-                    const targetTestId = test.testId || test.id || test._id;
+                    const targetTestId = test.testId || test.test_id;
                     const targetSeriesId =
                       test.seriesSlug || test.seriesId || "all";
                     const isLive =
@@ -999,9 +999,14 @@ function AnalysisContent({ user, userId }) {
                       test.type === "live" ||
                       test.category === "live-tests" ||
                       test.isLive;
-                    const resultUrl = isLive
-                      ? `/live-test-results/${targetTestId}`
-                      : `/test-result/${targetSeriesId}/${targetTestId}`;
+                    const resultUrl = !targetTestId
+                      ? "/attempted-tests"
+                      : isLive
+                        ? `/live-test-results/${targetTestId}`
+                        : historicalResultHref(test, {
+                            seriesId: targetSeriesId,
+                            testId: targetTestId,
+                          });
 
                     return (
                       <Link

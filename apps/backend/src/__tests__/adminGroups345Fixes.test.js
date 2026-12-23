@@ -938,11 +938,16 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     const base = await startTestApp();
 
     mockFind.mockResolvedValueOnce([{ id: 5, title: "Maths" }]);
-    mockPoolQuery
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 12 }] }) // topics
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 3 }] }) // videos
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 2 }] }) // pdfs
-      .mockResolvedValueOnce({ rows: [{ mid: 5, cnt: 5 }] }); // deduplicated UNION tests
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: String(sql).includes("AS count_kind")
+        ? [
+            { mid: 5, count_kind: "topics", cnt: 12 },
+            { mid: 5, count_kind: "videos", cnt: 3 },
+            { mid: 5, count_kind: "pdf", cnt: 2 },
+            { mid: 5, count_kind: "tests", cnt: 5 },
+          ]
+        : [],
+    }));
 
     const smRes = await fetch(`${base}/api/admin/study-materials`);
     const smBody = await smRes.json();
@@ -950,9 +955,13 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(smBody.data[0]).toEqual(
       expect.objectContaining({ topics: 12, videos: 3, pdf: 2, tests: 5 }),
     );
-    expect(mockPoolQuery).toHaveBeenCalledTimes(4);
-    expect(mockPoolQuery.mock.calls[3][0]).toContain("UNION");
-    expect(mockPoolQuery.mock.calls[3][0]).toContain("COUNT(DISTINCT test_id)");
+    const aggregateCalls = mockPoolQuery.mock.calls.filter(([sql]) =>
+      String(sql).includes("AS count_kind"),
+    );
+    expect(aggregateCalls).toHaveLength(1);
+    expect(aggregateCalls[0][0]).toContain("UNION ALL");
+    expect(aggregateCalls[0][0]).toContain("COUNT(DISTINCT test_id)");
+    expect(aggregateCalls[0][1]).toEqual([[5]]);
 
     await fetch(`${base}/api/admin/study-materials`, {
       method: "POST",
@@ -1000,6 +1009,36 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     );
   });
 
+  it("falls back to independent material counts when an optional legacy table is missing", async () => {
+    const base = await startTestApp();
+    mockFind.mockResolvedValueOnce([{ id: 5, title: "Maths" }]);
+    mockPoolQuery.mockImplementation(async (sql) => {
+      const text = String(sql);
+      if (
+        text.includes("AS count_kind") ||
+        text.includes("FROM subject_videos")
+      ) {
+        throw Object.assign(new Error("missing fixture table"), {
+          code: "42P01",
+        });
+      }
+      if (text.includes("FROM subject_topics"))
+        return { rows: [{ mid: 5, cnt: 12 }] };
+      if (text.includes("FROM subject_pdfs"))
+        return { rows: [{ mid: 5, cnt: 2 }] };
+      if (text.includes("COUNT(DISTINCT test_id)"))
+        return { rows: [{ mid: 5, cnt: 5 }] };
+      return { rows: [] };
+    });
+
+    const response = await fetch(`${base}/api/admin/study-materials`);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.data[0]).toEqual(
+      expect.objectContaining({ topics: 12, videos: 0, pdf: 2, tests: 5 }),
+    );
+  });
+
   it("admin-extras & blog: maps current_affairs fields cleanly and preserves publishedAt & slug uniqueness on PUT /blogs/:id", async () => {
     const base = await startTestApp();
 
@@ -1036,7 +1075,15 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       slug: "custom-slug",
       publishedAt: "2026-01-01T00:00:00.000Z",
     });
-    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: 99 }] });
+    // The sections router also runs a delayed startup SQL check. Select by
+    // query and arguments so that unrelated work cannot consume this fixture.
+    mockPoolQuery.mockImplementation(async (sql, params) =>
+      /SELECT id FROM blogs WHERE slug = \$1 AND id != \$2/.test(String(sql)) &&
+      params?.[0] === "taken-slug" &&
+      String(params?.[1]) === "3"
+        ? { rows: [{ id: 99 }], rowCount: 1 }
+        : { rows: [], rowCount: 0 },
+    );
     const dupSlugRes = await fetch(`${base}/api/blogs/3`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1068,5 +1115,26 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(blogUpdateArg.featured_image).toBe("/img/b.png");
     expect(blogUpdateArg.author_name).toBe("Editor");
     expect(blogUpdateArg.is_featured).toBe(true);
+  });
+
+  it("returns 409 if the database rejects a duplicate blog slug after the preflight check", async () => {
+    const base = await startTestApp();
+    mockFindById.mockResolvedValue({ id: 3, slug: "old-slug" });
+    mockUpdateById.mockRejectedValueOnce(
+      Object.assign(new Error("unique index conflict"), {
+        code: "23505",
+        constraint: "blogs_slug_unique_active",
+      }),
+    );
+    const response = await fetch(`${base}/api/blogs/3`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "competing-slug" }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      success: false,
+      message: "A blog post with this slug already exists",
+    });
   });
 });

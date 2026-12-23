@@ -619,18 +619,8 @@ router.get("/for-test", protect, admin, async (req, res) => {
       testSeriesId = await resolveId("test_series", testSeriesId);
     if (stageId) stageId = await resolveId("stages", stageId);
 
-    let seriesId = testSeriesId ? Number(testSeriesId) : null;
-    let stage = stageId ? Number(stageId) : null;
-    if (testId && (!seriesId || !stage)) {
-      const { rows } = await pool.query(
-        "SELECT series_id, stage_id FROM tests WHERE id = $1",
-        [testId],
-      );
-      if (rows[0]) {
-        if (!seriesId) seriesId = rows[0].series_id || null;
-        if (!stage) stage = rows[0].stage_id || null;
-      }
-    }
+    const seriesId = testSeriesId ? Number(testSeriesId) : null;
+    const stage = stageId ? Number(stageId) : null;
 
     // Resolved as ONE alias-aware, de-duplicated set.
     //
@@ -647,16 +637,21 @@ router.get("/for-test", protect, admin, async (req, res) => {
     // with 1 section. GET /admin/sections already de-dupes this way; this
     // endpoint now matches it.
     const { rows: ranked } = await pool.query(
-      `WITH scoped AS (
+      `WITH test_context AS (
+         SELECT NULLIF(series_id, 0) AS series_id, NULLIF(stage_id, 0) AS stage_id
+           FROM tests
+          WHERE id = $1 AND ($2::bigint IS NULL OR $3::bigint IS NULL)
+       ),
+       scoped AS (
          SELECT ts.*, 'test'::text AS source, 0 AS src_prio
            FROM test_sections ts
           WHERE ts.test_id = $1
          UNION ALL
          SELECT ts.*, 'series_stage'::text AS source, 1 AS src_prio
            FROM test_sections ts
-          WHERE ts.test_series_id = $2
+          WHERE ts.test_series_id = COALESCE($2::bigint, (SELECT series_id FROM test_context))
             AND ts.test_id IS NULL
-            AND (ts.stage_id = $3 OR ts.stage_id IS NULL)
+            AND (ts.stage_id = COALESCE($3::bigint, (SELECT stage_id FROM test_context)) OR ts.stage_id IS NULL)
          UNION ALL
          SELECT ts.*, 'default'::text AS source, 2 AS src_prio
            FROM test_sections ts

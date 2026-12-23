@@ -160,13 +160,12 @@ export default function SubmitSummaryModal({
         }
       });
 
+      // Section attribution is distinct from overall answering time, even
+      // when the assessment contains only one section.
+      const raw = sectionTimers[secName];
+      const recorded = Number(raw);
       const timeSpent =
-        secList.length === 1
-          ? Math.max(
-              0,
-              Number(answeringTimeSeconds || sectionTimers[secName] || 0),
-            )
-          : Number(sectionTimers[secName] || 0);
+        Number.isFinite(recorded) && recorded >= 0 ? recorded : 0;
 
       return {
         name: secName,
@@ -188,7 +187,6 @@ export default function SubmitSummaryModal({
     markedForReview,
     visitedQuestions,
     sectionTimers,
-    answeringTimeSeconds,
   ]);
 
   const overallTotals = useMemo(() => {
@@ -218,7 +216,7 @@ export default function SubmitSummaryModal({
 
   const totalQuestionsCount = overallTotals.total || questions.length || 0;
   const hasTimeDelta =
-    sectionStats.length > 1 &&
+    sectionStats.length > 0 &&
     Math.abs(overallTotals.timeSpent - Number(answeringTimeSeconds || 0)) > 0;
 
   if (!isOpen || typeof document === "undefined") return null;

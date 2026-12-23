@@ -525,6 +525,17 @@ router.put("/:id", protect, admin, async (req, res) => {
       message: "Blog post updated successfully",
     });
   } catch (error) {
+    // The unique index is authoritative when another writer reaches the slug
+    // after the friendly preflight check has run.
+    if (
+      error?.code === "23505" &&
+      ["blogs_slug_unique_active", "blogs_slug_key"].includes(error.constraint)
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "A blog post with this slug already exists",
+      });
+    }
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
