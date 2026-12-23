@@ -114,6 +114,64 @@ function extractErrorMessage(data, fallback) {
   return fallback;
 }
 
+// Retain only bounded correlation metadata when Axios errors are replaced.
+const diagnosticCodes = new Set([
+  "INVALID_CSRF_TOKEN",
+  "PRO_REQUIRED",
+  "AUTH_REQUIRED",
+  "TEST_NOT_FOUND",
+  "TIMING_CONFIGURATION_INVALID",
+  "SECTION_CHANGED",
+  "NAVIGATION_RESTRICTED",
+  "INVALID_SECTION_TRANSITION",
+  "TEST_NOT_AVAILABLE",
+  "TEST_UNAVAILABLE",
+  "SESSION_HANDED_OFF",
+  "ATTEMPT_CLOSED",
+  "ATTEMPT_PAUSED",
+  "TEST_EXPIRED",
+  "ATTEMPT_ID_REQUIRED",
+  "TIMESPENT_REQUIRED",
+  "REVISION_UNAVAILABLE",
+  "TIMING_VALIDATION_UNAVAILABLE",
+  "SECTION_NOT_STARTED",
+  "SECTION_EXPIRED",
+  "ATTEMPT_LIMIT_REACHED",
+  "LIVE_TEST_NOT_STARTED",
+  "LIVE_TEST_EXPIRED",
+]);
+function responseDiagnostics(response) {
+  const headers = response?.headers;
+  const header = (key) =>
+    headers?.get?.(key) ??
+    Object.entries(headers || {}).find(
+      ([name]) => name.toLowerCase() === key,
+    )?.[1];
+  const identifier = (value) =>
+    typeof value === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(value)
+      ? value
+      : undefined;
+  const code = response?.data?.code ?? response?.data?.error?.code;
+  const vercelError = header("x-vercel-error");
+  return {
+    ...(Number.isInteger(response?.status) &&
+    response.status >= 100 &&
+    response.status <= 599
+      ? { status: response.status }
+      : {}),
+    ...(diagnosticCodes.has(code) ? { code } : {}),
+    ...(identifier(header("x-request-id"))
+      ? { requestId: identifier(header("x-request-id")) }
+      : {}),
+    ...(identifier(header("x-vercel-id"))
+      ? { vercelId: identifier(header("x-vercel-id")) }
+      : {}),
+    ...(typeof vercelError === "string" && /^[A-Z0-9_]{1,64}$/.test(vercelError)
+      ? { vercelError }
+      : {}),
+  };
+}
+
 // Warn-once flag for the empty-baseURL same-origin fallback (see JSDoc).
 let warnedEmptyBaseURL = false;
 function warnEmptyBaseURLOnce() {
@@ -323,6 +381,7 @@ export function createApiClient(options = {}) {
           err?.response?.data ?? null,
         );
         if (typed.status === undefined && st) typed.status = st;
+        typed.diagnostics = responseDiagnostics(err?.response);
         return typed;
       };
 
@@ -510,6 +569,7 @@ export function createApiClient(options = {}) {
             mappedError = new DataError(message, `HTTP_${st}`, data);
         }
         mappedError.status = st;
+        mappedError.diagnostics = responseDiagnostics(error.response);
         return Promise.reject(mappedError);
       }
       if (error.request)

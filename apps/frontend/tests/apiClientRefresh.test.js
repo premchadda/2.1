@@ -292,6 +292,55 @@ describe("CSRF recovery retry", () => {
     expect(calls).toBe(2);
   });
 
+  test("retains only bounded correlation metadata on a generic 403 and does not retry", async () => {
+    let calls = 0;
+    const { client } = makeClient(async (config) => {
+      calls++;
+      const error = axiosError(config, 403, {
+        message: "sensitive response body",
+        code: "UNRECOGNIZED_SECRET",
+      });
+      error.response.headers = {
+        "X-Request-Id": "request-abc-123",
+        "x-vercel-id": "bom1::abc-123",
+        "x-vercel-error": "EDGE_FUNCTION_INVOCATION_FAILED",
+        "x-csrf-token": "secret-csrf",
+        "set-cookie": "session=secret",
+      };
+      throw error;
+    });
+    await expect(client.put("/api/tests/994/submit", {})).rejects.toMatchObject(
+      {
+        status: 403,
+        diagnostics: {
+          status: 403,
+          requestId: "request-abc-123",
+          vercelId: "bom1::abc-123",
+          vercelError: "EDGE_FUNCTION_INVOCATION_FAILED",
+        },
+      },
+    );
+    expect(calls).toBe(1);
+  });
+
+  test("drops unsafe diagnostic header values and accepts known backend codes", async () => {
+    const { client } = makeClient(async (config) => {
+      const error = axiosError(config, 403, { code: "PRO_REQUIRED" });
+      error.response.headers = {
+        "x-request-id": "x".repeat(129),
+        "x-vercel-id": "bad/header",
+        "x-vercel-error": "<html>response</html>",
+      };
+      throw error;
+    });
+    try {
+      await client.put("/api/tests/994/submit", {});
+      throw new Error("unexpected success");
+    } catch (error) {
+      expect(error.diagnostics).toEqual({ status: 403, code: "PRO_REQUIRED" });
+    }
+  });
+
   test("does not retry repeated CSRF rejection or unrelated forbidden responses", async () => {
     for (const [code, expected] of [
       ["INVALID_CSRF_TOKEN", 2],

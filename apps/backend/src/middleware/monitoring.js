@@ -126,6 +126,7 @@ export const monitoringMiddleware = (req, res, next) => {
   }
 
   const traceId = req.traceId;
+  if (traceId) res.setHeader("x-trace-id", traceId);
   const startTime = Date.now();
 
   // Track active connections
@@ -154,8 +155,6 @@ export const monitoringMiddleware = (req, res, next) => {
   // Hook into response finish
   res.on("finish", async () => {
     const duration = Date.now() - startTime;
-    if (traceId) res.setHeader("x-trace-id", traceId);
-
     // Track response time
     recordResponseTime(duration);
 

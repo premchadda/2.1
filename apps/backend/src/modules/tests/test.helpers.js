@@ -192,7 +192,7 @@ export const fetchQuestionsFromJsonFile = async (test) => {
       "Test has content_source=json-file but no content_path set",
     );
   }
-  const content = await readTestContentByPath(contentPath);
+  const content = await readTestContentByPath(contentPath, getInternalId(test));
   const questions = [];
   // Shared passages keyed by import-local key (parity with DB-backed tests).
   const passageByKey = new Map();

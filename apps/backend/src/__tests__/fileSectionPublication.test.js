@@ -60,7 +60,7 @@ describe("repair empty file-backed sections at explicit publication", () => {
     expect(await publishTestRevision(client, 10, 42)).toEqual({
       id: "revision-2",
     });
-    expect(readContent).toHaveBeenCalledWith("storage/tests/10.json");
+    expect(readContent).toHaveBeenCalledWith("storage/tests/10.json", 10);
     const insert = client.query.mock.calls.find(([sql]) =>
       sql.includes("INSERT INTO test_revisions"),
     );

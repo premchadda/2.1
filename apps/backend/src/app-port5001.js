@@ -13,6 +13,7 @@ import crypto from "crypto";
 import dotenv from "dotenv";
 import helmet from "helmet";
 import morgan from "morgan";
+import { guardTestContentStatic } from "./services/import/testContentStorage.js";
 import { formatDevelopmentRequest } from "./infrastructure/logger/requestLogFormat.js";
 import compressionMiddleware from "./middleware/compression.js";
 import { drainEmailQueue } from "./infrastructure/email/emailService.js";
@@ -281,6 +282,7 @@ if (process.env.SENTRY_DSN) {
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+const isProduction = process.env.NODE_ENV === "production";
 
 app.use(compressionMiddleware);
 
@@ -291,6 +293,18 @@ const trustedProxyCidrs = (process.env.TRUST_PROXY_CIDRS || "")
   .map((cidr) => cidr.trim())
   .filter(Boolean);
 app.set("trust proxy", trustedProxyCidrs.length ? trustedProxyCidrs : false);
+
+// Correlate policy and body-parser rejections, not only requests that reach routes.
+app.use(traceMiddleware);
+// Sanitize URL to avoid leaking PII/tokens in logs (Issue #164, #83)
+morgan.token("url-sanitize", (req) =>
+  redactUrlForLogging(req.originalUrl || req.url || ""),
+);
+
+const morganFormat = isProduction
+  ? ":method :url-sanitize :status :response-time ms requestId=:res[x-request-id]"
+  : formatDevelopmentRequest;
+app.use(morgan(morganFormat));
 
 const helmetOptions = {
   crossOriginEmbedderPolicy: false,
@@ -477,7 +491,6 @@ const GENERAL_RATE_LIMIT_MAX = parseInt(
   10,
 );
 const isDev = process.env.NODE_ENV === "development";
-const isProduction = process.env.NODE_ENV === "production";
 
 const generalLimiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
@@ -584,18 +597,8 @@ app.use((req, _res, next) => {
   next();
 });
 
-// Sanitize URL to avoid leaking PII/tokens in logs (Issue #164, #83)
-morgan.token("url-sanitize", (req) =>
-  redactUrlForLogging(req.originalUrl || req.url || ""),
-);
-
-const morganFormat = isProduction
-  ? ":method :url-sanitize :status :response-time ms"
-  : formatDevelopmentRequest;
-app.use(morgan(morganFormat));
 app.use(monitoringMiddleware);
 app.use(publicIdResponseMiddleware);
-app.use(traceMiddleware);
 
 app.get("/favicon.ico", (req, res) => res.status(204).end());
 
@@ -931,6 +934,7 @@ app.use(
 
 app.use(
   "/storage",
+  guardTestContentStatic,
   (req, res, next) => {
     if (
       IMAGE_EXT_RE.test(req.path) ||

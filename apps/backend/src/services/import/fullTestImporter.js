@@ -10,7 +10,7 @@ import {
   planFileTimingSections,
   insertFileTimingSections,
 } from "../../modules/tests/fileSectionTiming.js";
-import { saveTestContent } from "./testContentStorage.js";
+import { saveVersionedTestContent } from "./testContentStorage.js";
 import { loadImportQuestionMedia } from "./portableQuestionMedia.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
 import { registerOfficialQuestionIdentities } from "../../modules/questions/officialQuestionIdentity.js";
@@ -1630,7 +1630,7 @@ export async function importFullTest(input, config = {}) {
         fileTimingRows,
       );
 
-      const relPath = await saveTestContent(testDbId, contentPayload);
+      const relPath = await saveVersionedTestContent(testDbId, contentPayload);
 
       await client.query(
         `UPDATE tests SET content_path = $1, total_questions = $2, total_marks = $3, updated_at = NOW() WHERE id = $4`,
