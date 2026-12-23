@@ -1,10 +1,14 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import { isAppShellNavigation } from "./src/shared/lib/pwaNavigation.js";
 import { visualizer } from "rollup-plugin-visualizer";
 import path from "path";
 import { fileURLToPath } from "url";
-import { discoveryAssetsPlugin, resolveSiteOrigin } from "./scripts/generate-sitemap.js";
+import {
+  discoveryAssetsPlugin,
+  resolveSiteOrigin,
+} from "./scripts/generate-sitemap.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -243,16 +247,21 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2}"],
           cleanupOutdatedCaches: true,
-          navigateFallback: "/index.html",
-          navigateFallbackDenylist: [
-            /^\/(?:\.well-known\/)?security\.txt(?:\?|$)/,
-            /^\/(?:robots\.txt|sitemap\.xml)(?:\?|$)/,
-            /^\/api\//,
-            /^\/socket\.io\//,
-            /^\/uploads\//,
-            /^\/assets\//,
-          ],
+          // An online document navigation must get the current deployed shell.
+          // Do not silently return yesterday's precached index.html on reload.
+          // Keep the immutable JS/CSS precache and use the matching shell only
+          // when the network is unavailable.
+          navigateFallback: null,
+          directoryIndex: null,
           runtimeCaching: [
+            {
+              urlPattern: isAppShellNavigation,
+              handler: "NetworkOnly",
+              options: {
+                fetchOptions: { cache: "no-cache" },
+                precacheFallback: { fallbackURL: "/index.html" },
+              },
+            },
             // 1. Google Fonts Caching (CacheFirst)
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
