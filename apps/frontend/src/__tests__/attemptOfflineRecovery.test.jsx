@@ -298,18 +298,33 @@ describe("Standard attempt recovery", () => {
     );
     const view = mount();
     try {
-      fireEvent.click(await screen.findByText("Alpha"));
+      fireEvent.click(await screen.findByTestId("option-0"));
+      expect(JSON.parse(localStorage.getItem(key))).toMatchObject({
+        attemptId: 200,
+        answers: { 0: 0 },
+      });
       fireEvent.click(await screen.findByText("Submit Test"));
       fireEvent.click(
         await screen.findByRole("button", { name: "Confirm & Submit" }),
       );
-      await waitFor(() =>
-        expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/result/200"),
-      );
       expect(
-        screen.queryByText("Result for attempt 200"),
-      ).not.toBeInTheDocument();
-      expect(localStorage.getItem(key)).not.toBeNull();
+        await screen.findByText("Test not confirmed as submitted"),
+      ).toBeInTheDocument();
+      expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/result/200");
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/api/tests/10/submit",
+        expect.objectContaining({
+          attemptId: 200,
+          answers: [
+            expect.objectContaining({ questionIndex: 0, selectedOption: 0 }),
+          ],
+        }),
+      );
+      expect(screen.queryByText(/Result for attempt/)).not.toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(key))).toMatchObject({
+        attemptId: 200,
+        answers: { 0: 0 },
+      });
     } finally {
       view.unmount();
     }
@@ -368,6 +383,44 @@ describe("Standard attempt recovery", () => {
       }
     },
   );
+
+  it("does not expose editable preloaded questions before buffered resume validates the exact attempt", async () => {
+    setLocal({
+      base: 12,
+      answers: { 0: 0 },
+      markedForReview: [0],
+      currentSection: "General",
+    });
+    let finishStart;
+    mocks.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishStart = resolve;
+        }),
+    );
+    const view = mount({
+      preloadedTest: { id: 10, title: "Recovery fixture", duration: 60 },
+      preloadedAttemptData: prior(),
+      preloadedQuestions: [question],
+      preloadedQuestionAttemptId: 200,
+      preloadedQuestionsPinned: true,
+    });
+    try {
+      expect(screen.getByLabelText("Loading Assessment")).toBeInTheDocument();
+      expect(screen.queryByTestId("option-0")).not.toBeInTheDocument();
+      expect(mocks.post).toHaveBeenCalledTimes(1);
+      await act(async () => finishStart({ data: { data: prior() } }));
+      const option = await screen.findByTestId("option-1");
+      // Resume accepted; the scoped journal now records any subsequent input.
+      fireEvent.click(option);
+      expect(JSON.parse(localStorage.getItem(key))).toMatchObject({
+        attemptId: 200,
+        answers: { 0: 1 },
+      });
+    } finally {
+      view.unmount();
+    }
+  });
 
   it("does not restart an already prepared attempt after an earlier document reload", async () => {
     const original = window.performance.getEntriesByType;

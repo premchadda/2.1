@@ -235,23 +235,47 @@ it("returns one enriched chapter and preserves ordered sibling navigation in the
     return [];
   });
   mockPoolQuery.mockImplementation(async (sql) => ({
-    rows: sql.includes("FROM subject_videos WHERE is_active")
+    rows: sql.includes("type_maps AS")
       ? [
           {
-            id: 50,
-            chapterId: 12,
-            isPro: true,
-            videoUrl: "https://example.test/pro.mp4",
-            scope_rank: 1,
+            kind: "types",
+            data: {
+              units: { id: 23 },
+              chapters: { id: 23, title: 25, slug: 25, orderIndex: 23 },
+              topics: { id: 23, chapterId: 23, name: 25 },
+            },
           },
           {
-            id: 51,
-            isPro: false,
-            videoUrl: "https://example.test/extra.mp4",
-            scope_rank: 1,
+            kind: "chapters",
+            data: { id: 11, title: "First", slug: "first", orderIndex: 1 },
+          },
+          {
+            kind: "chapters",
+            data: { id: 12, title: "Second", slug: "second", orderIndex: 2 },
+          },
+          { kind: "topics", data: { id: 101, chapterId: 11, name: "Intro" } },
+          {
+            kind: "topics",
+            data: { id: 102, chapterId: 12, name: "Advanced" },
           },
         ]
-      : [],
+      : sql.includes("FROM subject_videos WHERE is_active")
+        ? [
+            {
+              id: 50,
+              chapterId: 12,
+              isPro: true,
+              videoUrl: "https://example.test/pro.mp4",
+              scope_rank: 1,
+            },
+            {
+              id: 51,
+              isPro: false,
+              videoUrl: "https://example.test/extra.mp4",
+              scope_rank: 1,
+            },
+          ]
+        : [],
   }));
   const full = (await (await fetch(`${base}/5`)).json()).data;
   const references = (
@@ -289,6 +313,11 @@ it("returns one enriched chapter and preserves ordered sibling navigation in the
   expect(compact.parts).toBeUndefined();
   const extra = (await (await fetch(`${base}/5?chapter=general`)).json()).data;
   expect(extra.chapters[2]).toEqual(full.chapters[2]);
+  expect(
+    mockFind.mock.calls.some(([collection]) =>
+      ["units", "chapters", "topics"].includes(collection),
+    ),
+  ).toBe(false);
 });
 
 it("passes only the selected video subject to the hierarchy query and still redacts Pro URLs", async () => {

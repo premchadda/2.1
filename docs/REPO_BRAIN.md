@@ -17,7 +17,7 @@ The platform operates as a modern monorepo structured into three distinct applic
 
 1. **Learner SPA (`apps/frontend`):** Fast, accessible React 18 client serving <span data-brain="frontend_pages">124</span> pages, featuring the high-fidelity Test Engine, Practice Lab, Socratic AI hints, DRM-protected video player, spaced repetition flashcards, and student analytics dashboards.
 2. **Admin Command Panel (`apps/admin-panel`):** Domain-segregated operations console featuring 60 admin manager components across 13 functional modules, supporting curriculum authoring, KaTeX question creation, bulk Excel/JSON ingestion, live test proctoring, Razorpay finance management, and user permissions.
-3. **API Engine (`apps/backend`):** Node.js 22 + Express 4 composition root bound to port 5001. Mounting <span data-brain="api_mounts">73</span> canonical API routes and <span data-brain="backend_route_files">87</span> route files (<span data-brain="backend_module_route_files">33</span> module routes) handling JWT/2FA auth, RLS-enforced PostgreSQL transactions, Redis BullMQ queues, and Socket.IO real-time broadcasts.
+3. **API Engine (`apps/backend`):** Node.js 22 + Express 4 composition root bound to port 5001. Mounting <span data-brain="api_mounts">73</span> canonical API routes and <span data-brain="backend_route_files">88</span> route files (<span data-brain="backend_module_route_files">33</span> module routes) handling JWT/2FA auth, RLS-enforced PostgreSQL transactions, Redis BullMQ queues, and Socket.IO real-time broadcasts.
 4. **Shared Foundations (`packages/*`):** `shared-config` (canonical API client, CSRF vault, logger, constants) and `shared-hooks` (useAuth, useProPass, theme context).
 
 This document serves as the **Living Book of the System**. It provides an exhaustive, component-by-component map of every page, subpage, layout section, button, user interaction, state machine, and data flow across the entire platform.
@@ -35,8 +35,8 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 | **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">12628</span> nodes                | `graphify-out/graph.json`                             |
 | **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">29747</span> edges                | `graphify-out/graph.json`                             |
 | **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">615</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
-| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">764</span> source files     | `apps/backend/src` tree walk                          |
-| **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">87</span> route files     | `apps/backend/src/api/routes`                         |
+| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">766</span> source files     | `apps/backend/src` tree walk                          |
+| **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">88</span> route files     | `apps/backend/src/api/routes`                         |
 | **Module Route Handlers** | Domain Micro-Routes           | <span data-brain="backend_module_route_files">33</span> files    | `apps/backend/src/modules/**/*.routes.js`             |
 | **Security & Middleware** | Composition Middlewares       | <span data-brain="backend_middleware">29</span> middleware files | `apps/backend/src/middleware`                         |
 | **Canonical API Mounts**  | `app.use('/api/...')` Mounts  | <span data-brain="api_mounts">73</span> mount points             | `apps/backend/src/app-port5001.js`                    |

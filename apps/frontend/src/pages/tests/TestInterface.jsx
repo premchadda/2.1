@@ -7,6 +7,7 @@ import {
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   useMemo,
@@ -482,11 +483,10 @@ function TestInterface() {
     return null;
   });
   const [questions, setQuestions] = useState(() => initialQuestions);
-  const [loading, setLoading] = useState(() => {
-    if (reviewMode) return true;
-    if (initialQuestions.length > 0) return false;
-    return true;
-  });
+  // Preloaded questions are not proof that the owning attempt and its local
+  // journal are ready. A buffered/reloaded attempt may still need resume
+  // validation; never accept answers before that initialization finishes.
+  const [loading, setLoading] = useState(true);
   const [isError, setIsError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [currentQuestion, setCurrentQuestion] = useState(0);
@@ -913,6 +913,7 @@ function TestInterface() {
       initializedAttemptRef.current === initKey
     )
       return;
+    setLoading(true);
     const fetchData = async () => {
       try {
         // --- Review Mode: use state data or fetch from API ---
@@ -1479,7 +1480,7 @@ function TestInterface() {
           return;
         }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     fetchData();
@@ -1634,7 +1635,10 @@ function TestInterface() {
   // reset before firing. We now keep the latest mutable state in a ref and only
   // gate the effect on the flags that actually control whether autosave runs.
   const autosaveStateRef = useRef({});
-  useEffect(() => {
+  // Match the committed UI before the browser can dispatch an answer click.
+  // A passive effect can lag the first interactive paint and drop that edit
+  // when queueLocalEdit checks the attempt identity.
+  useLayoutEffect(() => {
     autosaveStateRef.current = {
       answers,
       markedForReview,
