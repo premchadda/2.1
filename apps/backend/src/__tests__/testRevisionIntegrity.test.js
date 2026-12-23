@@ -636,6 +636,135 @@ describe("Answer save receipts and section transactions", () => {
       },
     });
 
+  const publicAttemptId = "att_01234567-89ab-4def-8123-456789abcdef";
+  const modernRevision = {
+    id: REV_ID,
+    version_number: 1,
+    snapshot: {
+      test: { duration: 60, timing_config: { mode: "overall" } },
+      sections: [],
+    },
+  };
+  const modernRow = () => ({
+    ...row(),
+    test_revision_id: REV_ID,
+    metadata: {
+      questionSnapshotCount: 1,
+      testRevisionId: REV_ID,
+      answerSave: { savedAt: lastSavedAt },
+    },
+  });
+  const joinedTest = { id: 10, duration: 60, is_active: true };
+
+  it("saves canonical attempt answers from one locked pair without preliminary lookups or revision reads", async () => {
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE OF a")
+        ? [{ attempt: modernRow(), test: joinedTest, revision: modernRevision }]
+        : [],
+    }));
+    const result = await save({
+      attemptId: publicAttemptId,
+      answers: [{ questionId: "701", selectedOption: 1 }],
+    });
+    expect(result.statusCode).toBe(200);
+    expect(mockFindTest).not.toHaveBeenCalled();
+    expect(mockFindEntityByIdentifier).not.toHaveBeenCalled();
+    expect(mockGetTestRevisionById).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).toHaveBeenCalledWith(
+      "attempts",
+      200,
+      expect.objectContaining({
+        answers: [{ questionId: 701, selectedOption: 1 }],
+      }),
+      mockClient,
+    );
+    expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+  });
+
+  it.each([
+    [{ user_id: 99 }, 403],
+    [{ test_id: 99 }, 404],
+    [{ status: "abandoned" }, 400],
+  ])(
+    "rejects canonical locked pair before saving when invalid (%j)",
+    async (override, expected) => {
+      mockClientQuery.mockImplementation(async (sql) => ({
+        rows: sql.includes("FOR UPDATE OF a")
+          ? [
+              {
+                attempt: { ...modernRow(), ...override },
+                test: joinedTest,
+                revision: modernRevision,
+              },
+            ]
+          : [],
+      }));
+      expect((await save({ attemptId: publicAttemptId })).statusCode).toBe(
+        expected,
+      );
+      expect(mockDbUpdateById).not.toHaveBeenCalled();
+      expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    },
+  );
+
+  it("returns a committed receipt for the exact canonical pair without regrading", async () => {
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("to_jsonb(a) AS attempt")
+        ? [
+            {
+              attempt: {
+                ...modernRow(),
+                status: "completed",
+                is_completed: true,
+                submitted_at: new Date().toISOString(),
+              },
+              test: joinedTest,
+              revision: modernRevision,
+            },
+          ]
+        : [],
+    }));
+    const result = await invokeFinalHandler(
+      testRouter,
+      "put",
+      "/:testId/submit",
+      {
+        params: { testId: 10 },
+        body: { attemptId: publicAttemptId, answers: [], timeSpent: 1 },
+      },
+    );
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: { data: { status: "already_submitted" } },
+    });
+    expect(mockFindEntityByIdentifier).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+  });
+
+  it("reads only this test's small status projection for the instruction policy", async () => {
+    mockDbFind.mockResolvedValue([
+      { id: 11, test_id: 10, status: "in_progress", is_completed: false },
+      { id: 12, test_id: 99, status: "completed", is_completed: true },
+    ]);
+    const result = await invokeFinalHandler(
+      testRouter,
+      "get",
+      "/:testId/policy",
+      {
+        params: { testId: 10 },
+      },
+    );
+    expect(result.statusCode).toBe(200);
+    expect(mockDbFind).toHaveBeenCalledWith(
+      "attempts",
+      { userId: 42, testId: 10 },
+      null,
+      null,
+      ["id", "test_id", "status", "is_completed"],
+    );
+    expect(result.body.data.canResume).toBe(true);
+  });
+
   it.each([false, true])(
     "rejects abandoned rows rather than falsely submitting (completed=%s)",
     async (flag) => {
