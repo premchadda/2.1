@@ -33,6 +33,7 @@ export default function SubmitSummaryModal({
   onClose,
   onSubmit,
   isSubmitting,
+  submitFailure = null,
   testTitle = "Test Paper",
   answeringTimeSeconds = 0,
   questions = [],
@@ -263,6 +264,21 @@ export default function SubmitSummaryModal({
               <X className="w-5 h-5" />
             </button>
           </div>
+
+          {submitFailure && (
+            <div
+              role="alert"
+              className="px-4 py-3 m-3 mb-0 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 shrink-0 text-xs"
+            >
+              <p className="font-bold">Test not confirmed as submitted</p>
+              <p className="mt-1">{submitFailure.message}</p>
+              {submitFailure.diagnostic && (
+                <p className="mt-1 font-mono break-all">
+                  {submitFailure.diagnostic}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Scrollable Content Body */}
           <div className="p-4 md:p-6 overflow-y-auto space-y-5 flex-1">

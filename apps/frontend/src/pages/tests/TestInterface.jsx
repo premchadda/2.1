@@ -570,6 +570,7 @@ function TestInterface() {
   }, [currentQuestion]);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [showSubmitSummary, setShowSubmitSummary] = useState(false);
+  const [submitFailure, setSubmitFailure] = useState(null);
   const [summaryAnsweringSeconds, setSummaryAnsweringSeconds] = useState(0);
   const [summarySectionTimers, setSummarySectionTimers] = useState(null);
   const summaryTimeRef = useRef(null);
@@ -747,6 +748,7 @@ function TestInterface() {
       autoSubmitRetryTimerRef.current = null;
     }
     setAutoSubmitFailed(false);
+    setSubmitFailure(null);
     setQuestionTimers({});
     setSummarySectionTimers(null);
     setShowSubmitSummary(false);
@@ -1205,6 +1207,7 @@ function TestInterface() {
             autoSubmitRetryTimerRef.current = null;
           }
           setAutoSubmitFailed(false);
+          setSubmitFailure(null);
           setQuestionTimers({});
         }
         const scope = offlineScope(accountKey, attemptData.attemptId);
@@ -2911,11 +2914,12 @@ function TestInterface() {
   async function handleSubmit() {
     if (submitGuardRef.current) return;
     if (autosaveSessionRef.current?.conflict) {
-      toast.error(
+      const message =
         timeLeft === 0
           ? "Time expired, but a save conflict prevented auto-submit. Reload the test to resolve it."
-          : "Reload the test before submitting so you don't overwrite a newer save.",
-      );
+          : "Reload the test before submitting so you don't overwrite a newer save.";
+      setSubmitFailure({ message, diagnostic: "Save conflict" });
+      toast.error(message);
       if (timeLeft <= 0) setAutoSubmitFailed(true);
       return;
     }
@@ -3067,11 +3071,54 @@ function TestInterface() {
           .catch(() => {});
       }
     } catch (error) {
-      toast.error(
-        error?.details?.message ||
-          error?.message ||
-          "Failed to submit test. Please try again.",
-      );
+      if (
+        !mountedRef.current ||
+        String(lastAttemptIdRef.current) !== String(attemptId)
+      )
+        return;
+      const status = getErrorStatus(error);
+      const diagnostic = error?.diagnostics || {};
+      const specificMessages = {
+        REVISION_UNAVAILABLE:
+          "This test's published revision is unavailable. Contact support before retrying.",
+        TIMING_CONFIGURATION_INVALID:
+          "The test timing configuration is invalid. Contact support to repair the paper.",
+        SECTION_NOT_STARTED:
+          "A required section has no recorded start time. Contact support before retrying.",
+        SECTION_CHANGED:
+          "The section changed while submission was pending. Return to the test and check its current status.",
+        SECTION_EXPIRED:
+          "The section time limit was reached. Check your current section before retrying.",
+        ATTEMPT_PAUSED: "Resume this attempt before submitting.",
+        SESSION_HANDED_OFF:
+          "This attempt has moved to another device session. Continue it there.",
+        PRO_REQUIRED:
+          "Your current access does not allow this action. Contact support if this is unexpected.",
+        INVALID_CSRF_TOKEN:
+          "The request could not be verified. Keep the test open and contact support if it persists.",
+      };
+      const message =
+        specificMessages[diagnostic.code] ??
+        (status === 403
+          ? "Submission was rejected. Your attempt has not been confirmed. Keep this page open and contact support with the reference below."
+          : status === 401 || status === 419
+            ? "Your session could not be verified. Submission is not confirmed."
+            : status === 409
+              ? "Submission could not be confirmed. Keep your current attempt open."
+              : "Submission could not be confirmed. Keep your test open and try again.");
+      const reference = [
+        Number.isInteger(status) && status >= 100 && status <= 599
+          ? `HTTP ${status}`
+          : null,
+        diagnostic.code,
+        diagnostic.requestId ? `Request: ${diagnostic.requestId}` : null,
+        diagnostic.vercelId ? `Edge: ${diagnostic.vercelId}` : null,
+        diagnostic.vercelError ? `Edge code: ${diagnostic.vercelError}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      setSubmitFailure({ message, diagnostic: reference });
+      toast.error(message);
       // Release the latch on failure so the learner can retry.
       submitGuardRef.current = false;
       const isExpired =
@@ -3079,7 +3126,6 @@ function TestInterface() {
         (endTimeRef.current > 0 && Date.now() >= endTimeRef.current);
       if (isExpired && mountedRef.current) {
         setAutoSubmitFailed(true);
-        const status = getErrorStatus(error);
         const isRetryable = !status || status >= 500 || status === 429;
         if (isRetryable && autoSubmitRetryCountRef.current < 3) {
           const delayMs = 2000 * 2 ** autoSubmitRetryCountRef.current;
@@ -3447,7 +3493,14 @@ function TestInterface() {
                 <span>
                   {autosaveSessionRef.current?.conflict
                     ? "Time expired, and a save conflict prevented auto-submit. Reload the test to resolve it."
-                    : "Time expired, and submitting your test failed. Please retry."}
+                    : submitFailure?.message ||
+                      "Time expired, and submitting your test failed. Please retry."}
+                  {!autosaveSessionRef.current?.conflict &&
+                    submitFailure?.diagnostic && (
+                      <span className="block break-all font-mono">
+                        {submitFailure.diagnostic}
+                      </span>
+                    )}
                 </span>
                 <div className="flex items-center gap-2">
                   {autosaveSessionRef.current?.conflict ? (
@@ -3602,6 +3655,7 @@ function TestInterface() {
         onClose={closeSubmitSummary}
         onSubmit={handleSubmit}
         isSubmitting={isSubmitting}
+        submitFailure={submitFailure}
         testTitle={test?.title || "Test Paper"}
         answeringTimeSeconds={summaryAnsweringSeconds}
         questions={questions}

@@ -1,5 +1,7 @@
 import { describe, test, expect } from "@jest/globals";
 import { EventEmitter } from "events";
+import express from "express";
+import { monitoringMiddleware } from "../middleware/monitoring.js";
 import logBuffer from "../infrastructure/logger/logBuffer.js";
 import { traceMiddleware } from "../middleware/trace.middleware.js";
 
@@ -88,5 +90,44 @@ describe("traceMiddleware log-buffer redaction", () => {
   test("does not log the admin log-stream request (self-loop guard)", () => {
     const logs = capture("/api/admin/logs/stream");
     expect(logs).toHaveLength(0);
+  });
+});
+
+describe("trace and monitoring placement", () => {
+  test("correlates both malformed body rejection and authenticated route rejection", async () => {
+    const app = express();
+    app.use(traceMiddleware);
+    app.use(express.json({ limit: "1kb" }));
+    app.use(monitoringMiddleware);
+    app.put("/api/tests/1/submit", (_req, res) =>
+      res.status(403).json({ success: false }),
+    );
+    app.use((error, _req, res, _next) => res.status(error.status || 500).end());
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await new Promise((resolve, reject) => {
+        if (server.listening) resolve();
+        else server.once("listening", resolve).once("error", reject);
+      });
+      const url = `http://127.0.0.1:${server.address().port}/api/tests/1/submit`;
+      const malformed = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: "{",
+      });
+      expect(malformed.status).toBe(400);
+      expect(malformed.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+      const rejected = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ valid: true }),
+      });
+      expect(rejected.status).toBe(403);
+      expect(rejected.headers.get("x-trace-id")).toBe(
+        rejected.headers.get("x-request-id"),
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

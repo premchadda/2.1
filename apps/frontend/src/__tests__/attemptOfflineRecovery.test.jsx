@@ -219,6 +219,50 @@ describe("Standard attempt recovery", () => {
     }
   });
 
+  it("keeps the generic 403 rejection visible in the summary without replay or loss of local answers", async () => {
+    mocks.put.mockRejectedValue(
+      Object.assign(new Error("Sensitive body"), {
+        status: 403,
+        details: { message: "Sensitive body" },
+        diagnostics: {
+          status: 403,
+          requestId: "request-abc-123",
+          vercelId: "bom1::abc-123",
+        },
+      }),
+    );
+    const view = mount();
+    try {
+      fireEvent.click(await screen.findByText("Alpha"));
+      fireEvent.click(await screen.findByText("Submit Test"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Confirm & Submit" }),
+      );
+      expect(
+        await screen.findByText("Test not confirmed as submitted"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/HTTP 403.*request-abc-123.*bom1::abc-123/),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Sensitive body")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Result for attempt 200"),
+      ).not.toBeInTheDocument();
+      expect(localStorage.getItem(key)).not.toBeNull();
+      expect(mocks.get).not.toHaveBeenCalledWith("/api/tests/10/result/200");
+      expect(
+        mocks.put.mock.calls.filter(([url]) => url.endsWith("/submit")),
+      ).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Return to Test" }));
+      fireEvent.click(screen.getByText("Submit Test"));
+      expect(
+        screen.getByText("Test not confirmed as submitted"),
+      ).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it.each([
     { isCompleted: false, attemptId: 200 },
     { isCompleted: true, attemptId: 201 },

@@ -51,6 +51,7 @@ import {
   validateServerSectionTimers,
 } from "../../shared/utils/timingPolicy.js";
 import { getTestRevisionById } from "./testRevisions.service.js";
+import * as testContentStorage from "../../services/import/testContentStorage.js";
 import {
   attemptRevisionMetadata,
   persistAttemptSnapshot,
@@ -110,10 +111,11 @@ const assessmentTrace = (operation) => (req, res, next) => {
   };
   res.once("finish", () => {
     const durationMs = Math.round(performance.now() - started);
+    const slowThresholdMs = operation === "autosave" ? 500 : 1000;
     if (
       res.statusCode >= 400 ||
-      durationMs >= 1000 ||
-      (preRouteMs ?? 0) >= 1000
+      durationMs >= slowThresholdMs ||
+      (preRouteMs ?? 0) >= slowThresholdMs
     ) {
       const requestId = req.id ?? req.requestId;
       logger.info(
@@ -674,6 +676,20 @@ router.get("/:testId", optionalAuth, async (req, res) => {
     const hasAccess = policy.canStart;
     let sections = enrichedTest?.sections;
     const internalTestId = getInternalId(test);
+    // Authenticated instructions may warm server-only file data. Legacy
+    // files must still revalidate upstream at start; no clock or attempt here.
+    if (
+      req.query.prepare === "1" &&
+      req.user &&
+      hasAccess &&
+      qTestStatus === "published" &&
+      (test.contentSource ?? test.content_source) === "json-file"
+    ) {
+      testContentStorage.warmTestContent?.(
+        test.contentPath ?? test.content_path,
+        internalTestId,
+      );
+    }
 
     if (!sections || !Array.isArray(sections) || sections.length === 0) {
       try {

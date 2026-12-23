@@ -66,7 +66,10 @@ const matchesTestId = (test, id) =>
 
 async function loadInstructionTest(testId, seriesId, signal) {
   try {
-    const response = await testsAPI.getById(testId, { signal });
+    const response = await testsAPI.getById(testId, {
+      signal,
+      params: { prepare: "1" },
+    });
     const data = response.data?.data ?? response.data;
     return data ? { test: mapTestToFrontend(data), exact: true } : null;
   } catch (error) {

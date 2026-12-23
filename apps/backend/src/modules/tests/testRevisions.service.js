@@ -146,7 +146,7 @@ export const publishTestRevision = async (
   ) {
     // Only an explicit admin publication may restore missing metadata.
     // Existing attempts and their published revisions are not rewritten.
-    const content = await readTestContentByPath(test.content_path);
+    const content = await readTestContentByPath(test.content_path, testId);
     const timingRows = planFileTimingSections(test, content.sections);
     sections = await insertFileTimingSections(
       client,
