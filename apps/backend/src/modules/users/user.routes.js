@@ -1280,7 +1280,9 @@ router.get(
       const streak = await analyticsService.getStudyStreak(req.user.id);
 
       const analytics = {
-        ...(includeDaily ? { dailyActivity: buildDailyAttemptActivity(userAttempts) } : {}),
+        ...(includeDaily
+          ? { dailyActivity: buildDailyAttemptActivity(userAttempts) }
+          : {}),
         totalTests,
         totalQuestions,
         totalHours: Math.round(totalTimeSpent / 3600), // Convert seconds to hours
@@ -1343,7 +1345,31 @@ router.get(
     try {
       const userId = Number(req.user.id);
 
-      const userAttempts = await dbHelpers.find("attempts", { userId });
+      // Resume cards require only identity, status, and progress. Never fetch
+      // completed question results or explanations for this lightweight list.
+      const userAttempts = await dbHelpers.find(
+        "attempts",
+        { userId },
+        null,
+        null,
+        [
+          "id",
+          "public_id",
+          "public_id_uuid",
+          "test_id",
+          "series_id",
+          "status",
+          "is_completed",
+          "answers",
+          "last_activity_at",
+          "updated_at",
+          "created_at",
+          "remaining_time_seconds",
+          "total_time_spent",
+          "total_questions",
+          "test_title",
+        ],
+      );
 
       // Set of test IDs that the user has already completed
       const completedTestIds = new Set(

@@ -3,6 +3,8 @@ import { jest, it, expect } from "@jest/globals";
 
 let savedUser;
 const storeUploadedAssetFile = jest.fn();
+const find = jest.fn();
+const query = jest.fn();
 const deleteStoredAssetFile = jest.fn(async () => true);
 const updateById = jest.fn(async (_collection, _id, change) => {
   savedUser = { ...savedUser, ...change };
@@ -13,6 +15,9 @@ jest.unstable_mockModule(
   () => ({
     dbHelpers: {
       findById: async () => savedUser,
+      find,
+      pool: { query },
+      toApi: (record) => ({ ...record, id: record.publicId ?? record.id }),
       updateById,
     },
     pool: {},
@@ -162,6 +167,120 @@ it("keeps the previous cover if replacement validation, provider, or database sa
   } finally {
     if (previousProvider === undefined) delete process.env.STORAGE_PROVIDER;
     else process.env.STORAGE_PROVIDER = previousProvider;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+it("projects only resume-card fields while preserving order, ownership and legacy answer counts", async () => {
+  const row = (id, status, answers, testId = 7, userId = 1) => ({
+    id,
+    _id: id,
+    publicId: "att_" + id,
+    testId,
+    seriesId: 4,
+    status,
+    answers,
+    isCompleted: status === "COMPLETED",
+    userId,
+    createdAt: new Date(id * 1000),
+    totalTimeSpent: 60,
+    remainingTimeSeconds: 20,
+    totalQuestions: 0,
+    testTitle: "Old name",
+    questionResults: [{ large: "x".repeat(256) }],
+    solutions: ["y".repeat(256)],
+  });
+  const rows = [
+    row(50, "COMPLETED", []),
+    row(51, "paused", [{ selectedOption: 0 }, { selectedOption: -1 }]),
+    row(52, "in_progress", []),
+    row(53, "in_progress", { q: { selectedOption: 2 } }, 8),
+    row(54, "PAUSED", JSON.stringify([{ selected_option: 3 }]), 8),
+    row(55, "PAUSED", [], 8, 2),
+  ];
+  const toCamel = (k) => k.replace(/_([a-z])/g, (_m, c) => c.toUpperCase());
+  find.mockReset();
+  query.mockReset();
+  find.mockImplementation(
+    async (collection, filters, _limit, _offset, cols) => {
+      if (collection === "attempts") {
+        expect(filters).toEqual({ userId: 1 });
+        const own = rows.filter((r) => r.userId === filters.userId);
+        if (!cols) return own;
+        const fields = cols.map(toCamel);
+        return own.map((r) => ({
+          ...Object.fromEntries(
+            Object.entries(r).filter(([k]) => fields.includes(k)),
+          ),
+          _id: r.id,
+        }));
+      }
+      if (collection === "tests")
+        return [
+          { id: 7, slug: "mock", seriesId: 4, duration: 20, totalQuestions: 0 },
+          {
+            id: 8,
+            slug: "pyp",
+            seriesId: 4,
+            duration: 15,
+            totalQuestions: 100,
+          },
+        ];
+      if (collection === "testSeries")
+        return [{ id: 4, title: "Series", slug: "series" }];
+      return [];
+    },
+  );
+  query.mockResolvedValue({ rows: [{ test_id: 7, question_count: 200 }] });
+  const app = express();
+  app.use("/api/users", userRoutes);
+  const server = await new Promise((resolve) => {
+    const instance = app.listen(0, "127.0.0.1", () => resolve(instance));
+  });
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/users/attempts/incomplete`,
+    );
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.success).toBe(true);
+    expect(
+      payload.data.map((r) => [
+        r.attemptId,
+        r.answeredQuestions,
+        r.totalQuestions,
+      ]),
+    ).toEqual([
+      ["att_54", 1, 100],
+      ["att_53", 1, 100],
+      ["att_51", 1, 200],
+    ]);
+    expect(
+      payload.data.every(
+        (r) =>
+          r.timeSpentSeconds === 60 &&
+          r.remainingTimeSeconds === 20 &&
+          r.lastQuestionIndex === 0,
+      ),
+    ).toBe(true);
+    const columns = find.mock.calls.find(
+      ([collection]) => collection === "attempts",
+    )[4];
+    expect(columns).toEqual(
+      expect.arrayContaining([
+        "id",
+        "public_id",
+        "answers",
+        "last_activity_at",
+      ]),
+    );
+    expect(columns).not.toEqual(expect.arrayContaining(["question_results"]));
+    expect(columns).not.toContain("solutions");
+    expect(columns).not.toContain("metadata");
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("COUNT(*)"), [
+      [7],
+    ]);
+  } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 });
