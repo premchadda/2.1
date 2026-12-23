@@ -21,6 +21,11 @@ import {
   TestPolicyEngine,
   POLICY_ERROR_CODES,
 } from "../../services/core/TestPolicyEngine.js";
+import {
+  canonicalAssessmentLookup,
+  answersNormalizeLocally,
+  readAssessmentPair,
+} from "./assessmentLookup.js";
 import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -549,6 +554,35 @@ router.get(
   },
 );
 
+// Instruction/policy pages need only status/count for this one paper, not
+// every historical answer payload belonging to the learner.
+const getInstructionAttemptContext = async (user, test) => {
+  if (!user) return { activeAttempt: null, completedAttemptsCount: 0 };
+  const testId = getInternalId(test);
+  const attempts = await dbHelpers.find(
+    "attempts",
+    { userId: user.id, ...(testId != null ? { testId } : {}) },
+    null,
+    null,
+    ["id", "test_id", "status", "is_completed"],
+  );
+  const matched = attempts.filter((a) =>
+    idsMatch(a.testId || a.test_id, testId),
+  );
+  return {
+    activeAttempt:
+      matched.find(
+        (a) => !(a.isCompleted ?? a.is_completed) && a.status === "in_progress",
+      ) || null,
+    completedAttemptsCount: matched.filter(
+      (a) =>
+        (a.isCompleted ?? a.is_completed) ||
+        a.status === "completed" ||
+        a.status === "submitted",
+    ).length,
+  };
+};
+
 // @route   GET /api/tests/:testId/policy
 // @desc    Get resolved test access & reattempt policy
 // @access  Optional Auth
@@ -563,30 +597,8 @@ router.get("/:testId/policy", optionalAuth, async (req, res) => {
       });
     }
 
-    let activeAttempt = null;
-    let completedAttemptsCount = 0;
-
-    if (req.user) {
-      const userAttempts = await dbHelpers.find("attempts", {
-        userId: req.user.id,
-      });
-      const testAttempts = userAttempts.filter((a) =>
-        idsMatch(a.testId || a.test_id, test._id || test.id),
-      );
-      activeAttempt =
-        testAttempts.find(
-          (a) => !a.isCompleted && a.status === "in_progress",
-        ) || null;
-      completedAttemptsCount = testAttempts.filter(
-        (a) =>
-          a.isCompleted || a.status === "completed" || a.status === "submitted",
-      ).length;
-    }
-
-    const policy = TestPolicyEngine.resolveTestAccess(req.user, test, {
-      activeAttempt,
-      completedAttemptsCount,
-    });
+    const context = await getInstructionAttemptContext(req.user, test);
+    const policy = TestPolicyEngine.resolveTestAccess(req.user, test, context);
 
     res.json({
       success: true,
@@ -647,42 +659,18 @@ router.get("/:testId", optionalAuth, async (req, res) => {
       }
     }
 
-    let activeAttempt = null;
-    let completedAttemptsCount = 0;
-
-    if (req.user) {
-      const userAttempts = await dbHelpers.find("attempts", {
-        userId: req.user.id,
-      });
-      const testAttempts = userAttempts.filter((a) =>
-        idsMatch(a.testId || a.test_id, test._id || test.id),
-      );
-      activeAttempt =
-        testAttempts.find(
-          (a) => !a.isCompleted && a.status === "in_progress",
-        ) || null;
-      completedAttemptsCount = testAttempts.filter(
-        (a) =>
-          a.isCompleted || a.status === "completed" || a.status === "submitted",
-      ).length;
-    }
-
-    const policy = TestPolicyEngine.resolveTestAccess(req.user, test, {
-      activeAttempt,
-      completedAttemptsCount,
-    });
-
-    const series = await findSeriesByIdentifier(
-      test.seriesId || test.series_id,
-    );
+    const [context, series, [enrichedTest]] = await Promise.all([
+      getInstructionAttemptContext(req.user, test),
+      findSeriesByIdentifier(test.seriesId || test.series_id),
+      enrichTestsWithBannerAssets([test]),
+    ]);
+    const policy = TestPolicyEngine.resolveTestAccess(req.user, test, context);
     const entitlement = EntitlementService.getTestEntitlement(
       req.user,
       test,
       series,
     );
     const hasAccess = policy.canStart;
-    const [enrichedTest] = await enrichTestsWithBannerAssets([test]);
-
     let sections = enrichedTest?.sections;
     const internalTestId = getInternalId(test);
 
@@ -2410,47 +2398,63 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       });
     }
     req.assessmentTrace?.mark("validationMs");
-    // Independent identifier reads share no transaction client; avoid paying
-    // two database round trips in sequence. No response or write is allowed
-    // until the attempt ownership and test match are checked below.
-    const [located, test] = await Promise.all([
-      findAttemptByIdentifier(attemptId),
-      findTestByIdentifier(req.params.testId, dbHelpers),
-    ]);
-    if (!located) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Attempt not found" });
+    const lookupKey = canonicalAssessmentLookup(req.params.testId, attemptId);
+    const useLockedPair = lookupKey && answersNormalizeLocally(answers);
+    let test;
+    let internalAttemptId;
+    let attempt;
+    let lockedRevision = null;
+    if (!useLockedPair) {
+      const [located, locatedTest] = await Promise.all([
+        findAttemptByIdentifier(attemptId),
+        findTestByIdentifier(req.params.testId, dbHelpers),
+      ]);
+      if (!located) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Attempt not found" });
+      }
+      if (
+        !idsMatch(located.user_id ?? located.userId, req.user.id) &&
+        req.user.role !== "admin"
+      ) {
+        return res
+          .status(403)
+          .json({ success: false, message: "Not authorized" });
+      }
+      if (!locatedTest) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Test not found" });
+      }
+      test = locatedTest;
+      internalAttemptId = getInternalId(located);
     }
-    if (
-      !idsMatch(located.user_id ?? located.userId, req.user.id) &&
-      req.user.role !== "admin"
-    ) {
-      return res
-        .status(403)
-        .json({ success: false, message: "Not authorized" });
-    }
-    const internalAttemptId = getInternalId(located);
-    if (!test) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Test not found" });
-    }
-
-    // Resolve legacy question aliases before taking the write connection.
-    // The section checks below still use the pinned attempt inside the lock.
+    // In the fast path, this only transforms canonical numeric question IDs.
+    // Legacy alias resolution remains before acquiring a write client, but
+    // after the preliminary owner check above.
     const normalizedAnswers = await normalizeSubmittedAnswers(answers);
     req.assessmentTrace?.mark("testAndAttemptLookupMs");
     client = await dbHelpers.pool.connect();
     req.assessmentTrace?.mark("poolWaitMs");
     await client.query("BEGIN");
-    // Row lock serializes concurrent autosaves / multiple tabs: the
-    // clientSeq guard and metadata merges below are race-free.
-    const { rows } = await client.query(
-      "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
-      [internalAttemptId],
-    );
-    const attempt = rows[0];
+    if (useLockedPair) {
+      const pair = await readAssessmentPair(client, lookupKey, {
+        lock: true,
+        user: req.user,
+      });
+      attempt = pair?.attempt;
+      test = pair?.test ? dbHelpers.toCamel(pair.test) : null;
+      internalAttemptId = getInternalId(attempt);
+      lockedRevision = pair?.revision ?? null;
+    } else {
+      // Retain the legacy locked read after resolving aliases outside the txn.
+      const { rows } = await client.query(
+        "SELECT * FROM attempts WHERE id = $1 FOR UPDATE",
+        [internalAttemptId],
+      );
+      attempt = rows[0];
+    }
     if (!attempt) {
       await settle(false);
       return res
@@ -2513,10 +2517,15 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     let ctx;
     try {
       req.assessmentTrace?.mark("rowLockMs");
-      ctx = await loadAttemptTimingContext(test, attempt, client, null, {
-        lightweight:
-          Number(parseAttemptMeta(attempt).questionSnapshotCount) > 0,
-      });
+      const modernSnapshot =
+        Number(parseAttemptMeta(attempt).questionSnapshotCount) > 0;
+      ctx = await loadAttemptTimingContext(
+        test,
+        attempt,
+        client,
+        modernSnapshot ? lockedRevision : null,
+        { lightweight: modernSnapshot },
+      );
       req.assessmentTrace?.mark("timingContextMs");
     } catch (ctxErr) {
       await settle(false);
@@ -2795,10 +2804,17 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       });
     }
 
-    const [test, locatedAttempt] = await Promise.all([
-      findTestByIdentifier(req.params.testId, dbHelpers),
-      findAttemptByIdentifier(attemptId),
-    ]);
+    const pairKey = canonicalAssessmentLookup(req.params.testId, attemptId);
+    const pair = pairKey
+      ? await readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user })
+      : null;
+    const [test, locatedAttempt] =
+      pair?.test && pair?.attempt
+        ? [dbHelpers.toCamel(pair.test), dbHelpers.toCamel(pair.attempt)]
+        : await Promise.all([
+            findTestByIdentifier(req.params.testId, dbHelpers),
+            findAttemptByIdentifier(attemptId),
+          ]);
 
     if (!test) {
       return res.status(404).json({
@@ -2941,9 +2957,13 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
     );
 
     const [timingOutcome, frozenOutcome] = await Promise.allSettled([
-      loadAttemptTimingContext(test, attemptRow, dbHelpers.pool, null, {
-        lightweight: hasPinnedSnapshot,
-      }),
+      loadAttemptTimingContext(
+        test,
+        attemptRow,
+        dbHelpers.pool,
+        hasPinnedSnapshot ? pair?.revision : null,
+        { lightweight: hasPinnedSnapshot },
+      ),
       frozenPromise,
     ]);
 
@@ -3594,7 +3614,8 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
             ],
           );
         }
-        await client.query("RELEASE SAVEPOINT results_persist");
+        // COMMIT releases this savepoint; no additional network round trip
+        // is needed on the successful path.
       } catch (resErr) {
         try {
           await client.query("ROLLBACK TO SAVEPOINT results_persist");
@@ -3743,7 +3764,16 @@ router.get(
   responseCache("test-result-attempt", 300),
   async (req, res) => {
     try {
-      const attempt = await findAttemptByIdentifier(req.params.attemptId);
+      const pairKey = canonicalAssessmentLookup(
+        req.params.testId,
+        req.params.attemptId,
+      );
+      const pair = pairKey
+        ? await readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user })
+        : null;
+      const attempt = pair?.attempt
+        ? dbHelpers.toCamel(pair.attempt)
+        : await findAttemptByIdentifier(req.params.attemptId);
 
       if (!attempt) {
         return res.status(404).json({
@@ -3772,10 +3802,9 @@ router.get(
       }
 
       // Resolve the test from URL param (could be numeric ID, _id, or slug)
-      const testFromUrl = await findTestByIdentifier(
-        req.params.testId,
-        dbHelpers,
-      );
+      const testFromUrl = pair?.test
+        ? dbHelpers.toCamel(pair.test)
+        : await findTestByIdentifier(req.params.testId, dbHelpers);
 
       // Compare attempt's testId with the resolved test's ID
       // The attempt.testId is numeric, so we need to compare with test.id or test._id
@@ -3808,9 +3837,13 @@ router.get(
       if (revisionId && expectsPinned) {
         [snapshotQuestions, resultRevision] = await Promise.all([
           fetchPinnedAttemptQuestions(attempt),
-          getTestRevisionById(dbHelpers.pool, revisionId, {
-            includePlacements: false,
-          }),
+          pair?.revision?.id &&
+          String(pair.revision.id) === String(revisionId) &&
+          pair.revision.snapshot
+            ? Promise.resolve(pair.revision)
+            : getTestRevisionById(dbHelpers.pool, revisionId, {
+                includePlacements: false,
+              }),
         ]);
         if (!snapshotQuestions.length) {
           resultRevision = await getTestRevisionById(
