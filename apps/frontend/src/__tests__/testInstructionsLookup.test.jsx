@@ -87,6 +87,7 @@ describe("Test Instructions catalog lookup", () => {
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith("/api/tests/41/start", {
         isReattempt: false,
+        includeQuestions: true,
       }),
     );
     expect(direct).toHaveBeenCalledTimes(1);

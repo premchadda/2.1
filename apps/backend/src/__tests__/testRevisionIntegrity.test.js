@@ -190,6 +190,15 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
       isActive: true,
     };
     mockFindTest.mockResolvedValue(liveEditedTest);
+    mockDbFind.mockResolvedValueOnce([
+      {
+        id: 164,
+        testId: 10,
+        status: "abandoned",
+        isCompleted: false,
+        is_completed: false,
+      },
+    ]);
 
     const publishedRevision = {
       id: REV_ID,
@@ -276,15 +285,42 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
       return { rows: [] };
     });
 
+    mockPoolQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FROM attempt_question_snapshots aqs")
+        ? snapshottedQuestions.map((q, i) => ({
+            ...q,
+            id: i + 1,
+            attempt_id: 555,
+          }))
+        : [],
+    }));
     const { statusCode, body } = await invokeFinalHandler(
       testRouter,
       "POST",
       "/:testId/start",
-      { params: { testId: "10" } },
+      { params: { testId: "10" }, body: { includeQuestions: true } },
     );
 
     expect(statusCode).toBe(200);
     expect(body.success).toBe(true);
+
+    expect(body.action).toBe("created");
+    expect(mockDbInsertOne).toHaveBeenCalledTimes(1);
+    expect(body.data.preloadedQuestions).toHaveLength(1);
+    expect(JSON.stringify(body.data.preloadedQuestions[0])).toContain(
+      "Published v1 Question",
+    );
+    for (const key of [
+      "correctAnswer",
+      "correctOption",
+      "correct_option",
+      "correct_answer",
+      "answer",
+      "explanation",
+      "metadata",
+    ]) {
+      expect(body.data.preloadedQuestions[0]).not.toHaveProperty(key);
+    }
 
     // BE-07: relational test_revision_id AND metadata.testRevisionId stored at insert
     expect(insertedAttemptPayload.testRevisionId).toBe(REV_ID);
@@ -318,13 +354,17 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     expect(body.data.timingPolicy.units[0].name).toBe("Published Section A");
 
     // Sectional metadata seed MUST preserve testRevisionId and questionSnapshotCount
-    expect(updatedPayloads).toHaveLength(1);
-    expect(updatedPayloads[0].metadata).toMatchObject({
+    expect(updatedPayloads).toHaveLength(2);
+    expect(updatedPayloads[0]).toMatchObject({
+      startTime: body.data.serverStartTime,
+      startedAt: body.data.serverStartTime,
+    });
+    expect(updatedPayloads[1].metadata).toMatchObject({
       testRevisionId: REV_ID,
       testRevisionVersion: 1,
       questionSnapshotCount: 1,
     });
-    expect(updatedPayloads[0].metadata.sectionStarts).toBeDefined();
+    expect(updatedPayloads[1].metadata.sectionStarts).toBeDefined();
   });
 
   it("BE-02: fails closed (rolls back, does not swallow) when revision pinning fails on a published test", async () => {
@@ -507,6 +547,65 @@ describe("Answer save receipts and section transactions", () => {
         ...overrides,
       },
     });
+
+  it.each([false, true])(
+    "rejects abandoned rows rather than falsely submitting (completed=%s)",
+    async (flag) => {
+      const abandoned = {
+        ...row(),
+        status: "abandoned",
+        is_completed: flag,
+        submitted_at: new Date().toISOString(),
+      };
+      mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
+        collection === "attempts" ? abandoned : null,
+      );
+      const result = await invokeFinalHandler(
+        testRouter,
+        "put",
+        "/:testId/submit",
+        {
+          params: { testId: 10 },
+          body: { attemptId: 200, answers: [], timeSpent: 1 },
+        },
+      );
+      expect(result).toMatchObject({
+        statusCode: 409,
+        body: { success: false, code: "ATTEMPT_CLOSED" },
+      });
+      expect(mockDbUpdateById).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns exact committed receipt on a retry even after deadline", async () => {
+    const completed = {
+      ...row(),
+      status: "completed",
+      is_completed: true,
+      started_at: new Date(Date.now() - 10_000_000).toISOString(),
+      submitted_at: new Date().toISOString(),
+    };
+    mockFindEntityByIdentifier.mockImplementation(async (_db, collection) =>
+      collection === "attempts" ? completed : null,
+    );
+    const result = await invokeFinalHandler(
+      testRouter,
+      "put",
+      "/:testId/submit",
+      {
+        params: { testId: 10 },
+        body: { attemptId: 200, answers: [], timeSpent: 1 },
+      },
+    );
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: {
+        success: true,
+        data: { attemptId: 200, status: "already_submitted" },
+      },
+    });
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+  });
 
   it("uses the same submit receipt time for attempt, result row and response", async () => {
     const receivedAt = Date.now();
