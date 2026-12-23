@@ -116,6 +116,28 @@ describe("Current Affairs list", () => {
     );
   });
 
+  it("renders the atomic fallback without requesting the same feed again", async () => {
+    api.get.mockResolvedValue({
+      data: { success: true, data: [article], fallbackApplied: true },
+    });
+    renderList();
+    expect(await screen.findByText(article.title)).toBeInTheDocument();
+    expect(
+      screen.getByText(/showing the latest available articles instead/i),
+    ).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(api.get.mock.calls[0][0]).toContain("&fallback=latest");
+  });
+
+  it("handles an entirely empty atomic fallback without a duplicate request", async () => {
+    api.get.mockResolvedValue({
+      data: { success: true, data: [], fallbackApplied: true },
+    });
+    renderList();
+    expect(await screen.findByText("No Articles Found")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
   it("switches category locally without making another article request", async () => {
     const user = userEvent.setup();
     api.get.mockResolvedValue({

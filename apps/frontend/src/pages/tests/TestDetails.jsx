@@ -42,7 +42,6 @@ import {
 import api from "../../shared/lib/api";
 import { toast } from "react-hot-toast";
 
-import { useStages } from "../../shared/hooks/useStages";
 import {
   hasLegacyEnrolledSeriesIds,
   isSeriesEnrolled,
@@ -93,13 +92,7 @@ function TestDetails() {
   const { user, refreshUser } = useAuth();
   const { confirm, ConfirmDialog } = useConfirm();
 
-  const { stages: hookStages, loading: _stagesLoading } = useStages();
-  const [directStages, setDirectStages] = useState([]);
-  const allStages = useMemo(() => {
-    return directStages && directStages.length > 0
-      ? directStages
-      : hookStages || [];
-  }, [directStages, hookStages]);
+  const [allStages, setAllStages] = useState([]);
   const [isEnrolling, setIsEnrolling] = useState(false);
 
   // Query to fetch user attempts
@@ -976,7 +969,7 @@ function TestDetails() {
       api.get("/api/stages", { signal: controller.signal }),
       (response) => {
         const stages = response?.data?.data;
-        if (Array.isArray(stages)) setDirectStages(stages);
+        if (Array.isArray(stages)) setAllStages(stages);
       },
       "stages",
     );

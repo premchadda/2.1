@@ -109,3 +109,40 @@ it("never requests private referral stats for guests and clears account data at 
     api.get.mock.calls.filter(([url]) => url === "/api/referrals"),
   ).toHaveLength(1);
 });
+
+it("does not reveal another account's study circles after an account switch", async () => {
+  api.get.mockImplementation(async (path) =>
+    data(
+      path === "/api/study-groups/my" && viewer.user?.id === 1
+        ? [
+            {
+              id: 9,
+              name: "Account One Private Circle",
+              description: "Private",
+            },
+          ]
+        : [],
+    ),
+  );
+  viewer.user = { id: 1 };
+  const page = renderPage(<Community />, "/community");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /My Circles/ }));
+  expect(
+    await screen.findByText("Account One Private Circle"),
+  ).toBeInTheDocument();
+  viewer.user = { id: 2 };
+  page.update();
+  expect(
+    screen.queryByText("Account One Private Circle"),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /My Circles/ }));
+  await waitFor(() =>
+    expect(
+      api.get.mock.calls.filter(([url]) => url === "/api/study-groups/my"),
+    ).toHaveLength(2),
+  );
+  expect(
+    screen.queryByText("Account One Private Circle"),
+  ).not.toBeInTheDocument();
+});

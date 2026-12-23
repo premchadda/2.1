@@ -69,6 +69,12 @@ const typeConfig = {
 
 function AIStudyPlanner() {
   const { user } = useAuth();
+  const userId = user?.id ?? user?._id;
+  const accountKey = userId == null ? null : String(userId);
+  return <PlannerView key={accountKey ?? "guest"} accountKey={accountKey} />;
+}
+
+function PlannerView({ accountKey }) {
   const _queryClient = useQueryClient();
   const today = new Date();
   // Use local date components to avoid UTC midnight mismatch in non-UTC timezones
@@ -111,14 +117,15 @@ function AIStudyPlanner() {
 
   const sendChatMessage = useCallback(() => {
     const text = chatInput.trim();
-    if (!text || pendingRef.current || isStreaming) return;
+    if (!text || accountKey === null || pendingRef.current || isStreaming)
+      return;
 
     pendingRef.current = true;
     const userMsg = { role: "user", content: text };
     setChatMessages((prev) => [...prev, userMsg]);
     setChatInput("");
 
-    const cacheKey = `chat:${user?.id}:${text}`;
+    const cacheKey = `chat:${accountKey}:${text}`;
     const cached = getCachedResponse(cacheKey);
     if (cached) {
       setChatMessages((prev) => [
@@ -238,7 +245,7 @@ function AIStudyPlanner() {
       },
       conversationId,
     );
-  }, [chatInput, isStreaming, chatMessages, user, conversationId]);
+  }, [chatInput, isStreaming, chatMessages, accountKey, conversationId]);
 
   const cancelStream = () => {
     abortRef.current?.abort();
@@ -269,9 +276,12 @@ function AIStudyPlanner() {
     date.getFullYear() === today.getFullYear();
 
   const { data: recommendations = [], isLoading: loadingRecs } = useQuery({
-    queryKey: ["intelligence-recommendations", "planner", 10],
-    queryFn: async () => {
-      const res = await api.get("/api/intelligence/recommendations?limit=10");
+    queryKey: ["intelligence-recommendations", "planner", 10, accountKey],
+    enabled: accountKey !== null,
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/intelligence/recommendations?limit=10", {
+        signal,
+      });
       const rawData = res.data?.data;
       if (!rawData) return [];
       if (Array.isArray(rawData)) return rawData;
@@ -295,10 +305,12 @@ function AIStudyPlanner() {
   });
 
   const { data: weakTopics = [] } = useQuery({
-    queryKey: ["intelligence-weak-topics", 3, 5],
-    queryFn: async () => {
+    queryKey: ["intelligence-weak-topics", 3, 5, accountKey],
+    enabled: accountKey !== null,
+    queryFn: async ({ signal }) => {
       const res = await api.get(
         "/api/intelligence/weak-topics?minAttempts=3&limit=5",
+        { signal },
       );
       return res.data?.data || [];
     },
@@ -306,9 +318,10 @@ function AIStudyPlanner() {
   });
 
   const { data: streakData } = useQuery({
-    queryKey: ["intelligence-streak"],
-    queryFn: async () => {
-      const res = await api.get("/api/intelligence/streak");
+    queryKey: ["intelligence-streak", accountKey],
+    enabled: accountKey !== null,
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/intelligence/streak", { signal });
       const data = res.data?.data || {};
       return {
         current: data.currentStreak ?? 0,

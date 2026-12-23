@@ -50,7 +50,7 @@ import { getErrorMessage } from "../../shared/lib/apiClient.js";
    COMMUNITY HUB (DOUBTS & STUDY GROUPS)
    ========================================================================= */
 
-function CommunityHubView() {
+function CommunityHubView({ accountKey }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -119,10 +119,11 @@ function CommunityHubView() {
     isLoading: loadingGroups,
     refetch: refetchGroups,
   } = useQuery({
-    queryKey: ["study-groups", selectedCategory, searchQuery],
-    queryFn: async () => {
+    queryKey: ["study-groups", selectedCategory, searchQuery, accountKey],
+    queryFn: async ({ signal }) => {
       const res = await apiClient.get(
         `/api/study-groups?${buildQueryStr(selectedCategory, searchQuery)}`,
+        { signal },
       );
       return res.data?.data || [];
     },
@@ -143,12 +144,12 @@ function CommunityHubView() {
 
   // My Groups Query
   const { data: myGroups = [], isLoading: loadingMyGroups } = useQuery({
-    queryKey: ["my-study-groups"],
-    queryFn: async () => {
-      const res = await apiClient.get("/api/study-groups/my");
+    queryKey: ["my-study-groups", accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get("/api/study-groups/my", { signal });
       return res.data?.data || [];
     },
-    enabled: Boolean(user),
+    enabled: accountKey !== null,
     staleTime: 1000 * 60 * 2,
   });
 
@@ -1553,7 +1554,7 @@ function DoubtDetailModal({ doubt, onClose, categories }) {
    GROUP DETAIL VIEW (/community/groups/:id)
    ========================================================================= */
 
-function GroupDetailView({ groupId, onBack }) {
+function GroupDetailView({ groupId, onBack, accountKey }) {
   const { user, socket } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -1562,9 +1563,11 @@ function GroupDetailView({ groupId, onBack }) {
 
   // Query Group Info
   const { data: group, isLoading } = useQuery({
-    queryKey: ["study-group", groupId],
-    queryFn: async () => {
-      const res = await apiClient.get(`/api/study-groups/${groupId}`);
+    queryKey: ["study-group", groupId, accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get(`/api/study-groups/${groupId}`, {
+        signal,
+      });
       return res.data?.data;
     },
     staleTime: 1000 * 30,
@@ -1847,7 +1850,12 @@ function GroupDetailView({ groupId, onBack }) {
       <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4">
         {activeTab === "chat" &&
           (isMember ? (
-            <ChatTab groupId={groupId} socket={socket} user={user} />
+            <ChatTab
+              groupId={groupId}
+              socket={socket}
+              user={user}
+              accountKey={accountKey}
+            />
           ) : (
             <div className="text-center py-8 px-4 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm max-w-md mx-auto">
               <LockIcon className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
@@ -1869,7 +1877,12 @@ function GroupDetailView({ groupId, onBack }) {
 
         {activeTab === "discussions" &&
           (isMember ? (
-            <DiscussionsTab groupId={groupId} user={user} isAdmin={isAdmin} />
+            <DiscussionsTab
+              groupId={groupId}
+              user={user}
+              isAdmin={isAdmin}
+              accountKey={accountKey}
+            />
           ) : (
             <div className="text-center py-8 px-4 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm max-w-md mx-auto">
               <LockIcon className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
@@ -1898,7 +1911,7 @@ function GroupDetailView({ groupId, onBack }) {
    GROUP CHAT TAB (LIVE SOCKET.IO INTEGRATED)
    ========================================================================= */
 
-function ChatTab({ groupId, socket, user }) {
+function ChatTab({ groupId, socket, user, accountKey }) {
   const [newMessage, setNewMessage] = useState("");
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef(null);
@@ -1906,10 +1919,11 @@ function ChatTab({ groupId, socket, user }) {
 
   // Query Messages
   const { data: messages = [], isLoading: loading } = useQuery({
-    queryKey: ["group-messages", groupId],
-    queryFn: async () => {
+    queryKey: ["group-messages", groupId, accountKey],
+    queryFn: async ({ signal }) => {
       const res = await apiClient.get(
         `/api/study-groups/${groupId}/messages?limit=50`,
+        { signal },
       );
       return res.data?.data || [];
     },
@@ -2110,7 +2124,7 @@ function ChatTab({ groupId, socket, user }) {
    GROUP DISCUSSIONS TAB
    ========================================================================= */
 
-function DiscussionsTab({ groupId, user, isAdmin }) {
+function DiscussionsTab({ groupId, user, isAdmin, accountKey }) {
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [newPost, setNewPost] = useState({ title: "", content: "" });
@@ -2119,9 +2133,11 @@ function DiscussionsTab({ groupId, user, isAdmin }) {
 
   // Query Posts
   const { data: posts = [], isLoading } = useQuery({
-    queryKey: ["group-posts", groupId],
-    queryFn: async () => {
-      const res = await apiClient.get(`/api/study-groups/${groupId}/posts`);
+    queryKey: ["group-posts", groupId, accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await apiClient.get(`/api/study-groups/${groupId}/posts`, {
+        signal,
+      });
       return res.data?.data || [];
     },
     staleTime: 1000 * 60,
@@ -2133,10 +2149,12 @@ function DiscussionsTab({ groupId, user, isAdmin }) {
       "group-post-detail",
       groupId,
       selectedPost?._id || selectedPost?.id,
+      accountKey,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const res = await apiClient.get(
         `/api/study-groups/${groupId}/posts/${selectedPost._id || selectedPost.id}`,
+        { signal },
       );
       return res.data?.data || {};
     },
@@ -2624,12 +2642,24 @@ function MembersTab({ group }) {
 export default function Community() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const userId = user?.id ?? user?._id;
+  const accountKey = userId == null ? null : String(userId);
 
+  // Private group messages, selected threads and membership state must not
+  // survive a change of account, even without navigating away from this route.
   if (id) {
     return (
-      <GroupDetailView groupId={id} onBack={() => navigate("/community")} />
+      <GroupDetailView
+        key={`${accountKey ?? "guest"}:${id}`}
+        accountKey={accountKey}
+        groupId={id}
+        onBack={() => navigate("/community")}
+      />
     );
   }
 
-  return <CommunityHubView />;
+  return (
+    <CommunityHubView key={accountKey ?? "guest"} accountKey={accountKey} />
+  );
 }

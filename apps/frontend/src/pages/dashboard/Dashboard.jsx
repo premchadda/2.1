@@ -129,84 +129,57 @@ function DashboardContent({ user, currentUserId }) {
       const isCurrent = () => !cancelled && request === latestRequest;
       try {
         const previousCache = getDashboardCache(activeUserId);
-        // Initial loading is account-scoped; refreshes keep existing cards visible.
-        // Stage 1: Fast essential data required for core series & progress
-        const secondaryPromise = Promise.allSettled([
-          getUserAnalytics(),
-          getTopPerformers(3),
-          testsAPI.getByTag("live-tests"),
-          testsAPI.getByTag("quizzes"),
-          aiAPI.getDueRevisions(),
-        ]);
-        // Legacy attempt/series enrichment and empty tag fallbacks still need
-        // the broad catalog. Let them arrive later instead of holding up core cards.
-        const catalogPromise = Promise.allSettled([getTests()]).then(
-          ([result]) => {
-            if (result.status !== "fulfilled")
-              return previousCache?.allTests || [];
-            const tests = Array.isArray(result.value) ? result.value : [];
-            if (isCurrent()) _setTests(tests);
-            return tests;
-          },
+        // Independent response commits: unrelated slow requests must not
+        // block attempts, analytics, or focused cards. Cache only after the
+        // matching request has settled; stale responses never update a view.
+        const settle = async (promise, update, done) => {
+          try {
+            const value = await promise;
+            if (isCurrent()) update?.(value);
+            return { status: "fulfilled", value };
+          } catch (reason) {
+            return { status: "rejected", reason };
+          } finally {
+            if (isCurrent()) done?.();
+          }
+        };
+        const list = (payload) => {
+          const value = payload?.data?.data ?? payload?.data ?? payload;
+          return Array.isArray(value) ? value : [];
+        };
+        const fromResponse = (result, fallback) =>
+          result.status === "fulfilled" ? list(result.value) : fallback || [];
+        const seriesPromise = settle(getTestSeries(), (value) =>
+          setTestSeries(list(value)),
         );
-        const [allSeriesRes, attemptsRes, examsRes, enrolledRes] =
-          await Promise.allSettled([
-            getTestSeries(),
-            userAPI.getAttempts(),
-            getExams(),
-            userAPI.getEnrolledSeries(),
-          ]);
-
-        if (!isCurrent()) return;
-
-        const allSeries =
-          allSeriesRes.status === "fulfilled" ? allSeriesRes.value || [] : [];
-        const attemptsData =
-          attemptsRes.status === "fulfilled" && attemptsRes.value?.data?.data
-            ? Array.isArray(attemptsRes.value.data.data)
-              ? attemptsRes.value.data.data
-              : []
-            : attemptsRes.status === "fulfilled" &&
-                Array.isArray(attemptsRes.value?.data)
-              ? attemptsRes.value.data
-              : [];
-        const examsData =
-          examsRes.status === "fulfilled" ? examsRes.value || [] : [];
-        const fetchedEnrolled =
-          enrolledRes.status === "fulfilled" && enrolledRes.value?.data?.data
-            ? enrolledRes.value.data.data
-            : enrolledRes.status === "fulfilled" &&
-                Array.isArray(enrolledRes.value?.data)
-              ? enrolledRes.value.data
-              : [];
-
-        if (enrolledRes.status === "fulfilled")
-          setUserEnrolledSeries(fetchedEnrolled);
-        if (allSeriesRes.status === "fulfilled") setTestSeries(allSeries);
-        if (attemptsRes.status === "fulfilled") setAttemptRows(attemptsData);
-        if (examsRes.status === "fulfilled") setAllExams(examsData);
-        setLoading(false);
-
-        // Stage 2: Secondary / heavier background data (runs concurrently)
-        const [
-          analyticsRes,
-          topPerformersRes,
-          liveTestsRes,
-          quizzesRes,
-          revisionsRes,
-        ] = await secondaryPromise;
-
-        if (!isCurrent()) return;
-
-        const analyticsData =
-          analyticsRes.status === "fulfilled" ? analyticsRes.value : null;
-
-        // Top performers
-        let performersSorted = [];
-        if (topPerformersRes.status === "fulfilled") {
-          const rawPerformers =
-            topPerformersRes.value?.data?.data || topPerformersRes.value || [];
-          performersSorted = (Array.isArray(rawPerformers) ? rawPerformers : [])
+        const attemptsPromise = settle(
+          userAPI.getAttempts({ dedup: false }),
+          (value) => setAttemptRows(list(value)),
+        );
+        const examsPromise = settle(getExams(), (value) =>
+          setAllExams(list(value)),
+        );
+        const enrolledPromise = settle(
+          userAPI.getEnrolledSeries({ dedup: false }),
+          (value) => setUserEnrolledSeries(list(value)),
+        );
+        // Recent series depends on three sources, not the exam catalog.
+        void Promise.all([
+          seriesPromise,
+          attemptsPromise,
+          enrolledPromise,
+        ]).then(() => {
+          if (isCurrent()) setLoading(false);
+        });
+        const catalogPromise = settle(getTests(), (value) =>
+          _setTests(list(value)),
+        ).then((result) => fromResponse(result, previousCache?.allTests));
+        const analyticsPromise = settle(
+          getUserAnalytics({ userId: activeUserId }),
+          setAnalytics,
+        );
+        const performers = (value) =>
+          list(value)
             .slice()
             .sort(
               (a, b) =>
@@ -214,17 +187,22 @@ function DashboardContent({ user, currentUserId }) {
                 (a.testsAttempted || a.testsTaken || 0),
             )
             .slice(0, 3);
-          setTopPerformers(performersSorted);
-        }
-        setTopPerformersLoading(false);
-
-        if (revisionsRes.status === "fulfilled") {
-          setDueRevisions(revisionsRes.value || []);
-        }
-        if (analyticsRes.status === "fulfilled") setAnalytics(analyticsData);
+        const performersPromise = settle(
+          getTopPerformers(3),
+          (value) => setTopPerformers(performers(value)),
+          () => setTopPerformersLoading(false),
+        );
+        const livePromise = settle(testsAPI.getByTag("live-tests"));
+        const quizzesPromise = settle(testsAPI.getByTag("quizzes"));
+        const revisionsPromise = settle(
+          aiAPI.getDueRevisions({ dedup: false }),
+          (value) => setDueRevisions(value || []),
+        );
 
         // Non-empty focused results can render without the broad fallback.
         const loadLive = async () => {
+          const liveTestsRes = await livePromise;
+          if (!isCurrent()) return previousCache?.liveTests || [];
           if (liveTestsRes.status !== "fulfilled") {
             setLiveTestsLoading(false);
             return previousCache?.liveTests || [];
@@ -240,6 +218,10 @@ function DashboardContent({ user, currentUserId }) {
                 (t.tags && t.tags.includes("live-tests")),
             );
           }
+          const allSeries = fromResponse(
+            await seriesPromise,
+            previousCache?.allSeries,
+          );
           const mappedLive = (Array.isArray(liveData) ? liveData : [])
             .filter((test) => !checkIsLiveExpired(test))
             .slice(0, 3)
@@ -277,6 +259,8 @@ function DashboardContent({ user, currentUserId }) {
           return mappedLive;
         };
         const loadQuizzes = async () => {
+          const quizzesRes = await quizzesPromise;
+          if (!isCurrent()) return previousCache?.freeQuizzes || [];
           if (quizzesRes.status !== "fulfilled") {
             setFreeQuizzesLoading(false);
             return previousCache?.freeQuizzes || [];
@@ -288,6 +272,10 @@ function DashboardContent({ user, currentUserId }) {
           } else {
             quizzesData = quizzesData.filter((t) => checkIsQuiz(t));
           }
+          const allSeries = fromResponse(
+            await seriesPromise,
+            previousCache?.allSeries,
+          );
           const mappedQuizzes = (Array.isArray(quizzesData) ? quizzesData : [])
             .filter(
               (test) =>
@@ -321,11 +309,47 @@ function DashboardContent({ user, currentUserId }) {
           }
           return mappedQuizzes;
         };
-        const [allTests, mappedLive, mappedQuizzes] = await Promise.all([
+        const [
+          allTests,
+          mappedLive,
+          mappedQuizzes,
+          allSeriesRes,
+          attemptsRes,
+          examsRes,
+          enrolledRes,
+          analyticsRes,
+          topPerformersRes,
+          revisionsRes,
+        ] = await Promise.all([
           catalogPromise,
           loadLive(),
           loadQuizzes(),
+          seriesPromise,
+          attemptsPromise,
+          examsPromise,
+          enrolledPromise,
+          analyticsPromise,
+          performersPromise,
+          revisionsPromise,
         ]);
+        const allSeries = fromResponse(allSeriesRes, previousCache?.allSeries);
+        const attemptsData = fromResponse(
+          attemptsRes,
+          previousCache?.attemptsData,
+        );
+        const examsData = fromResponse(examsRes, previousCache?.examsData);
+        const fetchedEnrolled = fromResponse(
+          enrolledRes,
+          previousCache?.userEnrolledSeries,
+        );
+        const analyticsData =
+          analyticsRes.status === "fulfilled"
+            ? analyticsRes.value
+            : previousCache?.analyticsData;
+        const performersSorted =
+          topPerformersRes.status === "fulfilled"
+            ? performers(topPerformersRes.value)
+            : previousCache?.topPerformers || [];
         if (!isCurrent()) return;
 
         // Store in client-side memory cache for instant future loads.
@@ -349,7 +373,10 @@ function DashboardContent({ user, currentUserId }) {
             topPerformers: performersSorted,
             liveTests: mappedLive,
             freeQuizzes: mappedQuizzes,
-            dueRevisions: revisionsRes.value || [],
+            dueRevisions:
+              revisionsRes.status === "fulfilled"
+                ? revisionsRes.value || []
+                : previousCache?.dueRevisions || [],
           };
           // Drop null analyticsData instead of caching the failure.
           if (analyticsData != null) cachePayload.analyticsData = analyticsData;
@@ -388,7 +415,7 @@ function DashboardContent({ user, currentUserId }) {
         );
       }
     };
-  }, [currentUserId, user]);
+  }, [currentUserId]);
 
   // Define quick access items with soft, cohesive pastel tints
   const quickAccessItems = [

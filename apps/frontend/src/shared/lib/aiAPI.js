@@ -7,7 +7,7 @@ export const aiAPI = {
   getDailyTip: () => apiClient.get('/api/ai/mentor/daily-tip').then(r => r.data?.data),
   chat: (data) => apiClient.post('/api/ai/mentor/chat', data).then(r => r.data?.data),
   getRevisionPlan: () => apiClient.post('/api/smart-revision/generate-plan').then(r => r.data?.data),
-  getDueRevisions: () => apiClient.get('/api/smart-revision/due').then(r => r.data?.data),
+  getDueRevisions: (config) => apiClient.get('/api/smart-revision/due', config).then(r => r.data?.data),
   completeRevision: (questionId, remembered = true) => apiClient.post('/api/smart-revision/complete', { questionId, remembered }).then(r => r.data?.data),
   getRevisionStats: () => apiClient.get('/api/smart-revision/stats').then(r => r.data?.data),
   getSocraticHint: (data) => apiClient.post('/api/ai/mentor/socratic-hint', data).then(r => r.data?.data),

@@ -50,48 +50,90 @@ const metric = (value) =>
 
 function Analysis() {
   const { user } = useAuth();
+  const userId = user?.id ?? user?._id;
+  return (
+    <AnalysisContent
+      key={userId == null ? "guest" : `user:${userId}`}
+      user={user}
+      userId={userId}
+    />
+  );
+}
+
+function AnalysisContent({ user, userId }) {
   const [activeTab, setActiveTab] = useState("overview");
   const [loading, setLoading] = useState(true);
   const [attemptRows, setAttemptRows] = useState([]);
 
   const [serverAnalytics, setAnalytics] = useState(null);
-  const userId = user?.id ?? user?._id;
+  const [refreshing, setRefreshing] = useState(false);
+  const [historyPending, setHistoryPending] = useState(true);
   const profileAnalytics = user?.analytics;
   const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setLoadError(false);
-    setAnalytics(null);
-    setAttemptRows([]);
+    let latestRequest = 0;
     if (!userId) {
       setLoading(false);
       return undefined;
     }
 
     const load = async () => {
-      const [summary, history] = await Promise.allSettled([
-        getUserAnalytics({ userId, includeDaily: true }),
-        userAPI.getAttempts(),
+      const request = ++latestRequest;
+      const current = () => active && request === latestRequest;
+      setRefreshing(true);
+      setHistoryPending(true);
+      setLoadError(false);
+      const settle = async (promise, update, warning, done) => {
+        try {
+          const value = await promise;
+          if (current()) {
+            update(value);
+          }
+        } catch {
+          if (current()) {
+            setLoadError(true);
+            logger.warn(warning);
+          }
+        } finally {
+          if (current()) done?.();
+        }
+      };
+      await Promise.all([
+        settle(
+          getUserAnalytics({ userId, includeDaily: true }),
+          (value) => {
+            setAnalytics(value);
+            // The canonical summary covers the KPIs, subjects and day-level
+            // chart. History is only a supplement and may contain only one page.
+            if (value && typeof value === "object" && !Array.isArray(value))
+              setLoading(false);
+          },
+          "Could not load performance analytics",
+        ),
+        settle(
+          userAPI.getAttempts({ dedup: false }),
+          (response) => {
+            const payload = response?.data;
+            const attempts = payload?.data ?? payload;
+            setAttemptRows(Array.isArray(attempts) ? attempts : []);
+          },
+          "Could not load attempt history",
+          () => setHistoryPending(false),
+        ),
       ]);
-      if (!active) return;
-      if (summary.status === "fulfilled") setAnalytics(summary.value);
-      else logger.warn("Could not load performance analytics");
-      if (history.status === "fulfilled") {
-        const payload = history.value?.data;
-        const attempts = payload?.data ?? payload;
-        setAttemptRows(Array.isArray(attempts) ? attempts : []);
-      } else logger.warn("Could not load attempt history");
-      setLoadError(
-        summary.status === "rejected" || history.status === "rejected",
-      );
-      setLoading(false);
+      if (current()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     };
 
     void load();
+    window.addEventListener("trstprep:data-invalidated", load);
     return () => {
       active = false;
+      window.removeEventListener("trstprep:data-invalidated", load);
     };
   }, [userId]);
 
@@ -776,6 +818,11 @@ function Analysis() {
       </AnimatedHero>
 
       <div className="max-w-7xl mx-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6">
+        {refreshing && (
+          <p role="status" className="text-sm text-gray-600 dark:text-gray-300">
+            Remaining performance data is loading. Values may update.
+          </p>
+        )}
         {/* Sticky Mobile/Desktop Tab Navigation Bar (Full Width) */}
         <div className="sticky top-14 sm:top-16 z-20 -mx-3.5 sm:mx-0 px-3.5 sm:px-0 py-2 sm:py-2.5 bg-gray-50/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-200/80 dark:border-gray-800">
           <div className="w-full grid grid-cols-4 gap-1 sm:gap-2 p-1 sm:p-1.5 bg-gray-200/80 dark:bg-gray-800/90 rounded-2xl border border-gray-300/60 dark:border-gray-700/60 shadow-xs">
@@ -989,6 +1036,13 @@ function Analysis() {
                       </Link>
                     );
                   })
+                ) : historyPending ? (
+                  <p
+                    role="status"
+                    className="text-sm text-gray-500 dark:text-gray-400"
+                  >
+                    Loading recent tests…
+                  </p>
                 ) : (
                   <div className="text-center py-8 text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-900/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
                     <p className="text-xs sm:text-sm">No recent tests yet</p>

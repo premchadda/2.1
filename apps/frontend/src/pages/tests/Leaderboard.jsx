@@ -92,6 +92,8 @@ import { getAvatarGradient } from "@trstprep/shared-config";
 
 export default function Leaderboard() {
   const { user, socket, on } = useAuth();
+  const userId = user?.id ?? user?._id;
+  const accountKey = userId == null ? null : String(userId);
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState("");
   const [activeCategory, setActiveCategory] = useState("overall");
@@ -162,8 +164,8 @@ export default function Leaderboard() {
     isLoading: loadingLeaderboard,
     refetch: refetchLeaderboard,
   } = useQuery({
-    queryKey: ["leaderboard", getLeaderboardParams],
-    queryFn: async () => {
+    queryKey: ["leaderboard", getLeaderboardParams, accountKey],
+    queryFn: async ({ signal }) => {
       const queryParams = new URLSearchParams();
       Object.entries(getLeaderboardParams).forEach(([key, value]) => {
         if (value !== null && value !== undefined)
@@ -171,6 +173,7 @@ export default function Leaderboard() {
       });
       const res = await api.get(
         `/api/intelligence/leaderboard?${queryParams.toString()}`,
+        { signal },
       );
       return res.data?.data || { entries: [], total: 0 };
     },
@@ -184,40 +187,42 @@ export default function Leaderboard() {
     // submit-time invalidation in TestInterface actually covers this consumer
     // too. It used to be the separate ["user-streak"], which was never
     // invalidated, leaving this tile stale for up to its full 5min staleTime.
-    queryKey: ["intelligence-streak"],
-    queryFn: async () => {
-      const res = await api.get("/api/intelligence/streak");
+    queryKey: ["intelligence-streak", accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/intelligence/streak", { signal });
       const data = res.data?.data || {};
       return {
         current: data.currentStreak ?? 0,
         longest: data.bestStreak ?? 0,
       };
     },
-    enabled: Boolean(hasAccess && !!user),
+    enabled: Boolean(hasAccess && accountKey !== null),
     staleTime: 1000 * 60 * 5,
   });
 
   // Performance analytics query
   const { data: perfData, isLoading: _loadingPerf } = useQuery({
-    queryKey: ["intelligence-performance", period],
-    queryFn: async () => {
+    queryKey: ["intelligence-performance", period, accountKey],
+    queryFn: async ({ signal }) => {
       const p =
         period === "week" ? "week" : period === "month" ? "month" : "all";
-      const res = await api.get(`/api/intelligence/performance?period=${p}`);
+      const res = await api.get(`/api/intelligence/performance?period=${p}`, {
+        signal,
+      });
       return res.data?.data || {};
     },
-    enabled: Boolean(hasAccess && !!user && tab === "overview"),
+    enabled: Boolean(hasAccess && accountKey !== null && tab === "overview"),
     staleTime: 1000 * 60 * 5,
   });
 
   // User attempts query
   const { data: attemptsData = [], isLoading: _loadingAttempts } = useQuery({
-    queryKey: ["user-attempts"],
-    queryFn: async () => {
-      const res = await api.get("/api/users/attempts");
+    queryKey: ["user-attempts", userId],
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/users/attempts", { signal });
       return res.data?.data || [];
     },
-    enabled: Boolean(hasAccess && !!user && tab === "tests"),
+    enabled: Boolean(hasAccess && accountKey !== null && tab === "tests"),
     staleTime: 1000 * 60 * 5,
   });
 

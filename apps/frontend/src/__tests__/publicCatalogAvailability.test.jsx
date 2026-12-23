@@ -39,8 +39,13 @@ vi.mock("../shared/components", () => ({
   TestCard: ({ test }) => <span>{test.title}</span>,
 }));
 
+// Model the shared hook's eager network behavior so reintroducing it
+// alongside the page's direct stage request fails the request-count test.
 vi.mock("../shared/hooks/useStages", () => ({
-  useStages: () => ({ stages: [] }),
+  useStages: () => {
+    void api.get("/api/stages").catch(() => {});
+    return { stages: [] };
+  },
 }));
 vi.mock("../pages/tests/components/TestDetailsSidebar", () => ({
   default: () => null,
@@ -49,7 +54,11 @@ vi.mock("../pages/tests/components/TestDetailsSidebar", () => ({
 const renderSeries = () =>
   render(
     <HelmetProvider>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
         <MemoryRouter initialEntries={["/test-series/test-series"]}>
           <Routes>
             <Route path="/test-series/:seriesId" element={<TestDetails />} />
@@ -170,7 +179,9 @@ describe("published catalog presentation", () => {
   it("renders the series without waiting for auxiliary catalog, rankings or analytics", async () => {
     const pending = new Promise(() => {});
     api.get.mockRejectedValue(new Error("Stages unavailable"));
-    catalog.getExamCategories.mockRejectedValueOnce(new Error("Exam categories unavailable"));
+    catalog.getExamCategories.mockRejectedValueOnce(
+      new Error("Exam categories unavailable"),
+    );
     catalog.getTestSeries.mockReturnValue(pending);
     catalog.getTopPerformers.mockReturnValue(pending);
     catalog.getUserAnalytics.mockReturnValue(pending);
@@ -186,13 +197,26 @@ describe("published catalog presentation", () => {
       { id: 12, name: "Mock Tests", slug: "mock-tests", isActive: true },
     ]);
     catalog.getTestsBySeriesId.mockResolvedValue([
-      { id: 42, title: "Actual published test", testCategoryId: 12, type: "Free", status: "published" },
+      {
+        id: 42,
+        title: "Actual published test",
+        testCategoryId: 12,
+        type: "Free",
+        status: "published",
+      },
     ]);
 
     renderSeries();
-    expect(await screen.findByRole("heading", { name: "Published series" })).toBeInTheDocument();
-    expect(await screen.findByText("Actual published test")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Published series" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Actual published test"),
+    ).toBeInTheDocument();
     expect(catalog.getTestsBySeriesId).toHaveBeenCalledWith(17);
+    expect(
+      api.get.mock.calls.filter(([url]) => url === "/api/stages"),
+    ).toHaveLength(1);
   });
 
   it("separates unavailable test data from an empty or missing series, and retries", async () => {
@@ -208,24 +232,44 @@ describe("published catalog presentation", () => {
       category: "ssc",
       totalTests: 0,
     });
-    catalog.getTestsBySeriesId.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce([]);
+    catalog.getTestsBySeriesId
+      .mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValueOnce([]);
 
     renderSeries();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load this test series");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn’t load this test series",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("heading", { name: "Published series" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Published series" }),
+    ).toBeInTheDocument();
     expect(catalog.getTestsBySeriesId).toHaveBeenCalledTimes(2);
   });
 
   it("does not replace absent assessment metrics or real zeroes with defaults", () => {
     expect(mapTestToFrontend({ id: 1 })).toMatchObject({
-      duration: null, totalMarks: null, marksPerQuestion: null, negativeMarks: null,
+      duration: null,
+      totalMarks: null,
+      marksPerQuestion: null,
+      negativeMarks: null,
     });
-    expect(mapTestToFrontend({ id: 1, marksPerQuestion: "0", negative_marking: "0", total_marks: 0 })).toMatchObject({
-      totalMarks: 0, marksPerQuestion: 0, negativeMarking: false, negativeMarks: 0,
+    expect(
+      mapTestToFrontend({
+        id: 1,
+        marksPerQuestion: "0",
+        negative_marking: "0",
+        total_marks: 0,
+      }),
+    ).toMatchObject({
+      totalMarks: 0,
+      marksPerQuestion: 0,
+      negativeMarking: false,
+      negativeMarks: 0,
     });
     expect(mapTestToFrontend({ id: 1, negative_marking: true })).toMatchObject({
-      negativeMarking: true, negativeMarks: null,
+      negativeMarking: true,
+      negativeMarks: null,
     });
   });
 

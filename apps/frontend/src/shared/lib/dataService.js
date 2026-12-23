@@ -1,3 +1,4 @@
+import { decodeStudyHierarchy } from "./studyHierarchy.js";
 // Consolidated Data Service - Barrel module re-exporting all domain APIs
 import {
   mapTestSeriesToFrontend,
@@ -270,12 +271,24 @@ class DataService {
     // is sent automatically via withCredentials. We attempt the fetch and let
     // the 401 handler return null for anonymous visitors instead of gating on
     // a non-existent `token` key.
-    const key = this.cache.generateUserKey(userId || "me", "/users/analytics", params);
+    const key = this.cache.generateUserKey(
+      userId || "me",
+      "/users/analytics",
+      params,
+    );
     return this.fetchWithCache(
       key,
       async () => {
         try {
-          const response = await userAPI.getAnalytics(params ? { params } : undefined);
+          // The upper cache/in-flight key already includes the explicit
+          // account. Do not let a URL-only transport request cross that key.
+          const response = await userAPI.getAnalytics(
+            userId != null
+              ? { ...(params ? { params } : {}), dedup: false }
+              : params
+                ? { params }
+                : undefined,
+          );
           return response.data?.data || response.data || null;
         } catch (err) {
           if (getErrorStatus(err) === 401) return null;
@@ -392,15 +405,26 @@ class DataService {
           const data = response.data?.data || response.data;
           if (data) return mapTestSeriesToFrontend(data);
         } catch (error) {
-          if (getErrorStatus(error) !== 404 && !(error instanceof NotFoundError)) {
+          if (
+            getErrorStatus(error) !== 404 &&
+            !(error instanceof NotFoundError)
+          ) {
             throw error;
           }
           const allSeries = await this.getTestSeries(options);
           const idLower = String(id).toLowerCase().trim();
-          return allSeries.find((series) =>
-            [series.id, series.slug, series.public_id, series.publicId, series._id, series.dbId]
-              .some((value) => String(value ?? "").toLowerCase() === idLower),
-          ) ?? null;
+          return (
+            allSeries.find((series) =>
+              [
+                series.id,
+                series.slug,
+                series.public_id,
+                series.publicId,
+                series._id,
+                series.dbId,
+              ].some((value) => String(value ?? "").toLowerCase() === idLower),
+            ) ?? null
+          );
         }
         return null;
       },
@@ -508,7 +532,9 @@ class DataService {
       key,
       async () => {
         const response = await studyAPI.getById(id, { chapter });
-        return response.data?.data || response.data || null;
+        return decodeStudyHierarchy(
+          response.data?.data || response.data || null,
+        );
       },
       {
         ttl: this.cache.defaultTTL,
@@ -656,7 +682,9 @@ export const getLeaderboard = async (seriesId, timeFilter) => {
   if (timeFilter && timeFilter !== "all") {
     params.set("timeFilter", timeFilter);
   }
-  const response = await apiClient.get(`/api/leaderboards?${params.toString()}`);
+  const response = await apiClient.get(
+    `/api/leaderboards?${params.toString()}`,
+  );
   const rankings = response.data?.data;
   return Array.isArray(rankings) ? rankings : [];
 };
@@ -679,7 +707,8 @@ export const getIntelligenceLeaderboard = async (params = {}) => {
 };
 
 // User streak data
-export const getUserStreak = () => apiClient.get("/api/intelligence/streak");
+export const getUserStreak = (config) =>
+  apiClient.get("/api/intelligence/streak", config);
 
 // Top performers across all tests — single implementation, aliased for backward compat
 export const getTopPerformers = (limit = 10, seriesId = null) => {
