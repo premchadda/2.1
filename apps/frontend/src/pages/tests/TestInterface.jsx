@@ -17,10 +17,16 @@ import {
 import { logger } from "@trstprep/shared-config";
 import { claimFreshAttemptHandoff } from "../../shared/utils/attemptStartHandoff.js";
 import {
+  readReviewNavigation,
+  reviewHref,
+  withResultAttempt,
+} from "../../shared/utils/resultNavigation.js";
+import {
   useParams,
   useNavigate,
   useLocation,
   useNavigationType,
+  Navigate,
 } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Helmet } from "react-helmet-async";
@@ -412,6 +418,50 @@ export function findSectionDeadline(deadlines, label) {
 }
 
 function TestInterface() {
+  const location = useLocation();
+  const { user } = useAuth();
+  const review =
+    Boolean(location.state?.reviewMode) ||
+    location.pathname.endsWith("/review") ||
+    location.pathname.startsWith("/test-review/");
+  const selected = readReviewNavigation(location.search, location.state);
+  if (
+    review &&
+    selected.attemptId &&
+    !selected.invalid &&
+    !new URLSearchParams(location.search).has("attemptId")
+  ) {
+    return (
+      <Navigate
+        replace
+        to={
+          reviewHref(location.pathname, {
+            attemptId: selected.attemptId,
+            initialQuestionIndex: selected.initialQuestionIndex,
+            initialFilter: selected.initialFilter,
+          }) + location.hash
+        }
+        state={location.state}
+      />
+    );
+  }
+  return (
+    <TestInterfaceContent
+      key={
+        review
+          ? JSON.stringify([
+              location.pathname,
+              location.search,
+              location.key,
+              user?.id ?? user?._id,
+            ])
+          : "assessment"
+      }
+    />
+  );
+}
+
+function TestInterfaceContent() {
   const routeParams = useParams();
   const testId = routeParams.testId;
   const seriesId = routeParams.seriesSlug || routeParams.seriesId;
@@ -425,7 +475,21 @@ function TestInterface() {
     location.pathname.endsWith("/review") ||
     location.pathname.startsWith("/test-review/");
   const reviewMode = Boolean(location.state?.reviewMode) || isReviewRoute;
-  const reviewResultData = location.state?.resultData || null;
+  const selectedReview = readReviewNavigation(location.search, location.state);
+  const reviewOwner = user?.id ?? user?._id;
+  // Preload only from the current account's successful navigation and matching
+  // attempt. Copied/reopened URLs must pass the protected result API.
+  const reviewResultData =
+    reviewMode &&
+    navigationType === "PUSH" &&
+    selectedReview.attemptId &&
+    !selectedReview.invalid &&
+    reviewOwner != null &&
+    String(reviewOwner) === String(location.state?.reviewOwnerId) &&
+    String(location.state?.resultData?.attemptId) === selectedReview.attemptId
+      ? location.state.resultData
+      : null;
+  const [reviewRetry, setReviewRetry] = useState(0);
   const sectionalTimerParam = new URLSearchParams(location.search).get(
     "sectionalTimer",
   );
@@ -542,7 +606,7 @@ function TestInterface() {
   });
   const [showPalette, setShowPalette] = useState(false);
   const [reviewFilter, setReviewFilter] = useState(() =>
-    normalizeInitialReviewFilter(location.state?.initialFilter),
+    normalizeInitialReviewFilter(selectedReview.initialFilter),
   );
   const [language, setLanguage] = useState(() => {
     const saved = localStorage.getItem("trstprep_language");
@@ -754,10 +818,8 @@ function TestInterface() {
     setQuestionTimers({});
     setSummarySectionTimers(null);
     setShowSubmitSummary(false);
-    setReviewFilter(
-      normalizeInitialReviewFilter(location.state?.initialFilter),
-    );
-  }, [testId, reviewMode, location.state?.initialFilter]);
+    setReviewFilter(normalizeInitialReviewFilter(selectedReview.initialFilter));
+  }, [testId, reviewMode, location.key]);
 
   const configuredSectionalTimer = Boolean(
     test?.sectionalTimerEnabled ||
@@ -914,15 +976,17 @@ function TestInterface() {
     )
       return;
     setLoading(true);
+    if (reviewMode) setIsError(false);
     const fetchData = async () => {
       try {
         // --- Review Mode: use state data or fetch from API ---
         if (reviewMode) {
+          if (selectedReview.invalid) throw new Error("Invalid attempt ID");
           let rawResultData = reviewResultData;
 
           // If no resultData in state, fetch from the API
           if (!rawResultData?.questions?.length) {
-            const attemptId = location.state?.attemptId;
+            const attemptId = selectedReview.attemptId;
             const endpoint = attemptId
               ? `/api/tests/${testId}/result/${attemptId}`
               : `/api/tests/${testId}/result`;
@@ -932,6 +996,13 @@ function TestInterface() {
             rawResultData = response.data?.data || response.data;
           }
 
+          if (controller.signal.aborted) return;
+          if (
+            selectedReview.attemptId?.startsWith("att_") &&
+            rawResultData?.attemptId != null &&
+            String(rawResultData.attemptId) !== selectedReview.attemptId
+          )
+            throw new Error("The returned result belongs to another attempt");
           if (rawResultData?.questions?.length) {
             const mappedQuestions = rawResultData.questions.map((q, index) => {
               const rawSection = q.section || q.subject || "General";
@@ -1056,10 +1127,10 @@ function TestInterface() {
             setMarkedForReview(markedSet);
 
             const initialFilterList = normalizeInitialReviewFilter(
-              location.state?.initialFilter,
+              selectedReview.initialFilter,
             );
             setReviewFilter(initialFilterList);
-            const rawInitialIdx = location.state?.initialQuestionIndex;
+            const rawInitialIdx = selectedReview.initialQuestionIndex;
             const hasExplicitIndex =
               rawInitialIdx !== undefined &&
               rawInitialIdx !== null &&
@@ -1396,7 +1467,7 @@ function TestInterface() {
         if (!controller.signal.aborted && accountKey != null)
           initializedAttemptRef.current = initKey;
       } catch (error) {
-        if (isCancel(error)) return;
+        if (controller.signal.aborted || isCancel(error)) return;
         // The shared-config apiClient interceptor maps all HTTP error responses to
         // typed error classes (AuthenticationError, ValidationError, etc.). The
         // original axios response object is NOT preserved — use error.status
@@ -1437,13 +1508,20 @@ function TestInterface() {
           // Session expired or unauthenticated — send to login with return path
           navigate("/login", {
             state: {
-              from: `/${seriesId}/tests/${testId}`,
+              from: reviewMode
+                ? location.pathname + location.search
+                : `/${seriesId}/tests/${testId}`,
               message: data?.message || "Please login to access this test",
             },
           });
           return;
         }
         if (status === 403) {
+          if (reviewMode && user) {
+            setIsError(true);
+            setErrorMessage(data?.message || "Access denied for this review");
+            return;
+          }
           const msg = (data?.message || error?.message || "").toLowerCase();
           const isProRequired = Boolean(
             data?.requiresPro ||
@@ -1469,7 +1547,9 @@ function TestInterface() {
           } else if (!user) {
             navigate("/login", {
               state: {
-                from: `/${seriesId}/tests/${testId}`,
+                from: reviewMode
+                  ? location.pathname + location.search
+                  : `/${seriesId}/tests/${testId}`,
                 message: data?.message || "Please login to access this test",
               },
             });
@@ -1495,6 +1575,7 @@ function TestInterface() {
     accountKey,
     navigationType,
     location.key,
+    reviewRetry,
   ]);
 
   // Timer
@@ -3109,10 +3190,16 @@ function TestInterface() {
           response.data?.data,
         );
       }
-      navigate(`/${targetSeriesSlug}/tests/${targetTestId}/result`, {
-        replace: true,
-        state: { attemptId: submittedAttemptId },
-      });
+      navigate(
+        withResultAttempt(
+          `/${targetSeriesSlug}/tests/${targetTestId}/result`,
+          submittedAttemptId,
+        ),
+        {
+          replace: true,
+          state: { attemptId: submittedAttemptId },
+        },
+      );
       // Profile metadata is not part of the confirmed result. Keep it fresh
       // without holding navigation or changing a saved submission into an error.
       if (refreshUser) {
@@ -3423,7 +3510,11 @@ function TestInterface() {
             An error occurred while loading the test.
           </p>
           <button
-            onClick={() => setIsError(false)}
+            onClick={() =>
+              reviewMode
+                ? setReviewRetry((prev) => prev + 1)
+                : setIsError(false)
+            }
             className="bg-indigo-600 text-white px-6 py-3 rounded-md hover:bg-indigo-500 transition focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             Retry
