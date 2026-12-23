@@ -42,6 +42,7 @@ import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { queryStudyMediaScope } from "./study-media-scope.js";
+import { queryStudyStructure } from "./study-structure.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   registerStudyCacheReset,
@@ -766,22 +767,6 @@ function mapPdfForClient(p, canAccessPro = false) {
   };
 }
 
-function dedupeMediaRows(rows) {
-  const seen = new Set();
-  const out = [];
-  for (const row of rows) {
-    const id = row.id ?? row._id;
-    if (id == null) {
-      out.push(row);
-      continue;
-    }
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push(row);
-  }
-  return out;
-}
-
 async function loadSubjectMediaBundle(
   dbHelpers,
   subject,
@@ -849,62 +834,10 @@ async function resolveSubjectContent(
     };
   }
 
-  // Standalone study_materials (subject_id IS NULL) resolve chapters by studyMaterialId
-  // so numeric IDs 1..4 never collide with subjects.id.
-  const [allUnits, subjectChapters, materialChapters] =
-    subject.isStandaloneStudyMaterial
-      ? [
-          [],
-          [],
-          await dbHelpers.find("chapters", {
-            studyMaterialId: subject.studyMaterialId,
-            isActive: true,
-          }),
-        ]
-      : await Promise.all([
-          dbHelpers.find("units", { subjectId, isActive: true }),
-          dbHelpers.find("chapters", { subjectId, isActive: true }),
-          subject.studyMaterialId != null
-            ? dbHelpers.find("chapters", {
-                studyMaterialId: subject.studyMaterialId,
-                isActive: true,
-              })
-            : Promise.resolve([]),
-        ]);
-
+  const { units, chapters, topics, chapterIdCandidates } =
+    await queryStudyStructure(dbHelpers, subject);
   const taxonomyReadyAt = performance.now();
-  const allChapters = dedupeMediaRows([
-    ...(subjectChapters || []),
-    ...(materialChapters || []),
-  ]);
 
-  const units = allUnits.filter(
-    (u) => u.isDeleted !== true && u.is_deleted !== true,
-  );
-
-  const chapters = allChapters.filter(
-    (c) => c.isDeleted !== true && c.is_deleted !== true,
-  );
-
-  const chapterIdCandidates = [
-    ...new Set(
-      chapters.flatMap((c) =>
-        [c.id, c._id].filter((v) => v != null && v !== ""),
-      ),
-    ),
-  ];
-  const allTopics =
-    chapterIdCandidates.length > 0
-      ? await dbHelpers.find("topics", {
-          chapterId: { $in: chapterIdCandidates },
-          isActive: true,
-        })
-      : [];
-  const topics = allTopics.filter(
-    (t) => t.isDeleted !== true && t.is_deleted !== true,
-  );
-
-  const topicsReadyAt = performance.now();
   const topicIds = topics
     .map((topic) => topic.id ?? topic._id)
     .filter((id) => id != null && id !== "");
@@ -1015,9 +948,8 @@ async function resolveSubjectContent(
     // Aggregate durations only; no learner IDs, question or note contents.
     logger.info(
       {
-        structureMs: Math.round(taxonomyReadyAt - startedAt),
-        topicsMs: Math.round(topicsReadyAt - taxonomyReadyAt),
-        mediaMs: Math.round(mediaReadyAt - topicsReadyAt),
+        structureAndTopicsMs: Math.round(taxonomyReadyAt - startedAt),
+        mediaMs: Math.round(mediaReadyAt - taxonomyReadyAt),
         hierarchyMs: Math.round(finishedAt - mediaReadyAt),
         durationMs: Math.round(finishedAt - startedAt),
         chapters: chapters.length,
