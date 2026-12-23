@@ -169,26 +169,49 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
         ],
       })[collection] || [],
   );
-  mockPoolQuery.mockImplementation(async (sql) => ({
-    rows: sql.includes("FROM subject_chapters")
-      ? [
+  mockPoolQuery.mockImplementation(async (sql) => {
+    // Production subject_videos links through material/chapter/topic only.
+    // Simulate PostgreSQL rejecting a nonexistent projected column.
+    if (sql.includes("FROM subject_videos")) {
+      if (/\bsubject_id\b/.test(sql)) {
+        throw Object.assign(new Error("column subject_id does not exist"), {
+          code: "42703",
+        });
+      }
+      return {
+        rows: [
+          { id: 1, chapter_id: 101, study_material_id: null },
+          { id: 2, topic_id: 1001, study_material_id: null },
+          { id: 3, chapter_id: 102, study_material_id: null },
+        ],
+      };
+    }
+    if (sql.includes("FROM subject_chapters")) {
+      return {
+        rows: [
           { id: 101, subject_id: 4, study_material_id: 4 },
           { id: 102, subject_id: 8, study_material_id: 4 },
-        ]
-      : [],
-  }));
+        ],
+      };
+    }
+    if (sql.includes("FROM subject_topics")) {
+      return { rows: [{ id: 1001, chapter_id: 101 }] };
+    }
+    return { rows: [] };
+  });
   const response = await fetch(base);
   expect(response.status).toBe(200);
   const { data } = await response.json();
   expect(
-    data.map(({ title, subjectGroup, chapters }) => [
+    data.map(({ title, subjectGroup, chapters, videos }) => [
       title,
       subjectGroup,
       chapters,
+      videos,
     ]),
   ).toEqual([
-    ["History", "General Knowledge", 1],
-    ["Physics", "General Science", 1],
+    ["History", "General Knowledge", 1, 2],
+    ["Physics", "General Science", 1, 1],
   ]);
 });
 

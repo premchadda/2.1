@@ -24,15 +24,8 @@ export default function SectionWiseScorecard({
     (sum, s) => sum + (Number(s.timeSpent) || 0),
     0,
   );
-  const resolvedTotalTime =
-    totalTimeAllSections > 0
-      ? totalTimeAllSections
-      : (result?.answeringTimeSeconds ??
-        result?.timeSpent ??
-        result?.timeTaken ??
-        0);
-  const timeColumnLabel =
-    result?.answeringTimeSeconds != null ? "Answering Time" : "Time";
+  const resolvedTotalTime = totalTimeAllSections;
+  const timeColumnLabel = "Section Time";
 
   const overallMaxScore =
     getRecordedMaxScore(result) ??
@@ -59,7 +52,7 @@ export default function SectionWiseScorecard({
                 Section-Wise Scorecard
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Score, attempt split, accuracy &amp; time per section
+                Score, attempt split, accuracy &amp; recorded time per section
               </p>
             </div>
           </div>
@@ -67,6 +60,11 @@ export default function SectionWiseScorecard({
             {Object.keys(subjectBreakdown).length} Sections
           </span>
         </div>
+
+        <p className="px-3.5 sm:px-5 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
+          Section time totals only the recorded time attributed to sections. It
+          may differ from overall answering time.
+        </p>
 
         {/* Part / module rollup (only when section paths are nested) */}
         {sectionPathRollup?.some((row) => row.depth > 0) && (

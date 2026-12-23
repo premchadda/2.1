@@ -262,3 +262,70 @@ describe("createApiClient refresh handling", () => {
     localStorage.removeItem("trstprep_last_refresh_timestamp");
   });
 });
+
+describe("CSRF recovery retry", () => {
+  afterEach(() => {
+    clearCsrfToken();
+    vi.restoreAllMocks();
+  });
+  function csrfError(config, code = "INVALID_CSRF_TOKEN") {
+    const err = axiosError(config, 403, {
+      success: false,
+      code,
+      message: "Invalid CSRF token",
+    });
+    err.response.headers["x-csrf-token"] = "recovered-session-token";
+    return err;
+  }
+
+  test("retries only the explicitly rejected request once with the fresh CSRF token", async () => {
+    let calls = 0;
+    const { client } = makeClient(async (config) => {
+      calls++;
+      if (calls === 1) throw csrfError(config);
+      expect(config.headers["X-CSRF-Token"]).toBe("recovered-session-token");
+      return response(config);
+    });
+    await expect(
+      client.put("/api/tests/973/autosave", { clientSeq: 1 }),
+    ).resolves.toBeDefined();
+    expect(calls).toBe(2);
+  });
+
+  test("does not retry repeated CSRF rejection or unrelated forbidden responses", async () => {
+    for (const [code, expected] of [
+      ["INVALID_CSRF_TOKEN", 2],
+      ["PRO_REQUIRED", 1],
+    ]) {
+      let calls = 0;
+      const { client } = makeClient(async (config) => {
+        calls++;
+        throw csrfError(config, code);
+      });
+      await expect(
+        client.put("/api/tests/973/autosave", {}),
+      ).rejects.toBeDefined();
+      expect(calls).toBe(expected);
+    }
+  });
+
+  test("does not replay after session generation changes", async () => {
+    let calls = 0;
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { client } = makeClient(async (config) => {
+      calls++;
+      await gate;
+      throw csrfError(config);
+    });
+    const pending = client.put("/api/tests/973/autosave", {});
+    const checked = expect(pending).rejects.toBeDefined();
+    await vi.waitFor(() => expect(calls).toBe(1));
+    client.resetAuthState();
+    release();
+    await checked;
+    expect(calls).toBe(1);
+  });
+});

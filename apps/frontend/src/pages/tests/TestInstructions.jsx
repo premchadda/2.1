@@ -20,7 +20,10 @@ import {
   getErrorStatus,
   testsAPI,
 } from "../../shared/lib/dataService";
-import { mapTestToFrontend } from "../../shared/types/index.js";
+import {
+  mapQuestionToFrontend,
+  mapTestToFrontend,
+} from "../../shared/types/index.js";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { toast } from "react-hot-toast";
 import {
@@ -357,7 +360,12 @@ function TestInstructions() {
             Array.isArray(attempt.preloadedQuestions) &&
             attempt.preloadedQuestions.length > 0;
           const questionSet = bundled
-            ? { questions: attempt.preloadedQuestions, questionsPinned: true }
+            ? {
+                questions: attempt.preloadedQuestions.map(
+                  mapQuestionToFrontend,
+                ),
+                questionsPinned: true,
+              }
             : attempt?.attemptId
               ? await getAttemptQuestions(
                   requestTestId,

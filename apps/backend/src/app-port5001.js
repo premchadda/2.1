@@ -577,6 +577,13 @@ app.use(
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());
+// Capture a server-side receipt timestamp after parsing the complete body,
+// before rate limiting or CSRF/DB work. Network upload time is not exempt.
+app.use((req, _res, next) => {
+  req.assessmentReceivedAtMs = Date.now();
+  next();
+});
+
 // Sanitize URL to avoid leaking PII/tokens in logs (Issue #164, #83)
 morgan.token("url-sanitize", (req) =>
   redactUrlForLogging(req.originalUrl || req.url || ""),

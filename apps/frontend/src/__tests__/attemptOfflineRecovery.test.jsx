@@ -249,38 +249,59 @@ describe("Standard attempt recovery", () => {
     }
   });
 
-  it("uses the bundled pinned questions from start", async () => {
-    mocks.post.mockImplementation(async (url) =>
-      url === "/api/tests/10/start"
-        ? {
-            data: {
-              data: prior({
-                questionsPinned: true,
-                preloadedQuestions: [
-                  {
-                    ...question,
-                    questionText: "Bundled question",
-                    options: ["Bundled Alpha", "Bundled Beta"],
-                  },
-                ],
-              }),
-            },
-          }
-        : { data: { success: true, data: {} } },
-    );
-    const view = mount();
-    try {
-      expect(await screen.findByText("Bundled Alpha")).toBeInTheDocument();
-      expect(mocks.questions).not.toHaveBeenCalled();
-      expect(mocks.post).toHaveBeenCalledWith(
-        "/api/tests/10/start",
-        expect.objectContaining({ includeQuestions: true }),
-        expect.anything(),
+  it.each(["en", "hi"])(
+    "renders bundled raw questions from start in %s",
+    async (language) => {
+      localStorage.setItem("trstprep_language", language);
+      mocks.post.mockImplementation(async (url) =>
+        url === "/api/tests/10/start"
+          ? {
+              data: {
+                data: prior({
+                  questionsPinned: true,
+                  preloadedQuestions: [
+                    {
+                      id: 101,
+                      question_type: "mcq",
+                      section: "General",
+                      question_text: "Bundled question",
+                      question_text_hi: "पहला सवाल",
+                      options: ["Bundled Alpha", "Bundled Beta"],
+                      options_hi: ["पहला विकल्प", "दूसरा विकल्प"],
+                      optionIds: ["a", "b"],
+                    },
+                  ],
+                }),
+              },
+            }
+          : { data: { success: true, data: {} } },
       );
-    } finally {
-      view.unmount();
-    }
-  });
+      const view = mount();
+      try {
+        expect(
+          await screen.findByText(
+            language === "hi" ? "पहला सवाल" : "Bundled question",
+          ),
+        ).toBeInTheDocument();
+        expect(
+          await screen.findByText(
+            language === "hi" ? "पहला विकल्प" : "Bundled Alpha",
+          ),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByText("Loading question..."),
+        ).not.toBeInTheDocument();
+        expect(mocks.questions).not.toHaveBeenCalled();
+        expect(mocks.post).toHaveBeenCalledWith(
+          "/api/tests/10/start",
+          expect.objectContaining({ includeQuestions: true }),
+          expect.anything(),
+        );
+      } finally {
+        view.unmount();
+      }
+    },
+  );
 
   it("freezes answering time on the summary without extending the deadline", async () => {
     const started = Date.now();

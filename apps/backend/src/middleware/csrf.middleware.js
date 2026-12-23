@@ -252,11 +252,15 @@ export const getCsrfToken = async (authToken) => {
   const redis = getRedisClient();
   if (redis) {
     try {
-      const cached = await redis.get(`csrf:${authTokenHash}`);
-      if (cached) {
+      const key = `csrf:${authTokenHash}`;
+      const [cached, remainingTtl] = await Promise.all([
+        redis.get(key),
+        redis.pttl(key),
+      ]);
+      if (cached && remainingTtl > 0) {
         csrfTokensMemory.set(authTokenHash, {
           token: cached,
-          expiresAt: Date.now() + CSRF_TOKEN_EXPIRY_MS,
+          expiresAt: Date.now() + Math.min(remainingTtl, CSRF_TOKEN_EXPIRY_MS),
           createdAt: Date.now(),
         });
         return cached;
@@ -305,6 +309,15 @@ export const deleteCsrfToken = async (authToken) => {
     logger.warn("CSRF token deletion failed:", error.message);
   }
   csrfTokensMemory.delete(authTokenHash);
+  csrfTokensMemory.delete(`prev:${authTokenHash}`);
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      await redis.del(`csrf:${authTokenHash}`, `csrf:prev:${authTokenHash}`);
+    } catch {
+      /* Authentication independently rejects revoked sessions. */
+    }
+  }
 };
 
 // Cleanup expired CSRF tokens (run periodically)
@@ -421,6 +434,25 @@ export const extractCsrfToken = (req) => {
   );
 };
 
+const csrfBootstrap = new Map();
+async function getOrCreateCsrfToken(authToken) {
+  const key = hashAuthToken(authToken);
+  const pending = csrfBootstrap.get(key);
+  if (pending) return pending;
+  const operation = (async () => {
+    const existing = await getCsrfToken(authToken);
+    if (existing) return existing;
+    const fresh = generateCsrfToken();
+    return (await storeCsrfToken(authToken, fresh)) ? fresh : null;
+  })();
+  csrfBootstrap.set(key, operation);
+  try {
+    return await operation;
+  } finally {
+    if (csrfBootstrap.get(key) === operation) csrfBootstrap.delete(key);
+  }
+}
+
 export const validateCsrfToken = async (req, res, next) => {
   const authToken =
     req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
@@ -430,13 +462,11 @@ export const validateCsrfToken = async (req, res, next) => {
   // mutation fails because no token was ever set" bootstrapping problem.
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     if (authToken) {
-      let existingToken = await getCsrfToken(authToken);
-      if (!existingToken) {
-        existingToken = generateCsrfToken();
-        await storeCsrfToken(authToken, existingToken);
+      const existingToken = await getOrCreateCsrfToken(authToken);
+      if (existingToken) {
+        res.set("X-CSRF-Token", existingToken);
+        setCsrfCookie(res, existingToken);
       }
-      res.set("X-CSRF-Token", existingToken);
-      setCsrfCookie(res, existingToken);
     }
     return next();
   }
@@ -483,60 +513,44 @@ export const validateCsrfToken = async (req, res, next) => {
   }
 
   const storedToken = await getCsrfToken(authToken);
-  const authTokenHash = hashAuthToken(authToken);
-  const previousValid = await isRecentCsrfToken(authTokenHash, csrfToken);
-
-  if (
-    !csrfToken ||
-    (!storedToken && !previousValid) ||
-    (!csrfTokensEqual(csrfToken, storedToken) && !previousValid)
-  ) {
+  const currentValid = Boolean(
+    csrfToken && csrfTokensEqual(csrfToken, storedToken),
+  );
+  // A matching session-bound token needs no predecessor storage call.
+  const previousValid =
+    !currentValid &&
+    Boolean(storedToken && csrfToken) &&
+    (await isRecentCsrfToken(hashAuthToken(authToken), csrfToken));
+  if (!currentValid && !previousValid) {
     // Generate/fetch fresh token and send in response so client can immediately self-heal and retry
-    const recoveryToken = storedToken || generateCsrfToken();
-    if (!storedToken) {
-      await storeCsrfToken(authToken, recoveryToken);
+    const recoveryToken =
+      storedToken || (await getOrCreateCsrfToken(authToken));
+    if (!recoveryToken) {
+      return res.status(503).json({
+        success: false,
+        code: "CSRF_STORAGE_UNAVAILABLE",
+        message: "Unable to initialize request protection",
+      });
     }
+    logger.info(
+      { code: "INVALID_CSRF_TOKEN", method: req.method },
+      "[csrf] request rejected",
+    );
     res.set("X-CSRF-Token", recoveryToken);
     setCsrfCookie(res, recoveryToken);
     return res.status(403).json({
       success: false,
+      code: "INVALID_CSRF_TOKEN",
       message: "Invalid CSRF token",
     });
   }
 
-  // Rotate the token after successful validation for better security
-  // Store the old token in rolling history so concurrent/in-flight requests succeed
-  if (storedToken) {
-    const now = Date.now();
-    const rawList = csrfTokensMemory.get(`prev:${authTokenHash}`) || [];
-    const validList = (Array.isArray(rawList) ? rawList : [rawList]).filter(
-      (item) => item && item.expiresAt > now,
-    );
-
-    validList.push({
-      token: storedToken,
-      expiresAt: now + CSRF_GRACE_PERIOD_MS,
-      createdAt: now,
-    });
-    // Keep max 100 recent tokens per session
-    if (validList.length > 100) validList.shift();
-    csrfTokensMemory.set(`prev:${authTokenHash}`, validList);
-
-    const redis = getRedisClient();
-    if (redis) {
-      try {
-        await redis.sadd(`csrf:prev:${authTokenHash}`, storedToken);
-        await redis.expire(`csrf:prev:${authTokenHash}`, 300);
-      } catch (_) {
-        void _;
-      }
-    }
+  if (previousValid) {
+    res.set("X-CSRF-Token", storedToken);
+    setCsrfCookie(res, storedToken);
   }
-
-  const newToken = generateCsrfToken();
-  await storeCsrfToken(authToken, newToken);
-  res.set("X-CSRF-Token", newToken); // Send new token in response header
-  setCsrfCookie(res, newToken);
-
-  next();
+  // Synchronizer token remains bound to this auth token until its original
+  // expiry, login/refresh, or logout. Per-request rotation races concurrent
+  // saves/heartbeats and forces unnecessary remote writes.
+  return next();
 };

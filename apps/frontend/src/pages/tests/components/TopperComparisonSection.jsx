@@ -49,7 +49,7 @@ export default function TopperComparisonSection({
     const safeMaxScore = Math.max(1, Number(maxScore) || 200);
     const safeTotalQ = Math.max(1, Number(totalQuestions) || 1);
     const totalDuration = Math.max(1, Number(result?.totalTime || 3600));
-    const userTime = Number(result?.timeSpent || result?.timeTaken || 0);
+    const userTime = Number(result?.timeSpent ?? result?.timeTaken ?? 0);
 
     if (selectedScope === "overall") {
       const userRow = {
@@ -282,6 +282,13 @@ export default function TopperComparisonSection({
             </div>
           )}
 
+          {selectedScope === "overall" && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Elapsed time includes time before final submission, including the
+              submit summary. It is not answering time.
+            </p>
+          )}
+
           {/* Mobile Stacked Cards (< md) */}
           <div className="md:hidden space-y-2.5">
             {rows.map((r) => (
@@ -329,7 +336,11 @@ export default function TopperComparisonSection({
                     <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                       {r.timeSpent !== null ? fmtSec(r.timeSpent) : "—"}
                     </p>
-                    <p className="text-[9px] text-slate-400">Time</p>
+                    <p className="text-[9px] text-slate-400">
+                      {selectedScope === "overall"
+                        ? "Elapsed Time"
+                        : "Section Time"}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -346,7 +357,11 @@ export default function TopperComparisonSection({
                   <th className="py-2.5 px-1.5 w-[16%]">Accuracy</th>
                   <th className="py-2.5 px-1.5 w-[16%]">Correct</th>
                   <th className="py-2.5 px-1.5 w-[15%]">Wrong</th>
-                  <th className="py-2.5 pl-1.5 w-[15%]">Time</th>
+                  <th className="py-2.5 pl-1.5 w-[15%]">
+                    {selectedScope === "overall"
+                      ? "Elapsed Time"
+                      : "Section Time"}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
