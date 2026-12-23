@@ -94,6 +94,7 @@ jest.unstable_mockModule("../modules/tests/test.helpers.js", () => ({
   areAttemptQuestionsPinned: jest.fn(() => false),
   saveAttemptQuestionSnapshots: jest.fn(),
   prepareAttemptQuestions: jest.fn(),
+  prepareFrozenRevisionArtifact: jest.fn(async () => null),
   findAttemptByIdentifier: jest.fn(),
   findSeriesByIdentifier: jest.fn(async () => null),
   getTestSeriesId: jest.fn(() => null),

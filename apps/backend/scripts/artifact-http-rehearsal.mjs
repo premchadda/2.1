@@ -98,9 +98,9 @@ try {
   const seeded = (
     await q(
       `WITH source AS (SELECT i,ARRAY[gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text] AS ids FROM generate_series(1,$1::int) i)
- INSERT INTO questions(question_number,question_text,question_text_hi,options,options_hi,correct_option,correct_answer,marks,negative_marks,section,explanation,explanation_hi,status,type,question_type,is_active,option_ids,correct_option_ids,passage_id)
- SELECT i,'Original question '||i||' '||repeat('sample text ',20),'मूल प्रश्न '||i,ARRAY['A-'||i,'B-'||i,'C-'||i,'D-'||i],ARRAY['क-'||i,'ख-'||i,'ग-'||i,'घ-'||i],(i-1)%4,(i-1)%4,3,1,'English','Original explanation '||i||' '||repeat('sample review ',25),'मूल विवरण '||i,'published','mcq','single_correct',true,ids,ARRAY[ids[(i-1)%4+1]],CASE WHEN i<=55 THEN ($2::int[])[(i-1)/5+1] ELSE NULL END FROM source ORDER BY i RETURNING id,public_id,question_number,question_text,explanation,correct_option,correct_option_ids,passage_id`,
-      [N, passages],
+ INSERT INTO questions(series_id,question_number,question_text,question_text_hi,options,options_hi,correct_option,correct_answer,marks,negative_marks,section,explanation,explanation_hi,status,type,question_type,is_active,option_ids,correct_option_ids,passage_id)
+ SELECT $3::int,i,'Original question '||i||' '||repeat('sample text ',20),'मूल प्रश्न '||i,ARRAY['A-'||i,'B-'||i,'C-'||i,'D-'||i],ARRAY['क-'||i,'ख-'||i,'ग-'||i,'घ-'||i],(i-1)%4,(i-1)%4,3,1,'English','Original explanation '||i||' '||repeat('sample review ',25),'मूल विवरण '||i,'published','mcq','single_correct',true,ids,ARRAY[ids[(i-1)%4+1]],CASE WHEN i<=55 THEN ($2::int[])[(i-1)/5+1] ELSE NULL END FROM source ORDER BY i RETURNING id,public_id,question_number,question_text,explanation,correct_option,correct_option_ids,passage_id`,
+      [N, passages, series],
     )
   ).rows;
   await q(
