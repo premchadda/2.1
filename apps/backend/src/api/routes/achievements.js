@@ -115,7 +115,7 @@ const ACHIEVEMENT_DEFINITIONS = [
   {
     id: "consistent-performer",
     title: "Consistent Performer",
-    description: "Score above 80% in 5 consecutive tests",
+    description: "Achieve at least 80% accuracy in 5 consecutive tests",
     icon: "🎪",
     category: "performance",
     requirement: { type: "consistent_high_scores", count: 5 },
@@ -150,85 +150,135 @@ const ACHIEVEMENT_DEFINITIONS = [
   },
 ];
 
+// The database's canonical achievement_definitions.code matches each
+// public definition ID. user_achievements.achievement_id is an integer FK,
+// not this code. Always resolve earned status from persisted owner rows.
+const ACHIEVEMENT_CODES = ACHIEVEMENT_DEFINITIONS.map((def) => def.id);
+
+async function readAchievementCatalog(userId) {
+  const { rows } = await dbHelpers.pool.query(
+    `SELECT d.code, d.is_active AS definition_active, d.is_deleted AS definition_deleted,
+            u.id AS award_id, u.is_active AS award_active, u.is_deleted AS award_deleted,
+            u.earned_at
+     FROM achievement_definitions d
+     LEFT JOIN user_achievements u
+       ON u.achievement_id = d.id AND u.user_id = $1
+     WHERE d.code = ANY($2::text[])
+     ORDER BY d.id`,
+    [userId, ACHIEVEMENT_CODES],
+  );
+  const catalog = new Map();
+  for (const row of rows) {
+    const entry = catalog.get(row.code) || {
+      configured: false,
+      existing: false,
+      earned: false,
+      earnedAt: null,
+    };
+    if (row.definition_active === true && row.definition_deleted === false)
+      entry.configured = true;
+    if (row.award_id != null) {
+      // Do not resurrect inactive/deleted awards, or replace immutable earned timestamps.
+      entry.existing = true;
+      if (row.award_active === true && row.award_deleted !== true) {
+        entry.earned = true;
+        if (
+          row.earned_at &&
+          (!entry.earnedAt ||
+            new Date(row.earned_at) < new Date(entry.earnedAt))
+        ) {
+          entry.earnedAt = row.earned_at;
+        }
+      }
+    }
+    catalog.set(row.code, entry);
+  }
+  return catalog;
+}
+
+function achievementStatus(def, stats, catalog) {
+  const entry = catalog.get(def.id);
+  const value = getCurrentValue(def, stats);
+  const trackingReason =
+    value === null
+      ? [
+          "tests_completed",
+          "day_streak",
+          "accuracy",
+          "bookmarks",
+          "consistent_high_scores",
+        ].includes(def.requirement.type)
+        ? "temporarily-unavailable"
+        : "not-tracked"
+      : null;
+  const progress =
+    value === null
+      ? null
+      : Math.min(100, (value / def.requirement.count) * 100);
+  return {
+    ...def,
+    earned: entry?.earned === true,
+    earnedAt: entry?.earnedAt ?? null,
+    progress,
+    currentValue: value,
+    trackingReason,
+    claimable:
+      progress === 100 && entry?.configured === true && !entry.existing,
+  };
+}
+
 // @route   GET /api/achievements
-// @desc    Get all achievements with user progress
+// @desc    Get all achievements with user progress (read-only)
 // @access  Private
 router.get("/", async (req, res) => {
   try {
-    // Progress only depends on the badge identity/time and user stats.
-    // Run these independent owner-scoped reads together.
-    const [userAchievements, userStats] = await Promise.all([
-      dbHelpers.find(
-        "userAchievements",
-        { userId: req.user.id, isActive: true },
-        null,
-        null,
-        ["achievement_id", "earned_at"],
-      ),
+    const [catalog, userStats] = await Promise.all([
+      readAchievementCatalog(req.user.id),
       calculateUserStats(req.user.id),
     ]);
-
-    // Combine definitions with user progress
-    const achievements = ACHIEVEMENT_DEFINITIONS.map((def) => {
-      const earned = userAchievements.find((ua) => ua.achievementId === def.id);
-      const progress = calculateProgress(def, userStats);
-
-      return {
-        ...def,
-        earned: !!earned,
-        earnedAt: earned?.earnedAt || null,
-        progress: Math.min(100, progress),
-        currentValue: getCurrentValue(def, userStats),
-      };
-    });
-
-    // Calculate summary stats
-    const earnedCount = achievements.filter((a) => a.earned).length;
-    const totalCount = achievements.length;
-
+    const achievements = ACHIEVEMENT_DEFINITIONS.map((def) =>
+      achievementStatus(def, userStats, catalog),
+    );
+    const earned = achievements.filter((a) => a.earned);
     res.json({
       success: true,
       data: achievements,
       summary: {
-        earned: earnedCount,
-        total: totalCount,
-        percentage: Math.round((earnedCount / totalCount) * 100),
-        recentAchievements: userAchievements
+        earned: earned.length,
+        total: achievements.length,
+        percentage: Math.round((earned.length / achievements.length) * 100),
+        recentAchievements: earned
           .sort((a, b) => new Date(b.earnedAt) - new Date(a.earnedAt))
-          .slice(0, 5)
-          .map((ua) => ({
-            ...ACHIEVEMENT_DEFINITIONS.find((d) => d.id === ua.achievementId),
-            earnedAt: ua.earnedAt,
-          })),
+          .slice(0, 5),
       },
     });
   } catch (error) {
     logger.error("Get achievements error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
-// @route   GET /api/achievements/check
-// @desc    Check and award new achievements
-// @access  Private
-router.get("/check", async (req, res) => {
+// Old clients used a state-changing GET without CSRF protection. Never grant
+// a badge on retrieval/prefetch; the explicit button now POSTs through the
+// existing app-level CSRF middleware.
+router.get("/check", (_req, res) => {
+  res.set("Allow", "POST").status(405).json({
+    success: false,
+    message: "Use POST to check and claim achievements",
+  });
+});
+
+router.post("/check", async (req, res) => {
   try {
     const newAchievements = await checkAndAwardAchievements(req.user.id);
-
-    res.json({
-      success: true,
-      newAchievements,
-      count: newAchievements.length,
-    });
+    res.json({ success: true, newAchievements, count: newAchievements.length });
   } catch (error) {
     logger.error("Check achievements error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });
 
@@ -292,8 +342,10 @@ router.get("/leaderboard", async (req, res) => {
 async function calculateUserStats(userId) {
   const stats = {
     testsCompleted: 0,
-    totalAccuracy: 0,
+    bestAccuracy: null,
     dayStreak: 0,
+    attemptsAvailable: false,
+    bookmarksAvailable: false,
     bookmarks: 0,
     subjectTests: {},
     lastTestDate: null,
@@ -302,18 +354,17 @@ async function calculateUserStats(userId) {
 
   try {
     // The full attempt row includes every saved answer, solution, timer and
-    // question-result blob. Achievement progress only reads score/accuracy
-    // and timestamps. Keep the existing helper's owner/active predicates,
+    // question-result blob. Achievement progress only reads accuracy,
+    // answer counts and timestamps. Keep the existing helper's owner/active predicates,
     // ID order and default limit; don't transfer any of the unused blobs.
     //
-    // Await both outcomes without throwing early: previously a bookmark
-    // failure retained the attempt-derived stats, while an attempt failure
-    // returned the all-zero fallback. Preserve those same outcomes.
+    // Await both outcomes independently: if one source fails, report its
+    // progress unavailable without hiding confirmed data from the other.
     const [attemptRead, bookmarkRead] = await Promise.allSettled([
       dbHelpers.find("attempts", { userId, isCompleted: true }, null, null, [
         "accuracy",
-        "score",
-        "total_marks",
+        "correct",
+        "wrong",
         "submitted_at",
         "created_at",
       ]),
@@ -321,22 +372,30 @@ async function calculateUserStats(userId) {
         "id",
       ]),
     ]);
+    if (bookmarkRead.status === "fulfilled") {
+      stats.bookmarks = bookmarkRead.value.length;
+      stats.bookmarksAvailable = true;
+    } else {
+      logger.error("Error reading achievement bookmarks:", bookmarkRead.reason);
+    }
     if (attemptRead.status === "rejected") throw attemptRead.reason;
     const attempts = attemptRead.value;
-
+    stats.attemptsAvailable = true;
     stats.testsCompleted = attempts.length;
 
-    if (attempts.length > 0) {
-      // Calculate average accuracy (attempts.accuracy exists; fallback to score/total_marks)
-      const totalAccuracy = attempts.reduce(
-        (sum, a) =>
-          sum +
-          (parseFloat(a.accuracy) ||
-            (a.total_marks > 0 ? (a.score / a.total_marks) * 100 : 0)),
-        0,
-      );
-      stats.totalAccuracy = totalAccuracy / attempts.length;
+    // Accuracy badges promise one test, not the average across many. Zero
+    // accuracy is a real value and must not fall through to score/total marks.
+    const accuracies = attempts
+      .map(getAttemptAccuracy)
+      .filter((acc) => acc !== null);
+    stats.bestAccuracy =
+      attempts.length === 0
+        ? 0
+        : accuracies.length
+          ? Math.max(...accuracies)
+          : null;
 
+    if (attempts.length > 0) {
       // Get last test date for streak calculation
       const sortedAttempts = attempts.sort(
         (a, b) =>
@@ -355,10 +414,8 @@ async function calculateUserStats(userId) {
       let consecutiveHigh = 0;
       let maxConsecutiveHigh = 0;
       sortedAttempts.forEach((a) => {
-        const acc =
-          parseFloat(a.accuracy) ||
-          (a.total_marks > 0 ? (a.score / a.total_marks) * 100 : 0);
-        if (acc >= 80) {
+        const acc = getAttemptAccuracy(a);
+        if (acc !== null && acc >= 80) {
           consecutiveHigh++;
           maxConsecutiveHigh = Math.max(maxConsecutiveHigh, consecutiveHigh);
         } else {
@@ -367,11 +424,6 @@ async function calculateUserStats(userId) {
       });
       stats.consecutiveHighScores = maxConsecutiveHigh;
     }
-
-    // As before, leave bookmark progress at zero if this individual read
-    // failed, while preserving the successfully calculated test progress.
-    if (bookmarkRead.status === "rejected") throw bookmarkRead.reason;
-    stats.bookmarks = bookmarkRead.value.length;
   } catch (error) {
     logger.error("Error calculating user stats:", error);
   }
@@ -379,117 +431,108 @@ async function calculateUserStats(userId) {
   return stats;
 }
 
-// Helper function to calculate progress percentage
-function calculateProgress(definition, stats) {
-  const req = definition.requirement;
-
-  switch (req.type) {
-    case "tests_completed":
-      return (stats.testsCompleted / req.count) * 100;
-    case "day_streak":
-      return (stats.dayStreak / req.count) * 100;
-    case "accuracy":
-      return stats.totalAccuracy >= req.count
-        ? 100
-        : (stats.totalAccuracy / req.count) * 100;
-    case "bookmarks":
-      return (stats.bookmarks / req.count) * 100;
-    case "consistent_high_scores":
-      return (stats.consecutiveHighScores / req.count) * 100;
-    default:
-      return 0;
+function getAttemptAccuracy(attempt) {
+  const value = attempt.accuracy;
+  if (value !== null && value !== undefined && value !== "") {
+    const accuracy = Number(value);
+    if (Number.isFinite(accuracy) && accuracy >= 0 && accuracy <= 100)
+      return accuracy;
   }
+  // Fallback only to actual correct/wrong counts, never marks percentage.
+  if (attempt.correct == null || attempt.wrong == null) return null;
+  const correct = Number(attempt.correct);
+  const wrong = Number(attempt.wrong);
+  if (
+    !Number.isFinite(correct) ||
+    !Number.isFinite(wrong) ||
+    correct < 0 ||
+    wrong < 0
+  )
+    return null;
+  return correct + wrong > 0 ? (correct / (correct + wrong)) * 100 : 0;
 }
 
-// Helper function to get current value for progress
 function getCurrentValue(definition, stats) {
   const req = definition.requirement;
-
   switch (req.type) {
     case "tests_completed":
-      return stats.testsCompleted;
+      return stats.attemptsAvailable ? stats.testsCompleted : null;
     case "day_streak":
-      return stats.dayStreak;
+      return stats.attemptsAvailable ? stats.dayStreak : null;
     case "accuracy":
-      return Math.round(stats.totalAccuracy);
+      return stats.attemptsAvailable ? stats.bestAccuracy : null;
     case "bookmarks":
-      return stats.bookmarks;
+      return stats.bookmarksAvailable ? stats.bookmarks : null;
     case "consistent_high_scores":
-      return stats.consecutiveHighScores;
+      return stats.attemptsAvailable && stats.bestAccuracy !== null
+        ? stats.consecutiveHighScores
+        : null;
     default:
-      return 0;
+      // Remaining timer, night/early local timezone, comparable score
+      // improvement and historical subject membership aren't validated here.
+      // Don't advertise a made-up zero or award an untracked achievement.
+      return null;
   }
 }
 
-// Helper function to calculate day streak
+// A consecutive-day badge stays claimable after the historical streak ends.
+// Keep calendar-day semantics (as before); epoch day numbers also avoid
+// treating a daylight-saving boundary as a broken sequence.
 function calculateDayStreak(dates) {
-  if (dates.length === 0) return 0;
-
-  const uniqueDays = [
-    ...new Set(dates.map((d) => new Date(d).toDateString())),
-  ].sort((a, b) => new Date(b) - new Date(a));
-
-  if (uniqueDays.length === 0) return 0;
-
-  let streak = 1;
-  const today = new Date().toDateString();
-  const yesterday = new Date(Date.now() - 86400000).toDateString();
-
-  // Check if tested today or yesterday
-  if (uniqueDays[0] !== today && uniqueDays[0] !== yesterday) {
-    return 0;
+  const days = [
+    ...new Set(
+      dates
+        .filter((d) => d != null)
+        .map((d) => {
+          const date = new Date(d);
+          return (
+            Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) /
+            86400000
+          );
+        })
+        .filter(Number.isFinite),
+    ),
+  ].sort((a, b) => a - b);
+  let best = 0;
+  let run = 0;
+  for (let i = 0; i < days.length; i++) {
+    run = i > 0 && days[i] === days[i - 1] + 1 ? run + 1 : 1;
+    best = Math.max(best, run);
   }
-
-  for (let i = 0; i < uniqueDays.length - 1; i++) {
-    const current = new Date(uniqueDays[i]);
-    const next = new Date(uniqueDays[i + 1]);
-    const diffDays = (current - next) / (1000 * 60 * 60 * 24);
-
-    if (diffDays === 1) {
-      streak++;
-    } else {
-      break;
-    }
-  }
-
-  return streak;
+  return best;
 }
 
-// Helper function to check and award achievements
+// Explicit, retry-safe claim. The database enforces numeric FK and unique
+// (user_id, achievement_id). ON CONFLICT DO NOTHING preserves earned timestamps
+// even if concurrent requests attempt to claim the same badge.
 async function checkAndAwardAchievements(userId) {
-  const newAchievements = [];
-
-  try {
-    const stats = await calculateUserStats(userId);
-    const existingAchievements = await dbHelpers.find("userAchievements", {
-      userId,
-      isActive: true,
-    });
-
-    const earnedIds = existingAchievements.map((ea) => ea.achievementId);
-
-    for (const def of ACHIEVEMENT_DEFINITIONS) {
-      if (earnedIds.includes(def.id)) continue;
-
-      const progress = calculateProgress(def, stats);
-
-      if (progress >= 100) {
-        // Award achievement
-        await dbHelpers.insertOne("userAchievements", {
-          userId,
-          achievementId: def.id,
-          earnedAt: new Date().toISOString(),
-          isActive: true,
-        });
-
-        newAchievements.push(def);
-      }
-    }
-  } catch (error) {
-    logger.error("Error checking achievements:", error);
+  const [catalog, stats] = await Promise.all([
+    readAchievementCatalog(userId),
+    calculateUserStats(userId),
+  ]);
+  if (!stats.attemptsAvailable || !stats.bookmarksAvailable) {
+    throw new Error("Achievement progress is temporarily unavailable");
   }
-
-  return newAchievements;
+  if (catalog.size === 0)
+    throw new Error("Achievement catalog is not configured");
+  const eligible = ACHIEVEMENT_DEFINITIONS.filter(
+    (def) => achievementStatus(def, stats, catalog).claimable,
+  ).map((def) => def.id);
+  if (eligible.length === 0) return [];
+  const { rows } = await dbHelpers.pool.query(
+    `INSERT INTO user_achievements
+       (user_id, achievement_id, achievement_code, earned_at, is_active,
+        is_unlocked, unlocked_at, progress, progress_target)
+     SELECT $1, d.id, d.code, NOW(), true, true, NOW(), 100, 100
+     FROM achievement_definitions d
+     WHERE d.code = ANY($2::text[]) AND d.is_active = true AND d.is_deleted = false
+     ORDER BY d.id
+     ON CONFLICT (user_id, achievement_id) DO NOTHING
+     RETURNING achievement_code`,
+    [userId, eligible],
+  );
+  const claimed = new Set(rows.map((row) => row.achievement_code));
+  return ACHIEVEMENT_DEFINITIONS.filter((def) => claimed.has(def.id));
 }
 
 // @route   GET /api/achievements/xp-summary

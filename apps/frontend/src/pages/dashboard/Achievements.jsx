@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Helmet } from "react-helmet-async";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
@@ -23,6 +23,18 @@ import {
 
 export default function Achievements() {
   const { user } = useAuth();
+  const ownerId = user?.id ?? user?._id;
+  return (
+    <AchievementView
+      key={ownerId == null ? "guest" : String(ownerId)}
+      user={user}
+    />
+  );
+}
+
+function AchievementView({ user }) {
+  const ownerRequest = useRef(null);
+  const hasAccount = Boolean(user);
   const [achievements, setAchievements] = useState([]);
   const [summary, setSummary] = useState({
     earned: 0,
@@ -36,20 +48,21 @@ export default function Achievements() {
 
   useEffect(() => {
     const controller = new AbortController();
-    if (user) {
+    ownerRequest.current = controller;
+    if (hasAccount) {
       fetchAchievements(controller.signal);
     } else {
       setLoading(false);
     }
     return () => controller.abort();
-  }, [user]);
+  }, [hasAccount]);
 
   const fetchAchievements = async (signal) => {
     try {
       setLoading(true);
       setError(null);
 
-      const response = await getAchievements();
+      const response = await getAchievements({ signal });
       if (signal?.aborted) return;
       const payload = response.data || {};
       setAchievements(payload.data || []);
@@ -72,9 +85,14 @@ export default function Achievements() {
   };
 
   const checkNewAchievements = async () => {
+    const signal = ownerRequest.current?.signal;
+    if (checking || !signal || signal.aborted) return;
     try {
       setChecking(true);
-      const response = await checkAchievements();
+      const response = await checkAchievements({ signal });
+      if (signal.aborted) return;
+      if (response.data?.success !== true)
+        throw new Error("Achievement claim failed");
       const newAchievements = response.data?.newAchievements || [];
 
       if (newAchievements.length > 0) {
@@ -82,15 +100,17 @@ export default function Achievements() {
           `Congratulations! You earned ${newAchievements.length} new achievement${newAchievements.length > 1 ? "s" : ""}!`,
           { duration: 5000, icon: "🏆" },
         );
-        // Refresh achievements list
-        fetchAchievements();
       } else {
-        toast("No new achievements yet. Keep practicing!", { icon: "💪" });
+        toast("No new achievements to claim right now.", { icon: "💪" });
       }
+      // Even a conflict-safe retry may have been awarded by another tab.
+      await fetchAchievements(signal);
     } catch (err) {
+      if (signal.aborted) return;
       logger.error("Failed to check achievements:", err);
+      toast.error("Unable to check achievements. Please try again.");
     } finally {
-      setChecking(false);
+      if (!signal.aborted) setChecking(false);
     }
   };
 
@@ -415,7 +435,7 @@ export default function Achievements() {
                     aria-hidden="true"
                   />
                   <span>
-                    Locked Badges (
+                    Unearned Badges (
                     <span className="font-mono tabular-nums">
                       {lockedBadges.length}
                     </span>
@@ -429,7 +449,9 @@ export default function Achievements() {
                       style={{ "--card-index": idx }}
                       className="card-enter bg-gray-100 dark:bg-gray-800/80 p-4 rounded-xl text-center border-2 border-dashed border-gray-300 dark:border-gray-600"
                     >
-                      <div className="text-2xl sm:text-3xl mb-2 opacity-50 grayscale">
+                      <div
+                        className={`text-2xl sm:text-3xl mb-2 ${badge.claimable ? "" : "opacity-50 grayscale"}`}
+                      >
                         {badge.icon}
                       </div>
                       <h3 className="font-semibold text-gray-700 dark:text-gray-300 text-sm">
@@ -438,19 +460,37 @@ export default function Achievements() {
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">
                         {badge.description}
                       </p>
-                      <div className="mt-2">
-                        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
-                          <div
-                            className="bg-brand-start h-1.5 rounded-full"
-                            style={{ width: `${badge.progress || 0}%` }}
-                          ></div>
-                        </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
-                          {badge.requirement?.count
-                            ? `${badge.currentValue || 0} / ${badge.requirement.count}`
-                            : `${badge.currentValue || 0} earned`}
+                      {badge.trackingReason ? (
+                        <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                          {badge.trackingReason === "not-tracked"
+                            ? "Progress not tracked yet"
+                            : "Progress temporarily unavailable"}
                         </p>
-                      </div>
+                      ) : (
+                        <div className="mt-2">
+                          <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
+                            <div
+                              className="bg-brand-start h-1.5 rounded-full"
+                              style={{ width: `${badge.progress || 0}%` }}
+                            ></div>
+                          </div>
+                          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+                            {badge.requirement?.count
+                              ? `${badge.currentValue ?? 0} / ${badge.requirement.count}`
+                              : `${badge.currentValue ?? 0} earned`}
+                          </p>
+                          {badge.claimable && (
+                            <p className="mt-1 text-xs font-semibold text-green-700 dark:text-emerald-400">
+                              Ready to claim
+                            </p>
+                          )}
+                          {!badge.claimable && badge.progress === 100 && (
+                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                              Badge currently unavailable
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <span
                         className={`inline-block text-xs px-2 py-0.5 rounded-full mt-2 border ${getRarityColor(badge.category)}`}
                       >
