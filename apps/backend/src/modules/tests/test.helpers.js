@@ -467,20 +467,23 @@ export const fetchAttemptSnapshotQuestions = async (
                     'answerKey','answerOptionIds','answerKeyRevisionId',
                     'explanationHi','explanation_hi','solutionImageUrl','reviewSpeedGuidance'
                   ]) AS metadata,
-                  q.public_id, q.public_id_uuid, q.question_text_hi, q.options_hi,
+                  q.public_id, q.public_id_uuid,
+                  CASE WHEN aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb THEN q.question_text_hi END AS question_text_hi,
+                  CASE WHEN aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb THEN q.options_hi END AS options_hi,
                   p.content AS live_passage_content, p.content_hi AS live_passage_content_hi,
                   p.title AS live_passage_title
            FROM attempt_question_snapshots aqs
            LEFT JOIN questions q ON q.id = aqs.question_id
            LEFT JOIN passages p ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+             AND aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb
            WHERE aqs.attempt_id = $1
            ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
         : `SELECT aqs.*,
                 q.public_id,
                 q.public_id_uuid,
-                q.question_text_hi,
-                q.options_hi,
-                q.explanation_hi,
+                CASE WHEN aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb THEN q.question_text_hi END AS question_text_hi,
+                CASE WHEN aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb THEN q.options_hi END AS options_hi,
+                CASE WHEN aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb THEN q.explanation_hi END AS explanation_hi,
                 p.content AS live_passage_content,
                 p.content_hi AS live_passage_content_hi,
                 p.title AS live_passage_title
@@ -488,6 +491,7 @@ export const fetchAttemptSnapshotQuestions = async (
          LEFT JOIN questions q ON q.id = aqs.question_id
          LEFT JOIN passages p
            ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+           AND aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb
          WHERE aqs.attempt_id = $1
          ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`;
     const { rows } = await db.query(querySql, [attemptId]);
@@ -706,14 +710,14 @@ const mapAttemptSnapshotRows = (
         meta.passage ??
         // Never silently substitute today's edited passage for a known
         // passage whose original content cannot be recovered.
-        (meta.passageId != null || passageKey
+        (pinned || meta.passageId != null || passageKey
           ? null
           : (r.live_passage_content ?? null)),
       passageTitle:
         passageSnapshot?.title ??
         reconstructedPassage?.title ??
         meta.passageTitle ??
-        (meta.passageId != null || passageKey
+        (pinned || meta.passageId != null || passageKey
           ? null
           : (r.live_passage_title ?? null)),
       passageProvenance: passageSnapshot
@@ -724,7 +728,7 @@ const mapAttemptSnapshotRows = (
             ? "pinned"
             : meta.passageId != null || passageKey
               ? "unavailable"
-              : r.live_passage_content
+              : !pinned && r.live_passage_content
                 ? "live"
                 : null,
       passageUnavailable: Boolean(

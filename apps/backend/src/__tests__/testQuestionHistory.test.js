@@ -4,6 +4,7 @@ import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
 import { reconcileQuestionOptionIds } from "../modules/questions/questionOptionIdentity.js";
 import {
   ensureInitialRevision,
+  getLatestPublishedRevision,
   prepareInitialTestRevision,
 } from "../modules/tests/testRevisions.service.js";
 
@@ -160,8 +161,13 @@ describe("test question history", () => {
     expect(db.query).toHaveBeenCalledTimes(4);
   });
 
-  it("prepares only a summary of an existing revision and bounds repeats", async () => {
-    const row = { id: "already-published", status: "published" };
+  it("prepares a committed snapshot and bounds repeats", async () => {
+    const row = {
+      id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      status: "published",
+      snapshot_version: "123",
+      snapshot: { test: { id: 985 }, placements: [{ question_id: 14 }] },
+    };
     const client = {
       query: jest.fn(async (sql) => {
         if (sql.includes("pg_try_advisory_xact_lock"))
@@ -181,12 +187,83 @@ describe("test question history", () => {
       expect.stringContaining("FROM test_revisions"),
       "COMMIT",
     ]);
-    expect(client.query.mock.calls[2][0]).not.toContain(", snapshot");
+    expect(client.query.mock.calls[2][0]).toContain(", snapshot");
     expect(client.release).toHaveBeenCalledTimes(1);
+    const lookup = {
+      query: jest.fn().mockResolvedValue({
+        rows: [{ ...row, snapshot: null }],
+      }),
+    };
+    const cached = await getLatestPublishedRevision(lookup, 985, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(lookup.query).toHaveBeenCalledTimes(1);
+    expect(lookup.query.mock.calls[0][1]).toEqual([985, row.id, "123"]);
+    expect(lookup.query.mock.calls[0][0]).toContain("xmin::text = $3");
+    expect(cached.snapshot).toEqual(row.snapshot);
+    expect(cached.preparedSnapshotHit).toBe(true);
+    expect(JSON.stringify(cached)).not.toContain("preparedSnapshotHit");
+    cached.snapshot.placements[0].question_id = 99;
+    const reread = await getLatestPublishedRevision(lookup, 985, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(reread.snapshot).toEqual(row.snapshot);
+    const edited = {
+      ...row,
+      snapshot_version: "124",
+      snapshot: { ...row.snapshot, placements: [{ question_id: 17 }] },
+    };
+    lookup.query.mockResolvedValueOnce({ rows: [edited] });
+    const changed = await getLatestPublishedRevision(lookup, 985, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(changed.snapshot).toEqual(edited.snapshot);
+    lookup.query.mockResolvedValueOnce({ rows: [] });
+    expect(
+      await getLatestPublishedRevision(lookup, 985, {
+        includeSnapshot: true,
+        usePreparedSnapshot: true,
+      }),
+    ).toBeNull();
     expect(await prepareInitialTestRevision(pool, 986, 50101)).toMatchObject({
       prepared: false,
     });
     expect(pool.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("never caches a preparation that failed to commit", async () => {
+    const testId = 6543;
+    const row = {
+      id: "bbbbbbbb-aaaa-4ccc-8ddd-eeeeeeeeeeee",
+      snapshot_version: "444",
+      snapshot: { test: { id: testId }, placements: [] },
+    };
+    const client = {
+      query: jest.fn(async (sql) => {
+        if (sql === "COMMIT") throw new Error("commit failed");
+        if (sql.includes("pg_try_advisory_xact_lock"))
+          return { rows: [{ locked: true }] };
+        if (sql.includes("FROM test_revisions")) return { rows: [row] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    await expect(
+      prepareInitialTestRevision(
+        { connect: async () => client },
+        testId,
+        50103,
+      ),
+    ).rejects.toThrow("commit failed");
+    const db = { query: jest.fn().mockResolvedValue({ rows: [row] }) };
+    await getLatestPublishedRevision(db, testId, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(db.query.mock.calls[0][1]).toEqual([testId]);
   });
 
   it("speculative preparation yields to an active revision transaction", async () => {
@@ -239,6 +316,31 @@ describe("test question history", () => {
     expect(sanitizeQuestionForAttempt(q)).not.toHaveProperty("correctAnswer");
   });
 
+  it("never attaches a newly added live passage to a standalone pinned question", async () => {
+    const row = {
+      id: 7,
+      question_id: 13,
+      metadata: { snapshotFormat: 2, questionTextHi: null },
+      live_passage_content: "Later edit",
+      live_passage_title: "Later title",
+      live_passage_content_hi: "बाद में",
+    };
+    const db = { query: jest.fn().mockResolvedValueOnce({ rows: [row] }) };
+    const [question] = await fetchAttemptSnapshotQuestions(21, db);
+    expect(question.passage).toBeNull();
+    expect(question.passageTitle).toBeNull();
+    expect(question.passageProvenance).toBeNull();
+    const legacyDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ ...row, metadata: {} }] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const [legacy] = await fetchAttemptSnapshotQuestions(21, legacyDb);
+    expect(legacy.passage).toBe("Later edit");
+    expect(legacy.passageProvenance).toBe("live");
+  });
+
   it("reads standalone pinned questions in one query but keeps frozen passages", async () => {
     const standalone = {
       id: 7,
@@ -252,6 +354,9 @@ describe("test question history", () => {
       { id: 13 },
     ]);
     expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query.mock.calls[0][0]).toContain(
+      "aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb",
+    );
 
     const withPassage = {
       ...standalone,

@@ -202,7 +202,7 @@ export const publishTestRevision = async (
   const { rows } = await client.query(
     `INSERT INTO test_revisions (test_id, version_number, status, snapshot, changed_by)
      VALUES ($1, $2, 'published', $3, $4)
-     RETURNING id, test_id, version_number, status, created_at`,
+     RETURNING id, test_id, version_number, status, created_at${backfill && includeSnapshot ? ", xmin::text AS snapshot_version" : ""}`,
     [testId, versionNumber, serializedSnapshot, userId],
   );
   // Return the exact serialized payload to the attempt pinning caller,
@@ -213,13 +213,84 @@ export const publishTestRevision = async (
     : rows[0];
 };
 
+// Bounded process-local cache for the immutable payload prepared and COMMITTED
+// during instructions. Authorize each read against the database's current
+// published row; a republish, deletion, or even in-place DB edit cannot reuse it.
+const preparedSnapshots = new Map();
+const PREPARED_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+const PREPARED_SNAPSHOT_LIMIT = 8;
+const PREPARED_SNAPSHOT_TTL_MS = 120_000;
+let preparedSnapshotBytes = 0;
+
+function discardPreparedSnapshot(key) {
+  const cached = preparedSnapshots.get(key);
+  if (!cached) return;
+  preparedSnapshotBytes -= cached.bytes;
+  preparedSnapshots.delete(key);
+}
+
+function rememberPreparedSnapshot(testId, revision) {
+  if (!revision?.id || !revision.snapshot_version || !revision.snapshot) return;
+  const key = String(testId);
+  const serialized = JSON.stringify(revision.snapshot);
+  const bytes = Buffer.byteLength(serialized, "utf8");
+  if (bytes > PREPARED_SNAPSHOT_BYTES) return;
+  discardPreparedSnapshot(key);
+  while (
+    preparedSnapshots.size >= PREPARED_SNAPSHOT_LIMIT ||
+    preparedSnapshotBytes + bytes > PREPARED_SNAPSHOT_BYTES
+  ) {
+    discardPreparedSnapshot(preparedSnapshots.keys().next().value);
+  }
+  preparedSnapshots.set(key, {
+    id: String(revision.id),
+    version: String(revision.snapshot_version),
+    serialized,
+    bytes,
+    expiresAt: Date.now() + PREPARED_SNAPSHOT_TTL_MS,
+  });
+  preparedSnapshotBytes += bytes;
+}
+
 export const getLatestPublishedRevision = async (
   client,
   testId,
-  { includeSnapshot = false } = {},
+  { includeSnapshot = false, usePreparedSnapshot = false } = {},
 ) => {
+  const key = String(testId);
+  let cached =
+    includeSnapshot && usePreparedSnapshot ? preparedSnapshots.get(key) : null;
+  if (cached && cached.expiresAt <= Date.now()) {
+    discardPreparedSnapshot(key);
+    cached = null;
+  }
+  if (cached) {
+    const { rows } = await client.query(
+      `SELECT id, test_id, version_number, status, created_at,
+              xmin::text AS snapshot_version,
+              CASE WHEN id = $2::uuid AND xmin::text = $3
+                THEN NULL ELSE snapshot END AS snapshot
+       FROM test_revisions WHERE test_id = $1 AND status = 'published'
+       ORDER BY version_number DESC LIMIT 1`,
+      [testId, cached.id, cached.version],
+    );
+    const row = rows[0];
+    if (
+      row &&
+      String(row.id) === cached.id &&
+      String(row.snapshot_version) === cached.version
+    ) {
+      return Object.defineProperty(
+        { ...row, snapshot: JSON.parse(cached.serialized) },
+        "preparedSnapshotHit",
+        { value: true, enumerable: false },
+      );
+    }
+    discardPreparedSnapshot(key);
+    return row || null;
+  }
   const { rows } = await client.query(
-    `SELECT id, test_id, version_number, status, created_at${includeSnapshot ? ", snapshot" : ""}
+    `SELECT id, test_id, version_number, status, created_at${includeSnapshot ? ", snapshot" : ""}${usePreparedSnapshot && includeSnapshot ? ", xmin::text AS snapshot_version" : ""}
      FROM test_revisions
      WHERE test_id = $1 AND status = 'published'
      ORDER BY version_number DESC LIMIT 1`,
@@ -258,12 +329,13 @@ export const ensureInitialRevision = async (
   client,
   testId,
   userId = null,
-  { includeSnapshot = true } = {},
+  { includeSnapshot = true, usePreparedSnapshot = false } = {},
 ) => {
   // The attempt pinning caller always needs the immutable snapshot. Return it
   // with the latest published identity instead of fetching it in a second RTT.
   const latest = await getLatestPublishedRevision(client, testId, {
     includeSnapshot,
+    usePreparedSnapshot,
   });
   if (latest) return latest;
   return publishTestRevision(client, testId, userId, {
@@ -311,10 +383,12 @@ export async function prepareInitialTestRevision(pool, testId, userId) {
       return { prepared: false, reason: "busy" };
     }
     const revision = await ensureInitialRevision(client, testId, userId, {
-      includeSnapshot: false,
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
     });
     await client.query("COMMIT");
     began = false;
+    rememberPreparedSnapshot(testId, revision);
     return { prepared: Boolean(revision?.id) };
   } catch (error) {
     if (began) await client.query("ROLLBACK").catch(() => {});
