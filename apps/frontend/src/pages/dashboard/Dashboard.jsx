@@ -85,6 +85,8 @@ function DashboardContent({ user, currentUserId }) {
   const [attemptRows, setAttemptRows] = useState(
     () => cachedData?.attemptsData || [],
   );
+  // An empty initial/cache array is not evidence of an empty account.
+  const [attemptsStatus, setAttemptsStatus] = useState("loading");
   const [userEnrolledSeries, setUserEnrolledSeries] = useState(
     () => cachedData?.userEnrolledSeries || [],
   );
@@ -129,6 +131,7 @@ function DashboardContent({ user, currentUserId }) {
       const isCurrent = () => !cancelled && request === latestRequest;
       try {
         const previousCache = getDashboardCache(activeUserId);
+        setAttemptsStatus("loading");
         // Independent response commits: unrelated slow requests must not
         // block attempts, analytics, or focused cards. Cache only after the
         // matching request has settled; stale responses never update a view.
@@ -154,8 +157,18 @@ function DashboardContent({ user, currentUserId }) {
         );
         const attemptsPromise = settle(
           userAPI.getAttempts({ dedup: false }),
-          (value) => setAttemptRows(list(value)),
-        );
+          (response) => {
+            const payload = response?.data?.data ?? response?.data ?? response;
+            if (!Array.isArray(payload))
+              throw new Error("Invalid attempt history");
+            setAttemptRows(payload);
+            setAttemptsStatus("ready");
+          },
+        ).then((result) => {
+          if (isCurrent() && result.status === "rejected")
+            setAttemptsStatus("error");
+          return result;
+        });
         const examsPromise = settle(getExams(), (value) =>
           setAllExams(list(value)),
         );
@@ -389,6 +402,9 @@ function DashboardContent({ user, currentUserId }) {
         );
       } finally {
         if (isCurrent()) {
+          setAttemptsStatus((status) =>
+            status === "loading" ? "error" : status,
+          );
           setLoading(false);
           setTopPerformersLoading(false);
           setLiveTestsLoading(false);
@@ -1893,7 +1909,10 @@ function DashboardContent({ user, currentUserId }) {
           <div className="lg:col-span-4 space-y-4 sm:space-y-6">
             {/* RECENT ACTIVITY */}
             <ScrollReveal direction="up" delay={0.05} distance={18}>
-              <RecentActivity recentActivity={recentActivity} />
+              <RecentActivity
+                recentActivity={recentActivity}
+                status={attemptsStatus}
+              />
             </ScrollReveal>
 
             {/* TOP PERFORMERS */}

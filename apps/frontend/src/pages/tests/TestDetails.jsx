@@ -83,6 +83,18 @@ const hasMatchingIdentifier = (values, candidates) => {
 };
 
 function TestDetails() {
+  const { seriesId, examSlug } = useParams();
+  const location = useLocation();
+  const { user } = useAuth();
+  const accountKey = user?.id ?? user?._id ?? null;
+  return (
+    <TestDetailsContent
+      key={JSON.stringify([seriesId, examSlug, location.pathname, accountKey])}
+    />
+  );
+}
+
+function TestDetailsContent() {
   const routeParams = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -97,9 +109,9 @@ function TestDetails() {
 
   // Query to fetch user attempts
   const { data: attemptRows = [] } = useQuery({
-    queryKey: ["user-attempts", user?.id],
+    queryKey: ["user-attempts", user?.id ?? user?._id],
     queryFn: async () => {
-      const response = await userAPI.getAttempts();
+      const response = await userAPI.getAttempts({ dedup: false });
       return response.data?.data || [];
     },
     enabled: !!user,
@@ -122,7 +134,7 @@ function TestDetails() {
 
   // Category navigation is a path of selected keys, root first. The
   // taxonomy is recursive, so depth is bounded only by MAX_CATEGORY_DEPTH.
-  const [categoryPath, setCategoryPath] = useState([]);
+  const [requestedCategoryPath, setCategoryPath] = useState([]);
   const [selectedPypYear, setSelectedPypYear] = useState("all");
   const [activeStage, setActiveStage] = useState("all"); // 'all' or stage-slug
   const [series, setSeries] = useState(null);
@@ -626,6 +638,35 @@ function TestDetails() {
     return map;
   }, [categoryTreeState]);
 
+  // Resolve navigation in the same render as the category tree, not a
+  // post-render effect. Default to a populated root if one exists; an
+  // explicitly selected empty root or year must still remain selectable.
+  const categoryPath = useMemo(() => {
+    const roots = categoryTreeState.roots;
+    if (!roots.length) return [];
+    const root =
+      roots.find((node) => node.key === requestedCategoryPath[0]) ??
+      roots.find((node) => node.count > 0) ??
+      roots[0];
+    const path = [root.key];
+    // A removed root must not apply its old child selection to a new root.
+    if (root.key !== requestedCategoryPath[0]) return path;
+    let node = root;
+    for (
+      let depth = 1;
+      depth < requestedCategoryPath.length && depth < MAX_CATEGORY_DEPTH;
+      depth += 1
+    ) {
+      const child = node.children?.find(
+        (item) => item.key === requestedCategoryPath[depth],
+      );
+      if (!child) break;
+      path.push(child.key);
+      node = child;
+    }
+    return path;
+  }, [categoryTreeState.roots, requestedCategoryPath]);
+
   // One tab row per selected level plus the next level of children. This
   // replaces the four hard-coded layers, so a taxonomy deeper than four keeps
   // rendering instead of silently stopping.
@@ -895,7 +936,7 @@ function TestDetails() {
   // same thing with four fixed state variables).
   const handleCategoryPathChange = (depth, key) => {
     setSelectedPypYear("all");
-    setCategoryPath((prev) => [...prev.slice(0, depth), key]);
+    setCategoryPath([...categoryPath.slice(0, depth), key]);
     setAnimateKey((prev) => prev + 1);
   };
 
@@ -906,26 +947,6 @@ function TestDetails() {
   // a category is deactivated, etc.) and publish the header counts.
   useEffect(() => {
     if (Object.keys(computedCategories).length === 0) return;
-
-    const rootKeys = Object.keys(computedCategories);
-    setCategoryPath((prev) => {
-      if (!prev.length || !computedCategories[prev[0]]) return [rootKeys[0]];
-      const next = [prev[0]];
-      let node = computedCategories[prev[0]];
-      for (
-        let depth = 1;
-        depth < prev.length && depth < MAX_CATEGORY_DEPTH;
-        depth += 1
-      ) {
-        const child = node.children?.find((c) => c.key === prev[depth]);
-        if (!child) break;
-        next.push(prev[depth]);
-        node = child;
-      }
-      const unchanged =
-        next.length === prev.length && next.every((k, i) => k === prev[i]);
-      return unchanged ? prev : next;
-    });
 
     // Header "Types" chips are read straight off the same tree the tabs and the
     // filtered list use. The previous implementation re-derived exclusive
@@ -1221,9 +1242,10 @@ function TestDetails() {
   const totalTestPages = Math.ceil(filteredTests.length / TESTS_PER_PAGE);
 
   const paginatedTests = useMemo(() => {
-    const start = (currentPage - 1) * TESTS_PER_PAGE;
+    const safePage = Math.max(1, Math.min(currentPage, totalTestPages || 1));
+    const start = (safePage - 1) * TESTS_PER_PAGE;
     return filteredTests.slice(start, start + TESTS_PER_PAGE);
-  }, [filteredTests, currentPage]);
+  }, [filteredTests, currentPage, totalTestPages]);
 
   // Reset to page 1 whenever filters or the series itself change
   useEffect(() => {
@@ -2037,6 +2059,7 @@ function TestDetails() {
                       <button
                         key={catKey}
                         onClick={() => handleCategoryPathChange(0, catKey)}
+                        aria-pressed={categoryPath[0] === catKey}
                         className={`flex-1 min-w-max px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 sm:shrink ${
                           categoryPath[0] === catKey
                             ? "bg-white dark:bg-gray-800 text-brand-start shadow-sm"
