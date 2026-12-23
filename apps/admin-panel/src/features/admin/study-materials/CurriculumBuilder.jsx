@@ -62,6 +62,27 @@ const HIERARCHY_TABS = [
   },
 ];
 
+export function isChapterTabLoading(tab, pending = {}) {
+  if (tab === "notes" || tab === "pdfs") return Boolean(pending.pdfs);
+  if (tab === "tests") return Boolean(pending.topicTests || pending.quizzes);
+  return Boolean(pending.videos);
+}
+
+export function streamChapterResources(resources, request, signal, publish) {
+  return Promise.all(
+    resources.map(async ([key, url]) => {
+      let rows = [];
+      try {
+        const response = await request(url);
+        rows = Array.isArray(response.data?.data) ? response.data.data : [];
+      } catch {
+        // Keep the existing empty-list fallback for unavailable sources.
+      }
+      if (!signal.aborted) publish(key, rows);
+    }),
+  );
+}
+
 const getEntityId = (item, fallback) =>
   item?._id ?? item?.id ?? item?.slug ?? fallback;
 const normalizeId = (value) =>
@@ -635,7 +656,14 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     return { subject };
   };
 
-  const openChapterView = async (chapter) => {
+  const chapterResourceRequestRef = useRef(null);
+  useEffect(() => () => chapterResourceRequestRef.current?.abort(), []);
+
+  const openChapterView = (chapter) => {
+    chapterResourceRequestRef.current?.abort();
+    const controller = new AbortController();
+    chapterResourceRequestRef.current = controller;
+    const { signal } = controller;
     const chapterId = getEntityId(chapter);
     const topicsInChapter = filteredTopics.filter((topic) =>
       isSameId(getTopicChapterId(topic), chapterId),
@@ -671,7 +699,12 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
         : "",
       selectedSubtopicId: "",
       activeTab: "videos",
-      loading: true,
+      pendingResources: {
+        videos: true,
+        pdfs: true,
+        topicTests: true,
+        quizzes: true,
+      },
       resources: {
         videos: [],
         pdfs: [],
@@ -689,25 +722,9 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     params.append("chapterId", chapterIdStr);
     const chapterQuery = params.toString() ? `?${params.toString()}` : "";
 
-    const safeFetch = async (url) => {
-      try {
-        const res = await apiClient.get(url);
-        return res.data?.data || [];
-      } catch {
-        return [];
-      }
-    };
-
     const quizQuery = new URLSearchParams();
     if (subject?.name) quizQuery.append("subject", subject.name);
     quizQuery.append("active", "true");
-
-    const [videos, pdfs, topicTests, quizzes] = await Promise.all([
-      safeFetch(`/admin/subject-videos${chapterQuery}`),
-      safeFetch(`/admin/subject-pdfs${chapterQuery}`),
-      safeFetch(`/admin/topic-tests${chapterQuery}`),
-      safeFetch(`/admin/quizzes?${quizQuery.toString()}`),
-    ]);
 
     // FIX ISSUE CU-02: Notes are now determined by a dedicated type field on PDFs
     // Fall back to keyword matching for legacy PDFs that don't have a type field
@@ -719,38 +736,57 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       "lecture note",
     ];
 
-    const notes = pdfs.filter((pdf) => {
-      // Check for explicit type field first (preferred method)
-      const pdfType = (
-        pdf.type ||
-        pdf.pdfType ||
-        pdf.fileType ||
-        ""
-      ).toLowerCase();
-      if (pdfType === "note" || pdfType === "notes" || pdfType === "handout") {
-        return true;
-      }
-      // Fall back to keyword matching for legacy PDFs
-      const hay = normalizeText(
-        `${pdf.title || ""} ${pdf.description || ""} ${pdf.slug || ""}`,
-      );
-      return includesAny(hay, noteKeywords);
-    });
+    const getNotes = (pdfs) =>
+      pdfs.filter((pdf) => {
+        // Check for explicit type field first (preferred method)
+        const pdfType = (
+          pdf.type ||
+          pdf.pdfType ||
+          pdf.fileType ||
+          ""
+        ).toLowerCase();
+        if (
+          pdfType === "note" ||
+          pdfType === "notes" ||
+          pdfType === "handout"
+        ) {
+          return true;
+        }
+        // Fall back to keyword matching for legacy PDFs
+        const hay = normalizeText(
+          `${pdf.title || ""} ${pdf.description || ""} ${pdf.slug || ""}`,
+        );
+        return includesAny(hay, noteKeywords);
+      });
 
-    setChapterView((prev) => ({
-      ...prev,
-      loading: false,
-      resources: {
-        videos,
-        pdfs,
-        notes,
-        topicTests,
-        quizzes,
+    void streamChapterResources(
+      [
+        ["videos", `/admin/subject-videos${chapterQuery}`],
+        ["pdfs", `/admin/subject-pdfs${chapterQuery}`],
+        ["topicTests", `/admin/topic-tests${chapterQuery}`],
+        ["quizzes", `/admin/quizzes?${quizQuery.toString()}`],
+      ],
+      (url) => apiClient.get(url, { signal }),
+      signal,
+      (key, rows) => {
+        setChapterView((prev) => {
+          if (signal.aborted || !prev.open) return prev;
+          return {
+            ...prev,
+            pendingResources: { ...prev.pendingResources, [key]: false },
+            resources: {
+              ...prev.resources,
+              [key]: rows,
+              ...(key === "pdfs" ? { notes: getNotes(rows) } : {}),
+            },
+          };
+        });
       },
-    }));
+    );
   };
 
   const closeChapterView = () => {
+    chapterResourceRequestRef.current?.abort();
     setChapterView((prev) => ({ ...prev, open: false }));
   };
 
@@ -890,6 +926,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
     if (!chapterView.open) return;
     const onKeyDown = (event) => {
       if (event.key === "Escape") {
+        chapterResourceRequestRef.current?.abort();
         setChapterView((prev) => ({ ...prev, open: false }));
       }
     };
@@ -2885,7 +2922,13 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
 
       {/* Chapter Page Modal */}
       <ChapterPageModal
-        chapterView={chapterView}
+        chapterView={{
+          ...chapterView,
+          loading: isChapterTabLoading(
+            chapterView.activeTab,
+            chapterView.pendingResources,
+          ),
+        }}
         setChapterView={setChapterView}
         closeChapterView={closeChapterView}
         CHAPTER_CONTENT_TABS={CHAPTER_CONTENT_TABS}
