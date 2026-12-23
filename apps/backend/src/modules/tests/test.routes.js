@@ -4089,6 +4089,13 @@ router.get(
         testFromUrl || (await findTestByIdentifier(attempt.testId, dbHelpers));
 
       req.assessmentTrace?.mark("attemptAndTestLookupMs");
+      // Community aggregation depends only on the validated test ID, not
+      // on snapshot delivery. Start it alongside immutable snapshot reads.
+      const communityStatsPromise = fetchTestCommunityQuestionStats(
+        resolvedTestId || test._id || test.id || req.params.testId,
+      );
+      // Observe an early rejection if a different prerequisite fails.
+      void communityStatsPromise.catch(() => {});
       const revisionId = getAttemptRevisionId(attempt);
       // For modern attempts, the persisted snapshot count tells us the
       // revision's placements are not needed. Load independent immutable
@@ -4150,9 +4157,7 @@ router.get(
           effectiveResultTest,
           req.user?.category ?? null,
         ),
-        fetchTestCommunityQuestionStats(
-          resolvedTestId || test._id || test.id || req.params.testId,
-        ),
+        communityStatsPromise,
         findSeriesByIdentifier(
           effectiveResultTest.seriesId ||
             effectiveResultTest.series_id ||

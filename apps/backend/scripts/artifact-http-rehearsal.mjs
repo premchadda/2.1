@@ -108,6 +108,11 @@ try {
     [test.id, section, seeded.map((x) => x.id)],
   );
   await q("COMMIT");
+  console.log("[artifact-http] seeded fixture", {
+    role,
+    questions: seeded.length,
+    passages: passages.length,
+  });
   const { app } = await import("../src/app-port5001.js");
   const { generateToken } = await import("../src/modules/auth/auth.service.js");
   const { getWritePool } = await import("../config/database-replicas.js");
@@ -235,6 +240,7 @@ try {
       passage: x.passage ?? null,
     }));
   async function begin(compact) {
+    console.log("[artifact-http] begin", { role, compact });
     process.env.TRSTPREP_REVISION_ARTIFACTS = compact ? "true" : "false";
     const user = await createUser();
     await req(user, "/api/tests/" + test.id);
@@ -299,6 +305,10 @@ try {
     };
   }
   async function finish(run) {
+    console.log("[artifact-http] finish", {
+      role,
+      compact: Boolean(run.persisted.artifact_hash),
+    });
     const { user, data, persisted, questions } = run;
     const answers = [];
     for (const item of questions) {

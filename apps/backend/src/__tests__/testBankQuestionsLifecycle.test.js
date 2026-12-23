@@ -258,3 +258,79 @@ describe("test-bank questions lifecycle guard (#58)", () => {
     expect(statusCode).toBe(200);
   });
 });
+
+it("starts result community stats during snapshot loading, only for the owner", async () => {
+  const h = await import("../modules/tests/test.helpers.js");
+  const attempt = {
+    id: 8,
+    userId: 5,
+    testId: 10,
+    status: "completed",
+    submittedAt: "2026-12-23T00:00:00Z",
+  };
+  const questions = [{ id: 42, text: "Pinned question" }];
+  const rank = { rank: 1 };
+  const stats = { 42: { attempts: 3 } };
+  const order = [];
+  h.findAttemptByIdentifier.mockResolvedValue(attempt);
+  mockFindTest.mockResolvedValue({ id: 10, seriesId: 7 });
+  h.fetchPinnedAttemptQuestions.mockImplementationOnce(async () => {
+    order.push("snapshot-start");
+    await Promise.resolve();
+    order.push("snapshot-end");
+    return questions;
+  });
+  h.refreshPinnedQuestionImages.mockResolvedValueOnce(questions);
+  h.areAttemptQuestionsPinned.mockReturnValueOnce(true);
+  h.getRankAndPercentile.mockResolvedValueOnce(rank);
+  h.fetchTestCommunityQuestionStats.mockImplementationOnce(async () => {
+    order.push("community-start");
+    return stats;
+  });
+  h.buildResultPayload.mockImplementationOnce((_test, a, q, _id, r, c) => ({
+    attemptId: a.id,
+    questions: q,
+    rank: r.rank,
+    communityStats: c,
+    seriesId: 7,
+  }));
+  const app = express();
+  app.use((req, _res, next) => {
+    req.user = { id: Number(req.get("x-fixture-viewer")), role: "student" };
+    next();
+  });
+  app.use("/api/tests", testRouter);
+  const server = app.listen(0, "127.0.0.1");
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("listening", resolve);
+      server.once("error", reject);
+    });
+    const url = `http://127.0.0.1:${server.address().port}/api/tests/10/result/8`;
+    const denied = await fetch(url, { headers: { "x-fixture-viewer": "6" } });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ success: false });
+    expect(order).toEqual([]);
+    const allowed = await fetch(url, { headers: { "x-fixture-viewer": "5" } });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({
+      success: true,
+      data: {
+        attemptId: 8,
+        questions,
+        rank: 1,
+        communityStats: stats,
+        seriesId: 7,
+        questionsPinned: true,
+        isCompleted: true,
+      },
+    });
+    expect(order).toEqual([
+      "community-start",
+      "snapshot-start",
+      "snapshot-end",
+    ]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
