@@ -638,8 +638,10 @@ export const handleMutation = (...args) => dataService.handleMutation(...args);
 export const refreshData = (...args) => dataService.refreshData(...args);
 
 // Achievement functions
-export const getAchievements = () => apiClient.get("/api/achievements");
-export const checkAchievements = () => apiClient.get("/api/achievements/check");
+export const getAchievements = (config) =>
+  apiClient.get("/api/achievements", config);
+export const checkAchievements = (config) =>
+  apiClient.post("/api/achievements/check", undefined, config);
 
 // User Analytics
 export const getUserAnalytics = (...args) =>

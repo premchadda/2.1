@@ -5,7 +5,7 @@
 > **Current HEAD:** <span data-brain="head">69833a92</span>  
 > **Last Refreshed:** <span data-brain="refreshed">19 Dec 2026</span>  
 > **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">12628</span> Nodes · <span data-brain="graph_edges">29747</span> Edges · <span data-brain="graph_communities">615</span> Communities  
-> **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">183</span> Database Migrations
+> **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">184</span> Database Migrations
 
 ---
 
@@ -449,7 +449,7 @@ sequenceDiagram
 
 ## Database Architecture & 164 Tables Schema Dictionary
 
-The database is built on PostgreSQL 16 (Supabase managed) utilizing the `pgvector` extension for embedding storage. Database migrations are numbered sequentially from `000` to `153` (<span data-brain="migration_files">183</span> physical files on disk).
+The database is built on PostgreSQL 16 (Supabase managed) utilizing the `pgvector` extension for embedding storage. Database migrations are numbered sequentially from `000` to `153` (<span data-brain="migration_files">184</span> physical files on disk).
 
 ### Core Schema Entity-Relationship Map:
 
