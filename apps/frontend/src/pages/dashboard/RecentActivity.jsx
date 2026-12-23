@@ -14,7 +14,7 @@ import {
 
 const ITEMS_PER_PAGE = 5;
 
-function RecentActivity({ recentActivity = [] }) {
+function RecentActivity({ recentActivity = [], status = "ready" }) {
   const [page, setPage] = useState(1);
 
   const totalPages = Math.ceil(recentActivity.length / ITEMS_PER_PAGE);
@@ -57,6 +57,15 @@ function RecentActivity({ recentActivity = [] }) {
       <div className="p-3.5">
         {currentItems.length > 0 ? (
           <div className="space-y-2">
+            {status === "error" && (
+              <p
+                role="status"
+                className="text-xs text-amber-700 dark:text-amber-300"
+              >
+                Could not refresh recent activity. Showing last available
+                records.
+              </p>
+            )}
             {currentItems.map((item, index) => {
               const accuracy =
                 item.accuracy !== null && Number.isFinite(item.accuracy)
@@ -199,6 +208,28 @@ function RecentActivity({ recentActivity = [] }) {
               </div>
             )}
           </div>
+        ) : status === "loading" ? (
+          <div
+            role="status"
+            aria-label="Loading recent activity"
+            aria-busy="true"
+            className="space-y-2"
+          >
+            {[1, 2, 3].map((row) => (
+              <div
+                key={row}
+                aria-hidden="true"
+                className="h-12 rounded-xl skeleton-enhanced"
+              />
+            ))}
+          </div>
+        ) : status === "error" ? (
+          <p
+            role="status"
+            className="text-center py-6 text-xs text-slate-600 dark:text-slate-300"
+          >
+            Could not load recent activity
+          </p>
         ) : (
           /* Empty State */
           <div className="text-center py-6 px-3 bg-slate-50/70 dark:bg-slate-800/30 rounded-xl border border-dashed border-slate-200 dark:border-slate-700/70">

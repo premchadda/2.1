@@ -311,31 +311,51 @@ describe("Groups 3/4/5 Wave 2B Remediation Regressions", () => {
         if (collection === "chapters") {
           return [{ id: 20, title: "Ch 1", subjectId: 2, studyMaterialId: 2 }];
         }
-        if (collection === "subjectVideos") {
-          return [
-            {
-              id: 300,
-              title: "Pro Video",
-              studyMaterialId: 2,
-              chapterId: 20,
-              videoUrl: "https://cdn.example/secret.mp4",
-              isPro: true,
-            },
-          ];
-        }
-        if (collection === "subjectPdfs") {
-          return [
-            {
-              id: 400,
-              title: "Pro Notes PDF",
-              studyMaterialId: 2,
-              chapterId: 20,
-              pdfUrl: "https://cdn.example/secret.pdf",
-              isPro: true,
-            },
-          ];
-        }
         return [];
+      });
+      // The scoped media reader now uses three parameterized SQL queries.
+      // Exercise that path with private media, instead of an empty default
+      // pool fixture (or forcing the legacy fallback).
+      mockPoolQuery.mockImplementation(async (sql, params) => {
+        if (
+          /FROM (subject_videos|subject_pdfs|topic_tests) WHERE is_active = true/.test(
+            sql,
+          )
+        ) {
+          expect(params[0]).toContain("2");
+          expect(params[1]).toContain(20);
+          if (sql.includes("FROM subject_videos")) {
+            return {
+              rows: [
+                {
+                  id: 300,
+                  title: "Pro Video",
+                  studyMaterialId: 2,
+                  chapterId: 20,
+                  videoUrl: "https://cdn.example/secret.mp4",
+                  isPro: true,
+                  scope_rank: 1,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM subject_pdfs")) {
+            return {
+              rows: [
+                {
+                  id: 400,
+                  title: "Pro Notes PDF",
+                  studyMaterialId: 2,
+                  chapterId: 20,
+                  pdfUrl: "https://cdn.example/secret.pdf",
+                  isPro: true,
+                  scope_rank: 1,
+                },
+              ],
+            };
+          }
+        }
+        return { rows: [] };
       });
     };
 
@@ -358,6 +378,17 @@ describe("Groups 3/4/5 Wave 2B Remediation Regressions", () => {
     expect(proRes.body.data.chapters[0].videosList[0].videoUrl).toBe(
       "https://cdn.example/secret.mp4",
     );
+    expect(proRes.body.data.chapters[0].pdfsList[0].isLocked).toBe(false);
+    expect(proRes.body.data.chapters[0].pdfsList[0].pdfUrl).toBe(
+      "https://cdn.example/secret.pdf",
+    );
+    expect(
+      mockPoolQuery.mock.calls.filter(([sql]) =>
+        /FROM (subject_videos|subject_pdfs|topic_tests) WHERE is_active = true/.test(
+          sql,
+        ),
+      ),
+    ).toHaveLength(6);
   });
 
   it("tagConfigs.js: looks up /:tag across slug, name, and title cleanly", async () => {

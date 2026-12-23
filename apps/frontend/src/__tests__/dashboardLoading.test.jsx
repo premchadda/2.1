@@ -73,6 +73,39 @@ beforeEach(() => {
 });
 
 describe("Dashboard catalog isolation", () => {
+  it("never shows an empty Recent Activity while attempts are pending", async () => {
+    const response = deferred();
+    userAPI.getAttempts.mockReturnValue(response.promise);
+    render(page());
+    expect(screen.queryByText("No Recent Tests")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("status", { name: "Loading recent activity" }),
+    ).toBeInTheDocument();
+    await act(async () =>
+      response.resolve({
+        data: { data: [makeAttempt("Actual recent attempt")] },
+      }),
+    );
+    expect(
+      await screen.findByText("Actual recent attempt"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No Recent Tests")).not.toBeInTheDocument();
+  });
+
+  it("shows true empty only after success and distinguishes failure", async () => {
+    userAPI.getAttempts.mockResolvedValue({ data: { data: [] } });
+    const view = render(page());
+    expect(await screen.findByText("No Recent Tests")).toBeInTheDocument();
+    view.unmount();
+    clearDashboardCache();
+    userAPI.getAttempts.mockRejectedValue(new Error("network unavailable"));
+    render(page());
+    expect(
+      await screen.findByText("Could not load recent activity"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No Recent Tests")).not.toBeInTheDocument();
+  });
+
   it("renders recent attempts and focused quizzes before slow exams and analytics", async () => {
     const exams = deferred();
     const analytics = deferred();

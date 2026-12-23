@@ -232,21 +232,27 @@ it("returns one enriched chapter and preserves ordered sibling navigation in the
         { id: 101, chapterId: 11, name: "Intro" },
         { id: 102, chapterId: 12, name: "Advanced" },
       ];
-    if (
-      collection === "subjectVideos" &&
-      query.studyMaterialId?.$in?.includes("5")
-    )
-      return [
-        {
-          id: 50,
-          chapterId: 12,
-          isPro: true,
-          videoUrl: "https://example.test/pro.mp4",
-        },
-        { id: 51, isPro: false, videoUrl: "https://example.test/extra.mp4" },
-      ];
     return [];
   });
+  mockPoolQuery.mockImplementation(async (sql) => ({
+    rows: sql.includes("FROM subject_videos WHERE is_active")
+      ? [
+          {
+            id: 50,
+            chapterId: 12,
+            isPro: true,
+            videoUrl: "https://example.test/pro.mp4",
+            scope_rank: 1,
+          },
+          {
+            id: 51,
+            isPro: false,
+            videoUrl: "https://example.test/extra.mp4",
+            scope_rank: 1,
+          },
+        ]
+      : [],
+  }));
   const full = (await (await fetch(`${base}/5`)).json()).data;
   const references = (
     await (await fetch(`${base}/5?hierarchy=references`)).json()

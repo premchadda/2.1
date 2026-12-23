@@ -41,6 +41,7 @@ import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { queryStudyMediaScope } from "./study-media-scope.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   registerStudyCacheReset,
@@ -788,10 +789,6 @@ async function loadSubjectMediaBundle(
   topicIds,
 ) {
   const smId = subject?.id ?? subject?._id;
-  let allVideos = [];
-  let allPdfs = [];
-  let allTests = [];
-
   // Collect all IDs to search — the subject's own ID plus any matching study_material ID
   const idsToSearch = new Set();
   if (smId != null) idsToSearch.add(smId);
@@ -828,72 +825,10 @@ async function loadSubjectMediaBundle(
     // Non-fatal — proceed with the subject's own ID only
   }
 
-  // Fetch media for all matching IDs in parallel, then dedupe
-  const fetchForIds = async (ids) => {
-    try {
-      const [vids, pdfs, tests] = await Promise.all([
-        dbHelpers.find("subjectVideos", {
-          studyMaterialId: { $in: ids },
-          isActive: true,
-        }),
-        dbHelpers.find("subjectPdfs", {
-          studyMaterialId: { $in: ids },
-          isActive: true,
-        }),
-        dbHelpers.find("topicTests", {
-          studyMaterialId: { $in: ids },
-          isActive: true,
-        }),
-      ]);
-      return { vids, pdfs, tests };
-    } catch {
-      return { vids: [], pdfs: [], tests: [] };
-    }
-  };
-
-  // Media may also be linked directly to a chapter or topic of this subject.
-  const fetchByLink = async (field, ids) => {
-    if (!ids || ids.length === 0) return { vids: [], pdfs: [], tests: [] };
-    try {
-      const [vids, pdfs, tests] = await Promise.all([
-        dbHelpers.find("subjectVideos", {
-          [field]: { $in: ids },
-          isActive: true,
-        }),
-        dbHelpers.find("subjectPdfs", {
-          [field]: { $in: ids },
-          isActive: true,
-        }),
-        dbHelpers.find("topicTests", { [field]: { $in: ids }, isActive: true }),
-      ]);
-      return { vids, pdfs, tests };
-    } catch {
-      return { vids: [], pdfs: [], tests: [] };
-    }
-  };
-
+  // Fetch each media table once across all three link scopes. The DB query
+  // preserves the old per-scope row limit and deduplicates after applying it.
   const ids = [...new Set([...idsToSearch].map(String))];
-  const linkResults = await Promise.all([
-    ...(ids.length > 0 ? [fetchForIds(ids)] : []),
-    fetchByLink("chapterId", chapterIds),
-    fetchByLink("topicId", topicIds),
-  ]);
-  for (const { vids, pdfs, tests } of linkResults) {
-    allVideos.push(...vids);
-    allPdfs.push(...pdfs);
-    allTests.push(...tests);
-  }
-
-  // Deduplicate by id
-  allVideos = dedupeMediaRows(allVideos);
-  allPdfs = dedupeMediaRows(allPdfs);
-  allTests = dedupeMediaRows(allTests);
-
-  // NOTE: subject_videos and subject_pdfs do NOT have a 'subject' text column.
-  // Media is linked exclusively via study_material_id. The secondary subject-name
-  // query that used to run here caused 'column "subject" does not exist' errors.
-
-  return { allVideos, allPdfs, allTests };
+  return queryStudyMediaScope(dbHelpers, ids, chapterIds, topicIds);
 }
 
 async function resolveSubjectContent(
@@ -901,6 +836,7 @@ async function resolveSubjectContent(
   subject,
   { canAccessPro = false } = {},
 ) {
+  const startedAt = performance.now();
   const subjectId = subject?.id ?? subject?._id;
   if (subjectId == null) {
     return {
@@ -936,6 +872,7 @@ async function resolveSubjectContent(
             : Promise.resolve([]),
         ]);
 
+  const taxonomyReadyAt = performance.now();
   const allChapters = dedupeMediaRows([
     ...(subjectChapters || []),
     ...(materialChapters || []),
@@ -967,6 +904,7 @@ async function resolveSubjectContent(
     (t) => t.isDeleted !== true && t.is_deleted !== true,
   );
 
+  const topicsReadyAt = performance.now();
   const topicIds = topics
     .map((topic) => topic.id ?? topic._id)
     .filter((id) => id != null && id !== "");
@@ -976,6 +914,7 @@ async function resolveSubjectContent(
     chapterIdCandidates,
     topicIds,
   );
+  const mediaReadyAt = performance.now();
   const { allVideos, allPdfs, allTests } = media;
 
   // 1. Build Chapters
@@ -1069,6 +1008,23 @@ async function resolveSubjectContent(
       slug: "additional-topics",
       chapters: orphanedChapters,
     });
+  }
+
+  const finishedAt = performance.now();
+  if (finishedAt - startedAt >= 400) {
+    // Aggregate durations only; no learner IDs, question or note contents.
+    logger.info(
+      {
+        structureMs: Math.round(taxonomyReadyAt - startedAt),
+        topicsMs: Math.round(topicsReadyAt - taxonomyReadyAt),
+        mediaMs: Math.round(mediaReadyAt - topicsReadyAt),
+        hierarchyMs: Math.round(finishedAt - mediaReadyAt),
+        durationMs: Math.round(finishedAt - startedAt),
+        chapters: chapters.length,
+        topics: topics.length,
+      },
+      "Study subject content timing",
+    );
   }
 
   return {

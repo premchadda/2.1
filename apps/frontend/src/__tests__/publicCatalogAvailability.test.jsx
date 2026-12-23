@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -217,6 +217,87 @@ describe("published catalog presentation", () => {
     expect(
       api.get.mock.calls.filter(([url]) => url === "/api/stages"),
     ).toHaveLength(1);
+  });
+
+  it("starts in a populated category after a delayed catalog and preserves intentional empty filters", async () => {
+    let finishTests;
+    let finishCategories;
+    api.get.mockResolvedValue({ data: { data: [] } });
+    catalog.getTestSeries.mockResolvedValue([]);
+    catalog.getTopPerformers.mockResolvedValue([]);
+    catalog.getUserAnalytics.mockResolvedValue(null);
+    catalog.getTestSeriesById.mockResolvedValue({
+      id: "test-series",
+      _id: 17,
+      slug: "test-series",
+      title: "Delayed PYP series",
+      category: "ssc",
+      totalTests: 1,
+    });
+    catalog.getTestsBySeriesId.mockReturnValue(
+      new Promise((resolve) => {
+        finishTests = resolve;
+      }),
+    );
+    catalog.getTestCategories.mockReturnValue(
+      new Promise((resolve) => {
+        finishCategories = resolve;
+      }),
+    );
+    renderSeries();
+    expect(screen.getByLabelText("Loading Test Series")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No tests found in this category"),
+    ).not.toBeInTheDocument();
+    await act(async () =>
+      finishCategories([
+        {
+          id: 12,
+          name: "Mock Tests",
+          slug: "mock-tests",
+          displayOrder: 0,
+          isActive: true,
+        },
+        { id: 13, name: "PYPs", slug: "pyps", displayOrder: 1, isActive: true },
+        {
+          id: 14,
+          name: "Full Paper PYPs",
+          slug: "year-based",
+          parentId: 13,
+          isActive: true,
+        },
+        { id: 15, name: "2022", slug: "2022", parentId: 14, isActive: true },
+        { id: 16, name: "2023", slug: "2023", parentId: 14, isActive: true },
+      ]),
+    );
+    expect(screen.getByLabelText("Loading Test Series")).toBeInTheDocument();
+    await act(async () =>
+      finishTests([
+        {
+          id: 42,
+          title: "Real 2022 PYP",
+          testCategoryId: 15,
+          type: "Free",
+          status: "published",
+        },
+      ]),
+    );
+    expect(await screen.findByText("Real 2022 PYP")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No tests found in this category"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Mock Tests/ }));
+    expect(
+      screen.getByText("No tests found in this category"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /PYPs 1/ }));
+    expect(screen.getByText("Real 2022 PYP")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Full Paper PYPs/ }));
+    expect(screen.getByRole("button", { name: /2023/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /2023/ }));
+    expect(
+      screen.getByText("No full papers published yet"),
+    ).toBeInTheDocument();
   });
 
   it("separates unavailable test data from an empty or missing series, and retries", async () => {
