@@ -55,7 +55,11 @@ import SectionTabs from "./components/SectionTabs";
 import QuestionViewer from "./components/QuestionViewer";
 import TestBottomBar from "./components/TestBottomBar";
 import { mapQuestionToFrontend } from "../../shared/types/index.js";
-import { normalizeTestQuestions } from "../../shared/utils/testClassification";
+import {
+  checkIsLive,
+  normalizeTestQuestions,
+} from "../../shared/utils/testClassification";
+import { markCommittedResultReceipt } from "../../shared/utils/committedResultReceipt.js";
 import { AlertCircle } from "lucide-react";
 import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
 
@@ -2322,10 +2326,19 @@ function TestInterface() {
 
     // Log question change (skip initial landing when there is no previous question)
     if (prevIdx !== null && prevIdx !== currentQuestion) {
-      void logAntiCheatEvent("question_change", {
-        from: prevIdx,
-        to: currentQuestion,
-      });
+      const q = questions[currentQuestion];
+      // Keep all navigation events in the existing bounded telemetry batch.
+      // A large paper must not open a database-backed request per click.
+      Telemetry.logEvent?.(
+        "question_change",
+        {
+          from: prevIdx,
+          to: currentQuestion,
+          timestamp: Date.now(),
+        },
+        "low",
+        q?.id || q?._id || null,
+      );
     }
   }, [
     currentQuestion,
@@ -2335,7 +2348,7 @@ function TestInterface() {
     questions.length,
     attemptId,
     saveQuestionProgress,
-    logAntiCheatEvent,
+    questions,
   ]);
 
   // Removed: duplicate 10s save interval (was writing to /api/attempt/save-progress)
@@ -2969,6 +2982,7 @@ function TestInterface() {
           sectionTimers: sectionTimersData,
           currentSection,
           disableNegativeMarking: false,
+          receiptOnly: true,
         });
         if (response?.data?.success !== true)
           throw new Error("Submission was not confirmed");
@@ -3032,6 +3046,16 @@ function TestInterface() {
       const submittedAttemptId = response.data?.data?.attemptId || attemptId;
       const targetSeriesSlug = test?.seriesSlug || seriesId || "pyp";
       const targetTestId = test?.id || test?._id || testId;
+      // A committed, account-scoped receipt can show the score immediately,
+      // while the full result (questions/cohort/solutions) still loads.
+      if (!checkIsLive(test)) {
+        markCommittedResultReceipt(
+          accountKey,
+          targetTestId,
+          submittedAttemptId,
+          response.data?.data,
+        );
+      }
       navigate(`/${targetSeriesSlug}/tests/${targetTestId}/result`, {
         state: { attemptId: submittedAttemptId },
       });

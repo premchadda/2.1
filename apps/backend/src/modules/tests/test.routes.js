@@ -911,7 +911,11 @@ router.get("/:testId/questions", protect, async (req, res) => {
     let rawQuestions;
     let questionsPinned = false;
     try {
-      const frozen = attempt ? await fetchPinnedAttemptQuestions(attempt) : [];
+      const frozen = attempt
+        ? await fetchPinnedAttemptQuestions(attempt, dbHelpers.pool, {
+            deliveryOnly: true,
+          })
+        : [];
       questionsPinned = areAttemptQuestionsPinned(frozen);
       let pinnedRevision = null;
       if (!frozen.length && attempt) {
@@ -1426,6 +1430,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         frozenForPreload = await fetchPinnedAttemptQuestions(
           attempt,
           startClient,
+          { deliveryOnly: true },
         );
         questionsPinned = areAttemptQuestionsPinned(frozenForPreload);
       }
@@ -1535,7 +1540,10 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           );
           if (allowed.canAttempt) {
             const frozen =
-              frozenForPreload ?? (await fetchPinnedAttemptQuestions(attempt));
+              frozenForPreload ??
+              (await fetchPinnedAttemptQuestions(attempt, dbHelpers.pool, {
+                deliveryOnly: true,
+              }));
             if (areAttemptQuestionsPinned(frozen)) {
               preloadedQuestions = (
                 await refreshPinnedQuestionImages(frozen)
@@ -3654,7 +3662,26 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           result,
           attemptId || result?._id || result?.id || null,
         ),
-        ...attemptData,
+        ...(req.body?.receiptOnly === true
+          ? {
+              userId: attemptData.userId,
+              testId: attemptData.testId,
+              testTitle: attemptData.testTitle,
+              status: attemptData.status,
+              isCompleted: attemptData.isCompleted,
+              score: attemptData.score,
+              totalMarks: attemptData.totalMarks,
+              totalQuestions: attemptData.totalQuestions,
+              correct: attemptData.correct,
+              wrong: attemptData.wrong,
+              unattempted: attemptData.unattempted,
+              accuracy: attemptData.accuracy,
+              timeSpent: attemptData.timeSpent,
+              answeringTimeSeconds:
+                attemptData.metadata?.answeringTimeSeconds ?? null,
+              submittedAt: attemptData.submittedAt,
+            }
+          : attemptData),
         rank: null,
         antiCheat,
       },
@@ -3733,13 +3760,38 @@ router.get(
       const test =
         testFromUrl || (await findTestByIdentifier(attempt.testId, dbHelpers));
 
-      const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
-      let resultRevision = null;
       const revisionId = getAttemptRevisionId(attempt);
-      if (revisionId) {
-        resultRevision = await getTestRevisionById(dbHelpers.pool, revisionId, {
-          includePlacements: snapshotQuestions.length === 0,
-        });
+      // For modern attempts, the persisted snapshot count tells us the
+      // revision's placements are not needed. Load independent immutable
+      // metadata and question rows together, retaining the legacy fallback.
+      const expectsPinned =
+        Number(parseAttemptMeta(attempt).questionSnapshotCount) > 0;
+      let snapshotQuestions;
+      let resultRevision = null;
+      if (revisionId && expectsPinned) {
+        [snapshotQuestions, resultRevision] = await Promise.all([
+          fetchPinnedAttemptQuestions(attempt),
+          getTestRevisionById(dbHelpers.pool, revisionId, {
+            includePlacements: false,
+          }),
+        ]);
+        if (!snapshotQuestions.length) {
+          resultRevision = await getTestRevisionById(
+            dbHelpers.pool,
+            revisionId,
+          );
+        }
+      } else {
+        snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
+        if (revisionId) {
+          resultRevision = await getTestRevisionById(
+            dbHelpers.pool,
+            revisionId,
+            {
+              includePlacements: snapshotQuestions.length === 0,
+            },
+          );
+        }
       }
       const effectiveResultTest = buildEffectiveTestFromRevision(
         test,

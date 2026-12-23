@@ -13,6 +13,11 @@ import { Suspense, useEffect, useMemo, useState, useRef } from "react";
 import axios from "axios";
 import { Helmet } from "react-helmet-async";
 import { apiClient } from "../../shared/lib/dataService";
+import { useAuth } from "../../shared/providers/AuthContext";
+import {
+  readCommittedResultReceipt,
+  discardCommittedResultReceipt,
+} from "../../shared/utils/committedResultReceipt.js";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import { getLocalizedField } from "../../shared/lib/language";
 import { formatDuration } from "../../shared/lib/format.js";
@@ -467,6 +472,7 @@ function TestResult() {
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [resultRetry, setResultRetry] = useState(0);
   const [mobileTab, setMobileTab] = useState("analysis"); // "analysis" | "solution" | "leaderboard"
   const [isProUser, setIsProUser] = useState(false);
   const [subscriptionResolved, setSubscriptionResolved] = useState(false);
@@ -478,6 +484,17 @@ function TestResult() {
   });
 
   const attemptIdFromState = location.state?.attemptId;
+  const { user } = useAuth();
+  const ownerId = user?.id ?? user?._id ?? null;
+  const committedReceipt = readCommittedResultReceipt(
+    ownerId,
+    testId,
+    attemptIdFromState,
+  );
+  useEffect(() => {
+    if (result)
+      discardCommittedResultReceipt(ownerId, testId, attemptIdFromState);
+  }, [result, ownerId, testId, attemptIdFromState]);
   const [showConfetti, setShowConfetti] = useState(false);
   const [winSize, setWinSize] = useState({
     w: window.innerWidth,
@@ -750,7 +767,7 @@ function TestResult() {
       setError("Invalid test ID");
     }
     return () => controller.abort();
-  }, [testId, seriesId, attemptIdFromState]);
+  }, [testId, seriesId, attemptIdFromState, resultRetry]);
 
   useEffect(() => {
     if (!result || !subscriptionResolved) return undefined;
@@ -1036,9 +1053,29 @@ function TestResult() {
               {/* Hero Score Card Skeleton */}
               <div className="bg-white/95 dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
                 <div className="flex items-center gap-4 sm:gap-6">
-                  <div className="w-24 h-24 sm:w-36 sm:h-36 rounded-full skeleton-enhanced shrink-0" />
+                  {committedReceipt ? (
+                    <div
+                      className="w-24 h-24 sm:w-36 sm:h-36 rounded-full border-4 border-emerald-500 flex flex-col items-center justify-center shrink-0"
+                      aria-label="Confirmed score"
+                    >
+                      <span className="text-2xl sm:text-4xl font-bold text-slate-900 dark:text-slate-100">
+                        {committedReceipt.score}
+                      </span>
+                      <span className="text-sm text-slate-500 dark:text-slate-400">
+                        / {committedReceipt.totalMarks}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="w-24 h-24 sm:w-36 sm:h-36 rounded-full skeleton-enhanced shrink-0" />
+                  )}
                   <div className="flex-1 min-w-0 space-y-2.5">
-                    <div className="h-6 sm:h-7 w-3/4 max-w-md rounded-lg skeleton-enhanced" />
+                    {committedReceipt ? (
+                      <h1 className="text-base sm:text-xl font-bold text-slate-900 dark:text-slate-100">
+                        {committedReceipt.title}
+                      </h1>
+                    ) : (
+                      <div className="h-6 sm:h-7 w-3/4 max-w-md rounded-lg skeleton-enhanced" />
+                    )}
                     <div className="flex flex-wrap gap-2">
                       <div className="h-8 w-28 rounded-xl skeleton-enhanced" />
                       <div className="h-8 w-28 rounded-xl skeleton-enhanced" />
@@ -1046,15 +1083,60 @@ function TestResult() {
                     </div>
                   </div>
                 </div>
-                <div className="h-10 w-full rounded-xl skeleton-enhanced" />
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
-                  {[1, 2, 3, 4, 5].map((kpi) => (
-                    <div
-                      key={kpi}
-                      className="h-16 sm:h-20 rounded-xl sm:rounded-2xl skeleton-enhanced"
-                    />
-                  ))}
-                </div>
+                {committedReceipt ? (
+                  <>
+                    <p
+                      role="status"
+                      className="text-sm font-semibold text-emerald-700 dark:text-emerald-400"
+                    >
+                      Submission confirmed. Loading detailed analysis…
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
+                      {[
+                        [
+                          "Attempted",
+                          `${committedReceipt.correct + committedReceipt.wrong}/${committedReceipt.totalQuestions}`,
+                        ],
+                        ["Correct", committedReceipt.correct],
+                        ["Wrong", committedReceipt.wrong],
+                        ["Accuracy", `${committedReceipt.accuracy}%`],
+                        [
+                          committedReceipt.answeringTimeSeconds == null
+                            ? "Elapsed Time"
+                            : "Answering Time",
+                          formatDuration(
+                            committedReceipt.answeringTimeSeconds ??
+                              committedReceipt.elapsedTimeSeconds,
+                          ),
+                        ],
+                      ].map(([label, value]) => (
+                        <div
+                          key={label}
+                          className="rounded-xl border border-slate-200 dark:border-slate-700 p-3"
+                        >
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {label}
+                          </p>
+                          <p className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                            {value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="h-10 w-full rounded-xl skeleton-enhanced" />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
+                      {[1, 2, 3, 4, 5].map((kpi) => (
+                        <div
+                          key={kpi}
+                          className="h-16 sm:h-20 rounded-xl sm:rounded-2xl skeleton-enhanced"
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Scorecard Section Skeleton */}
@@ -1100,10 +1182,12 @@ function TestResult() {
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-card p-6">
             <XCircle className="w-12 h-12 text-gray-400 dark:text-gray-500 mx-auto mb-3" />
             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
-              Result Not Found
+              {committedReceipt ? "Submission saved" : "Result Not Found"}
             </h2>
             <p className="text-gray-500 dark:text-gray-400 mb-4 text-sm">
-              {error || "Test may not have been submitted properly."}
+              {committedReceipt
+                ? "Your submission was confirmed. Detailed analysis could not load. Retry loading it without submitting again."
+                : error || "Test may not have been submitted properly."}
             </p>
             <div className="flex gap-2 justify-center">
               <Link
@@ -1112,12 +1196,22 @@ function TestResult() {
               >
                 Back
               </Link>
-              <Link
-                to={`/${seriesId || result?.seriesSlug || "pyp"}/tests/${testId}`}
-                className="px-4 py-2 bg-brand-start text-white rounded-lg text-sm font-medium"
-              >
-                Take Test
-              </Link>
+              {committedReceipt ? (
+                <button
+                  type="button"
+                  onClick={() => setResultRetry((n) => n + 1)}
+                  className="px-4 py-2 bg-brand-start text-white rounded-lg text-sm font-medium"
+                >
+                  Retry loading result
+                </button>
+              ) : (
+                <Link
+                  to={`/${seriesId || result?.seriesSlug || "pyp"}/tests/${testId}`}
+                  className="px-4 py-2 bg-brand-start text-white rounded-lg text-sm font-medium"
+                >
+                  Take Test
+                </Link>
+              )}
             </div>
           </div>
         </div>

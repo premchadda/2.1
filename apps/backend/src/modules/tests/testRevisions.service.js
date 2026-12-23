@@ -153,9 +153,13 @@ export const publishTestRevision = async (
   return rows[0];
 };
 
-export const getLatestPublishedRevision = async (client, testId) => {
+export const getLatestPublishedRevision = async (
+  client,
+  testId,
+  { includeSnapshot = false } = {},
+) => {
   const { rows } = await client.query(
-    `SELECT id, test_id, version_number, status, created_at
+    `SELECT id, test_id, version_number, status, created_at${includeSnapshot ? ", snapshot" : ""}
      FROM test_revisions
      WHERE test_id = $1 AND status = 'published'
      ORDER BY version_number DESC LIMIT 1`,
@@ -191,7 +195,11 @@ export const getTestRevision = async (client, testId, revisionId) => {
  * tests return null and keep using live config.
  */
 export const ensureInitialRevision = async (client, testId, userId = null) => {
-  const latest = await getLatestPublishedRevision(client, testId);
+  // The attempt pinning caller always needs the immutable snapshot. Return it
+  // with the latest published identity instead of fetching it in a second RTT.
+  const latest = await getLatestPublishedRevision(client, testId, {
+    includeSnapshot: true,
+  });
   if (latest) return latest;
   const { rows } = await client.query(
     "SELECT id, status FROM tests WHERE id = $1",

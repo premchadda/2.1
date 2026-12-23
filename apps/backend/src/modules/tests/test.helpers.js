@@ -410,7 +410,7 @@ export const fetchTestQuestions = async (test, db, options = {}) => {
 export const fetchAttemptSnapshotQuestions = async (
   attemptId,
   db = dbHelpers.pool,
-  { gradingOnly = false } = {},
+  { gradingOnly = false, deliveryOnly = false } = {},
 ) => {
   if (!attemptId) return [];
   try {
@@ -458,7 +458,24 @@ export const fetchAttemptSnapshotQuestions = async (
          LEFT JOIN questions q ON q.id = aqs.question_id
          WHERE aqs.attempt_id = $1
          ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
-      : `SELECT aqs.*,
+      : deliveryOnly
+        ? `SELECT aqs.id, aqs.attempt_id, aqs.question_id, aqs.question_version_id,
+                  aqs.question_number, aqs.order_index, aqs.text, aqs.options,
+                  aqs.marks, aqs.negative_marks, aqs.difficulty, aqs.question_type,
+                  aqs.section, aqs.section_id, aqs.created_at,
+                  (COALESCE(aqs.metadata, '{}'::jsonb) - ARRAY[
+                    'answerKey','answerOptionIds','answerKeyRevisionId',
+                    'explanationHi','explanation_hi','solutionImageUrl','reviewSpeedGuidance'
+                  ]) AS metadata,
+                  q.public_id, q.public_id_uuid, q.question_text_hi, q.options_hi,
+                  p.content AS live_passage_content, p.content_hi AS live_passage_content_hi,
+                  p.title AS live_passage_title
+           FROM attempt_question_snapshots aqs
+           LEFT JOIN questions q ON q.id = aqs.question_id
+           LEFT JOIN passages p ON p.id = q.passage_id AND COALESCE(p.is_active, true)
+           WHERE aqs.attempt_id = $1
+           ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
+        : `SELECT aqs.*,
                 q.public_id,
                 q.public_id_uuid,
                 q.question_text_hi,

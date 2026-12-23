@@ -135,7 +135,7 @@ class TelemetryService {
   /**
    * Log an anti-cheat / security event
    */
-  logEvent(eventType, metadata = {}, severity = "low") {
+  logEvent(eventType, metadata = {}, severity = "low", questionIdOverride) {
     if (!this.isRunning) return;
 
     const event = {
@@ -145,7 +145,12 @@ class TelemetryService {
       severity,
       clientTime: new Date().toISOString(),
       serverOffset: this.serverOffset,
-      questionId: this.getCurrentQuestion ? this.getCurrentQuestion() : null,
+      questionId:
+        questionIdOverride !== undefined
+          ? questionIdOverride
+          : this.getCurrentQuestion
+            ? this.getCurrentQuestion()
+            : null,
       timeLeft: this.getTimeLeft ? this.getTimeLeft() : null,
       metadata,
       sdkVersion: "2.1.0",

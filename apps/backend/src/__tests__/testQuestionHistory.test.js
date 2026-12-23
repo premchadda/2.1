@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { getTestCategoryScopeError } from "../modules/tests/categoryScope.js";
 import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
 import { reconcileQuestionOptionIds } from "../modules/questions/questionOptionIdentity.js";
+import { ensureInitialRevision } from "../modules/tests/testRevisions.service.js";
 
 const resolveFreshAssetAccessUrl = jest.fn();
 
@@ -45,6 +46,45 @@ const {
 } = await import("../modules/tests/test.helpers.js");
 
 describe("test question history", () => {
+  it("reads the current published revision and its snapshot in one query", async () => {
+    const existing = {
+      id: "rev-id",
+      snapshot: { test: { id: 985 }, sections: [] },
+    };
+    const db = { query: jest.fn().mockResolvedValue({ rows: [existing] }) };
+    await expect(ensureInitialRevision(db, 985)).resolves.toBe(existing);
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query.mock.calls[0][0]).toContain("created_at, snapshot");
+  });
+
+  it("projects out answer and explanation text when delivering pinned questions", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rows: [
+          {
+            id: 7,
+            question_id: 13,
+            text: "Pinned delivery",
+            options: ["A", "B"],
+            metadata: { snapshotFormat: 2, optionIds: ["a", "b"] },
+          },
+        ],
+      }),
+    };
+    const [q] = await fetchAttemptSnapshotQuestions(21, db, {
+      deliveryOnly: true,
+    });
+    const sql = db.query.mock.calls[0][0];
+    expect(sql).not.toContain("SELECT aqs.*");
+    expect(sql).toContain("'answerKey'");
+    expect(sql).not.toContain("aqs.explanation");
+    expect(sanitizeQuestionForAttempt(q)).toMatchObject({
+      questionText: "Pinned delivery",
+      optionIds: ["a", "b"],
+    });
+    expect(sanitizeQuestionForAttempt(q)).not.toHaveProperty("correctAnswer");
+  });
+
   it("reads standalone pinned questions in one query but keeps frozen passages", async () => {
     const standalone = {
       id: 7,
