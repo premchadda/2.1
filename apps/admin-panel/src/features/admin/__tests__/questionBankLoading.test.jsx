@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import QuestionsManager from "../assessments-quizzes/QuestionsManager";
@@ -35,7 +41,7 @@ const { calls, fixtures } = vi.hoisted(() => {
 });
 vi.mock("../../../shared/lib/dataService", () => {
   const get = async (endpoint) => {
-    const data = { success: true, data: fixtures[endpoint] || [] };
+    const data = { success: true, data: (await fixtures[endpoint]) || [] };
     calls.push({ endpoint, bytes: Buffer.byteLength(JSON.stringify(data)) });
     return { data };
   };
@@ -85,6 +91,49 @@ const measure = (records) => ({
 });
 
 describe("Question bank editor loading", () => {
+  it("does not make question navigation wait for global statistics", async () => {
+    const endpoint = "/admin/questions/stats";
+    const baseline = process.env.ADMIN_STATS_BASELINE === "1";
+    let finishStats;
+    fixtures[endpoint] = new Promise((resolve) => {
+      finishStats = resolve;
+    });
+    try {
+      render(
+        <MemoryRouter initialEntries={["/questions?seriesId=1&testId=11"]}>
+          <QuestionsManager />
+        </MemoryRouter>,
+      );
+      if (baseline) {
+        await act(async () => {});
+        expect(
+          screen.queryByRole("button", { name: "Fixture open editor" }),
+        ).not.toBeInTheDocument();
+      } else {
+        expect(
+          await screen.findByRole(
+            "button",
+            { name: "Fixture open editor" },
+            { timeout: 10000 },
+          ),
+        ).toBeInTheDocument();
+      }
+      await act(async () =>
+        finishStats({ overview: { total_questions: 4321 } }),
+      );
+      expect(
+        await screen.findByRole(
+          "button",
+          { name: "Fixture open editor" },
+          { timeout: 10000 },
+        ),
+      ).toBeInTheDocument();
+      expect(await screen.findAllByText("4,321")).not.toHaveLength(0);
+    } finally {
+      delete fixtures[endpoint];
+    }
+  }, 20000);
+
   it("loads no editor taxonomy when browsing a test, then loads each dependency once when editing", async () => {
     calls.length = 0;
     render(

@@ -487,6 +487,7 @@ function QuestionsManager() {
   const [showTrash, setShowTrash] = useState(false);
   const [trashedQuestions, setTrashedQuestions] = useState([]);
   const [questionStats, setQuestionStats] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(true);
 
   // Category counts for tab badges
   const categoryCounts = useMemo(() => {
@@ -618,20 +619,39 @@ function QuestionsManager() {
     };
   }, [selectedTest, statusFilter]);
 
-  // Fetch initial core data (lightweight, cached)
+  // Keep aggregate statistics independent of the catalogs needed to navigate.
   useEffect(() => {
+    let active = true;
+    const fetchStats = async () => {
+      try {
+        const response = await adminAPI.apiClient.get("/admin/questions/stats");
+        const payload = response.data?.data || response.data;
+        if (active && payload) setQuestionStats(payload);
+      } catch (error) {
+        if (!active) return;
+        logger.error("Failed to load question stats:", error);
+        setErrors((previous) => ({
+          ...previous,
+          stats: "Failed to load stats",
+        }));
+        toast.error("Failed to load question stats");
+      } finally {
+        if (active) setStatsLoading(false);
+      }
+    };
+
     const fetchData = async () => {
       try {
         setLoading(true);
         setErrors({});
-        const [seriesRes, testsRes, categoriesRes, stagesRes, statsRes] =
+        const [seriesRes, testsRes, categoriesRes, stagesRes] =
           await Promise.allSettled([
             adminAPI.getTestSeries(),
             adminAPI.getTests(),
             adminAPI.getTestCategories(),
             adminAPI.apiClient.get("/admin/stages"),
-            adminAPI.apiClient.get("/admin/questions/stats"),
           ]);
+        if (!active) return;
 
         const extractArray = (res) => {
           if (!res || res.status !== "fulfilled") return null;
@@ -652,15 +672,6 @@ function QuestionsManager() {
           newErrors.categories = "Failed to load categories";
         if (stagesRes.status !== "fulfilled")
           newErrors.stages = "Failed to load stages";
-        if (statsRes.status !== "fulfilled")
-          newErrors.stats = "Failed to load stats";
-
-        if (statsRes.status === "fulfilled") {
-          const statsPayload =
-            statsRes.value?.data?.data || statsRes.value?.data;
-          if (statsPayload) setQuestionStats(statsPayload);
-        }
-
         const seriesData = extractArray(seriesRes);
         if (seriesData !== null) setTestSeriesList(seriesData);
         else if (seriesRes.status === "fulfilled") setTestSeriesList([]);
@@ -678,21 +689,26 @@ function QuestionsManager() {
         else if (stagesRes.status === "fulfilled") setStages([]);
 
         if (Object.keys(newErrors).length > 0) {
-          setErrors(newErrors);
+          setErrors((previous) => ({ ...previous, ...newErrors }));
           const errorCount = Object.keys(newErrors).length;
           toast.error(
             `Failed to load ${errorCount} data source${errorCount > 1 ? "s" : ""}`,
           );
         }
       } catch (error) {
+        if (!active) return;
         logger.error("Failed to fetch data:", error);
         toast.error("Failed to load data");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    fetchData();
+    void fetchData();
+    void fetchStats();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Question browsing needs no editor taxonomy. Each drawer loads its own
@@ -1269,6 +1285,7 @@ function QuestionsManager() {
       active,
       draft,
       mcq,
+      overviewPending: testsQuestionSum <= 0 && statsLoading,
     };
   }, [
     questions,
@@ -1277,6 +1294,7 @@ function QuestionsManager() {
     activeCategory,
     totalCount,
     questionStats,
+    statsLoading,
   ]);
 
   // Computed sections for Test Configuration Preview drawer
@@ -2112,14 +2130,22 @@ function QuestionsManager() {
           <StatsCard
             icon={FileText}
             label="Total Questions"
-            value={categoryStats.total.toLocaleString()}
+            value={
+              categoryStats.overviewPending
+                ? "—"
+                : categoryStats.total.toLocaleString()
+            }
             color="indigo"
           />
 
           <StatsCard
             icon={CheckCircle}
             label="Active"
-            value={categoryStats.active.toLocaleString()}
+            value={
+              categoryStats.overviewPending
+                ? "—"
+                : categoryStats.active.toLocaleString()
+            }
             color="green"
           />
 
@@ -2133,7 +2159,11 @@ function QuestionsManager() {
           <StatsCard
             icon={Hash}
             label="MCQ Questions"
-            value={categoryStats.mcq.toLocaleString()}
+            value={
+              categoryStats.overviewPending
+                ? "—"
+                : categoryStats.mcq.toLocaleString()
+            }
             color="purple"
           />
         </div>
