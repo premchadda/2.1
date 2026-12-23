@@ -5,6 +5,7 @@ import {
   normalizeRequestIdentity,
   applyIdentityGucs,
   patchPoolQuery,
+  patchPoolConnect,
 } from "../../config/database-replicas.js";
 
 /**
@@ -174,6 +175,70 @@ describe("patched pool.query", () => {
     expect(statements[statements.length - 1]).toBe("COMMIT");
     expect(client.release).toHaveBeenCalledTimes(1);
   });
+
+  test("runtime pool applies identity exactly once and refreshes it each transaction", async () => {
+    delete process.env.DB_ENCRYPTION_KEY;
+    const pool = makePool();
+    const client = makeClient();
+    const query = client.query;
+    pool.connect.mockResolvedValue(client);
+    patchPoolConnect(pool);
+    for (const userId of [7, 9]) {
+      await runWithRequestIdentity({ userId, isAdmin: userId === 9 }, () =>
+        pool.query("SELECT * FROM attempts WHERE id = $1", [3]),
+      );
+    }
+    const statements = query.mock.calls;
+    expect(statements).toHaveLength(8);
+    expect(
+      statements
+        .filter(([sql]) => sql.includes("app.current_user_id"))
+        .map(([, args]) => args),
+    ).toEqual([
+      ["7", "false", ""],
+      ["9", "true", ""],
+    ]);
+    expect(
+      statements.map(([sql]) =>
+        sql.startsWith("SELECT set_config") ? "identity" : sql,
+      ),
+    ).toEqual([
+      "BEGIN",
+      "identity",
+      "SELECT * FROM attempts WHERE id = $1",
+      "COMMIT",
+      "BEGIN",
+      "identity",
+      "SELECT * FROM attempts WHERE id = $1",
+      "COMMIT",
+    ]);
+    expect(client.release).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([true, false])(
+    "fails closed and rolls back if identity setup fails (connect wrapped: %s)",
+    async (wrapped) => {
+      const pool = makePool();
+      const client = makeClient(async (sql) => {
+        if (sql.includes("app.current_user_id"))
+          throw new Error("identity setup failed");
+        return { rows: [] };
+      });
+      const query = client.query;
+      pool.connect.mockResolvedValue(client);
+      if (wrapped) patchPoolConnect(pool);
+      await runWithRequestIdentity({ userId: 7 }, async () =>
+        expect(pool.query("SELECT protected")).rejects.toThrow(
+          "identity setup failed",
+        ),
+      );
+      expect(query.mock.calls.map(([sql]) => sql)).toContain("ROLLBACK");
+      expect(query.mock.calls.map(([sql]) => sql)).not.toContain(
+        "SELECT protected",
+      );
+      expect(client.release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test("with identity + failing query: ROLLBACK, release, rethrow, no COMMIT", async () => {
     const pool = makePool();
