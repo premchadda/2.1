@@ -282,6 +282,7 @@ if (process.env.SENTRY_DSN) {
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+const isProduction = process.env.NODE_ENV === "production";
 
 app.use(compressionMiddleware);
 
@@ -490,7 +491,6 @@ const GENERAL_RATE_LIMIT_MAX = parseInt(
   10,
 );
 const isDev = process.env.NODE_ENV === "development";
-const isProduction = process.env.NODE_ENV === "production";
 
 const generalLimiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
