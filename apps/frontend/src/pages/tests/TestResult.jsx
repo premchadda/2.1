@@ -1206,7 +1206,7 @@ function TestResult() {
                 </button>
               ) : (
                 <Link
-                  to={`/${seriesId || result?.seriesSlug || "pyp"}/tests/${testId}`}
+                  to={`/${seriesId || result?.seriesSlug || "pyp"}/tests/${testId}/instructions`}
                   className="px-4 py-2 bg-brand-start text-white rounded-lg text-sm font-medium"
                 >
                   Take Test

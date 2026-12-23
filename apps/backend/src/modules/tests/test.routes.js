@@ -1226,13 +1226,37 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       );
 
       req.assessmentTrace?.mark("lockAndAttemptLookupMs");
-      // Find the in-progress attempt for this specific test
+      // A restored history entry or disconnected learner may only resume.
+      // Do not create or switch to another attempt when its exact pin closed.
+      const resumeAttemptId = req.body?.resumeAttemptId;
+      const resumeOnly =
+        req.body?.resumeOnly === true || resumeAttemptId != null;
+      const matchesRequestedAttempt = (a) =>
+        resumeAttemptId == null ||
+        [
+          a.id,
+          a._id,
+          a.public_id,
+          a.publicId,
+          a.public_id_uuid,
+          a.publicIdUuid,
+        ].some((id) => idsMatch(id, resumeAttemptId));
       attempt = existingAttempts.find(
         (a) =>
           (idsMatch(a.testId, test._id || test.id) ||
             idsMatch(a.test_id, test._id || test.id)) &&
-          isResumableStandardAttempt(a),
+          isResumableStandardAttempt(a) &&
+          matchesRequestedAttempt(a),
       );
+      if (resumeOnly && !attempt) {
+        await finalizeStartTxn(false);
+        return res.status(409).json({
+          success: false,
+          code: "ATTEMPT_RESUME_UNAVAILABLE",
+          message:
+            "This attempt is no longer active. Open its result or start a new test from instructions.",
+        });
+      }
 
       // Check Live Test eligibility rules (Authoritative Server Time Check):
       const isLiveTest = Boolean(
@@ -1290,7 +1314,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         }
       }
 
-      const isReattempt = Boolean(req.body?.isReattempt);
+      const isReattempt = !resumeOnly && Boolean(req.body?.isReattempt);
       if (isReattempt && attempt) {
         const nowIso = new Date().toISOString();
         const internalAttemptId = getInternalId(attempt);

@@ -522,6 +522,89 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     );
   });
 
+  it.each([
+    { body: { resumeOnly: true }, rows: [] },
+    {
+      body: { resumeOnly: true, resumeAttemptId: 200 },
+      rows: [{ id: 201, testId: 10, userId: 42, status: "in_progress" }],
+    },
+    {
+      body: { resumeOnly: true, resumeAttemptId: 200 },
+      rows: [{ id: 200, testId: 10, userId: 42, status: "completed" }],
+    },
+  ])(
+    "never creates a new attempt on an unavailable or stale resume",
+    async ({ body, rows }) => {
+      mockFindTest.mockResolvedValue({
+        id: 10,
+        _id: 10,
+        status: "published",
+        duration: 60,
+        isActive: true,
+      });
+      mockDbFind.mockResolvedValueOnce(rows);
+      const result = await invokeFinalHandler(
+        testRouter,
+        "POST",
+        "/:testId/start",
+        {
+          params: { testId: "10" },
+          body: { ...body, includeQuestions: true, isReattempt: true },
+        },
+      );
+      expect(result).toMatchObject({
+        statusCode: 409,
+        body: { code: "ATTEMPT_RESUME_UNAVAILABLE", success: false },
+      });
+      expect(mockDbInsertOne).not.toHaveBeenCalled();
+      expect(mockDbUpdateById).not.toHaveBeenCalled();
+      expect(mockEnsureInitialRevision).not.toHaveBeenCalled();
+      expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    },
+  );
+
+  it("resume-only keeps the exact in-progress attempt even with a stale reattempt flag", async () => {
+    const publicId = "att_5d78ab61-5248-4102-8c8b-bc2c5be5221f";
+    mockFindTest.mockResolvedValue({
+      id: 10,
+      _id: 10,
+      status: null,
+      duration: 45,
+      isActive: true,
+    });
+    mockDbFind.mockResolvedValueOnce([
+      { id: 201, testId: 10, userId: 42, status: "in_progress" },
+      {
+        id: 200,
+        publicId,
+        testId: 10,
+        userId: 42,
+        status: "in_progress",
+        startTime: new Date().toISOString(),
+      },
+    ]);
+    const result = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      {
+        params: { testId: "10" },
+        body: {
+          resumeOnly: true,
+          resumeAttemptId: publicId,
+          isReattempt: true,
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: { success: true, action: "resume", data: { attemptId: 200 } },
+    });
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+    expect(mockEnsureInitialRevision).not.toHaveBeenCalled();
+  });
+
   it("rolls back start when a published sectional revision has no timing units", async () => {
     const test = {
       id: 10,
