@@ -95,19 +95,38 @@ router.get("/", responseCache("doubts", 60), async (req, res) => {
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       .slice(parseInt(offset), parseInt(offset) + parseInt(limit));
 
-    // Get reply counts for each doubt
-    const doubtsWithCounts = await Promise.all(
-      doubts.map(async (doubt) => {
-        const replies = await dbHelpers.find("doubtReplies", {
-          doubtId: doubt._id || doubt.id,
-        });
-        return {
-          ...sanitizeDoubt(doubt),
-          replyCount: replies.length,
-          isAnswered: replies.some((r) => r.isAccepted),
-        };
-      }),
-    );
+    // Aggregate only the visible page's active replies in one statement.
+    // The previous list fetched every reply body and user field for each of
+    // up to 20 cards, just to count them and find an accepted answer.
+    const doubtIds = [
+      ...new Set(
+        doubts
+          .map((doubt) => Number(doubt._id || doubt.id))
+          .filter(
+            (id) => Number.isSafeInteger(id) && id > 0 && id <= 2147483647,
+          ),
+      ),
+    ];
+    const counts = new Map();
+    if (doubtIds.length > 0) {
+      const { rows } = await dbHelpers.pool.query(
+        `SELECT doubt_id, COUNT(*) AS reply_count,
+                COALESCE(BOOL_OR(is_accepted), false) AS is_answered
+         FROM doubt_replies
+         WHERE doubt_id = ANY($1::int[]) AND is_active = true
+         GROUP BY doubt_id`,
+        [doubtIds],
+      );
+      for (const row of rows) counts.set(Number(row.doubt_id), row);
+    }
+    const doubtsWithCounts = doubts.map((doubt) => {
+      const stats = counts.get(Number(doubt._id || doubt.id));
+      return {
+        ...sanitizeDoubt(doubt),
+        replyCount: Number(stats?.reply_count || 0),
+        isAnswered: stats?.is_answered === true,
+      };
+    });
 
     res.json({
       success: true,

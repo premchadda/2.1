@@ -41,6 +41,7 @@ beforeEach(() => {
       if (!(signal instanceof AbortSignal) || signal.aborted)
         throw new Error("Invalid active request signal");
       return {
+        total: 21,
         data:
           page === 1
             ? Array.from({ length: 20 }, (_, i) => bookmark(i + 1))
@@ -69,6 +70,9 @@ it("retries a saved-question load with an active abort signal and tolerates coun
   expect(
     await screen.findByText(/failed to load saved items/i),
   ).toBeInTheDocument();
+  bookmarksAPI.getAll.mockResolvedValueOnce({
+    data: Array.from({ length: 20 }, (_, i) => bookmark(i + 1)),
+  });
   bookmarksAPI.getCount.mockRejectedValueOnce(new Error("Count unavailable"));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("Fixture question 1")).toBeInTheDocument();
@@ -89,4 +93,11 @@ it("retries reports without reloading or losing the saved questions", async () =
   expect(bookmarksAPI.getAll).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: /saved questions/i }));
   expect(screen.getByText("Fixture question 1")).toBeInTheDocument();
+});
+
+it("uses the enriched total without requesting the count endpoint", async () => {
+  mountPage();
+  await screen.findByText("Fixture question 1");
+  expect(bookmarksAPI.getAll).toHaveBeenCalledTimes(1);
+  expect(bookmarksAPI.getCount).not.toHaveBeenCalled();
 });

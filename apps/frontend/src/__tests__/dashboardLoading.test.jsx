@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "../pages/dashboard/Dashboard";
 import {
   getTests,
+  getExams,
+  getUserAnalytics,
   getTestSeries,
   testsAPI,
   userAPI,
@@ -57,6 +59,8 @@ beforeEach(() => {
   clearDashboardCache();
   auth.user = { id: 1, name: "First Learner" };
   getTests.mockReset().mockResolvedValue([]);
+  getExams.mockReset().mockResolvedValue([]);
+  getUserAnalytics.mockReset().mockResolvedValue({});
   getTestSeries
     .mockReset()
     .mockResolvedValue([
@@ -69,6 +73,38 @@ beforeEach(() => {
 });
 
 describe("Dashboard catalog isolation", () => {
+  it("renders recent attempts and focused quizzes before slow exams and analytics", async () => {
+    const exams = deferred();
+    const analytics = deferred();
+    getExams.mockReturnValue(exams.promise);
+    getUserAnalytics.mockReturnValue(analytics.promise);
+    testsAPI.getByTag.mockImplementation(async (tag) =>
+      tag === "quizzes"
+        ? {
+            data: {
+              data: [{ id: 9, title: "Independent Quiz", type: "quiz" }],
+            },
+          }
+        : { data: { data: [] } },
+    );
+    const start = performance.now();
+    render(page());
+    expect(
+      await screen.findByText("First Learner's Attempt"),
+    ).toBeInTheDocument();
+    const attemptsMs = performance.now() - start;
+    expect(await screen.findByText("Independent Quiz")).toBeInTheDocument();
+    console.info("Synthetic dashboard ready (slow calls unresolved)", {
+      attemptsMs,
+      quizMs: performance.now() - start,
+    });
+    expect(getExams).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      exams.resolve([]);
+      analytics.resolve({});
+    });
+  });
+
   it("renders attempts and focused quizzes before the catalog, but retains legacy and live fallbacks", async () => {
     const catalog = deferred();
     getTests.mockReturnValue(catalog.promise);

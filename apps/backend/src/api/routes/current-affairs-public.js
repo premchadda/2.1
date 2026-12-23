@@ -16,7 +16,15 @@ router.use(requireFeatureAvailable("currentAffairs"));
 // @route   GET /api/current-affairs
 router.get("/", async (req, res) => {
   try {
-    const { date, month, year, limit = 20, page = 1, category } = req.query;
+    const {
+      date,
+      month,
+      year,
+      limit = 20,
+      page = 1,
+      category,
+      fallback,
+    } = req.query;
     const parsedLimit = Math.max(
       1,
       Math.min(100, Number.parseInt(limit, 10) || 20),
@@ -53,30 +61,56 @@ router.get("/", async (req, res) => {
 
     const whereClause = conditions.join(" AND ");
 
-    // Get total count
-    const countRes = await pool.query(
-      `SELECT COUNT(*) as total FROM current_affairs WHERE ${whereClause}`,
-      params,
-    );
-    const total = parseInt(countRes.rows[0].total, 10) || 0;
-
-    // Fetch paginated results sorted by date descending
-    const articlesRes = await pool.query(
-      `SELECT id, slug, title, content, excerpt, category, image_asset_id,
-              is_featured, published_at, ${articleDate} AS date, created_at
-       FROM current_affairs WHERE ${whereClause}
-       ORDER BY ${articleDate} DESC NULLS LAST, id DESC
-       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
+    // The dated learner feed may opt in to the existing latest-feed fallback.
+    // Restrict this behavior to the date-only first page; other API consumers
+    // retain the exact requested filtering/pagination. Count and page share one
+    // SQL snapshot and one network round trip (including the latest fallback).
+    const allowFallback =
+      fallback === "latest" &&
+      Boolean(date) &&
+      !category &&
+      !(month && year) &&
+      parsedPage === 1;
+    const activeCondition =
+      "is_active = true AND is_deleted IS DISTINCT FROM true";
+    const listRes = await pool.query(
+      `WITH matched_count AS (
+         SELECT COUNT(*) AS total FROM current_affairs WHERE ${whereClause}
+       ), resolved AS (
+         SELECT CASE WHEN ${allowFallback ? "total = 0" : "false"}
+                     THEN (SELECT COUNT(*) FROM current_affairs WHERE ${activeCondition})
+                     ELSE total END AS list_total,
+                ${allowFallback ? "total = 0" : "false"} AS fallback_applied
+         FROM matched_count
+       )
+       SELECT a.*, resolved.list_total, resolved.fallback_applied
+       FROM resolved
+       LEFT JOIN LATERAL (
+         SELECT id, slug, title, content, excerpt, category, image_asset_id,
+                is_featured, published_at, ${articleDate} AS date, created_at
+         FROM current_affairs
+         WHERE (NOT resolved.fallback_applied AND (${whereClause}))
+            OR (resolved.fallback_applied AND (${activeCondition}))
+         ORDER BY ${articleDate} DESC NULLS LAST, id DESC
+         LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
+       ) a ON true
+       ORDER BY a.date DESC NULLS LAST, a.id DESC`,
       [...params, parsedLimit, offset],
     );
-
-    const articles = articlesRes.rows.map((row) => dbHelpers.toCamel(row));
+    const total = parseInt(listRes.rows[0]?.list_total, 10) || 0;
+    const fallbackApplied = listRes.rows[0]?.fallback_applied === true;
+    const articles = listRes.rows
+      .filter((row) => row.id != null)
+      .map(({ list_total: _total, fallback_applied: _fallback, ...row }) =>
+        dbHelpers.toCamel(row),
+      );
 
     res.json({
       success: true,
       data: articles,
       count: articles.length,
       total,
+      ...(allowFallback ? { fallbackApplied } : {}),
       pagination: {
         page: parsedPage,
         limit: parsedLimit,

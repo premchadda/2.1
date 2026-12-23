@@ -248,6 +248,25 @@ it("returns one enriched chapter and preserves ordered sibling navigation in the
     return [];
   });
   const full = (await (await fetch(`${base}/5`)).json()).data;
+  const references = (
+    await (await fetch(`${base}/5?hierarchy=references`)).json()
+  ).data;
+  expect(references.hierarchyEncoding).toBe("chapter-index-v1");
+  expect(references.parts).toBeUndefined();
+  expect(references.chapters).toEqual(full.chapters);
+  const decodedUnits = references.units.map(({ chapterIndexes, ...unit }) => ({
+    ...unit,
+    chapters: chapterIndexes.map((index) => references.chapters[index]),
+  }));
+  const { hierarchyEncoding, units, ...rest } = references;
+  expect({
+    ...rest,
+    units: decodedUnits,
+    parts: [{ id: "main", name: null, units: decodedUnits }],
+  }).toEqual(full);
+  expect(JSON.stringify(references).length).toBeLessThan(
+    JSON.stringify(full).length,
+  );
   const compact = (await (await fetch(`${base}/5?chapter=second`)).json()).data;
   expect(compact.chapters.map((chapter) => chapter.id)).toEqual([
     11,

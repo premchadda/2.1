@@ -16,8 +16,8 @@ export const userAPI = {
     if (!seriesId) throw new ValidationError('Test Series ID is required')
     return apiClient.delete(`/api/users/unenroll/${seriesId}`)
   },
-  getEnrolledSeries: () => apiClient.get('/api/users/enrolled-series'),
-  getAttempts: () => apiClient.get('/api/users/attempts'),
+  getEnrolledSeries: (config) => apiClient.get('/api/users/enrolled-series', config),
+  getAttempts: (config) => apiClient.get('/api/users/attempts', config),
   getIncompleteAttempts: () => apiClient.get('/api/users/attempts/incomplete'),
   getAnalytics: (config) => apiClient.get('/api/users/analytics', config),
   deleteAccount: () => apiClient.delete('/api/users/profile'),

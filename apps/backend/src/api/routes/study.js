@@ -1294,6 +1294,22 @@ router.get(
         });
       }
 
+      // The subject page can reconstruct its two hierarchy aliases from the
+      // canonical chapter array. Keep the legacy response for older clients.
+      // This avoids serializing large note bodies and nested resources three times.
+      const compactHierarchy = req.query.hierarchy === "references";
+      const chapterIndexes = compactHierarchy
+        ? new Map(finalChapters.map((chapter, index) => [chapter, index]))
+        : null;
+      const responseUnits = compactHierarchy
+        ? finalUnits.map(({ chapters, ...unit }) => ({
+            ...unit,
+            chapterIndexes: chapters.map((chapter) =>
+              chapterIndexes.get(chapter),
+            ),
+          }))
+        : finalUnits;
+
       res.json({
         success: true,
         data: {
@@ -1306,8 +1322,10 @@ router.get(
           tests: totalTests,
           bg: (gatedMaterial.color || "#667eea") + "20",
           chapters: finalChapters, // flat list (used by fallback view)
-          units: finalUnits, // unit hierarchy with nested chapters
-          parts: finalParts, // legacy parts wrapper (hierarchy view)
+          units: responseUnits,
+          ...(compactHierarchy
+            ? { hierarchyEncoding: "chapter-index-v1" }
+            : { parts: finalParts }),
           // Subject-level lists for direct rendering
           videosList: allVideos.map((v) =>
             mapVideoForClient(

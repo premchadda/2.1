@@ -695,70 +695,60 @@ function QuestionsManager() {
     fetchData();
   }, []);
 
-  // Lazy-load taxonomy data (subjects, chapters, topics, passages, sections) only when question form or test drill-down is opened
-  const taxonomiesLoadedRef = useRef(false);
+  // Question browsing needs no editor taxonomy. Each drawer loads its own
+  // dependencies, retaining successful catalogs and sharing pending reads.
+  const loadedTaxonomiesRef = useRef(new Set());
+  const pendingTaxonomiesRef = useRef(new Map());
   useEffect(() => {
-    if ((!showForm && !selectedTest) || taxonomiesLoadedRef.current) return;
-    const loadTaxonomies = async () => {
-      try {
-        const [subjectsRes, chaptersRes, topicsRes, passagesRes, sectionsRes] =
-          await Promise.allSettled([
-            adminAPI.apiClient.get("/admin/subjects"),
-            adminAPI.apiClient.get("/admin/chapters"),
-            adminAPI.apiClient.get("/admin/topics"),
-            adminAPI.apiClient.get("/admin/passages"),
-            adminAPI.apiClient.get("/admin/sections"),
-          ]);
-
-        const extractArray = (res) => {
-          if (!res || res.status !== "fulfilled") return null;
-          const payload = res.value?.data;
-          if (Array.isArray(payload)) return payload;
-          if (Array.isArray(payload?.data)) return payload.data;
-          if (payload?.success && Array.isArray(payload?.data))
-            return payload.data;
-          return [];
-        };
-
-        taxonomiesLoadedRef.current = [
-          subjectsRes,
-          chaptersRes,
-          topicsRes,
-          passagesRes,
-          sectionsRes,
-        ].every(
-          (result) =>
-            Array.isArray(extractArray(result)) &&
-            result.value?.data?.success !== false,
-        );
-
-        const subjectsData = extractArray(subjectsRes);
-        if (subjectsData !== null) setSubjects(subjectsData);
-
-        const chaptersData = extractArray(chaptersRes);
-        if (chaptersData !== null) setChapters(chaptersData);
-
-        const topicsData = extractArray(topicsRes);
-        if (topicsData !== null) setTopics(topicsData);
-
-        const passagesData = extractArray(passagesRes);
-        if (passagesData !== null) setPassages(passagesData);
-
-        const sectionsData = extractArray(sectionsRes);
-        if (sectionsData !== null) setSections(sectionsData);
-      } catch (err) {
-        logger.error("Failed to load taxonomies:", err);
-      }
+    const pending = pendingTaxonomiesRef.current;
+    const loaded = loadedTaxonomiesRef.current;
+    const load = (endpoint, save) => {
+      if (loaded.has(endpoint) || pending.has(endpoint)) return;
+      const request = Promise.resolve().then(() =>
+        adminAPI.apiClient.get(endpoint),
+      );
+      pending.set(endpoint, request);
+      request
+        .then(({ data }) => {
+          if (pending.get(endpoint) !== request || data?.success === false)
+            return;
+          const rows = Array.isArray(data) ? data : data?.data;
+          if (!Array.isArray(rows)) return;
+          loaded.add(endpoint);
+          save(rows);
+        })
+        .catch((error) => {
+          logger.error(
+            "Failed to load question editor taxonomy:",
+            endpoint,
+            error,
+          );
+        })
+        .finally(() => {
+          if (pending.get(endpoint) === request) pending.delete(endpoint);
+        });
     };
 
-    loadTaxonomies();
-  }, [showForm, selectedTest]);
+    if (showForm || showPassagesModal) {
+      load("/admin/subjects", setSubjects);
+      load("/admin/chapters", setChapters);
+      load("/admin/topics", setTopics);
+    }
+    if (showForm) load("/admin/passages", setPassages);
+    if (showForm || (previewTest && !previewTest.sections?.length)) {
+      load("/admin/sections", setSections);
+    }
+  }, [showForm, showPassagesModal, previewTest]);
 
   const refreshPassages = useCallback(async () => {
     try {
       const res = await adminAPI.getPassages({ limit: 100 });
       const rows = res.data?.data;
-      if (Array.isArray(rows)) setPassages(rows);
+      if (Array.isArray(rows)) {
+        pendingTaxonomiesRef.current.delete("/admin/passages");
+        loadedTaxonomiesRef.current.add("/admin/passages");
+        setPassages(rows);
+      }
     } catch (err) {
       logger.error("Failed to refresh passages:", err);
     }

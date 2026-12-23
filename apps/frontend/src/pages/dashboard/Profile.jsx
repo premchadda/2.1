@@ -31,7 +31,14 @@ import { getUserStreak } from "../../shared/lib/dataService";
 
 const SettingsContentLazy = lazy(() => import("./SettingsContent"));
 
-function Profile({ initialTab = "personal" }) {
+function Profile(props) {
+  const { user } = useAuth();
+  const userId = user?.id ?? user?._id ?? user?.publicId ?? user?.email;
+  const accountKey = userId == null ? null : String(userId);
+  return <ProfileView key={accountKey ?? "guest"} {...props} />;
+}
+
+function ProfileView({ initialTab = "personal" }) {
   const {
     user,
     loading: authLoading,
@@ -353,39 +360,48 @@ function Profile({ initialTab = "personal" }) {
             error?.message ?? error,
           );
       });
+    // Header metrics should not wait for the exam catalog, enrollment data,
+    // or attempt history used only by the exams tab. Independent fetches
+    // preserve the same data but reveal it as soon as its own source settles.
+    const fetchHeaderStats = async () => {
+      const [analyticsResponse, streakResponse] = await Promise.all([
+        // The shared analytics cache supports a per-owner key. Never
+        // request the legacy "me" key here, including during account changes.
+        getUserAnalytics({ userId: owner, retries: 1 }).catch(() => ({})),
+        getUserStreak({ signal: controller.signal }).catch(() => null),
+      ]);
+      if (controller.signal.aborted) return;
+      const data = analyticsResponse || {};
+      const liveStreak =
+        streakResponse?.data?.data?.currentStreak ??
+        streakResponse?.data?.data?.current ??
+        data.streak ??
+        user?.streak ??
+        0;
+      setUserStats({
+        testsAttempted: data.totalTests || user?.testsTaken || 0,
+        avgAccuracy: data.avgAccuracy || user?.accuracy || 0,
+        rank: data.rank || user?.bestRank || 0,
+        timeSpent: data.totalHours || user?.hoursSpent || 0,
+        streak: liveStreak,
+        improvement: data.improvement || user?.improvement || "",
+      });
+    };
     const fetchUserData = async () => {
       try {
-        const [
-          analyticsResponse,
-          examsResponse,
-          enrolledSeriesResponse,
-          attemptsResponse,
-          streakResponse,
-        ] = await Promise.all([
-          getUserAnalytics().catch(() => ({})),
-          getExams().catch(() => []),
-          userAPI.getEnrolledSeries().catch(() => ({ data: { data: [] } })),
-          userAPI.getAttempts().catch(() => ({ data: { data: [] } })),
-          getUserStreak().catch(() => null),
-        ]);
+        const [examsResponse, enrolledSeriesResponse, attemptsResponse] =
+          await Promise.all([
+            getExams().catch(() => []),
+            userAPI
+              .getEnrolledSeries({ signal: controller.signal })
+              .catch(() => ({ data: { data: [] } })),
+            userAPI
+              .getAttempts({ signal: controller.signal })
+              .catch(() => ({ data: { data: [] } })),
+          ]);
         if (controller.signal.aborted) return;
-        const data = analyticsResponse || {};
         const attemptRowsData = attemptsResponse?.data?.data || [];
         setAttemptRows(attemptRowsData);
-        const liveStreak =
-          streakResponse?.data?.data?.currentStreak ??
-          streakResponse?.data?.data?.current ??
-          data.streak ??
-          user?.streak ??
-          0;
-        setUserStats({
-          testsAttempted: data.totalTests || user?.testsTaken || 0,
-          avgAccuracy: data.avgAccuracy || user?.accuracy || 0,
-          rank: data.rank || user?.bestRank || 0,
-          timeSpent: data.totalHours || user?.hoursSpent || 0,
-          streak: liveStreak,
-          improvement: data.improvement || user?.improvement || "",
-        });
         const enrolledSeries = enrolledSeriesResponse?.data?.data || [];
         const allExams = examsResponse || [];
         const enrichedSeries = enrolledSeries.map((series) => {
@@ -593,6 +609,7 @@ function Profile({ initialTab = "personal" }) {
         logger.error("Failed to fetch user stats:", error?.message ?? error);
       }
     };
+    fetchHeaderStats();
     fetchUserData();
     return () => controller.abort();
   }, [user, profileOwner, authLoading, authResolved, navigate, syncFromUser]);

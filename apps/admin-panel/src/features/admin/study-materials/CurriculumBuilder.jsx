@@ -637,14 +637,27 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
 
   const openChapterView = async (chapter) => {
     const chapterId = getEntityId(chapter);
-    const chapterTopics = filteredTopics
-      .filter((topic) => isSameId(getTopicChapterId(topic), chapterId))
-      .map((topic) => ({
-        ...topic,
-        subtopics: filteredSubtopics.filter((st) =>
-          isSameId(getSubtopicTopicId(st), getEntityId(topic)),
-        ),
-      }));
+    const topicsInChapter = filteredTopics.filter((topic) =>
+      isSameId(getTopicChapterId(topic), chapterId),
+    );
+    const topicIds = new Set(
+      topicsInChapter
+        .map((topic) => normalizeId(getEntityId(topic)))
+        .filter(Boolean),
+    );
+    const subtopicsByTopic = new Map();
+    if (topicIds.size > 0) {
+      for (const subtopic of filteredSubtopics) {
+        const topicId = normalizeId(getSubtopicTopicId(subtopic));
+        if (!topicIds.has(topicId)) continue;
+        if (!subtopicsByTopic.has(topicId)) subtopicsByTopic.set(topicId, []);
+        subtopicsByTopic.get(topicId).push(subtopic);
+      }
+    }
+    const chapterTopics = topicsInChapter.map((topic) => ({
+      ...topic,
+      subtopics: subtopicsByTopic.get(normalizeId(getEntityId(topic))) || [],
+    }));
 
     const { subject } = getChapterContext(chapter);
 

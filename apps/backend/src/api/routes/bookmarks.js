@@ -450,22 +450,36 @@ router.get(
       // path observed in production (5s+ at limit=100). Paginate wide with
       // includeDetails=false; fetch details per page instead.
       const effectiveLimit = includeDetails ? Math.min(limit, 20) : limit;
-      const listRes = await dbHelpers.pool.query(
-        `SELECT id, user_id, item_id, item_type, title, notes, is_active, created_at, updated_at
+      const pageSql = `SELECT id, user_id, item_id, item_type, title, notes, is_active, created_at, updated_at
        FROM bookmarks
        WHERE user_id = $1 AND is_active = true
        ORDER BY created_at DESC, id DESC
-       LIMIT $2 OFFSET $3`,
+       LIMIT $2 OFFSET $3`;
+      // Enriched pages already promise an exact total. Return it with the
+      // page using a single statement, even when the requested page is empty.
+      // Lightweight saved-state callers still skip the count entirely.
+      const listRes = await dbHelpers.pool.query(
+        includeDetails
+          ? `SELECT page.*, tally.bookmark_total
+             FROM (SELECT COUNT(*) AS bookmark_total FROM bookmarks WHERE user_id = $1 AND is_active = true) tally
+             LEFT JOIN LATERAL (${pageSql}) page ON true
+             ORDER BY page.created_at DESC, page.id DESC`
+          : pageSql,
         [req.user.id, effectiveLimit, offset],
       );
-      const bookmarks = listRes.rows.map((r) => {
-        const b = dbHelpers.toCamel(r);
-        // Stored title/notes were written sanitized: decode once on READ so
-        // clients never see double-encoded entities. Write shape unchanged.
-        if (typeof b.title === "string") b.title = decodeOnce(b.title);
-        if (typeof b.notes === "string") b.notes = decodeOnce(b.notes);
-        return b;
-      });
+      const total = includeDetails
+        ? Number(listRes.rows[0]?.bookmark_total || 0)
+        : 0;
+      const bookmarks = listRes.rows
+        .filter((r) => r.id != null)
+        .map(({ bookmark_total: _total, ...r }) => {
+          const b = dbHelpers.toCamel(r);
+          // Stored title/notes were written sanitized: decode once on READ so
+          // clients never see double-encoded entities. Write shape unchanged.
+          if (typeof b.title === "string") b.title = decodeOnce(b.title);
+          if (typeof b.notes === "string") b.notes = decodeOnce(b.notes);
+          return b;
+        });
 
       // Test interfaces only need item IDs to paint saved-state controls. Avoid
       // one entity lookup per bookmark when callers explicitly opt out of details.
@@ -492,11 +506,6 @@ router.get(
           resultMap.get(`${bookmark.itemType}:${String(bookmark.itemId)}`) ||
           null,
       }));
-
-      const total = await dbHelpers.count("bookmarks", {
-        userId: req.user.id,
-        isActive: true,
-      });
 
       res.json({
         success: true,

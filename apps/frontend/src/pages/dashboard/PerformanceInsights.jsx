@@ -47,6 +47,8 @@ const TIMEFRAME_MAP = {
 
 function PerformanceInsights() {
   const { user } = useAuth();
+  const userId = user?.id ?? user?._id;
+  const accountKey = userId == null ? null : String(userId);
   const [timeframe, setTimeframe] = useState("This Month");
   const [expandedSection, setExpandedSection] = useState(null);
 
@@ -59,11 +61,12 @@ function PerformanceInsights() {
     isError: errorPerf,
     isLoading: loadingPerf,
   } = useQuery({
-    queryKey: ["intelligence-performance", timeframe],
-    queryFn: async () => {
+    queryKey: ["intelligence-performance", timeframe, accountKey],
+    queryFn: async ({ signal }) => {
       const period = TIMEFRAME_MAP[timeframe] || "month";
       const res = await api.get(
         `/api/intelligence/performance?period=${period}`,
+        { signal },
       );
       const data = res.data?.data || {};
       const summary = data.summary || data;
@@ -77,7 +80,7 @@ function PerformanceInsights() {
       };
     },
     staleTime: 1000 * 60 * 5,
-    enabled: !!user,
+    enabled: accountKey !== null,
   });
 
   const {
@@ -85,15 +88,16 @@ function PerformanceInsights() {
     isError: errorWeak = false,
     isLoading: loadingWeak,
   } = useQuery({
-    queryKey: ["intelligence-weak-topics", 3, 10],
-    queryFn: async () => {
+    queryKey: ["intelligence-weak-topics", 3, 10, accountKey],
+    queryFn: async ({ signal }) => {
       const res = await api.get(
         "/api/intelligence/weak-topics?minAttempts=3&limit=10",
+        { signal },
       );
       return res.data?.data || [];
     },
     staleTime: 1000 * 60 * 5,
-    enabled: !!user,
+    enabled: accountKey !== null,
   });
 
   const {
@@ -101,19 +105,21 @@ function PerformanceInsights() {
     isError: errorRecs = false,
     isLoading: loadingRecs,
   } = useQuery({
-    queryKey: ["intelligence-recommendations", "insights", 6],
-    queryFn: async () => {
-      const res = await api.get("/api/intelligence/recommendations?limit=6");
+    queryKey: ["intelligence-recommendations", "insights", 6, accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/intelligence/recommendations?limit=6", {
+        signal,
+      });
       return res.data?.data || [];
     },
     staleTime: 1000 * 60 * 5,
-    enabled: !!user,
+    enabled: accountKey !== null,
   });
 
-  const { data: streakData } = useQuery({
-    queryKey: ["intelligence-streak"],
-    queryFn: async () => {
-      const res = await api.get("/api/intelligence/streak");
+  const { data: streakData, isLoading: loadingStreak } = useQuery({
+    queryKey: ["intelligence-streak", accountKey],
+    queryFn: async ({ signal }) => {
+      const res = await api.get("/api/intelligence/streak", { signal });
       const data = res.data?.data || {};
       return {
         current: data.currentStreak ?? 0,
@@ -121,10 +127,8 @@ function PerformanceInsights() {
       };
     },
     staleTime: 1000 * 60 * 5,
-    enabled: !!user,
+    enabled: accountKey !== null,
   });
-
-  const isLoading = loadingPerf || loadingWeak || loadingRecs;
 
   const overviewStats = [
     {
@@ -380,7 +384,7 @@ function PerformanceInsights() {
                   )}
                 </div>
                 <p className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white font-mono tabular-nums">
-                  {isLoading ? (
+                  {(stat.label === "Streak" ? loadingStreak : loadingPerf) ? (
                     <span
                       role="status"
                       aria-busy="true"

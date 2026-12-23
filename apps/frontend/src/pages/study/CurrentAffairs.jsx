@@ -43,23 +43,30 @@ export default function CurrentAffairs() {
       const month = String(selectedDate.getMonth() + 1).padStart(2, "0");
       const day = String(selectedDate.getDate()).padStart(2, "0");
       const dateStr = `${selectedDate.getFullYear()}-${month}-${day}`;
-      const response = await api.get(`/api/current-affairs?date=${dateStr}`, {
-        signal,
-      });
+      const response = await api.get(
+        `/api/current-affairs?date=${dateStr}&fallback=latest`,
+        {
+          signal,
+        },
+      );
       if (signal?.aborted) return;
       if (!response.data?.success) {
         throw new Error(response.data?.message || "Failed to load articles");
       }
       const items = normalizeArticles(response.data.data);
+      if (typeof response.data.fallbackApplied === "boolean") {
+        setArticles(items);
+        setShowingLatest(response.data.fallbackApplied && items.length > 0);
+        return;
+      }
       if (items.length > 0) {
         setArticles(items);
         setShowingLatest(false);
         return;
       }
 
-      // Nothing published for the selected day. Fall back to the latest
-      // published articles instead of a dead-end empty page (the date filter
-      // is timezone-bound on the server, and content is not guaranteed daily).
+      // Older backend deployments do not support fallbackApplied. Keep the
+      // existing latest-feed request for those servers only.
       const latestResponse = await api.get("/api/current-affairs?limit=20", {
         signal,
       });

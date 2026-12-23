@@ -64,14 +64,23 @@ export default function Bookmarks() {
     setLoading(true);
     setError(null);
     try {
-      const [response, countData] = await Promise.all([
-        bookmarksAPI.getAll(1, 20, { includeDetails: true, signal }),
-        bookmarksAPI.getCount({ signal }).catch(() => null),
-      ]);
+      const response = await bookmarksAPI.getAll(1, 20, {
+        includeDetails: true,
+        signal,
+      });
       if (signal.aborted) return;
       const rows = response.data || [];
+      // The enriched list already includes the same owner-scoped active
+      // count. Only ask the legacy count endpoint if older API data omitted it.
+      const listTotal = response.total;
+      const total =
+        Number.isSafeInteger(listTotal) && listTotal >= 0
+          ? listTotal
+          : (await bookmarksAPI.getCount({ signal }).catch(() => null))
+              ?.count || 0;
+      if (signal.aborted) return;
       setBookmarks(rows);
-      setTotalCount(countData?.count || 0);
+      setTotalCount(total);
       setPage(1);
       setHasMore(rows.length >= 20);
     } catch (err) {
