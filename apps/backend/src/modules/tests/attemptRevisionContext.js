@@ -33,7 +33,9 @@ export const resolveAttemptStartRevision = async (
   if (onLegacyInitializationError) {
     try {
       await client.query("SAVEPOINT revision_pin");
-      summary = await ensureInitialRevision(client, testId, userId);
+      summary = await ensureInitialRevision(client, testId, userId, {
+        usePreparedSnapshot: true,
+      });
       await client.query("RELEASE SAVEPOINT revision_pin");
     } catch (error) {
       try {
@@ -45,7 +47,9 @@ export const resolveAttemptStartRevision = async (
       return null;
     }
   } else {
-    summary = await ensureInitialRevision(client, testId, userId);
+    summary = await ensureInitialRevision(client, testId, userId, {
+      usePreparedSnapshot: true,
+    });
   }
 
   if (!summary?.id) {

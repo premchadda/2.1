@@ -1360,7 +1360,11 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
                   ),
               },
         );
-        req.assessmentTrace?.mark("publishedRevisionReadMs");
+        req.assessmentTrace?.mark(
+          pinnedRevision?.preparedSnapshotHit
+            ? "preparedRevisionReadMs"
+            : "publishedRevisionReadMs",
+        );
         effectiveTest = buildEffectiveTestFromRevision(test, pinnedRevision);
 
         // A pinned file revision with no embedded placements reads from private
