@@ -49,6 +49,16 @@ const PLACEMENT_SELECT = `
 
 /** Volatile fields excluded from the frozen test config. */
 import { createHash } from "node:crypto";
+import { readTestContentByPath } from "../../services/import/testContentStorage.js";
+import {
+  resolveTimingPolicy,
+  isSectionalTiming,
+} from "../../shared/utils/timingPolicy.js";
+import {
+  planFileTimingSections,
+  insertFileTimingSections,
+  invalidTimingConfiguration,
+} from "./fileSectionTiming.js";
 
 const VOLATILE_TEST_FIELDS = new Set([
   "created_at",
@@ -119,11 +129,42 @@ export const publishTestRevision = async (
 
   // This is one checked-out PostgreSQL client. Parallel promises would only
   // queue these queries internally and pg 9 removes that API behavior.
-  const { rows: sections } = await client.query(
+  const { rows: storedSections } = await client.query(
     `SELECT * FROM test_sections WHERE test_id = $1
      ORDER BY display_order NULLS LAST, id`,
     [testId],
   );
+  let sections = storedSections;
+  const test = testRows[0];
+  let policy = resolveTimingPolicy(test, sections);
+  if (
+    source === "publish" &&
+    isSectionalTiming(policy) &&
+    !sections.length &&
+    test.content_source === "json-file" &&
+    test.content_path
+  ) {
+    // Only an explicit admin publication may restore missing metadata.
+    // Existing attempts and their published revisions are not rewritten.
+    const content = await readTestContentByPath(test.content_path);
+    const timingRows = planFileTimingSections(test, content.sections);
+    sections = await insertFileTimingSections(
+      client,
+      testId,
+      test.test_category_id,
+      timingRows,
+    );
+    policy = resolveTimingPolicy(test, sections);
+  }
+  if (
+    isSectionalTiming(policy) &&
+    (!(policy.units || []).length ||
+      policy.units.some(
+        (unit) => !Number.isFinite(unit.seconds) || unit.seconds <= 0,
+      ))
+  ) {
+    throw invalidTimingConfiguration();
+  }
   const { rows: placements } = await client.query(PLACEMENT_SELECT, [testId]);
   const { rows: versionRows } = await client.query(
     `SELECT COALESCE(MAX(version_number), 0) + 1 AS next

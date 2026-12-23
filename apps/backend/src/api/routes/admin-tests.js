@@ -2230,13 +2230,16 @@ router.post("/tests/:id/revisions", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Test not found" });
     }
-    const revision = await publishTestRevision(
-      pool,
-      test.id,
-      req.user?.id ?? null,
+    const revision = await runInTransaction((client) =>
+      publishTestRevision(client, test.id, req.user?.id ?? null),
     );
     res.status(201).json({ success: true, data: revision });
   } catch (error) {
+    if (error?.code === "TIMING_CONFIGURATION_INVALID") {
+      return res
+        .status(409)
+        .json({ success: false, code: error.code, message: error.message });
+    }
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -2306,6 +2309,7 @@ router.post("/tests/:id/publish", async (req, res) => {
         "tests",
         test.id,
         publishPayload,
+        client,
       );
       // Freeze an immutable revision of the just-published configuration.
       publishedRevision = await publishTestRevision(
@@ -2340,6 +2344,11 @@ router.post("/tests/:id/publish", async (req, res) => {
       },
     });
   } catch (error) {
+    if (error?.code === "TIMING_CONFIGURATION_INVALID") {
+      return res
+        .status(409)
+        .json({ success: false, code: error.code, message: error.message });
+    }
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });

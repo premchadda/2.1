@@ -455,6 +455,61 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     );
   });
 
+  it("rolls back start when a published sectional revision has no timing units", async () => {
+    const test = {
+      id: 10,
+      _id: 10,
+      status: "published",
+      duration: 30,
+      isActive: true,
+    };
+    mockFindTest.mockResolvedValue(test);
+    mockEnsureInitialRevision.mockResolvedValue({
+      id: REV_ID,
+      version_number: 1,
+      snapshot: {
+        test: { ...test, timing_config: { mode: "sectional" } },
+        sections: [],
+        placements: [
+          {
+            question_id: 701,
+            question_text: "Q",
+            options: ["A", "B"],
+            correct_option: 0,
+          },
+        ],
+      },
+    });
+    mockDbInsertOne.mockImplementation(async (_table, data) => ({
+      id: 555,
+      ...data,
+    }));
+    mockDbUpdateById.mockImplementation(async (_table, _id, data) => ({
+      id: 555,
+      ...data,
+    }));
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("INSERT INTO attempt_question_snapshots")
+        ? [{ id: 555 }]
+        : [],
+    }));
+    const result = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      {
+        params: { testId: "10" },
+        body: { includeQuestions: true },
+      },
+    );
+    expect(result).toMatchObject({
+      statusCode: 409,
+      body: { code: "TIMING_CONFIGURATION_INVALID" },
+    });
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    expect(mockPublishEvent).not.toHaveBeenCalled();
+  });
+
   it("BE-02: fails closed (rolls back, does not swallow) when revision pinning fails on a published test", async () => {
     mockFindTest.mockResolvedValue({
       id: 11,
@@ -679,6 +734,96 @@ describe("Answer save receipts and section transactions", () => {
       mockClient,
     );
     expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+  });
+
+  it("preserves UUID file-local answers from the locked revision without any bank alias lookups", async () => {
+    const uuid = "01234567-89ab-4def-8123-456789abcdef";
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE OF a")
+        ? [
+            {
+              attempt: modernRow(),
+              test: joinedTest,
+              revision: {
+                ...modernRevision,
+                snapshot: {
+                  ...modernRevision.snapshot,
+                  test: {
+                    ...modernRevision.snapshot.test,
+                    content_source: "json-file",
+                  },
+                },
+              },
+            },
+          ]
+        : [],
+    }));
+    const answers = [{ questionId: uuid, selectedOption: 1 }];
+    expect(
+      (await save({ attemptId: publicAttemptId, answers })).statusCode,
+    ).toBe(200);
+    expect(mockFindEntityByIdentifier).not.toHaveBeenCalled();
+    expect(mockClientQuery.mock.calls.map(([sql]) => sql)).not.toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("FROM attempt_question_snapshots"),
+        expect.stringContaining("FROM questions"),
+      ]),
+    );
+    expect(mockDbUpdateById).toHaveBeenCalledWith(
+      "attempts",
+      200,
+      expect.objectContaining({ answers }),
+      mockClient,
+    );
+  });
+
+  it("resolves nonnumeric bank aliases in one snapshot query on the locked client", async () => {
+    const questionId = "qst_01234567-89ab-4def-8123-456789abcdef";
+    mockClientQuery.mockImplementation(async (sql) => {
+      if (sql.includes("FOR UPDATE OF a"))
+        return {
+          rows: [
+            {
+              attempt: modernRow(),
+              test: joinedTest,
+              revision: modernRevision,
+            },
+          ],
+        };
+      if (sql.includes("FROM attempt_question_snapshots"))
+        return {
+          rows: [
+            {
+              question_id: 701,
+              public_id: questionId,
+              metadata: { snapshotFormat: 2, publicQuestionId: questionId },
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+    expect(
+      (
+        await save({
+          attemptId: publicAttemptId,
+          answers: [{ questionId, selectedOption: 0 }],
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(mockFindEntityByIdentifier).not.toHaveBeenCalled();
+    expect(
+      mockClientQuery.mock.calls.filter(([sql]) =>
+        sql.includes("FROM attempt_question_snapshots"),
+      ),
+    ).toHaveLength(1);
+    expect(mockDbUpdateById).toHaveBeenCalledWith(
+      "attempts",
+      200,
+      expect.objectContaining({
+        answers: [{ questionId: 701, selectedOption: 0 }],
+      }),
+      mockClient,
+    );
   });
 
   it.each([
