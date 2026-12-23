@@ -71,7 +71,13 @@ async function loadInstructionTest(testId, seriesId, signal) {
       params: { prepare: "1" },
     });
     const data = response.data?.data ?? response.data;
-    return data ? { test: mapTestToFrontend(data), exact: true } : null;
+    return data
+      ? {
+          test: mapTestToFrontend(data),
+          exact: true,
+          canPrepare: data.canPrepareRevision === true,
+        }
+      : null;
   } catch (error) {
     if (signal.aborted) return null;
     // Only legacy identifier misses merit a catalog lookup. Lifecycle denials
@@ -245,6 +251,23 @@ function TestInstructions() {
             };
           }
           setTest(currentTest);
+          // A learner reached this screen through Start Now. Prepare a missing
+          // baseline while instructions are being read; never await this work
+          // and never consume an attempt or alter the countdown.
+          if (
+            loaded.exact &&
+            loaded.canPrepare &&
+            viewerId &&
+            currentTest.status === "published"
+          ) {
+            void apiClient
+              .post(
+                `/api/tests/${encodeURIComponent(currentTest.id || testId)}/prepare`,
+                {},
+                { signal: controller.signal },
+              )
+              .catch(() => {});
+          }
 
           // If the page was loaded with a numeric testId, normalize URL to canonical public_id (UUID)
           const canonicalId = currentTest.public_id || currentTest.publicId;

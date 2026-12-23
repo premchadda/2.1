@@ -1189,17 +1189,22 @@ export const saveAttemptQuestionSnapshots = async (
     );
   }
 
-  // A fresh JSON-backed attempt does not have live bank joins. Its just-written
-  // rows contain the complete frozen delivery projection (including translations,
-  // passage and versioned assets). Use it only after all inserts succeeded and
-  // only if no DB-generated fallback ID or legacy passage lookup is needed.
-  // The caller must still commit before returning anything to the learner.
+  // Fresh snapshots can be delivered from the exact rows just persisted
+  // (after commit) if their identities, passages and assets are complete.
+  // For bank content, a legacy revision that did not freeze public aliases
+  // must still use the existing DB join. Never invent an alias or omit it.
   if (
     returnDeliveryQuestions &&
-    jsonContent &&
     newlyInsertedAttempt &&
     snapshotRows.every(
       (row) =>
+        (jsonContent ||
+          (Number.isSafeInteger(row.question_id) &&
+            row.question_id > 0 &&
+            typeof row.metadata.publicQuestionId === "string" &&
+            Boolean(row.metadata.publicQuestionId.trim()) &&
+            typeof row.metadata.publicQuestionIdUuid === "string" &&
+            Boolean(row.metadata.publicQuestionIdUuid.trim()))) &&
         Boolean(row.metadata.sourceQuestionId) &&
         Number.isInteger(row.question_number) &&
         (row.question_version_id == null ||

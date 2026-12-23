@@ -10,6 +10,7 @@ const __dirname = path.dirname(__filename);
 const mockFindTest = jest.fn();
 const mockEnsureInitialRevision = jest.fn();
 const mockGetTestRevisionById = jest.fn();
+const mockPrepareInitialTestRevision = jest.fn();
 const mockFindEntityByIdentifier = jest.fn();
 const mockPublishEvent = jest.fn();
 const mockReadTestContent = jest.fn();
@@ -105,6 +106,8 @@ jest.unstable_mockModule("../modules/tests/catalogQuiz.routes.js", () => ({
 jest.unstable_mockModule("../modules/tests/testRevisions.service.js", () => ({
   ensureInitialRevision: (...args) => mockEnsureInitialRevision(...args),
   getTestRevisionById: (...args) => mockGetTestRevisionById(...args),
+  prepareInitialTestRevision: (...args) =>
+    mockPrepareInitialTestRevision(...args),
 }));
 
 jest.unstable_mockModule("../services/core/sessionHandoffService.js", () => ({
@@ -169,6 +172,70 @@ const invokeFinalHandler = async (router, method, path, reqOverrides = {}) => {
 
   return { statusCode, body };
 };
+
+describe("instruction-only revision preparation", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDbFind.mockResolvedValue([]);
+    mockPrepareInitialTestRevision.mockResolvedValue({ prepared: true });
+  });
+  it("returns only readiness and creates no learner attempt", async () => {
+    mockFindTest.mockResolvedValueOnce({
+      id: 10,
+      status: "published",
+      is_active: true,
+      type: "free",
+      duration: 60,
+      content_source: "database",
+    });
+    const result = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/prepare",
+      { params: { testId: "10" }, body: {} },
+    );
+    expect(result).toEqual({
+      statusCode: 200,
+      body: { success: true, prepared: true },
+    });
+    expect(mockPrepareInitialTestRevision).toHaveBeenCalledWith(
+      mockPool,
+      10,
+      42,
+    );
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+  });
+  it("does not prepare drafts or live tests", async () => {
+    mockFindTest.mockResolvedValueOnce({
+      id: 10,
+      status: "draft",
+      is_active: true,
+      type: "free",
+    });
+    const draft = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/prepare",
+      { params: { testId: "10" } },
+    );
+    expect(draft.statusCode).toBe(404);
+    mockFindTest.mockResolvedValueOnce({
+      id: 10,
+      status: "published",
+      is_live: true,
+      type: "live",
+    });
+    const live = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/prepare",
+      { params: { testId: "10" } },
+    );
+    expect(live.body).toEqual({ success: true, prepared: false });
+    expect(mockPrepareInitialTestRevision).not.toHaveBeenCalled();
+  });
+});
 
 const REV_ID = "11111111-1111-4111-8111-111111111111";
 const OPT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

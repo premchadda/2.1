@@ -90,6 +90,25 @@ describe("Test Instructions catalog lookup", () => {
     expect(allTests).not.toHaveBeenCalled();
   });
 
+  it("requests optional revision preparation without starting or blocking instructions", async () => {
+    direct.mockResolvedValueOnce(reply({ ...paper, canPrepareRevision: true }));
+    start.mockImplementation(() => new Promise(() => {}));
+    open(paper.public_id);
+    expect(
+      await screen.findByRole("heading", { name: paper.title }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        `/api/tests/${paper.public_id}/prepare`,
+        {},
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      ),
+    );
+    expect(start.mock.calls.every(([url]) => !url.endsWith("/start"))).toBe(
+      true,
+    );
+  });
+
   it("normalizes raw camelCase bilingual questions before navigating to the attempt", async () => {
     direct.mockResolvedValueOnce(reply(paper));
     start.mockResolvedValueOnce(
