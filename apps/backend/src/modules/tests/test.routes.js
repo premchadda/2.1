@@ -84,6 +84,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
+import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
@@ -327,6 +328,59 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
   }
 });
 
+// Resolve the common exact identifier and read its test rows in one round
+// trip. A left join distinguishes a real empty series (one null test row)
+// from an unresolved alias (no rows). Unresolved or unusual identifiers still
+// follow the legacy lookup below, including its case-insensitive fallback.
+const EXACT_SERIES_TESTS_SQL = `
+  SELECT t.*
+  FROM (
+    SELECT id FROM test_series
+    WHERE ($1::int IS NOT NULL AND id = $1)
+       OR ($2::text IS NOT NULL AND public_id = $2)
+       OR ($3::text IS NOT NULL AND slug = $3 AND is_active = true)
+    ORDER BY id ASC LIMIT 1
+  ) s
+  LEFT JOIN LATERAL (
+    SELECT * FROM tests
+    WHERE is_active = true
+      AND (status = 'published' OR status = 'active' OR status IS NULL)
+      AND series_id = s.id
+    OFFSET 0
+  ) t ON true
+`;
+
+async function readExactSeriesTests(seriesId) {
+  const identifier = String(seriesId).trim();
+  const params = [null, null, null];
+  if (PUBLIC_ID_PATTERNS.test_series.test(identifier)) {
+    params[1] = identifier;
+  } else if (PUBLIC_ID_PATTERNS.test_series.test(`ser_${identifier}`)) {
+    params[1] = `ser_${identifier}`;
+  } else if (/^\d+$/.test(identifier)) {
+    const numeric = Number(identifier);
+    if (!Number.isSafeInteger(numeric) || numeric > 2147483647) return null;
+    params[0] = numeric;
+  } else if (identifier) {
+    // findOne's primary exact slug lookup is active-only; its historical
+    // case-insensitive fallback remains in findSeriesByIdentifier.
+    params[2] = identifier;
+  } else {
+    return null;
+  }
+  try {
+    const { rows } = await dbHelpers.pool.query(EXACT_SERIES_TESTS_SQL, params);
+    if (!rows.length) return null;
+    return rows.filter((row) => row.id != null);
+  } catch (error) {
+    logger.warn(
+      { code: error?.code || "SERIES_CATALOG_LOOKUP_FAILED" },
+      "Exact series catalog lookup deferred to legacy resolver",
+    );
+    return null;
+  }
+}
+
 // @route   GET /api/tests/series/:seriesId
 // @desc    Get published tests by series ID
 // @access  Public
@@ -337,31 +391,34 @@ router.get(
     try {
       const { seriesId } = req.params;
       const { page, limit } = req.query;
-      const series = await findSeriesByIdentifier(seriesId);
-      const resolvedSeriesId = getInternalId(series) ?? seriesId;
-      const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
+      let rows = await readExactSeriesTests(seriesId);
+      if (rows === null) {
+        const series = await findSeriesByIdentifier(seriesId);
+        const resolvedSeriesId = getInternalId(series) ?? seriesId;
+        const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
 
-      let querySql;
-      let queryParams;
-      if (!Number.isNaN(numSeriesId)) {
-        querySql = `SELECT * FROM tests 
-          WHERE is_active = true 
-            AND (status = 'published' OR status = 'active' OR status IS NULL)
-            AND series_id = $1`;
-        queryParams = [numSeriesId];
-      } else {
-        querySql = `SELECT * FROM tests 
-          WHERE is_active = true 
-            AND (status = 'published' OR status = 'active' OR status IS NULL)
-            AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
-        queryParams = [
-          String(resolvedSeriesId),
-          String(seriesId),
-          String(series?.slug || seriesId),
-        ];
+        let querySql;
+        let queryParams;
+        if (!Number.isNaN(numSeriesId)) {
+          querySql = `SELECT * FROM tests
+            WHERE is_active = true
+              AND (status = 'published' OR status = 'active' OR status IS NULL)
+              AND series_id = $1`;
+          queryParams = [numSeriesId];
+        } else {
+          querySql = `SELECT * FROM tests
+            WHERE is_active = true
+              AND (status = 'published' OR status = 'active' OR status IS NULL)
+              AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
+          queryParams = [
+            String(resolvedSeriesId),
+            String(seriesId),
+            String(series?.slug || seriesId),
+          ];
+        }
+
+        ({ rows } = await dbHelpers.pool.query(querySql, queryParams));
       }
-
-      const { rows } = await dbHelpers.pool.query(querySql, queryParams);
 
       let allTests = rows.map((row) => dbHelpers.toCamel(row));
       const totalCount = allTests.length;

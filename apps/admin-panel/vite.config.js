@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import { adminShellNavigation } from "./src/shared/lib/pwaNavigation.js";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -125,14 +126,14 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2}"],
           cleanupOutdatedCaches: true,
-          navigateFallback: "/index.html",
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/socket\.io\//,
-            /^\/uploads\//,
-            /^\/assets\//,
-          ],
+          // Reloading online must receive the deployed shell, not the old
+          // precached HTML. Retain the matching old shell for offline use.
+          // This only changes document requests; update activation, editor
+          // consent, and immutable bundled-asset precaching are unchanged.
+          navigateFallback: null,
+          directoryIndex: null,
           runtimeCaching: [
+            adminShellNavigation,
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: "CacheFirst",
