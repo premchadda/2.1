@@ -3933,10 +3933,12 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
 // @desc    Get test result by attempt ID
 router.get(
   "/:testId/result/:attemptId",
+  assessmentTrace("result"),
   protect,
   responseCache("test-result-attempt", 300),
   async (req, res) => {
     try {
+      req.assessmentTrace?.mark("authAndMiddlewareMs");
       const pairKey = canonicalAssessmentLookup(
         req.params.testId,
         req.params.attemptId,
@@ -3999,6 +4001,7 @@ router.get(
       const test =
         testFromUrl || (await findTestByIdentifier(attempt.testId, dbHelpers));
 
+      req.assessmentTrace?.mark("attemptAndTestLookupMs");
       const revisionId = getAttemptRevisionId(attempt);
       // For modern attempts, the persisted snapshot count tells us the
       // revision's placements are not needed. Load independent immutable
@@ -4036,6 +4039,7 @@ router.get(
           );
         }
       }
+      req.assessmentTrace?.mark("snapshotAndRevisionReadMs");
       const effectiveResultTest = buildEffectiveTestFromRevision(
         test,
         resultRevision,
@@ -4069,6 +4073,7 @@ router.get(
             test.series_id,
         ),
       ]);
+      req.assessmentTrace?.mark("imageRankCommunityAndSeriesMs");
       const result = buildResultPayload(
         effectiveResultTest,
         attempt,
@@ -4088,6 +4093,7 @@ router.get(
 
       applyActiveLiveContestLock(result, effectiveResultTest, isAdmin);
 
+      req.assessmentTrace?.mark("payloadBuildMs");
       res.json({
         success: true,
         data: result,

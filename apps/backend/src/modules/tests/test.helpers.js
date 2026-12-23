@@ -1128,35 +1128,6 @@ export const saveAttemptQuestionSnapshots = async (
     };
   });
 
-  const persisted = await client.query(
-    `WITH inserted AS (
-       INSERT INTO attempt_question_snapshots (
-         attempt_id, question_id, question_version_id, question_number, text, options,
-         correct_answer, explanation, marks, negative_marks, difficulty, question_type,
-         section, section_id, order_index, metadata
-       )
-       SELECT $1, question_id, question_version_id, question_number, text, options,
-              correct_answer, explanation, marks, negative_marks, difficulty,
-              question_type, section, section_id, order_index, metadata
-       FROM jsonb_to_recordset($2::jsonb) AS snapshot(
-         question_id int, question_version_id int, question_number int, text text, options jsonb,
-         correct_answer int, explanation text, marks numeric, negative_marks numeric,
-         difficulty text, question_type text, section text, section_id int, order_index int,
-         metadata jsonb
-       )
-       RETURNING id
-     )
-     UPDATE attempts
-     SET metadata = COALESCE(metadata, '{}'::jsonb) ||
-       jsonb_build_object('questionSnapshotCount', (SELECT COUNT(*) FROM inserted))
-     WHERE id = $1
-     RETURNING id`,
-    [attemptId, JSON.stringify(snapshotRows)],
-  );
-  if (!persisted.rows?.length) {
-    throw new Error("The attempt snapshot marker could not be saved");
-  }
-
   const passageRows = [];
   const seenPassages = new Set();
   for (const q of questions) {
@@ -1175,18 +1146,45 @@ export const saveAttemptQuestionSnapshots = async (
       metadata: { source: "attempt" },
     });
   }
-  if (passageRows.length) {
-    await client.query(
-      `INSERT INTO attempt_passage_snapshots
-        (attempt_id, passage_id, passage_version_id, passage_key, title, content, content_hi, metadata)
+  // Persist questions, unique passages and the pin marker in one database round trip.
+  const persisted = await client.query(
+    `WITH inserted AS (
+       INSERT INTO attempt_question_snapshots (
+         attempt_id, question_id, question_version_id, question_number, text, options,
+         correct_answer, explanation, marks, negative_marks, difficulty, question_type,
+         section, section_id, order_index, metadata
+       )
+       SELECT $1, question_id, question_version_id, question_number, text, options,
+              correct_answer, explanation, marks, negative_marks, difficulty,
+              question_type, section, section_id, order_index, metadata
+       FROM jsonb_to_recordset($2::jsonb) AS snapshot(
+         question_id int, question_version_id int, question_number int, text text, options jsonb,
+         correct_answer int, explanation text, marks numeric, negative_marks numeric,
+         difficulty text, question_type text, section text, section_id int, order_index int,
+         metadata jsonb
+       )
+       RETURNING id
+     )
+     , inserted_passages AS (
+       INSERT INTO attempt_passage_snapshots
+         (attempt_id, passage_id, passage_version_id, passage_key, title, content, content_hi, metadata)
        SELECT $1, p.passage_id, p.passage_version_id, p.passage_key, p.title, p.content, p.content_hi, p.metadata
-       FROM jsonb_to_recordset($2::jsonb) AS p(
+       FROM jsonb_to_recordset($3::jsonb) AS p(
          passage_id int, passage_version_id uuid, passage_key text,
          title text, content text, content_hi text, metadata jsonb
        )
-       ON CONFLICT (attempt_id, passage_key) DO NOTHING`,
-      [attemptId, JSON.stringify(passageRows)],
-    );
+       ON CONFLICT (attempt_id, passage_key) DO NOTHING
+       RETURNING id
+     )
+     UPDATE attempts
+     SET metadata = COALESCE(metadata, '{}'::jsonb) ||
+       jsonb_build_object('questionSnapshotCount', (SELECT COUNT(*) FROM inserted))
+     WHERE id = $1
+     RETURNING id, (SELECT COUNT(*) FROM inserted_passages) AS passage_count`,
+    [attemptId, JSON.stringify(snapshotRows), JSON.stringify(passageRows)],
+  );
+  if (!persisted.rows?.length) {
+    throw new Error("The attempt snapshot marker could not be saved");
   }
 
   // Fresh snapshots can be delivered from the exact rows just persisted

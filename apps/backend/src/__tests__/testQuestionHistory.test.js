@@ -510,9 +510,12 @@ describe("test question history", () => {
       jsonContent: true,
       returnDeliveryQuestions: true,
     });
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query.mock.calls[0][0]).toContain(
+      "INSERT INTO attempt_passage_snapshots",
+    );
     const rows = JSON.parse(client.query.mock.calls[0][1][1]);
-    const passageRows = JSON.parse(client.query.mock.calls[1][1][1]);
+    const passageRows = JSON.parse(client.query.mock.calls[0][1][2]);
     expect(rows.every((row) => row.question_id === null)).toBe(true);
     const db = {
       query: jest
@@ -563,7 +566,7 @@ describe("test question history", () => {
       returnDeliveryQuestions: true,
     });
     const rows = JSON.parse(client.query.mock.calls[0][1][1]);
-    const passages = JSON.parse(client.query.mock.calls[1][1][1]);
+    const passages = JSON.parse(client.query.mock.calls[0][1][2]);
     const db = {
       query: jest
         .fn()
