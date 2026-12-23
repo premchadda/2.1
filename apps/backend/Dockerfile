@@ -5,6 +5,7 @@ RUN npm install -g pnpm@11.25.0
 
 # Copy monorepo lockfile and workspace manifests for frozen-lockfile production install
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY patches/ ./patches/
 COPY apps/backend/package.json ./apps/backend/package.json
 # Deploy derives and installs a frozen lock for this package alone. A workspace
 # hoisted install copies unrelated UI toolchains into the backend runtime.

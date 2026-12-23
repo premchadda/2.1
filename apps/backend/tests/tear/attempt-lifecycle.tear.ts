@@ -1,11 +1,4 @@
-import {
-  assert,
-  choice,
-  expect,
-  host,
-  test,
-  type Choice,
-} from "@anomaly/tear/mbt";
+import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
   ATTEMPT_STATES,
   isValidAttemptTransition,
@@ -213,7 +206,11 @@ export default test<Act, ModelState, { attempt: typeof attemptHost }>({
   check(w) {
     const snap = w.snapshots.attempt;
     if (w.state.closedAtStep !== null) {
-      expect(snap.closed, "stays-closed").toBe(true);
+      assert(
+        snap.closed === true,
+        "stays-closed",
+        "attempt reopened after submission",
+      );
     }
     if (snap.score !== null) {
       assert(
