@@ -51,12 +51,9 @@ function Flashcard({ card, onKnow, onNeedsReview, index }) {
   const responsePending = useRef(false);
   const [result, setResult] = useState(null);
 
-  // Reset flip state when card changes
-  useEffect(() => {
-    setFlipped(false);
-    setAnswered(false);
-    setResult(null);
-  }, [card?.id, card?.question_id]);
+  // The parent keys each queue entry, so all card state and the pending
+  // response lock reset together on remount. A passive mount reset can race
+  // with a learner's first Reveal click and undo the flip.
 
   const handleFlip = useCallback(() => {
     if (!answered && !responsePending.current) setFlipped((prev) => !prev);
@@ -828,10 +825,7 @@ export default function SpacedRepetition() {
                 {/* Flashcard Component */}
                 {dueCards[currentIndex] && (
                   <Flashcard
-                    key={
-                      dueCards[currentIndex].id ||
-                      dueCards[currentIndex].question_id
-                    }
+                    key={`${currentIndex}:${dueCards[currentIndex].id ?? ""}:${dueCards[currentIndex].question_id ?? ""}`}
                     card={dueCards[currentIndex]}
                     index={0}
                     onKnow={handleKnow}

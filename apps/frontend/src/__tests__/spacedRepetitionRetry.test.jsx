@@ -51,7 +51,7 @@ it("keeps the card retryable after a failed save and prevents duplicate grades",
   fireEvent.click(
     await screen.findByRole("button", { name: /reveal answer/i }),
   );
-  const known = screen.getByRole("button", { name: /know it/i });
+  const known = await screen.findByRole("button", { name: /know it/i });
   const review = screen.getByRole("button", { name: /needs review/i });
 
   fireEvent.click(known);
@@ -69,4 +69,34 @@ it("keeps the card retryable after a failed save and prevents duplicate grades",
   expect(aiAPI.completeRevision).toHaveBeenLastCalledWith(42, false);
   expect(await screen.findByText("Second revision card")).toBeInTheDocument();
   expect(aiAPI.completeRevision).toHaveBeenCalledTimes(2);
+});
+
+it("starts the next queue entry with fresh flip and pending-response state even if card IDs repeat", async () => {
+  aiAPI.completeRevision.mockClear().mockResolvedValue({});
+  aiAPI.getDueRevisions.mockResolvedValueOnce([
+    { id: 5, question_id: 42, question_text: "Repeated row ID first question" },
+    { id: 5, question_id: 43, question_text: "Repeated row ID next question" },
+  ]);
+  render(
+    <HelmetProvider>
+      <MemoryRouter>
+        <SpacedRepetition />
+      </MemoryRouter>
+    </HelmetProvider>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /reveal answer/i }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /know it/i }));
+  expect(
+    await screen.findByText("Repeated row ID next question"),
+  ).toBeInTheDocument();
+  fireEvent.click(
+    await screen.findByRole("button", { name: /reveal answer/i }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /needs review/i }));
+  expect(aiAPI.completeRevision.mock.calls).toEqual([
+    [42, true],
+    [43, false],
+  ]);
 });
