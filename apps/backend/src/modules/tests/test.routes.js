@@ -1097,6 +1097,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     let questionsPinned = false;
     let frozenForPreload = null;
     let pinnedRevision = null;
+    let prefetchedFileQuestions = null;
     try {
       await startClient.query("BEGIN");
       // patchPoolConnect() automatically applies identity GUCs on BEGIN.
@@ -1278,6 +1279,30 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         );
         effectiveTest = buildEffectiveTestFromRevision(test, pinnedRevision);
 
+        // A pinned file revision with no embedded placements reads from private
+        // object storage, not the transaction client. Overlap that network I/O
+        // with the attempt insert while retaining the existing transaction and
+        // exact revision. Capture rejection now to avoid an unhandled rejection
+        // if the insert races or fails before the read finishes.
+        if (
+          pinnedRevision?.snapshot &&
+          (effectiveTest.contentSource ?? effectiveTest.content_source) ===
+            "json-file" &&
+          Array.isArray(pinnedRevision.snapshot.placements) &&
+          pinnedRevision.snapshot.placements.length === 0
+        ) {
+          prefetchedFileQuestions = fetchTestQuestions(
+            effectiveTest,
+            startClient,
+            {
+              revision: pinnedRevision,
+            },
+          ).then(
+            (questions) => ({ questions }),
+            (error) => ({ error }),
+          );
+        }
+
         // Calculate attempt number (1 for 1st attempt, 2 for 2nd attempt, etc.)
         const previousAttempts = allUserAttempts.filter(
           (a) =>
@@ -1375,11 +1400,17 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         const attemptDbId = getInternalId(attempt);
         let rawRevisionQuestions;
         try {
-          rawRevisionQuestions = pinnedRevision
-            ? await fetchTestQuestions(effectiveTest, startClient, {
-                revision: pinnedRevision,
-              })
-            : await fetchTestQuestions(effectiveTest, startClient);
+          if (prefetchedFileQuestions) {
+            const prepared = await prefetchedFileQuestions;
+            if (prepared.error) throw prepared.error;
+            rawRevisionQuestions = prepared.questions;
+          } else {
+            rawRevisionQuestions = pinnedRevision
+              ? await fetchTestQuestions(effectiveTest, startClient, {
+                  revision: pinnedRevision,
+                })
+              : await fetchTestQuestions(effectiveTest, startClient);
+          }
         } catch (qErr) {
           logger.error(
             `Error fetching questions on start (test ${getInternalId(effectiveTest)}): ${qErr?.message || qErr}`,
@@ -1392,6 +1423,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
               "Test questions are currently unavailable or being updated.",
           });
         }
+        req.assessmentTrace?.mark("revisionAndContentReadMs");
         const questions = prepareAttemptQuestions(
           rawRevisionQuestions,
           effectiveTest,
@@ -1403,8 +1435,18 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           questions,
           effectiveTest,
           pinnedRevision,
-          { newlyInsertedAttempt: true },
+          {
+            newlyInsertedAttempt: true,
+            ...(req.body?.includeQuestions === true && !isLiveTest
+              ? {
+                  onFreshDeliveryQuestions: (rows) => {
+                    frozenForPreload = rows;
+                  },
+                }
+              : {}),
+          },
         );
+        req.assessmentTrace?.mark("snapshotWriteMs");
         attempt.metadata = { ...parseAttemptMeta(attempt), ...snapshotMeta };
         if (!isLiveTest) {
           const readyIso = new Date().toISOString();
@@ -1530,14 +1572,9 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         !isLiveTest
       ) {
         try {
-          const series = await findSeriesByIdentifier(
-            test.seriesId || test.series_id,
-          );
-          const allowed = EntitlementService.getTestEntitlement(
-            req.user,
-            test,
-            series,
-          );
+          // Entitlement is defined by the test and current user, not the
+          // series classification. Avoid a redundant remote series query.
+          const allowed = EntitlementService.getTestEntitlement(req.user, test);
           if (allowed.canAttempt) {
             const frozen =
               frozenForPreload ??

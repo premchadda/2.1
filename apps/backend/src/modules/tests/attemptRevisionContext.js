@@ -82,13 +82,20 @@ export const persistAttemptSnapshot = async (
   questions,
   testConfig,
   revision,
-  { newlyInsertedAttempt = false } = {},
+  { newlyInsertedAttempt = false, onFreshDeliveryQuestions } = {},
 ) => {
-  await saveAttemptQuestionSnapshots(client, attemptId, questions, {
-    newlyInsertedAttempt,
-    jsonContent:
-      (testConfig.contentSource ?? testConfig.content_source) === "json-file",
-  });
+  const deliveryQuestions = await saveAttemptQuestionSnapshots(
+    client,
+    attemptId,
+    questions,
+    {
+      newlyInsertedAttempt,
+      returnDeliveryQuestions: typeof onFreshDeliveryQuestions === "function",
+      jsonContent:
+        (testConfig.contentSource ?? testConfig.content_source) === "json-file",
+    },
+  );
+  if (deliveryQuestions?.length) onFreshDeliveryQuestions?.(deliveryQuestions);
   return {
     ...attemptRevisionMetadata(revision),
     ...(questions.length > 0

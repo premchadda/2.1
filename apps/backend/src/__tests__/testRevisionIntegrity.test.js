@@ -12,6 +12,7 @@ const mockEnsureInitialRevision = jest.fn();
 const mockGetTestRevisionById = jest.fn();
 const mockFindEntityByIdentifier = jest.fn();
 const mockPublishEvent = jest.fn();
+const mockReadTestContent = jest.fn();
 
 const mockClientQuery = jest.fn();
 const mockClientRelease = jest.fn();
@@ -117,6 +118,10 @@ jest.unstable_mockModule("../infrastructure/events/eventBus.js", () => ({
 jest.unstable_mockModule("../shared/utils/identifier-utils.js", () => ({
   findEntityByIdentifier: (...args) => mockFindEntityByIdentifier(...args),
   getInternalId: (entity) => entity?._id ?? entity?.id ?? null,
+}));
+
+jest.unstable_mockModule("../services/import/testContentStorage.js", () => ({
+  readTestContentByPath: (...args) => mockReadTestContent(...args),
 }));
 
 const { default: testRouter } = await import("../modules/tests/test.routes.js");
@@ -365,6 +370,89 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
       questionSnapshotCount: 1,
     });
     expect(updatedPayloads[1].metadata.sectionStarts).toBeDefined();
+  });
+
+  it("returns new file-backed attempt questions from the persisted snapshot after commit", async () => {
+    const test = {
+      id: 10,
+      _id: 10,
+      status: "published",
+      duration: 30,
+      isActive: true,
+      totalQuestions: 1,
+      contentSource: "json-file",
+      contentPath: "storage/tests/10.json",
+    };
+    mockFindTest.mockResolvedValue(test);
+    mockEnsureInitialRevision.mockResolvedValue({
+      id: REV_ID,
+      version_number: 1,
+      snapshot: { test: { ...test }, sections: [], placements: [] },
+    });
+    let readStarted = false;
+    let resolveContent;
+    mockReadTestContent.mockImplementation(() => {
+      readStarted = true;
+      return new Promise((resolve) => {
+        resolveContent = resolve;
+      });
+    });
+    mockDbInsertOne.mockImplementation(async (_table, data) => {
+      expect(readStarted).toBe(true);
+      resolveContent({
+        testId: 10,
+        sections: [
+          {
+            name: "English",
+            questions: [
+              {
+                id: "local-1",
+                questionNumber: 1,
+                questionText: "File question",
+                options: ["A", "B"],
+                correctOption: 1,
+                explanation: "Key explanation",
+              },
+            ],
+          },
+        ],
+      });
+      return { id: 555, _id: 555, ...data };
+    });
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("INSERT INTO attempt_question_snapshots")
+        ? [{ id: 555 }]
+        : [],
+    }));
+    mockDbUpdateById.mockImplementation(async (_table, _id, data) => ({
+      id: 555,
+      ...data,
+    }));
+    const { statusCode, body } = await invokeFinalHandler(
+      testRouter,
+      "POST",
+      "/:testId/start",
+      { params: { testId: "10" }, body: { includeQuestions: true } },
+    );
+    expect(statusCode).toBe(200);
+    expect(mockReadTestContent).toHaveBeenCalledTimes(1);
+    expect(mockClientQuery.mock.calls.some(([sql]) => sql === "COMMIT")).toBe(
+      true,
+    );
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        sql.includes("FROM attempt_question_snapshots aqs"),
+      ),
+    ).toBe(false);
+    expect(body.data.preloadedQuestions).toHaveLength(1);
+    expect(body.data.preloadedQuestions[0]).toMatchObject({
+      id: "local-1",
+      questionText: "File question",
+    });
+    expect(body.data.preloadedQuestions[0]).not.toHaveProperty("correctAnswer");
+    expect(JSON.stringify(body.data.preloadedQuestions)).not.toContain(
+      "Key explanation",
+    );
   });
 
   it("BE-02: fails closed (rolls back, does not swallow) when revision pinning fails on a published test", async () => {

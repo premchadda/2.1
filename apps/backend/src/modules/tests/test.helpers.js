@@ -587,201 +587,12 @@ export const fetchAttemptSnapshotQuestions = async (
       }
     }
     if (rows && rows.length > 0) {
-      return rows.map((r) => {
-        const meta =
-          typeof r.metadata === "string"
-            ? (() => {
-                try {
-                  return JSON.parse(r.metadata);
-                } catch {
-                  return {};
-                }
-              })()
-            : r.metadata || {};
-
-        // New snapshots explicitly capture empty translations as well.
-        const pinned = meta.snapshotFormat === 2;
-        const rawTextHi = pinned
-          ? meta.questionTextHi
-          : (meta.questionTextHi ??
-            meta.question_text_hi ??
-            r.question_text_hi ??
-            null);
-        const rawOptionsHi = pinned
-          ? meta.optionsHi
-          : (meta.optionsHi ?? meta.options_hi ?? r.options_hi ?? null);
-        const rawExplanationHi = pinned
-          ? meta.explanationHi
-          : (meta.explanationHi ??
-            meta.explanation_hi ??
-            r.explanation_hi ??
-            null);
-
-        let parsedOptions = [];
-        try {
-          parsedOptions =
-            typeof r.options === "string"
-              ? JSON.parse(r.options)
-              : Array.isArray(r.options)
-                ? r.options
-                : [];
-        } catch {
-          parsedOptions = [];
-        }
-        if (
-          gradingOnly &&
-          parsedOptions.length === 0 &&
-          Number.isInteger(Number(r.grading_option_count)) &&
-          Number(r.grading_option_count) > 0
-        ) {
-          parsedOptions = Array(Number(r.grading_option_count)).fill("");
-        }
-
-        let parsedOptionsHi = null;
-        if (rawOptionsHi) {
-          try {
-            parsedOptionsHi =
-              typeof rawOptionsHi === "string"
-                ? JSON.parse(rawOptionsHi)
-                : Array.isArray(rawOptionsHi)
-                  ? rawOptionsHi
-                  : null;
-          } catch {
-            parsedOptionsHi = null;
-          }
-        }
-
-        const answerKey = pinned ? meta.answerKey : r.correct_answer;
-        const passageKey =
-          meta.passageKey ??
-          (meta.passageId != null ? `p:${meta.passageId}` : null);
-        const passageSnapshot =
-          (passageKey && passageSnapshots.get(passageKey)) || null;
-        const reconstructedPassage = passageSnapshot
-          ? null
-          : reconstructedPassages.get(Number(meta.passageId ?? r.passage_id)) ||
-            null;
-        return {
-          id: r.question_id || meta.sourceQuestionId || r.id,
-          publicId: meta.publicQuestionId ?? r.public_id,
-          publicIdUuid: meta.publicQuestionIdUuid ?? r.public_id_uuid,
-          _id: r.question_id || meta.sourceQuestionId || r.id,
-          question_id: r.question_id,
-          questionText: r.text,
-          question_text: r.text,
-          question: r.text,
-          questionTextHi: rawTextHi,
-          question_text_hi: rawTextHi,
-          options: parsedOptions,
-          optionsHi: parsedOptionsHi,
-          options_hi: parsedOptionsHi,
-          correctAnswer: answerKey,
-          correct_answer: answerKey,
-          correct_option: answerKey,
-          optionIds: meta.optionIds,
-          correctOptionIds: meta.answerOptionIds,
-          correct_option_ids: meta.answerOptionIds,
-          passage:
-            passageSnapshot?.content ??
-            reconstructedPassage?.content ??
-            meta.passage ??
-            // Never silently substitute today's edited passage for a known
-            // passage whose original content cannot be recovered.
-            (meta.passageId != null || passageKey
-              ? null
-              : (r.live_passage_content ?? null)),
-          passageTitle:
-            passageSnapshot?.title ??
-            reconstructedPassage?.title ??
-            meta.passageTitle ??
-            (meta.passageId != null || passageKey
-              ? null
-              : (r.live_passage_title ?? null)),
-          passageProvenance: passageSnapshot
-            ? "pinned"
-            : reconstructedPassage
-              ? "reconstructed"
-              : meta.passage
-                ? "pinned"
-                : meta.passageId != null || passageKey
-                  ? "unavailable"
-                  : r.live_passage_content
-                    ? "live"
-                    : null,
-          passageUnavailable: Boolean(
-            (meta.passageId != null || passageKey) &&
-            !passageSnapshot &&
-            !reconstructedPassage &&
-            !meta.passage,
-          ),
-          passageHi:
-            passageSnapshot?.content_hi ??
-            meta.passageContentHi ??
-            reconstructedPassage?.contentHi ??
-            null,
-          passage_hi:
-            passageSnapshot?.content_hi ??
-            meta.passageContentHi ??
-            reconstructedPassage?.contentHi ??
-            null,
-          directions: meta.directions ?? null,
-          directionsHi: meta.directionsHi ?? null,
-          directions_hi: meta.directionsHi ?? null,
-          questionFormat: meta.questionFormat ?? null,
-          question_format: meta.questionFormat ?? null,
-          passageId: meta.passageId ?? r.passage_id ?? null,
-          passageVersionId:
-            passageSnapshot?.passage_version_id ??
-            reconstructedPassage?.id ??
-            null,
-          questionVersionId: r.question_version_id,
-          questionVersionNumber: meta.questionVersionNumber,
-          passageBlanks: meta.passageBlanks,
-          clozeMetadata: meta.clozeMetadata,
-          sectionLevel: meta.sectionLevel,
-          section_level: meta.sectionLevel,
-          solutionImageUrl: meta.solutionImageUrl,
-          questionRevisionId: meta.questionRevisionId,
-          answerKeyRevisionId: meta.answerKeyRevisionId,
-          questionNumber: r.question_number,
-          imageAssetId: meta.imageAssetId,
-          imageUrl: meta.imageUrl,
-          explanation: r.explanation,
-          explanationHi: rawExplanationHi,
-          explanation_hi: rawExplanationHi,
-          marks:
-            r.marks !== null &&
-            r.marks !== undefined &&
-            r.marks !== "" &&
-            Number.isFinite(Number(r.marks))
-              ? Number(r.marks)
-              : null,
-          negativeMarks:
-            r.negative_marks !== null &&
-            r.negative_marks !== undefined &&
-            r.negative_marks !== "" &&
-            Number.isFinite(Number(r.negative_marks))
-              ? Number(r.negative_marks)
-              : null,
-          negative_marks:
-            r.negative_marks !== null &&
-            r.negative_marks !== undefined &&
-            r.negative_marks !== "" &&
-            Number.isFinite(Number(r.negative_marks))
-              ? Number(r.negative_marks)
-              : null,
-          difficulty: r.difficulty,
-          questionType: r.question_type,
-          question_type: r.question_type,
-          section: r.section,
-          sectionPath: meta.sectionPath ?? r.section ?? null,
-          sectionId: r.section_id,
-          section_id: r.section_id,
-          orderIndex: r.order_index,
-          ...getReviewSpeedGuidance({ metadata: meta }),
-          metadata: meta,
-        };
-      });
+      return mapAttemptSnapshotRows(
+        rows,
+        passageSnapshots,
+        reconstructedPassages,
+        gradingOnly,
+      );
     }
   } catch (err) {
     throw new Error("The attempt questions could not be loaded", {
@@ -789,6 +600,205 @@ export const fetchAttemptSnapshotQuestions = async (
     });
   }
   return [];
+};
+
+// Keep start-preload and later DB delivery on exactly the same snapshot mapper.
+const mapAttemptSnapshotRows = (
+  rows,
+  passageSnapshots,
+  reconstructedPassages,
+  gradingOnly = false,
+) => {
+  return rows.map((r) => {
+    const meta =
+      typeof r.metadata === "string"
+        ? (() => {
+            try {
+              return JSON.parse(r.metadata);
+            } catch {
+              return {};
+            }
+          })()
+        : r.metadata || {};
+
+    // New snapshots explicitly capture empty translations as well.
+    const pinned = meta.snapshotFormat === 2;
+    const rawTextHi = pinned
+      ? meta.questionTextHi
+      : (meta.questionTextHi ??
+        meta.question_text_hi ??
+        r.question_text_hi ??
+        null);
+    const rawOptionsHi = pinned
+      ? meta.optionsHi
+      : (meta.optionsHi ?? meta.options_hi ?? r.options_hi ?? null);
+    const rawExplanationHi = pinned
+      ? meta.explanationHi
+      : (meta.explanationHi ?? meta.explanation_hi ?? r.explanation_hi ?? null);
+
+    let parsedOptions = [];
+    try {
+      parsedOptions =
+        typeof r.options === "string"
+          ? JSON.parse(r.options)
+          : Array.isArray(r.options)
+            ? r.options
+            : [];
+    } catch {
+      parsedOptions = [];
+    }
+    if (
+      gradingOnly &&
+      parsedOptions.length === 0 &&
+      Number.isInteger(Number(r.grading_option_count)) &&
+      Number(r.grading_option_count) > 0
+    ) {
+      parsedOptions = Array(Number(r.grading_option_count)).fill("");
+    }
+
+    let parsedOptionsHi = null;
+    if (rawOptionsHi) {
+      try {
+        parsedOptionsHi =
+          typeof rawOptionsHi === "string"
+            ? JSON.parse(rawOptionsHi)
+            : Array.isArray(rawOptionsHi)
+              ? rawOptionsHi
+              : null;
+      } catch {
+        parsedOptionsHi = null;
+      }
+    }
+
+    const answerKey = pinned ? meta.answerKey : r.correct_answer;
+    const passageKey =
+      meta.passageKey ??
+      (meta.passageId != null ? `p:${meta.passageId}` : null);
+    const passageSnapshot =
+      (passageKey && passageSnapshots.get(passageKey)) || null;
+    const reconstructedPassage = passageSnapshot
+      ? null
+      : reconstructedPassages.get(Number(meta.passageId ?? r.passage_id)) ||
+        null;
+    return {
+      id: r.question_id || meta.sourceQuestionId || r.id,
+      publicId: meta.publicQuestionId ?? r.public_id,
+      publicIdUuid: meta.publicQuestionIdUuid ?? r.public_id_uuid,
+      _id: r.question_id || meta.sourceQuestionId || r.id,
+      question_id: r.question_id,
+      questionText: r.text,
+      question_text: r.text,
+      question: r.text,
+      questionTextHi: rawTextHi,
+      question_text_hi: rawTextHi,
+      options: parsedOptions,
+      optionsHi: parsedOptionsHi,
+      options_hi: parsedOptionsHi,
+      correctAnswer: answerKey,
+      correct_answer: answerKey,
+      correct_option: answerKey,
+      optionIds: meta.optionIds,
+      correctOptionIds: meta.answerOptionIds,
+      correct_option_ids: meta.answerOptionIds,
+      passage:
+        passageSnapshot?.content ??
+        reconstructedPassage?.content ??
+        meta.passage ??
+        // Never silently substitute today's edited passage for a known
+        // passage whose original content cannot be recovered.
+        (meta.passageId != null || passageKey
+          ? null
+          : (r.live_passage_content ?? null)),
+      passageTitle:
+        passageSnapshot?.title ??
+        reconstructedPassage?.title ??
+        meta.passageTitle ??
+        (meta.passageId != null || passageKey
+          ? null
+          : (r.live_passage_title ?? null)),
+      passageProvenance: passageSnapshot
+        ? "pinned"
+        : reconstructedPassage
+          ? "reconstructed"
+          : meta.passage
+            ? "pinned"
+            : meta.passageId != null || passageKey
+              ? "unavailable"
+              : r.live_passage_content
+                ? "live"
+                : null,
+      passageUnavailable: Boolean(
+        (meta.passageId != null || passageKey) &&
+        !passageSnapshot &&
+        !reconstructedPassage &&
+        !meta.passage,
+      ),
+      passageHi:
+        passageSnapshot?.content_hi ??
+        meta.passageContentHi ??
+        reconstructedPassage?.contentHi ??
+        null,
+      passage_hi:
+        passageSnapshot?.content_hi ??
+        meta.passageContentHi ??
+        reconstructedPassage?.contentHi ??
+        null,
+      directions: meta.directions ?? null,
+      directionsHi: meta.directionsHi ?? null,
+      directions_hi: meta.directionsHi ?? null,
+      questionFormat: meta.questionFormat ?? null,
+      question_format: meta.questionFormat ?? null,
+      passageId: meta.passageId ?? r.passage_id ?? null,
+      passageVersionId:
+        passageSnapshot?.passage_version_id ?? reconstructedPassage?.id ?? null,
+      questionVersionId: r.question_version_id,
+      questionVersionNumber: meta.questionVersionNumber,
+      passageBlanks: meta.passageBlanks,
+      clozeMetadata: meta.clozeMetadata,
+      sectionLevel: meta.sectionLevel,
+      section_level: meta.sectionLevel,
+      solutionImageUrl: meta.solutionImageUrl,
+      questionRevisionId: meta.questionRevisionId,
+      answerKeyRevisionId: meta.answerKeyRevisionId,
+      questionNumber: r.question_number,
+      imageAssetId: meta.imageAssetId,
+      imageUrl: meta.imageUrl,
+      explanation: r.explanation,
+      explanationHi: rawExplanationHi,
+      explanation_hi: rawExplanationHi,
+      marks:
+        r.marks !== null &&
+        r.marks !== undefined &&
+        r.marks !== "" &&
+        Number.isFinite(Number(r.marks))
+          ? Number(r.marks)
+          : null,
+      negativeMarks:
+        r.negative_marks !== null &&
+        r.negative_marks !== undefined &&
+        r.negative_marks !== "" &&
+        Number.isFinite(Number(r.negative_marks))
+          ? Number(r.negative_marks)
+          : null,
+      negative_marks:
+        r.negative_marks !== null &&
+        r.negative_marks !== undefined &&
+        r.negative_marks !== "" &&
+        Number.isFinite(Number(r.negative_marks))
+          ? Number(r.negative_marks)
+          : null,
+      difficulty: r.difficulty,
+      questionType: r.question_type,
+      question_type: r.question_type,
+      section: r.section,
+      sectionPath: meta.sectionPath ?? r.section ?? null,
+      sectionId: r.section_id,
+      section_id: r.section_id,
+      orderIndex: r.order_index,
+      ...getReviewSpeedGuidance({ metadata: meta }),
+      metadata: meta,
+    };
+  });
 };
 
 export const areAttemptQuestionsPinned = (questions) =>
@@ -944,7 +954,11 @@ export const saveAttemptQuestionSnapshots = async (
   client,
   attemptId,
   questions,
-  { jsonContent = false, newlyInsertedAttempt = false } = {},
+  {
+    jsonContent = false,
+    newlyInsertedAttempt = false,
+    returnDeliveryQuestions = false,
+  } = {},
 ) => {
   if (!attemptId || !Array.isArray(questions) || questions.length === 0) return;
   // Only the caller that successfully inserted the attempt in this same
@@ -1174,6 +1188,54 @@ export const saveAttemptQuestionSnapshots = async (
       [attemptId, JSON.stringify(passageRows)],
     );
   }
+
+  // A fresh JSON-backed attempt does not have live bank joins. Its just-written
+  // rows contain the complete frozen delivery projection (including translations,
+  // passage and versioned assets). Use it only after all inserts succeeded and
+  // only if no DB-generated fallback ID or legacy passage lookup is needed.
+  // The caller must still commit before returning anything to the learner.
+  if (
+    returnDeliveryQuestions &&
+    jsonContent &&
+    newlyInsertedAttempt &&
+    snapshotRows.every(
+      (row) =>
+        Boolean(row.metadata.sourceQuestionId) &&
+        Number.isInteger(row.question_number) &&
+        (row.question_version_id == null ||
+          Number.isInteger(row.question_version_id)) &&
+        [row.marks, row.negative_marks].every(
+          (n) => n == null || Math.abs(n * 100 - Math.round(n * 100)) < 1e-8,
+        ) &&
+        (row.metadata.passageKey == null ||
+          seenPassages.has(row.metadata.passageKey)),
+    )
+  ) {
+    return mapAttemptSnapshotRows(
+      snapshotRows.map(
+        ({
+          correct_answer: _answer,
+          explanation: _explanation,
+          metadata,
+          ...row
+        }) => {
+          const {
+            answerKey: _key,
+            answerOptionIds: _answerIds,
+            answerKeyRevisionId: _answerRevision,
+            explanationHi: _explanationHi,
+            solutionImageUrl: _solution,
+            reviewSpeedGuidance: _guidance,
+            ...deliveryMeta
+          } = metadata;
+          return { ...row, metadata: deliveryMeta };
+        },
+      ),
+      new Map(passageRows.map((row) => [row.passage_key, row])),
+      new Map(),
+    );
+  }
+  return null;
 };
 
 export const findAttemptByIdentifier = (attemptId) =>

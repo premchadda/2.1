@@ -322,6 +322,91 @@ describe("test question history", () => {
     );
   });
 
+  it("reuses fresh file snapshot delivery without reading the DB again or exposing keys", async () => {
+    const input = [
+      {
+        id: "file-local-1",
+        questionNumber: 1,
+        questionText: "Question",
+        questionTextHi: "प्रश्न",
+        options: ["A", "B"],
+        optionsHi: ["क", "ख"],
+        correctOption: 1,
+        explanation: "Private explanation",
+        passage: "Shared passage",
+        passageHi: "गद्यांश",
+        marks: 1,
+        negativeMarks: 0.25,
+      },
+      {
+        id: "file-local-2",
+        questionNumber: 2,
+        questionText: "Another question",
+        options: ["C", "D"],
+        correctOption: 0,
+        passage: "Shared passage",
+        passageHi: "गद्यांश",
+      },
+    ];
+    const client = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 21 }] }),
+    };
+    const fresh = await saveAttemptQuestionSnapshots(client, 21, input, {
+      newlyInsertedAttempt: true,
+      jsonContent: true,
+      returnDeliveryQuestions: true,
+    });
+    expect(client.query).toHaveBeenCalledTimes(2);
+    const rows = JSON.parse(client.query.mock.calls[0][1][1]);
+    const passageRows = JSON.parse(client.query.mock.calls[1][1][1]);
+    expect(rows.every((row) => row.question_id === null)).toBe(true);
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows })
+        .mockResolvedValueOnce({ rows: passageRows }),
+    };
+    const reread = await fetchAttemptSnapshotQuestions(21, db, {
+      deliveryOnly: true,
+    });
+    const sanitized = fresh.map(sanitizeQuestionForAttempt);
+    expect(sanitized).toEqual(reread.map(sanitizeQuestionForAttempt));
+    expect(sanitized[0]).toMatchObject({
+      id: "file-local-1",
+      questionTextHi: "प्रश्न",
+      passage: "Shared passage",
+      passageHi: "गद्यांश",
+      negativeMarks: 0.25,
+    });
+    expect(JSON.stringify(sanitized)).not.toContain("Private explanation");
+    expect(sanitized[0]).not.toHaveProperty("correctAnswer");
+    expect(sanitized[0]).not.toHaveProperty("metadata");
+    expect(fresh[0].metadata).not.toHaveProperty("answerKey");
+  });
+
+  it("falls back to the DB when fresh snapshot delivery cannot preserve IDs", async () => {
+    const client = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 21 }] }),
+    };
+    const fresh = await saveAttemptQuestionSnapshots(
+      client,
+      21,
+      [
+        {
+          questionText: "Missing source ID",
+          options: ["A", "B"],
+          correctOption: 0,
+        },
+      ],
+      {
+        newlyInsertedAttempt: true,
+        jsonContent: true,
+        returnDeliveryQuestions: true,
+      },
+    );
+    expect(fresh).toBeNull();
+  });
+
   it("skips the existence probe only for a newly inserted attempt", async () => {
     const questions = [
       {

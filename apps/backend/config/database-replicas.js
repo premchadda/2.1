@@ -224,9 +224,14 @@ const queryWithIdentity = (pool, rawQuery, args) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await applyIdentityGucs(client);
       let result;
       try {
+        // Runtime pools also wrap connect(), whose BEGIN already applies the
+        // transaction-local identity. A pool wrapped only by patchPoolQuery
+        // still needs the explicit setup. Never skip the setup on raw clients.
+        if (!identityPatchedClients.has(client)) {
+          await applyIdentityGucs(client);
+        }
         result = await client.query(...args);
       } catch (err) {
         try {
@@ -250,9 +255,11 @@ export const patchPoolQuery = (pool) => {
   return pool;
 };
 
+const identityPatchedClients = new WeakSet();
+
 const wrapClientForIdentity = (client) => {
-  if (client.__identityPatched) return client;
-  client.__identityPatched = true;
+  if (identityPatchedClients.has(client)) return client;
+  identityPatchedClients.add(client);
   const rawQuery = client.query.bind(client);
   client.query = async (...qArgs) => {
     const firstArg =
