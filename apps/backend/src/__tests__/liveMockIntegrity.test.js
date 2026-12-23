@@ -32,11 +32,8 @@ const makeClient = (handler) => {
         /INSERT INTO attempt_question_snapshots/.test(sql)
       ) {
         snapshots = JSON.parse(params[1]);
-        return { rows: [{ id: params[0] }] };
-      }
-      if (/INSERT INTO attempt_passage_snapshots/.test(sql)) {
-        passages = JSON.parse(params[1]);
-        return { rows: [] };
+        passages = JSON.parse(params[2]);
+        return { rows: [{ id: params[0], passage_count: passages.length }] };
       }
       if (/FROM attempt_question_snapshots aqs/.test(sql) && snapshots.length) {
         return { rows: snapshots };
