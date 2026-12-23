@@ -39,7 +39,7 @@ export class RouteErrorBoundary extends React.Component {
             </h2>
             <p className="text-gray-600 dark:text-gray-400 mb-4">
               {isChunkError
-                ? "A new version or update is available, or connection was temporarily interrupted. Please reload the page."
+                ? "A page file could not be loaded. Reload once while online. If the error remains and you have saved your work, close all Trstprep tabs and reopen the app. Do not clear your site data."
                 : "This page encountered an error. Try refreshing."}
             </p>
             {isDev && this.state.error && (

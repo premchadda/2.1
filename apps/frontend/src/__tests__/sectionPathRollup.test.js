@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildSectionPathRollup,
   buildSectionSubjectRollup,
+  buildSubjectBreakdown,
 } from "../pages/tests/TestResult";
 
 const q = (path, userAnswer, correctOption, extra = {}) => ({
@@ -13,6 +14,57 @@ const q = (path, userAnswer, correctOption, extra = {}) => ({
   negativeMarks: 0.5,
   timeTaken: 30,
   ...extra,
+});
+
+describe("recorded section time", () => {
+  const questions = Array.from({ length: 20 }, (_, index) =>
+    q("Computer Knowledge", index < 3 ? 0 : null, 0, {
+      timeTaken: [10, 9, 10][index] ?? null,
+    }),
+  );
+  const result = {
+    questions,
+    answeringTimeSeconds: 36,
+    timeSpent: 43,
+    sectionTimers: { "Computer Knowledge": 35 },
+  };
+
+  it("prefers saved section attribution over a partial answer-only sum", () => {
+    expect(buildSubjectBreakdown(result)["Computer Knowledge"]).toMatchObject({
+      timeSpent: 35,
+      attemptedTimeSpent: 29,
+    });
+    expect(result.answeringTimeSeconds).toBe(36);
+    expect(result.timeSpent).toBe(43);
+  });
+
+  it("honors a recorded zero and preserves legacy per-answer fallback", () => {
+    for (const [sectionTimers, expected] of [
+      [{ "Computer Knowledge": 0 }, 0],
+      [{}, 29],
+      [{ "Computer Knowledge": null }, 29],
+    ]) {
+      expect(
+        buildSubjectBreakdown({ ...result, sectionTimers })[
+          "Computer Knowledge"
+        ],
+      ).toMatchObject({ timeSpent: expected, attemptedTimeSpent: 29 });
+    }
+  });
+
+  it("uses only the corresponding recorded total for each section", () => {
+    const multi = {
+      ...result,
+      questions: [...questions, q("Reasoning", 0, 0, { timeTaken: 4 })],
+      sectionTimers: { "Computer Knowledge": 35, Reasoning: 7 },
+    };
+    const breakdown = buildSubjectBreakdown(multi);
+    expect(breakdown["Computer Knowledge"].timeSpent).toBe(35);
+    expect(breakdown.Reasoning).toMatchObject({
+      timeSpent: 7,
+      attemptedTimeSpent: 4,
+    });
+  });
 });
 
 describe("buildSectionPathRollup", () => {

@@ -351,7 +351,10 @@ async function saveSiteConfig(config) {
  * Merges DB values from site_config JSONB with defaults.
  */
 async function getFullSettings({ strict = false } = {}) {
-  const stored = await getSiteConfig({ strict });
+  return normalizeFullSettings(await getSiteConfig({ strict }));
+}
+
+function normalizeFullSettings(stored) {
   if (!stored) return { ...DEFAULT_SETTINGS };
 
   return {
@@ -438,40 +441,74 @@ function pagesToComingSoonObject(pages) {
  * row `coming_soon_config`, written by PUT /admin/coming-soon-config).
  * Returns maintenance subset + pages array + raw updatedAt for merge decisions.
  */
+function normalizeComingSoonConfigRow(row) {
+  const value = row?.value;
+  const updatedAt = row?.updated_at || null;
+  if (value && typeof value === "object") {
+    const siteConfig =
+      value.siteConfig && typeof value.siteConfig === "object"
+        ? value.siteConfig
+        : {};
+    const pages = Array.isArray(value.pages) ? value.pages : [];
+    return {
+      maintenanceMode: siteConfig.maintenanceMode,
+      maintenanceMessage: siteConfig.maintenanceMessage,
+      maintenanceEndTime: siteConfig.maintenanceEndTime,
+      estimatedDowntime: siteConfig.estimatedDowntime,
+      allowAdminAccess: siteConfig.allowAdminAccess,
+      pages,
+      pagesObject: pagesToComingSoonObject(pages),
+      updatedAt,
+      rawValue: value,
+    };
+  }
+  return { pages: [], pagesObject: {} };
+}
+
 async function getComingSoonConfig() {
   try {
     const result = await pool.query(
       `SELECT value, updated_at FROM app_settings WHERE key = 'coming_soon_config' LIMIT 1`,
     );
-    const row = result.rows[0];
-    const value = row?.value;
-    const updatedAt = row?.updated_at || null;
-    if (value && typeof value === "object") {
-      const siteConfig =
-        value.siteConfig && typeof value.siteConfig === "object"
-          ? value.siteConfig
-          : {};
-      const pages = Array.isArray(value.pages) ? value.pages : [];
-      return {
-        maintenanceMode: siteConfig.maintenanceMode,
-        maintenanceMessage: siteConfig.maintenanceMessage,
-        maintenanceEndTime: siteConfig.maintenanceEndTime,
-        estimatedDowntime: siteConfig.estimatedDowntime,
-        allowAdminAccess: siteConfig.allowAdminAccess,
-        pages,
-        pagesObject: pagesToComingSoonObject(pages),
-        updatedAt,
-        rawValue: value,
-      };
-    }
+    return normalizeComingSoonConfigRow(result.rows[0]);
   } catch (err) {
     // Public settings must never fail because of a missing/odd table shape.
     logger.warn(
       "[SettingsService] coming_soon_config read failed:",
       err.message,
     );
+    return { pages: [], pagesObject: {} };
   }
-  return { pages: [], pagesObject: {} };
+}
+
+// Strict maintenance checks need both sources and their timestamps from the
+// same database snapshot. One statement avoids two/three pool acquisitions,
+// does not serve a stale site_config cache, and rejects on any SQL failure.
+// The public non-strict reader retains its existing best-effort/cache policy.
+async function readStrictPublicSettingsSources() {
+  const { rows } = await pool.query(`
+    SELECT site.site_config, site.updated_at AS site_config_updated_at,
+           coming.value AS coming_value, coming.updated_at AS coming_updated_at
+      FROM (VALUES (1)) AS base(n)
+      LEFT JOIN LATERAL (
+        SELECT site_config, updated_at FROM app_settings
+         WHERE is_active = true ORDER BY id ASC LIMIT 1
+      ) site ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT value, updated_at FROM app_settings
+         WHERE key = 'coming_soon_config' LIMIT 1
+      ) coming ON TRUE
+  `);
+  const row = rows[0] || {};
+  const stored = decryptSettingsSecrets(row.site_config);
+  return [
+    normalizeFullSettings(stored && typeof stored === "object" ? stored : null),
+    normalizeComingSoonConfigRow({
+      value: row.coming_value,
+      updated_at: row.coming_updated_at,
+    }),
+    row.site_config_updated_at || null,
+  ];
 }
 
 /**
@@ -493,16 +530,18 @@ async function getPublicSettings({ strict = false } = {}) {
 
   // These reads are independent. Serialising them made a cold public page
   // pay for three database round trips before it could render.
-  const [settings, comingSoonConfig, siteConfigUpdatedAt] = await Promise.all([
-    getFullSettings({ strict }),
-    getComingSoonConfig(),
-    pool
-      .query(
-        `SELECT updated_at FROM app_settings WHERE is_active = true ORDER BY id ASC LIMIT 1`,
-      )
-      .then((r) => r.rows[0]?.updated_at || null)
-      .catch(() => null),
-  ]);
+  const [settings, comingSoonConfig, siteConfigUpdatedAt] = strict
+    ? await readStrictPublicSettingsSources()
+    : await Promise.all([
+        getFullSettings(),
+        getComingSoonConfig(),
+        pool
+          .query(
+            `SELECT updated_at FROM app_settings WHERE is_active = true ORDER BY id ASC LIMIT 1`,
+          )
+          .then((r) => r.rows[0]?.updated_at || null)
+          .catch(() => null),
+      ]);
 
   const maintenance = {
     enabled: settings.maintenance?.enabled || false,

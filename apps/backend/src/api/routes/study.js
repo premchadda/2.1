@@ -217,6 +217,24 @@ function buildStudyMediaScope(
   };
 }
 
+const STUDY_LIST_HIERARCHY_QUERY = `
+  SELECT c.id, c.subject_id, c.study_material_id,
+         COALESCE(
+           array_agg(t.id) FILTER (WHERE t.id IS NOT NULL),
+           ARRAY[]::int[]
+         ) AS topic_ids
+  FROM subject_chapters c
+  LEFT JOIN subject_topics t
+    ON t.chapter_id = c.id
+    AND t.is_active = true AND (t.is_deleted = false OR t.is_deleted IS NULL)
+  WHERE (
+    (cardinality($1::int[]) > 0 AND c.subject_id = ANY($1::int[]))
+    OR (cardinality($2::int[]) > 0 AND c.study_material_id = ANY($2::int[]))
+  )
+  AND c.is_active = true AND (c.is_deleted = false OR c.is_deleted IS NULL)
+  GROUP BY c.id, c.subject_id, c.study_material_id
+`;
+
 // @route   GET /api/study
 // @desc    Get all study materials (subjects + standalone study_materials)
 router.get(
@@ -264,35 +282,20 @@ router.get(
         .map((sm) => sm.id ?? sm._id)
         .filter((id) => id != null);
 
-      const allChapters =
-        subjectIds.length || studyMaterialIds.length
-          ? (
-              await dbHelpers.pool.query(
-                `SELECT id, subject_id, study_material_id
-                 FROM subject_chapters
-                 WHERE (
-                   (cardinality($1::int[]) > 0 AND subject_id = ANY($1::int[]))
-                   OR (cardinality($2::int[]) > 0 AND study_material_id = ANY($2::int[]))
-                 )
-                 AND is_active = true
-                 AND (is_deleted = false OR is_deleted IS NULL)`,
-                [subjectIds, studyMaterialIds],
-              )
-            ).rows
-          : [];
-
-      const chapterIds = allChapters
-        .map((c) => c.id ?? c._id)
-        .filter((id) => id != null);
-
-      const allTopics = chapterIds.length
-        ? (
-            await dbHelpers.pool.query(
-              `SELECT id, chapter_id FROM subject_topics WHERE chapter_id = ANY($1::int[]) AND is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
-              [chapterIds],
-            )
-          ).rows
-        : [];
+      // Restrict topics to the exact same eligible chapter set in one
+      // statement, rather than shipping chapter IDs back to PostgreSQL.
+      const allChapters = [];
+      const topicIdsByChapter = new Map();
+      if (subjectIds.length || studyMaterialIds.length) {
+        const { rows } = await dbHelpers.pool.query(
+          STUDY_LIST_HIERARCHY_QUERY,
+          [subjectIds, studyMaterialIds],
+        );
+        for (const { topic_ids: topicIds, ...chapter } of rows) {
+          allChapters.push(chapter);
+          if (topicIds?.length) topicIdsByChapter.set(chapter.id, topicIds);
+        }
+      }
 
       // Index chapters by subject_id and study_material_id for O(1) lookup.
       const chaptersBySubject = new Map();
@@ -308,14 +311,6 @@ router.get(
           if (!chaptersByMaterial.has(mid)) chaptersByMaterial.set(mid, []);
           chaptersByMaterial.get(mid).push(c);
         }
-      }
-
-      const topicIdsByChapter = new Map();
-      for (const t of allTopics) {
-        const cid = t.chapterId ?? t.chapter_id;
-        if (cid == null) continue;
-        if (!topicIdsByChapter.has(cid)) topicIdsByChapter.set(cid, []);
-        topicIdsByChapter.get(cid).push(t.id ?? t._id);
       }
 
       const matchedStudyMaterialIds = new Set();

@@ -226,7 +226,7 @@ describe("TestSeries Attempted Tests horizontal section", () => {
     const reportLinks = screen.getAllByRole("link", { name: /View Report/i });
     expect(reportLinks[0]).toHaveAttribute(
       "href",
-      "/test-result/ssc-cgl/ssc-cgl-mock-01",
+      "/test-result/ssc-cgl/test-mock-1?attemptId=attempt-1",
     );
 
     const retakeLink = screen.getByRole("link", {

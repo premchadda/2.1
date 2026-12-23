@@ -1,3 +1,4 @@
+import { historicalResultHref } from "../../../shared/utils/resultNavigation.js";
 import { useRef, useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -190,7 +191,10 @@ export default function AttemptedTestsCarouselSection({
                   isCreatorTemplate && testIdOrSlug
                     ? `/catalog-quiz/${encodeURIComponent(testIdOrSlug)}`
                     : testIdOrSlug
-                      ? `/test-result/${seriesIdOrSlug}/${testIdOrSlug}`
+                      ? historicalResultHref(attempt, {
+                          seriesId: seriesIdOrSlug,
+                          testId: testIdOrSlug,
+                        })
                       : "/attempted-tests";
 
                 const canRetake =

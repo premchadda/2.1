@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { historicalResultHref } from "../../shared/utils/resultNavigation.js";
 import { Link as RouterLink } from "react-router-dom";
 import {
   Activity,
@@ -96,13 +97,14 @@ function RecentActivity({ recentActivity = [], status = "ready" }) {
               }
 
               // Clickable URL for card navigation
-              const testUrl =
-                (item.seriesId || item.rawAttempt?.seriesId) &&
-                (item.testId || item.id || item.rawAttempt?.testId)
-                  ? `/test-result/${item.seriesId || item.rawAttempt?.seriesId}/${item.testId || item.id || item.rawAttempt?.testId}`
-                  : item.testId || item.id
-                    ? `/test-result/all/${item.testId || item.id}`
-                    : "/attempted-tests";
+              const testUrl = historicalResultHref(item, {
+                seriesId:
+                  item.seriesSlug ||
+                  item.seriesId ||
+                  item.rawAttempt?.seriesId ||
+                  "all",
+                testId: item.testId || item.rawAttempt?.testId,
+              });
 
               return (
                 <RouterLink
