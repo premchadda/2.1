@@ -202,7 +202,7 @@ const lookupSectionTimer = (sectionTimers, label) => {
   return 0;
 };
 
-const buildSubjectBreakdown = (result) => {
+export const buildSubjectBreakdown = (result) => {
   if (!result?.questions) return {};
   const breakdown = {};
 
@@ -240,10 +240,20 @@ const buildSubjectBreakdown = (result) => {
     addRecordedQuestion(breakdown[section], q, result);
   });
 
-  // If per-question times sum to 0, check sectionTimers/sectionTimings (case-insensitive / General aware)
+  // The recorded section total includes visited unanswered questions and is
+  // rounded once per section. Per-answer times can be partial or round differently.
   const sectionTimers = result.sectionTimers || result.sectionTimings || {};
   Object.keys(breakdown).forEach((sec) => {
-    if (breakdown[sec].timeSpent === 0) {
+    const raw = Object.hasOwn(sectionTimers, sec)
+      ? sectionTimers[sec]
+      : undefined;
+    const recorded =
+      typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")
+        ? Number(raw)
+        : NaN;
+    if (Number.isFinite(recorded) && recorded >= 0) {
+      breakdown[sec].timeSpent = recorded;
+    } else if (breakdown[sec].timeSpent === 0) {
       const fallback = lookupSectionTimer(sectionTimers, sec);
       if (fallback > 0) breakdown[sec].timeSpent = fallback;
     }
