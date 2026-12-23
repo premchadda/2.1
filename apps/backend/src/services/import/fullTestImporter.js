@@ -6,6 +6,10 @@ import {
   pool,
   execSavepoint,
 } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  planFileTimingSections,
+  insertFileTimingSections,
+} from "../../modules/tests/fileSectionTiming.js";
 import { saveTestContent } from "./testContentStorage.js";
 import { loadImportQuestionMedia } from "./portableQuestionMedia.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
@@ -1491,6 +1495,19 @@ export async function importFullTest(input, config = {}) {
           subjectId: section.subjectId || null,
           description: section.description || null,
           duration: section.duration || null,
+          timeLimit: section.timeLimit ?? section.time_limit ?? null,
+          componentLevel:
+            section.componentLevel ??
+            section.component_level ??
+            section.level ??
+            "section",
+          parentId: section.parentId ?? section.parent_id ?? null,
+          parentName:
+            section.parentName ??
+            section.parent_name ??
+            section.parentSection ??
+            null,
+          parentIndex: section.parentIndex ?? null,
           questionCount:
             section.questionCount || (section.questions || []).length,
           maxMarks: section.maxMarks || 0,
@@ -1588,6 +1605,30 @@ export async function importFullTest(input, config = {}) {
         0,
       );
       contentPayload.totalQuestions = totalQs;
+
+      // File-backed papers still require real section timing rows. If the
+      // source omits or ambiguously groups them, retain the content as a draft
+      // with an actionable warning instead of publishing an impossible test.
+      let fileTimingRows = [];
+      try {
+        fileTimingRows = planFileTimingSections(
+          testRow,
+          contentPayload.sections,
+        );
+      } catch (error) {
+        if (error.code !== "TIMING_CONFIGURATION_INVALID") throw error;
+        await client.query(
+          "UPDATE tests SET status = 'draft', is_live = false WHERE id = $1",
+          [testDbId],
+        );
+        result.warnings.push(error.message);
+      }
+      await insertFileTimingSections(
+        client,
+        testDbId,
+        testCategoryId,
+        fileTimingRows,
+      );
 
       const relPath = await saveTestContent(testDbId, contentPayload);
 

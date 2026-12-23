@@ -21,6 +21,7 @@ import {
   TestPolicyEngine,
   POLICY_ERROR_CODES,
 } from "../../services/core/TestPolicyEngine.js";
+import { resolveAttemptEventQuestions } from "../attempts/attemptEventBatch.js";
 import {
   canonicalAssessmentLookup,
   answersNormalizeLocally,
@@ -1235,6 +1236,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           ["id", "test_id", "status", "is_completed"],
           startClient,
         );
+        req.assessmentTrace?.mark("attemptLimitReadMs");
         const limitCheck = checkAttemptLimit(req.user, allUserAttempts, test);
 
         if (limitCheck.hasReached) {
@@ -1265,6 +1267,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
                   ),
               },
         );
+        req.assessmentTrace?.mark("publishedRevisionReadMs");
         effectiveTest = buildEffectiveTestFromRevision(test, pinnedRevision);
 
         // A pinned file revision with no embedded placements reads from private
@@ -1384,6 +1387,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         }
       }
 
+      req.assessmentTrace?.mark("attemptInsertMs");
       if (startEventPayload) {
         const attemptDbId = getInternalId(attempt);
         let rawRevisionQuestions;
@@ -1411,7 +1415,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
               "Test questions are currently unavailable or being updated.",
           });
         }
-        req.assessmentTrace?.mark("revisionAndContentReadMs");
+        req.assessmentTrace?.mark("questionSourceWaitMs");
         const questions = prepareAttemptQuestions(
           rawRevisionQuestions,
           effectiveTest,
@@ -1477,6 +1481,14 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           startClient,
           pinnedRevision,
         );
+        if (isSectionalTiming(ctx.policy) && !(ctx.policy.units || []).length) {
+          const err = new Error(
+            "This paper is missing its published section timing configuration. Please contact support.",
+          );
+          err.code = "TIMING_CONFIGURATION_INVALID";
+          err.status = 409;
+          throw err;
+        }
         responseTest = buildEffectiveTestFromRevision(
           effectiveTest,
           ctx.revision,
@@ -1539,7 +1551,11 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
             null,
         };
       } catch (timingErr) {
-        if (timingErr?.code === "REVISION_UNAVAILABLE" || isPublishedTest) {
+        if (
+          timingErr?.code === "REVISION_UNAVAILABLE" ||
+          timingErr?.code === "TIMING_CONFIGURATION_INVALID" ||
+          isPublishedTest
+        ) {
           throw timingErr;
         }
         logger.warn(
@@ -1653,7 +1669,10 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       success: false,
       ...(error?.code ? { code: error.code } : {}),
       message:
-        status === 409 && error?.code === "REVISION_UNAVAILABLE"
+        status === 409 &&
+        ["REVISION_UNAVAILABLE", "TIMING_CONFIGURATION_INVALID"].includes(
+          error?.code,
+        )
           ? error.message
           : sanitizeErrorMessage(error),
     });
@@ -2399,7 +2418,7 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     }
     req.assessmentTrace?.mark("validationMs");
     const lookupKey = canonicalAssessmentLookup(req.params.testId, attemptId);
-    const useLockedPair = lookupKey && answersNormalizeLocally(answers);
+    const useLockedPair = Boolean(lookupKey);
     let test;
     let internalAttemptId;
     let attempt;
@@ -2430,10 +2449,12 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       test = locatedTest;
       internalAttemptId = getInternalId(located);
     }
-    // In the fast path, this only transforms canonical numeric question IDs.
-    // Legacy alias resolution remains before acquiring a write client, but
-    // after the preliminary owner check above.
-    const normalizedAnswers = await normalizeSubmittedAnswers(answers);
+    // Legacy callers preserve the existing pre-lock resolver. Canonical
+    // attempts use the locked revision to distinguish file-local identities
+    // from global bank aliases, avoiding speculative bank queries.
+    let normalizedAnswers = useLockedPair
+      ? null
+      : await normalizeSubmittedAnswers(answers);
     req.assessmentTrace?.mark("testAndAttemptLookupMs");
     client = await dbHelpers.pool.connect();
     req.assessmentTrace?.mark("poolWaitMs");
@@ -2632,12 +2653,71 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       });
     }
 
+    let pinnedAnswerQuestions = null;
+    if (useLockedPair) {
+      const effectiveTest = buildEffectiveTestFromRevision(test, ctx.revision);
+      const isFileContent =
+        (effectiveTest.contentSource ?? effectiveTest.content_source) ===
+        "json-file";
+      if (isFileContent) {
+        // The immutable snapshot stores file-local IDs (including UUIDs).
+        // They are not global question-bank identifiers. Submit already
+        // uses these raw identities; autosave must use the same semantics.
+        normalizedAnswers = Array.isArray(answers) ? answers : [];
+      } else if (answersNormalizeLocally(answers)) {
+        normalizedAnswers = await normalizeSubmittedAnswers(answers);
+      } else {
+        // Resolve all remaining aliases on the same locked transaction using
+        // immutable attempt snapshots (legacy bank fallback only when no
+        // snapshots exist). Never acquire a second pool connection here.
+        const entries = Array.isArray(answers) ? answers : [];
+        pinnedAnswerQuestions = await fetchPinnedAttemptQuestions(
+          attempt,
+          client,
+          { gradingOnly: true },
+        );
+        if (pinnedAnswerQuestions.length) {
+          // Identical canonical mapping to submit, including historical rows
+          // whose aliases are recovered through the existing bank join.
+          normalizedAnswers = await normalizeSubmittedAnswers(
+            entries,
+            pinnedAnswerQuestions,
+          );
+        } else {
+          const aliasMap = await resolveAttemptEventQuestions(
+            client,
+            internalAttemptId,
+            entries.map((entry) => entry?.questionId),
+          );
+          normalizedAnswers = await Promise.all(
+            entries.map(async (entry) => {
+              if (answersNormalizeLocally([entry])) {
+                const [normalized] = await normalizeSubmittedAnswers([entry]);
+                return normalized;
+              }
+              return {
+                ...entry,
+                questionId:
+                  aliasMap.get(String(entry.questionId).trim()) ??
+                  entry.questionId,
+              };
+            }),
+          );
+        }
+      }
+      req.assessmentTrace?.mark("answerIdentityMs");
+    }
+
     if (
       isSectionalTiming(policy) ||
       policy?.navigationMode === "forward_only" ||
       policy?.navigationMode === "locked"
     ) {
-      const pinnedQs = await fetchPinnedAttemptQuestions(attempt, client);
+      const pinnedQs =
+        pinnedAnswerQuestions ??
+        (await fetchPinnedAttemptQuestions(attempt, client, {
+          gradingOnly: true,
+        }));
       const qList = pinnedQs.length
         ? pinnedQs
         : ctx.revision

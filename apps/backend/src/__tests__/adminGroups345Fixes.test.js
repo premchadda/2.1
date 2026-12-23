@@ -599,6 +599,7 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       "tests",
       50,
       expect.objectContaining({ status: "published", total_questions: 1 }),
+      expect.objectContaining({ query: expect.any(Function) }),
     );
   });
 
