@@ -91,7 +91,10 @@ function buildAdminActiveQuery(reqQuery) {
   return { includeInactive: true };
 }
 
-async function fetchGroupedStudyMaterialCounts(materialIds) {
+async function fetchGroupedStudyMaterialCounts(
+  materialIds,
+  { combined = false } = {},
+) {
   const countsById = new Map();
   const numericIds = materialIds
     .map((id) => Number(id))
@@ -112,8 +115,10 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
     }
   };
 
-  const [topicRows, videoRows, pdfRows, combinedTestRows] = await Promise.all([
-    runGroupedCount(`
+  const queries = [
+    [
+      "topics",
+      `
         SELECT c.study_material_id AS mid, COUNT(t.id)::int AS cnt
         FROM subject_topics t
         INNER JOIN subject_chapters c ON t.chapter_id = c.id
@@ -121,24 +126,33 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
           AND COALESCE(t.is_active, true) = true
           AND COALESCE(t.is_deleted, false) = false
         GROUP BY c.study_material_id
-      `),
-    runGroupedCount(`
+      `,
+    ],
+    [
+      "videos",
+      `
         SELECT study_material_id AS mid, COUNT(*)::int AS cnt
         FROM subject_videos
         WHERE study_material_id = ANY($1::int[])
           AND COALESCE(is_active, true) = true
           AND COALESCE(is_deleted, false) = false
         GROUP BY study_material_id
-      `),
-    runGroupedCount(`
+      `,
+    ],
+    [
+      "pdf",
+      `
         SELECT study_material_id AS mid, COUNT(*)::int AS cnt
         FROM subject_pdfs
         WHERE study_material_id = ANY($1::int[])
           AND COALESCE(is_active, true) = true
           AND COALESCE(is_deleted, false) = false
         GROUP BY study_material_id
-      `),
-    runGroupedCount(`
+      `,
+    ],
+    [
+      "tests",
+      `
         SELECT mid, COUNT(DISTINCT test_id)::int AS cnt
         FROM (
           SELECT study_material_id AS mid, test_id
@@ -156,25 +170,43 @@ async function fetchGroupedStudyMaterialCounts(materialIds) {
             AND NOT COALESCE(t.is_deleted, false)
         ) combined_tests
         GROUP BY mid
-      `),
-  ]);
+      `,
+    ],
+  ];
 
-  for (const r of topicRows) {
-    const entry = countsById.get(Number(r.mid));
-    if (entry) entry.topics = parseInt(r.cnt, 10) || 0;
+  const assignCount = (key, row) => {
+    const entry = countsById.get(Number(row.mid));
+    if (entry) entry[key] = parseInt(row.cnt, 10) || 0;
+  };
+
+  // This listing issues the same four indexed aggregates in one round trip.
+  // On a partial legacy schema, keep the independent count fallbacks below.
+  if (combined && dbHelpers.pool?.query) {
+    try {
+      const sql = queries
+        .map(
+          ([key, select]) =>
+            `SELECT '${key}'::text AS count_kind, aggregate.* FROM (${select}) aggregate`,
+        )
+        .join(" UNION ALL ");
+      const result = await dbHelpers.pool.query(sql, [numericIds]);
+      if (Array.isArray(result?.rows)) {
+        const countKinds = new Set(queries.map(([key]) => key));
+        for (const row of result.rows) {
+          if (countKinds.has(row.count_kind)) assignCount(row.count_kind, row);
+        }
+        return countsById;
+      }
+    } catch {
+      // Isolate failures to the corresponding legacy count branch.
+    }
   }
-  for (const r of videoRows) {
-    const entry = countsById.get(Number(r.mid));
-    if (entry) entry.videos = parseInt(r.cnt, 10) || 0;
-  }
-  for (const r of pdfRows) {
-    const entry = countsById.get(Number(r.mid));
-    if (entry) entry.pdf = parseInt(r.cnt, 10) || 0;
-  }
-  for (const r of combinedTestRows) {
-    const entry = countsById.get(Number(r.mid));
-    if (entry) entry.tests = parseInt(r.cnt, 10) || 0;
-  }
+
+  await Promise.all(
+    queries.map(async ([key, sql]) => {
+      for (const row of await runGroupedCount(sql)) assignCount(key, row);
+    }),
+  );
 
   return countsById;
 }
@@ -237,6 +269,7 @@ router.get(
     );
     const countsById = await fetchGroupedStudyMaterialCounts(
       materials.map((m) => m._id || m.id),
+      { combined: true },
     );
 
     const materialsWithCounts = materials.map((material) => {
