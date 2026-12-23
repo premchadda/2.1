@@ -82,6 +82,9 @@ const router = express.Router();
 
 const assessmentTrace = (operation) => (req, res, next) => {
   const started = performance.now();
+  const preRouteMs = Number.isSafeInteger(req.assessmentReceivedAtMs)
+    ? Math.max(0, Date.now() - req.assessmentReceivedAtMs)
+    : null;
   let last = started;
   const phases = {};
   let resultCode = null;
@@ -101,13 +104,18 @@ const assessmentTrace = (operation) => (req, res, next) => {
   };
   res.once("finish", () => {
     const durationMs = Math.round(performance.now() - started);
-    if (res.statusCode >= 400 || durationMs >= 1000) {
+    if (
+      res.statusCode >= 400 ||
+      durationMs >= 1000 ||
+      (preRouteMs ?? 0) >= 1000
+    ) {
       const requestId = req.id ?? req.requestId;
       logger.info(
         {
           operation,
           status: res.statusCode,
           durationMs,
+          preRouteMs,
           resultCode:
             resultCode ??
             (res.statusCode >= 400 ? "UNCLASSIFIED_REJECTION" : null),
@@ -123,6 +131,13 @@ const assessmentTrace = (operation) => (req, res, next) => {
   });
   next();
 };
+
+const assessmentReceivedAt = (req) =>
+  new Date(
+    Number.isSafeInteger(req.assessmentReceivedAtMs)
+      ? req.assessmentReceivedAtMs
+      : Date.now(),
+  );
 
 const traceStart = assessmentTrace("start");
 const traceAutosave = assessmentTrace("autosave");
@@ -1919,17 +1934,48 @@ router.post(
           .status(403)
           .json({ success: false, message: "Not authorized" });
       }
-      const attemptStatusLower = String(attempt.status ?? "").toLowerCase();
-      if (
-        attempt.is_completed ||
-        attempt.isCompleted ||
-        attemptStatusLower === "completed" ||
-        attemptStatusLower === "submitted"
-      ) {
+      if (!idsMatch(attempt.test_id ?? attempt.testId, getInternalId(test))) {
         await settle(false);
         return res
-          .status(400)
-          .json({ success: false, message: "Test already submitted" });
+          .status(404)
+          .json({ success: false, message: "Attempt not found" });
+      }
+      if (
+        !isResumableStandardAttempt(attempt) ||
+        attempt.is_deleted ||
+        attempt.isDeleted
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "ATTEMPT_CLOSED",
+          message: "Attempt is closed",
+        });
+      }
+      if (
+        String(attempt.status ?? "")
+          .trim()
+          .toLowerCase() === "paused"
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "ATTEMPT_PAUSED",
+          message: "Resume this attempt before changing sections",
+        });
+      }
+      if (
+        isSourceSessionEvicted(
+          getInternalId(attempt) || req.params.attemptId,
+          req.user?.sessionId,
+        )
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "SESSION_HANDED_OFF",
+          message: "This attempt session was handed off to another device",
+        });
       }
 
       req.assessmentTrace?.mark("rowLockMs");
@@ -1959,8 +2005,46 @@ router.post(
             String(u.name || "").toLowerCase() === sectionKey.toLowerCase(),
         ) || null;
       const unitKey = unit ? getTimingUnitKey(unit) : sectionKey;
-      const nowIso = new Date().toISOString();
+      const receivedAt = assessmentReceivedAt(req);
+      const nowIso = receivedAt.toISOString();
       const startedAt = attemptStartedAtOf(attempt);
+      if (
+        isOverallExpired(policy, startedAt, { pausedSeconds, now: receivedAt })
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "TEST_EXPIRED",
+          message: "Test duration has expired",
+        });
+      }
+      if (
+        meta.lastSectionStartedAt &&
+        new Date(meta.lastSectionStartedAt) > receivedAt
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "SECTION_CHANGED",
+          message: "Section changed while the request was pending",
+        });
+      }
+      const targetDeadline = computeSectionDeadlines(
+        policy,
+        startedAt,
+        meta.sectionStarts || {},
+        receivedAt,
+        pausedSeconds,
+      ).find((d) => d.key === unitKey);
+      if (targetDeadline?.expired) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "SECTION_EXPIRED",
+          message: "Section time limit exceeded",
+          sectionId: unitKey,
+        });
+      }
       const nextMeta = applySectionStart(
         { ...meta, attemptStartedAt: startedAt },
         policy,
@@ -1975,6 +2059,7 @@ router.post(
       await settle(true);
       req.assessmentTrace?.mark("writeAndCommitMs");
 
+      const responseNow = new Date();
       res.json({
         success: true,
         data: {
@@ -1984,12 +2069,12 @@ router.post(
             policy,
             startedAt,
             nextMeta.sectionStarts,
-            new Date(nowIso),
+            responseNow,
             pausedSeconds,
           ),
           sectionStates: nextMeta.sectionStates || {},
           revisionId: ctx.revision?.id ?? null,
-          serverNow: nowIso,
+          serverNow: responseNow.toISOString(),
         },
       });
     } catch (error) {
@@ -2221,6 +2306,7 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       currentSection,
       clientSeq,
       baseClientSeq,
+      transitionSection,
     } = req.body;
     if (!attemptId) {
       return res.status(400).json({
@@ -2259,6 +2345,19 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       });
     }
 
+    if (
+      transitionSection === true &&
+      (!hasBase ||
+        incomingClientSeq === null ||
+        typeof currentSection !== "string" ||
+        !currentSection.trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_SECTION_TRANSITION",
+        message: "Section transition requires a target and answer revision",
+      });
+    }
     req.assessmentTrace?.mark("validationMs");
     const located = await findAttemptByIdentifier(attemptId);
     if (!located) {
@@ -2379,7 +2478,7 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     const meta = parseAttemptMeta(attempt);
     const startedAt = attemptStartedAtOf(attempt);
     const pausedSeconds = getAttemptPausedSeconds(attempt, meta);
-    const nowDate = new Date();
+    const nowDate = assessmentReceivedAt(req);
 
     if (isOverallExpired(policy, startedAt, { pausedSeconds, now: nowDate })) {
       await settle(false);
@@ -2409,6 +2508,25 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
             String(u.name || "").toLowerCase() ===
               String(currentSection).toLowerCase(),
         ) || null;
+      if (transitionSection === true && !unit) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "INVALID_SECTION_TRANSITION",
+          message: "Unknown target section",
+        });
+      }
+      if (
+        meta.lastSectionStartedAt &&
+        new Date(meta.lastSectionStartedAt) > nowDate
+      ) {
+        await settle(false);
+        return res.status(409).json({
+          success: false,
+          code: "SECTION_CHANGED",
+          message: "Section changed while the request was pending",
+        });
+      }
       currentUnitKey = unit ? getTimingUnitKey(unit) : currentSection;
       const deadlinesNow = computeSectionDeadlines(
         policy,
@@ -2477,13 +2595,13 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
         });
       }
     }
-    const nowIso = nowDate.toISOString();
+    const nowIso = new Date().toISOString();
     const nextMeta = currentUnitKey
       ? applySectionStart(
           { ...meta, attemptStartedAt: startedAt },
           policy,
           currentUnitKey,
-          nowIso,
+          nowDate.toISOString(),
           { pausedSeconds },
         )
       : {
@@ -2530,9 +2648,28 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     await settle(true);
     req.assessmentTrace?.mark("writeAndCommitMs");
 
+    const responseNow = new Date();
     res.json({
       success: true,
       data: updated,
+      ...(transitionSection === true && currentUnitKey
+        ? {
+            transition: {
+              sectionKey: currentUnitKey,
+              startedAt: nextMeta.sectionStarts[currentUnitKey],
+              deadlines: computeSectionDeadlines(
+                policy,
+                startedAt,
+                nextMeta.sectionStarts,
+                responseNow,
+                pausedSeconds,
+              ),
+              sectionStates: nextMeta.sectionStates || {},
+              revisionId: ctx.revision?.id ?? null,
+              serverNow: responseNow.toISOString(),
+            },
+          }
+        : {}),
       clientSeq: incomingClientSeq ?? receipt.clientSeq,
       savedAt: nowIso,
     });
@@ -2551,7 +2688,7 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
 // @access  Private
 router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
   req.assessmentTrace?.mark("authAndMiddlewareMs");
-  const receivedAtMs = Date.now();
+  const receivedAtMs = assessmentReceivedAt(req).getTime();
   const submittedRequestStart = performance.now();
   let lastPhaseAt = submittedRequestStart;
   const submitPhases = {};
@@ -2686,6 +2823,17 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
         message: "This attempt is closed. Start a new attempt.",
       });
     }
+    if (
+      String(attemptRow.status ?? "")
+        .trim()
+        .toLowerCase() === "paused"
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: "ATTEMPT_PAUSED",
+        message: "Resume this attempt before submitting",
+      });
+    }
     const attemptMeta = parseAttemptMeta(attemptRow);
     const attemptStartedAt = attemptStartedAtOf(attemptRow);
     const pausedSeconds = getAttemptPausedSeconds(attemptRow, attemptMeta);
@@ -2769,6 +2917,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       isOverallExpired(timingPolicy, attemptStartedAt, {
         pausedSeconds,
         toleranceSeconds: tolerance,
+        now: new Date(receivedAtMs),
       })
     ) {
       return res.status(409).json({
@@ -2810,7 +2959,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
           timingPolicy,
           serverStarts,
           SECTION_TIME_TOLERANCE,
-          new Date(),
+          new Date(receivedAtMs),
           pausedSeconds,
         );
         if (violation) {
@@ -2870,7 +3019,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
         resolved.attempt.answers,
         submittedAnswers,
         questions,
-        new Date(),
+        new Date(receivedAtMs),
         pausedSeconds,
       );
       if (sealedViolation) {
@@ -3193,6 +3342,85 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
             message: "This attempt is closed. Start a new attempt.",
           });
         }
+        if (
+          String(existingAttempt.status ?? "")
+            .trim()
+            .toLowerCase() === "paused"
+        ) {
+          await client.query("ROLLBACK");
+          return res
+            .status(409)
+            .json({
+              success: false,
+              code: "ATTEMPT_PAUSED",
+              message: "Resume this attempt before submitting",
+            });
+        }
+        if (
+          isSourceSessionEvicted(
+            getInternalId(existingAttempt) || attemptId,
+            req.user?.sessionId,
+          )
+        ) {
+          await client.query("ROLLBACK");
+          return res
+            .status(409)
+            .json({
+              success: false,
+              code: "SESSION_HANDED_OFF",
+              message: "This attempt session was handed off to another device",
+            });
+        }
+        // Autosave/section transition might have committed while submit was grading.
+        // Recheck sealed answers against the locked row, and preserve its latest metadata.
+        const lockedMeta = parseAttemptMeta(existingAttempt);
+        if (
+          isSectionalTiming(timingPolicy) ||
+          ["forward_only", "locked"].includes(timingPolicy?.navigationMode)
+        ) {
+          const sealed = findSealedSectionMutation(
+            timingPolicy,
+            lockedMeta,
+            attemptStartedAtOf(existingAttempt),
+            existingAttempt.answers,
+            submittedAnswers,
+            questions,
+            new Date(receivedAtMs),
+            getAttemptPausedSeconds(existingAttempt, lockedMeta),
+          );
+          if (sealed) {
+            await client.query("ROLLBACK");
+            return res
+              .status(409)
+              .json({
+                success: false,
+                code: sealed.code,
+                message: sealed.message,
+                sectionId: sealed.sectionId,
+              });
+          }
+        }
+        attemptData.metadata = {
+          ...lockedMeta,
+          testRevisionId: attemptData.metadata.testRevisionId,
+          testRevisionVersion: attemptData.metadata.testRevisionVersion,
+          timingValidation: attemptData.metadata.timingValidation,
+          sectionStates: deriveSectionStates(
+            timingPolicy,
+            {
+              ...lockedMeta,
+              attemptStartedAt: attemptStartedAtOf(existingAttempt),
+            },
+            new Date(receivedAtMs),
+            {
+              completed: true,
+              pausedSeconds: getAttemptPausedSeconds(
+                existingAttempt,
+                lockedMeta,
+              ),
+            },
+          ),
+        };
         const existingSectionTimers =
           existingAttempt.section_timers || existingAttempt.sectionTimers || {};
 

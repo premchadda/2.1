@@ -241,7 +241,7 @@ router.get(
           dbHelpers.find("subjects", { isActive: true }),
           getActiveStudyMaterials(dbHelpers),
           dbHelpers.pool.query(
-            `SELECT id, subject_id, study_material_id, chapter_id, topic_id FROM subject_videos WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
+            `SELECT id, study_material_id, chapter_id, topic_id FROM subject_videos WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
           ),
           dbHelpers.pool.query(
             `SELECT id, study_material_id, chapter_id, topic_id FROM subject_pdfs WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
@@ -544,7 +544,10 @@ router.get(
         data: gated,
       });
     } catch (error) {
-      logger.error("[study] list failed:", error?.message || error);
+      logger.error(
+        { code: error?.code || "STUDY_LIST_FAILED" },
+        "[study] list failed",
+      );
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),

@@ -117,7 +117,8 @@ describe("TestResult Analysis View", () => {
               categoryParticipants: 1,
               percentile: 72.0,
               isCalibrated: true,
-              timeSpent: 95,
+              timeSpent: 110,
+              answeringTimeSeconds: 96,
               totalTime: 300,
               comparisonStats: {
                 cohortCount: 2,
@@ -331,7 +332,7 @@ describe("TestResult Analysis View", () => {
       "Wrong",
       "Skipped",
       "Accuracy",
-      "Time",
+      "Section Time",
     ]) {
       expect(within(scorecardTable).getByText(colLabel)).toBeInTheDocument();
     }
@@ -376,6 +377,13 @@ describe("TestResult Analysis View", () => {
 
     const compareHeading = screen.getByText("Compare with Topper");
     expect(compareHeading).toBeInTheDocument();
+    expect(
+      screen.getByText(/Section time totals only the recorded time/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Elapsed time includes time before final submission/),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Elapsed Time").length).toBeGreaterThan(0);
     const compareCard = compareHeading.closest("section");
     const compareTable = compareCard?.querySelector("table");
     expect(compareTable).not.toBeNull();

@@ -699,6 +699,149 @@ describe("Answer save receipts and section transactions", () => {
     expect(mockClientRelease).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [{ test_id: 11 }, 404, undefined],
+    [{ status: "abandoned" }, 409, "ATTEMPT_CLOSED"],
+    [{ status: "paused" }, 409, "ATTEMPT_PAUSED"],
+    [{ is_deleted: true }, 409, "ATTEMPT_CLOSED"],
+  ])(
+    "rejects section start when locked row is unavailable (%j)",
+    async (overrides, statusCode, code) => {
+      mockClientQuery.mockImplementation(async (sql) => ({
+        rows: sql.includes("FOR UPDATE") ? [{ ...row(), ...overrides }] : [],
+      }));
+      const result = await invokeFinalHandler(
+        testRouter,
+        "post",
+        "/:testId/attempts/:attemptId/sections/:sectionKey/start",
+        { params: { testId: "10", attemptId: "200", sectionKey: "501" } },
+      );
+      expect(result.statusCode).toBe(statusCode);
+      if (code) expect(result.body.code).toBe(code);
+      expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+      expect(mockDbUpdateById).not.toHaveBeenCalled();
+    },
+  );
+
+  it("validates autosave deadline using trusted receipt rather than DB queue time", async () => {
+    const receipt = Date.now() - 120_000;
+    const attempt = {
+      ...row(),
+      started_at: new Date(receipt - 3_590_000).toISOString(),
+    };
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE") ? [attempt] : [],
+    }));
+    const args = {
+      params: { testId: 10 },
+      body: {
+        attemptId: 200,
+        answers: [],
+        timeSpent: 1,
+        baseClientSeq: 12,
+        clientSeq: 13,
+      },
+    };
+    const timely = await invokeFinalHandler(
+      testRouter,
+      "put",
+      "/:testId/autosave",
+      { ...args, assessmentReceivedAtMs: receipt },
+    );
+    expect(timely.statusCode).toBe(200);
+    const late = await invokeFinalHandler(
+      testRouter,
+      "put",
+      "/:testId/autosave",
+      { ...args, assessmentReceivedAtMs: Date.now() },
+    );
+    expect(late).toMatchObject({
+      statusCode: 409,
+      body: { code: "TEST_EXPIRED" },
+    });
+    expect(mockDbUpdateById).toHaveBeenCalledTimes(1);
+  });
+
+  it("atomically saves final answer snapshot and starts the next timed section", async () => {
+    const firstStart = new Date(Date.now() - 30_000).toISOString();
+    const attempt = {
+      ...row(),
+      started_at: firstStart,
+      test_revision_id: REV_ID,
+      metadata: {
+        questionSnapshotCount: 1,
+        sectionStarts: { 501: firstStart },
+        currentSectionKey: "501",
+        lastSectionStartedAt: firstStart,
+      },
+    };
+    const answers = [{ questionId: 701, questionIndex: 0, selectedOption: 0 }];
+    mockGetTestRevisionById.mockResolvedValue({
+      id: REV_ID,
+      snapshot: {
+        test: {
+          timing_config: { mode: "sectional", navigationMode: "locked" },
+          duration: 60,
+        },
+        sections: [
+          { id: 501, name: "Math", time_limit: 600 },
+          { id: 502, name: "English", time_limit: 600 },
+        ],
+      },
+    });
+    mockClientQuery.mockImplementation(async (sql) => {
+      if (sql.includes("FOR UPDATE")) return { rows: [attempt] };
+      if (sql.includes("FROM attempt_question_snapshots"))
+        return {
+          rows: [
+            {
+              question_id: 701,
+              section_id: 501,
+              metadata: { snapshotFormat: 2 },
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+    const result = await save({
+      answers,
+      currentSection: "502",
+      transitionSection: true,
+    });
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toMatchObject({
+      success: true,
+      clientSeq: 13,
+      transition: { sectionKey: "502", startedAt: expect.any(String) },
+    });
+    expect(mockDbUpdateById).toHaveBeenCalledTimes(1);
+    expect(mockDbUpdateById).toHaveBeenCalledWith(
+      "attempts",
+      200,
+      expect.objectContaining({
+        answers,
+        metadata: expect.objectContaining({
+          currentSectionKey: "502",
+          sectionStarts: {
+            501: firstStart,
+            502: result.body.transition.startedAt,
+          },
+        }),
+      }),
+      mockClient,
+    );
+    expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+    const stale = await save({
+      answers,
+      currentSection: "502",
+      transitionSection: true,
+      baseClientSeq: 11,
+    });
+    expect(stale.body.skipped).toBe("stale_autosave");
+    expect(stale.body.transition).toBeUndefined();
+    expect(mockDbUpdateById).toHaveBeenCalledTimes(1);
+  });
+
   it("saves numeric answers without per-question reads or a second client for pinned sections", async () => {
     const answers = [
       { questionId: 701, questionIndex: 0, selectedOption: 0 },

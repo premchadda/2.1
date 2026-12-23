@@ -153,3 +153,61 @@ describe("CSRF Exemption Relative Path Matching", () => {
     expect(jsonPayload?.message).toBe("Invalid CSRF token");
   });
 });
+
+describe("Session-bound CSRF mutation fast path", () => {
+  const request = (authToken, csrfToken) => ({
+    method: "PUT",
+    originalUrl: "/api/tests/973/autosave",
+    headers: {
+      authorization: `Bearer ${authToken}`,
+      ...(csrfToken ? { "x-csrf-token": csrfToken } : {}),
+    },
+  });
+  const response = () => {
+    const res = { set: jest.fn(), cookie: jest.fn(), json: jest.fn() };
+    res.status = jest.fn(() => res);
+    return res;
+  };
+
+  test("accepts concurrent matching writes without rotating or querying storage", async () => {
+    const token = generateCsrfToken();
+    const session = "concurrent-test-session";
+    await storeCsrfToken(session, token);
+    dbHelpers.pool.query.mockClear();
+    const results = await Promise.all(
+      Array.from({ length: 30 }, async () => {
+        const next = jest.fn();
+        const res = response();
+        await validateCsrfToken(request(session, token), res, next);
+        return { next, res };
+      }),
+    );
+    for (const { next, res } of results) {
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    }
+    expect(dbHelpers.pool.query).not.toHaveBeenCalled();
+    const next = jest.fn();
+    await validateCsrfToken(request(session, token), response(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects missing and mismatched tokens without entering the handler", async () => {
+    const token = generateCsrfToken();
+    const session = "missing-token-test-session";
+    await storeCsrfToken(session, token);
+    for (const supplied of [undefined, generateCsrfToken()]) {
+      const next = jest.fn();
+      const res = response();
+      const req = request(session, supplied);
+      req.cookies = { _csrf_token: token }; // Cookies alone do not authorize writes.
+      await validateCsrfToken(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "INVALID_CSRF_TOKEN" }),
+      );
+      expect(res.set).toHaveBeenCalledWith("X-CSRF-Token", token);
+    }
+  });
+});

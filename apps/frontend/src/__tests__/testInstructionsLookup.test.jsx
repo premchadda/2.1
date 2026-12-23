@@ -6,7 +6,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import {
+  Link,
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 import { toast } from "react-hot-toast";
 import TestInstructions from "../pages/tests/TestInstructions.jsx";
 import {
@@ -40,6 +46,11 @@ const series = vi.spyOn(seriesAPI, "getById");
 const allSeries = vi.spyOn(seriesAPI, "getAll");
 const start = vi.spyOn(apiClient, "post");
 
+function AttemptRouteFixture() {
+  const { state } = useLocation();
+  return <pre data-testid="attempt-route">{JSON.stringify(state)}</pre>;
+}
+
 const open = (id) =>
   render(
     <MemoryRouter initialEntries={[`/series/cgl/${id}/instructions`]}>
@@ -48,6 +59,10 @@ const open = (id) =>
         <Route
           path="/series/:seriesSlug/:testId/instructions"
           element={<TestInstructions />}
+        />
+        <Route
+          path="/:seriesSlug/tests/:testId"
+          element={<AttemptRouteFixture />}
         />
       </Routes>
     </MemoryRouter>,
@@ -73,6 +88,42 @@ describe("Test Instructions catalog lookup", () => {
     expect(screen.getByText("Pro Pass Required")).toBeInTheDocument();
     expect(bySeries).not.toHaveBeenCalled();
     expect(allTests).not.toHaveBeenCalled();
+  });
+
+  it("normalizes raw camelCase bilingual questions before navigating to the attempt", async () => {
+    direct.mockResolvedValueOnce(reply(paper));
+    start.mockResolvedValueOnce(
+      reply({
+        attemptId: "attempt-41",
+        questionsPinned: true,
+        preloadedQuestions: [
+          {
+            id: 101,
+            questionText: "English question",
+            questionTextHi: "हिंदी सवाल",
+            options: ["English choice"],
+            optionsHi: ["हिंदी विकल्प"],
+            optionIds: ["opt-1"],
+          },
+        ],
+      }),
+    );
+    open(paper.public_id);
+    fireEvent.click(
+      (await screen.findAllByRole("checkbox", { name: /read and agree/i }))[0],
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
+    const state = JSON.parse(
+      (await screen.findByTestId("attempt-route", {}, { timeout: 8000 }))
+        .textContent,
+    );
+    expect(state.preloadedQuestionAttemptId).toBe("attempt-41");
+    expect(state.preloadedQuestionsPinned).toBe(true);
+    expect(state.preloadedQuestions[0]).toMatchObject({
+      text: { en: "English question", hi: "हिंदी सवाल" },
+      options: { en: ["English choice"], hi: ["हिंदी विकल्प"] },
+      optionIds: ["opt-1"],
+    });
   });
 
   it("starts the learner attempt without requesting freshly loaded test details again", async () => {

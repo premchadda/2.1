@@ -53,6 +53,7 @@ import TestTimerHeader from "./components/TestTimerHeader";
 import SectionTabs from "./components/SectionTabs";
 import QuestionViewer from "./components/QuestionViewer";
 import TestBottomBar from "./components/TestBottomBar";
+import { mapQuestionToFrontend } from "../../shared/types/index.js";
 import { normalizeTestQuestions } from "../../shared/utils/testClassification";
 import { AlertCircle } from "lucide-react";
 import { getErrorStatus, getErrorDetails } from "../../shared/lib/apiClient.js";
@@ -374,6 +375,36 @@ const resolveSectionalTiming = (
   };
 };
 
+export function readSectionDeadlines(
+  snapshot,
+  serverNow,
+  receivedAt = Date.now(),
+) {
+  const offset = serverNow ? Date.parse(serverNow) - receivedAt : 0;
+  return (Array.isArray(snapshot?.deadlines) ? snapshot.deadlines : []).map(
+    (section) => {
+      const deadline = Date.parse(section.deadlineAt);
+      return {
+        ...section,
+        expiresLocallyAt: Number.isFinite(deadline)
+          ? deadline - (Number.isFinite(offset) ? offset : 0)
+          : null,
+      };
+    },
+  );
+}
+
+export function findSectionDeadline(deadlines, label) {
+  const key = String(label ?? "")
+    .trim()
+    .toLowerCase();
+  return deadlines.find((entry) =>
+    [entry.key, entry.name, entry.sectionId].some(
+      (value) => value != null && String(value).trim().toLowerCase() === key,
+    ),
+  );
+}
+
 function TestInterface() {
   const routeParams = useParams();
   const testId = routeParams.testId;
@@ -406,9 +437,15 @@ function TestInterface() {
       Array.isArray(preloadedQuestions) &&
       preloadedQuestions.length > 0
     ) {
-      return normalizeTestQuestions(preloadedQuestions, preloadedTest, {
-        preserveOrder: preloadedQuestionsPinned,
-      });
+      return normalizeTestQuestions(
+        preloadedQuestions.map((q) =>
+          q?.text && typeof q.text === "object" && !Array.isArray(q.text)
+            ? q
+            : mapQuestionToFrontend(q),
+        ),
+        preloadedTest,
+        { preserveOrder: preloadedQuestionsPinned },
+      );
     }
     return [];
   }, [
@@ -652,6 +689,10 @@ function TestInterface() {
   const lastTrackedVisitRef = useRef(null);
   const prevQuestionIndexRef = useRef(null);
   const lastExpiredSectionToastRef = useRef(null);
+  const serverSectionsRef = useRef([]);
+  const sectionTransitionRef = useRef(null);
+  const activeAutosaveCompletionRef = useRef(null);
+  const nextSectionRetryAtRef = useRef(0);
   const failedSectionStartToastsRef = useRef(new Set());
   const lastAttemptIdRef = useRef(preloadedAttemptData?.attemptId ?? null);
   const lastRouteKeyRef = useRef(`${testId}:${reviewMode}`);
@@ -689,6 +730,9 @@ function TestInterface() {
     lastTrackedVisitRef.current = null;
     prevQuestionIndexRef.current = null;
     lastExpiredSectionToastRef.current = null;
+    serverSectionsRef.current = [];
+    sectionTransitionRef.current = null;
+    nextSectionRetryAtRef.current = 0;
     failedSectionStartToastsRef.current = new Set();
     lastAttemptIdRef.current = null;
     submitGuardRef.current = false;
@@ -1077,7 +1121,9 @@ function TestInterface() {
             attemptData.preloadedQuestions.length > 0;
           const questionSet = bundled
             ? {
-                questions: attemptData.preloadedQuestions,
+                questions: attemptData.preloadedQuestions.map(
+                  mapQuestionToFrontend,
+                ),
                 questionsPinned: true,
               }
             : await getAttemptQuestions(requestTestId, attemptData.attemptId, {
@@ -1140,6 +1186,11 @@ function TestInterface() {
         const session = { scope, revision, conflict: false, pending: null };
         autosaveSessionRef.current = session;
         autosaveSeqRef.current = revision ?? 0;
+        const timing = readSectionDeadlines(
+          attemptData,
+          attemptData.serverTime,
+        );
+        serverSectionsRef.current = timing;
         setAttemptId(attemptData.attemptId);
         questionStartTimeRef.current = Date.now();
 
@@ -1254,7 +1305,12 @@ function TestInterface() {
             new Set([0, ...Object.keys(resume.answers).map(Number)]),
           );
           setMarkedForReview(new Set(resume.markedForReview));
-          if (resume.currentSection) setCurrentSection(resume.currentSection);
+          if (resume.currentSection) {
+            setCurrentSection(
+              findSectionDeadline(timing, resume.currentSection)?.name ||
+                resume.currentSection,
+            );
+          }
         }
         if (
           attemptData.sectionTimers &&
@@ -1573,74 +1629,93 @@ function TestInterface() {
     autosaveEditTimerRef.current = null;
   }, []);
 
-  const dispatchAutosave = useCallback(async () => {
-    cancelQueuedAutosave();
-    if (autosaveInFlightRef.current) {
-      autosaveDirtyRef.current = true;
-      return;
-    }
-    autosaveInFlightRef.current = true;
-    const sendingSession = autosaveSessionRef.current;
-    try {
-      do {
-        autosaveDirtyRef.current = false;
-        const request = buildAutosave();
-        if (!request) return;
-        const { session, snapshot, body } = request;
-        noteAutosaveSent(request);
-        const result = await apiClient.put(
-          `/api/tests/${request.testId}/autosave`,
-          body,
-        );
-        if (session !== autosaveSessionRef.current) return;
-        const ack = result.data;
-        if (ack?.skipped === "stale_autosave") {
-          session.conflict = true;
-          toast.error(
-            "Another save is newer. Reload this test before continuing. Your local changes were kept.",
-          );
-          return;
-        }
-        if (
-          ack?.success !== true ||
-          ack.clientSeq !== body.clientSeq ||
-          ack.skipped
-        )
-          return;
-        session.revision = ack.clientSeq;
-        if (session.pending && sameSnapshot(session.pending, snapshot)) {
-          session.pending = null;
-          if (session.scope) clearLocalAnswers(session.scope);
-        } else if (session.pending && session.scope) {
-          session.pending = {
-            ...session.pending,
-            base: session.revision,
-            sent: null,
-            sentHistory: [],
-          };
-          persistLocalAnswers(session.scope, session.pending);
-        }
-      } while (autosaveDirtyRef.current);
-    } catch (error) {
-      // Preserve the local journal; don't repeatedly send a rejected payload.
-      const status = getErrorStatus(error);
-      if (
-        sendingSession &&
-        sendingSession === autosaveSessionRef.current &&
-        [400, 401, 403, 404, 409].includes(status)
-      ) {
-        sendingSession.permanentError = true;
-        toast.error(
-          "Answer save rejected (" +
-            status +
-            "). Local answers kept; reload to reconcile.",
-          { id: "autosave-rejected" },
-        );
+  const dispatchAutosave = useCallback(
+    async (transitionKey) => {
+      if (!transitionKey && sectionTransitionRef.current) return false;
+      cancelQueuedAutosave();
+      if (autosaveInFlightRef.current) {
+        autosaveDirtyRef.current = true;
+        return;
       }
-    } finally {
-      autosaveInFlightRef.current = false;
-    }
-  }, [buildAutosave, cancelQueuedAutosave, noteAutosaveSent]);
+      autosaveInFlightRef.current = true;
+      let finishAutosave;
+      activeAutosaveCompletionRef.current = new Promise((resolve) => {
+        finishAutosave = resolve;
+      });
+      const sendingSession = autosaveSessionRef.current;
+      try {
+        do {
+          autosaveDirtyRef.current = false;
+          const request = buildAutosave();
+          if (!request) return;
+          const { session, snapshot, body } = request;
+          if (transitionKey) {
+            body.currentSection = transitionKey;
+            body.transitionSection = true;
+            body.baseClientSeq = session.revision ?? 0;
+          }
+          noteAutosaveSent(request);
+          const result = await apiClient.put(
+            `/api/tests/${request.testId}/autosave`,
+            body,
+          );
+          if (session !== autosaveSessionRef.current) return;
+          const ack = result.data;
+          if (ack?.skipped === "stale_autosave") {
+            session.conflict = true;
+            toast.error(
+              "Another save is newer. Reload this test before continuing. Your local changes were kept.",
+            );
+            return;
+          }
+          if (
+            ack?.success !== true ||
+            ack.clientSeq !== body.clientSeq ||
+            ack.skipped ||
+            (transitionKey &&
+              String(ack.transition?.sectionKey) !== String(transitionKey))
+          )
+            return;
+          session.revision = ack.clientSeq;
+          if (session.pending && sameSnapshot(session.pending, snapshot)) {
+            session.pending = null;
+            if (session.scope) clearLocalAnswers(session.scope);
+          } else if (session.pending && session.scope) {
+            session.pending = {
+              ...session.pending,
+              base: session.revision,
+              sent: null,
+              sentHistory: [],
+            };
+            persistLocalAnswers(session.scope, session.pending);
+          }
+          if (transitionKey) return ack.transition;
+        } while (autosaveDirtyRef.current && !sectionTransitionRef.current);
+      } catch (error) {
+        // Preserve the local journal; don't repeatedly send a rejected payload.
+        const status = getErrorStatus(error);
+        if (
+          sendingSession &&
+          sendingSession === autosaveSessionRef.current &&
+          !transitionKey &&
+          [400, 401, 403, 404, 409].includes(status)
+        ) {
+          sendingSession.permanentError = true;
+          toast.error(
+            "Answer save rejected (" +
+              status +
+              "). Local answers kept; reload to reconcile.",
+            { id: "autosave-rejected" },
+          );
+        }
+      } finally {
+        autosaveInFlightRef.current = false;
+        activeAutosaveCompletionRef.current = null;
+        finishAutosave();
+      }
+    },
+    [buildAutosave, cancelQueuedAutosave, noteAutosaveSent],
+  );
 
   const autosaveEnabled =
     !reviewMode &&
@@ -2229,12 +2304,78 @@ function TestInterface() {
   // Autosave via PUT /api/tests/:id/autosave handles all persistence
 
   // Navigation
-  const goToQuestion = (index) => {
+  const goToQuestion = async (index) => {
     const targetSection = questions[index]?.section || "General";
     const targetRemaining = getSectionTimeRemaining(targetSection);
     if (targetRemaining !== null && targetRemaining <= 0) {
       toast.error(`The section "${targetSection}" has expired.`);
       return;
+    }
+
+    if (!reviewMode) {
+      if (
+        sectionTransitionRef.current ||
+        submitGuardRef.current ||
+        Date.now() >= endTimeRef.current
+      )
+        return;
+      if (targetSection !== currentSection) {
+        const from = sections.indexOf(currentSection);
+        const to = sections.indexOf(targetSection);
+        if (!allowBackwardNavigation && from >= 0 && to < from) {
+          toast.error("Backward navigation is disabled for this test.");
+          return;
+        }
+        const target = findSectionDeadline(
+          serverSectionsRef.current,
+          targetSection,
+        );
+        const serverTimed = serverSectionsRef.current.some(
+          (entry) => entry.key !== "overall",
+        );
+        if (serverTimed || !allowBackwardNavigation) {
+          if (!target || target.key === "overall") {
+            toast.error(
+              "Section timing is unavailable. Reload before switching.",
+              { id: "section-transition" },
+            );
+            return;
+          }
+          const session = autosaveSessionRef.current;
+          if (Date.now() < nextSectionRetryAtRef.current) return;
+          const reservation = {};
+          sectionTransitionRef.current = reservation;
+          try {
+            await activeAutosaveCompletionRef.current;
+            if (
+              session !== autosaveSessionRef.current ||
+              submitGuardRef.current ||
+              Date.now() >= endTimeRef.current
+            )
+              return;
+            const transition = await dispatchAutosave(target.key);
+            if (!mountedRef.current || session !== autosaveSessionRef.current)
+              return;
+            if (!transition) {
+              nextSectionRetryAtRef.current = Date.now() + 2500;
+              toast.error(
+                "Could not switch sections. Your answers were kept. Try again or reload.",
+                { id: "section-transition" },
+              );
+              return;
+            }
+            serverSectionsRef.current = readSectionDeadlines(
+              transition,
+              transition.serverNow,
+            );
+            if (submitGuardRef.current || Date.now() >= endTimeRef.current)
+              return;
+          } finally {
+            if (sectionTransitionRef.current === reservation)
+              sectionTransitionRef.current = null;
+          }
+        }
+      }
     }
 
     // Flush exact ms spent on the departing question before switching
@@ -2415,36 +2556,58 @@ function TestInterface() {
     ],
   );
 
-  // Server-authoritative timing: record section starts with the server so
-  // deadlines/elapsed are measured server-side at submit.
-  const recordSectionStart = useCallback(
-    (section) => {
-      if (reviewMode || !attemptId || !section) return;
-      apiClient
-        .post(
-          `/api/tests/${testId}/attempts/${attemptId}/sections/${encodeURIComponent(section)}/start`,
-          {},
-        )
-        .catch(() => {
-          if (
-            sectionalTimerEnabled &&
-            !failedSectionStartToastsRef.current.has(section)
-          ) {
-            failedSectionStartToastsRef.current.add(section);
-            toast.error(
-              `Could not sync start time for section "${section}". Check your connection before submitting.`,
-              { duration: 5000 },
-            );
-          }
-        });
-    },
-    [reviewMode, attemptId, testId, sectionalTimerEnabled],
-  );
-
+  // Modern start/resume already seeds the first unit. Only repair a
+  // server-confirmed unstarted current unit; never repeat POST on navigation.
   useEffect(() => {
-    if (attemptId && currentSection) recordSectionStart(currentSection);
-    // Only on attempt initialization; section changes record via changeSection.
-  }, [attemptId, currentSection, recordSectionStart]);
+    if (
+      reviewMode ||
+      loading ||
+      !attemptId ||
+      !currentSection ||
+      sectionTransitionRef.current ||
+      Date.now() >= endTimeRef.current
+    )
+      return;
+    const section = findSectionDeadline(
+      serverSectionsRef.current,
+      currentSection,
+    );
+    if (
+      !section ||
+      section.key === "overall" ||
+      section.startedAt ||
+      failedSectionStartToastsRef.current.has(section.key)
+    )
+      return;
+    failedSectionStartToastsRef.current.add(section.key);
+    const session = autosaveSessionRef.current;
+    const reservation = {};
+    sectionTransitionRef.current = reservation;
+    const start = async () => {
+      try {
+        const response = await apiClient.post(
+          `/api/tests/${testId}/attempts/${attemptId}/sections/${encodeURIComponent(section.key)}/start`,
+          {},
+        );
+        if (session === autosaveSessionRef.current && response.data?.data) {
+          const timing = response.data.data;
+          serverSectionsRef.current = readSectionDeadlines(
+            timing,
+            timing.serverNow,
+          );
+        }
+      } catch {
+        if (mountedRef.current && session === autosaveSessionRef.current)
+          toast.error(
+            "Could not sync the section start. Reload before continuing.",
+          );
+      } finally {
+        if (sectionTransitionRef.current === reservation)
+          sectionTransitionRef.current = null;
+      }
+    };
+    void start();
+  }, [attemptId, currentSection, loading, reviewMode, testId]);
 
   const changeSection = (section) => {
     if (!allowBackwardNavigation) {
@@ -2460,9 +2623,6 @@ function TestInterface() {
       toast.error(`The section "${section}" has expired.`);
       return;
     }
-    const now = Date.now();
-    flushActiveQuestionTime(now, activeQuestionIndexRef.current);
-    setCurrentSection(section);
     // Find first question of this section (prefer matching filter in review mode)
     let targetIdx = -1;
     if (reviewMode && isReviewFilterActive(reviewFilter)) {
@@ -2479,9 +2639,6 @@ function TestInterface() {
     }
     if (targetIdx !== -1) {
       goToQuestion(targetIdx);
-    } else {
-      activeQuestionIndexRef.current = -1;
-      questionStartTimeRef.current = null;
     }
   };
 
@@ -2510,6 +2667,22 @@ function TestInterface() {
 
   const getSectionTimeRemaining = (section) => {
     if (reviewMode) return null;
+    const authoritative = findSectionDeadline(
+      serverSectionsRef.current,
+      section,
+    );
+    if (authoritative?.key && authoritative.key !== "overall") {
+      if (!authoritative.startedAt) return null;
+      if (authoritative.expiresLocallyAt !== null) {
+        return Math.min(
+          Math.max(
+            0,
+            Math.ceil((authoritative.expiresLocallyAt - Date.now()) / 1000),
+          ),
+          Math.max(0, timeLeft),
+        );
+      }
+    }
     const limit = test?.sectionTimeLimits?.[section];
     if (!limit) return null;
     let spentMs = Number(sectionTimersMsRef.current[section] || 0);
@@ -2546,6 +2719,7 @@ function TestInterface() {
 
   // Handlers
   const handleAnswer = (optionIndex) => {
+    if (sectionTransitionRef.current) return;
     if (reviewMode) {
       if (!reattemptMode) return;
       setReviewComparisons((prev) => ({
@@ -2564,6 +2738,7 @@ function TestInterface() {
   };
 
   const toggleReview = () => {
+    if (sectionTransitionRef.current) return;
     if (reviewMode) return;
     const latest = autosaveStateRef.current;
     const next = new Set(latest.markedForReview);
@@ -2574,6 +2749,7 @@ function TestInterface() {
   };
 
   const clearResponse = () => {
+    if (sectionTransitionRef.current) return;
     if (reviewMode) return;
     const latest = autosaveStateRef.current;
     const next = { ...latest.answers };
@@ -2663,7 +2839,8 @@ function TestInterface() {
   }, [attemptId, currentQuestion]);
 
   const confirmSubmit = () => {
-    if (reviewMode || submitGuardRef.current) return;
+    if (reviewMode || submitGuardRef.current || sectionTransitionRef.current)
+      return;
     let summary = summaryTimeRef.current;
     if (!summary || summary.attemptId !== attemptId) {
       summary = { attemptId, openedAt: null, closedSummaryMs: 0 };

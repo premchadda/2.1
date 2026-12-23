@@ -199,6 +199,7 @@ export function createApiClient(options = {}) {
           safeStorageGet(getLocalStore(), "trstprep_auth_token");
         if (token) config.headers["Authorization"] = `Bearer ${token}`;
       }
+      config._csrfAuthGeneration = authGeneration;
       attachCsrfToken(config);
       return config;
     },
@@ -256,7 +257,12 @@ export function createApiClient(options = {}) {
     }
   };
   const captureRotatedCsrf = (response) => {
-    if (!response) return;
+    if (
+      !response ||
+      (response.config?._csrfAuthGeneration != null &&
+        response.config._csrfAuthGeneration !== authGeneration)
+    )
+      return;
     const csrfToken = readResponseCsrfToken(response);
     if (csrfToken) setCsrfToken(csrfToken);
   };
@@ -280,6 +286,30 @@ export function createApiClient(options = {}) {
           ? (path) => url?.startsWith(path)
           : (path) => url?.includes(path);
       const isAuthEndpoint = authEndpoints.some(matchFn);
+
+      // The server rejected this mutation BEFORE running its handler. Retry
+      // exactly once with the recovery header, never an arbitrary 403 or a
+      // response from another account generation.
+      const recoveryCsrf =
+        error.response?.headers?.["x-csrf-token"] ||
+        error.response?.headers?.["X-CSRF-Token"];
+      if (
+        status === 403 &&
+        error.response?.data?.code === "INVALID_CSRF_TOKEN" &&
+        recoveryCsrf &&
+        originalRequest?._csrfAuthGeneration === authGeneration &&
+        !originalRequest._csrfRetry &&
+        !originalRequest.signal?.aborted &&
+        originalRequest.baseURL === baseURL &&
+        typeof url === "string" &&
+        url.startsWith("/") &&
+        !hasUnsafeApiUrlPrefix(url) &&
+        /^(post|put|patch|delete)$/i.test(originalRequest.method || "")
+      ) {
+        originalRequest._csrfRetry = true;
+        setCsrfToken(recoveryCsrf);
+        return instance(originalRequest);
+      }
 
       const toAuthError = (err) => {
         // Mirror the refresh-failure typing: 401/419 surfaces as
