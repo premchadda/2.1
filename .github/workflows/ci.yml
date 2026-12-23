@@ -244,6 +244,18 @@ jobs:
           export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
           node scripts/run-database-audit.js
 
+      - name: Rehearse actual assessment HTTP routes in disposable schema (stage only)
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'stage/revision-artifact-')
+        env:
+          NODE_ENV: test
+          TRSTPREP_DISPOSABLE_BOOTSTRAP: '1'
+          TRSTPREP_ARTIFACT_HTTP_DISPOSABLE: '1'
+        run: |
+          set -euo pipefail
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
+          timeout 180s env TRSTPREP_ARTIFACT_HTTP_ROLE=owner node apps/backend/scripts/artifact-http-rehearsal.mjs
+          timeout 180s env TRSTPREP_ARTIFACT_HTTP_ROLE=restricted node apps/backend/scripts/artifact-http-rehearsal.mjs
+
   # Real Express composition and an isolated PostgreSQL connection.
   # No production URL, migrations, Redis, login, or load scenarios.
   k6-smoke:

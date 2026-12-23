@@ -37,6 +37,8 @@ jest.unstable_mockModule("../services/import/testContentStorage.js", () => ({
 }));
 
 const {
+  extractQuestionsFromRevisionSnapshot,
+  prepareFrozenRevisionArtifact,
   fetchAttemptSnapshotQuestions,
   fetchPinnedAttemptQuestions,
   fetchQuestionsByTestId,
@@ -818,7 +820,7 @@ describe("test question history", () => {
         },
         db,
       ),
-    ).rejects.toThrow("pinned questions");
+    ).rejects.toMatchObject({ code: "REVISION_UNAVAILABLE" });
     await expect(fetchPinnedAttemptQuestions({ id: 20 }, db)).resolves.toEqual(
       [],
     );
@@ -959,4 +961,344 @@ describe("test category scope", () => {
       "parent.id <> ALL(lineage.visited)",
     );
   });
+});
+
+describe("staging whole-revision actual snapshot helper integration", () => {
+  const rev = "11111111-1111-4111-8111-111111111111";
+  const hash = "a".repeat(64);
+  const placement = (id) => ({
+    question_id: id,
+    public_id: "q-" + id,
+    public_id_uuid: "e3a21111-1111-4111-8111-" + String(id).padStart(12, "0"),
+    question_text: "Question " + id,
+    question_text_hi: "हिन्दी " + id,
+    question_type: "single_correct",
+    options: ["A", "B", "C", "D"],
+    options_hi: ["अ", "ब", "स", "द"],
+    correct_option: 1,
+    explanation: "Because " + id,
+    explanation_hi: "समाधान " + id,
+    marks: 2,
+    negative_marks: 0.5,
+  });
+  const revision = {
+    id: rev,
+    snapshot: {
+      test: { id: 987, content_source: "database" },
+      placements: [placement(41), placement(42)],
+      sections: [],
+    },
+  };
+  const withFlag = async (fn) => {
+    const old = process.env.TRSTPREP_REVISION_ARTIFACTS;
+    process.env.TRSTPREP_REVISION_ARTIFACTS = "true";
+    try {
+      return await fn();
+    } finally {
+      if (old === undefined) delete process.env.TRSTPREP_REVISION_ARTIFACTS;
+      else process.env.TRSTPREP_REVISION_ARTIFACTS = old;
+    }
+  };
+  it("prepares and pins exact shuffled source ordinal payload with safe fresh delivery; rejects media and duplicate placements", async () =>
+    withFlag(async () => {
+      const prepDb = {
+        query: jest.fn().mockResolvedValue({ rows: [{ artifact_hash: hash }] }),
+      };
+      const prepared = await prepareFrozenRevisionArtifact(prepDb, revision);
+      expect(prepared?.hash).toBe(hash);
+      expect(prepDb.query).toHaveBeenCalledTimes(1);
+      const { questionBodies } = JSON.parse(prepDb.query.mock.calls[0][1][1]);
+      const questions = prepareAttemptQuestions(
+        extractQuestionsFromRevisionSnapshot(revision),
+        { shuffleQuestions: true, shuffleOptions: true },
+        171,
+      );
+      const onArtifactPinned = jest.fn();
+      const client = {
+        query: jest.fn().mockResolvedValue({
+          rows: [{ id: 171, question_count: "2", passage_count: "0" }],
+        }),
+      };
+      const delivery = await saveAttemptQuestionSnapshots(
+        client,
+        171,
+        questions,
+        {
+          newlyInsertedAttempt: true,
+          preparedArtifact: prepared,
+          revisionId: rev,
+          ownerId: 42,
+          testId: 10,
+          onArtifactPinned,
+          returnDeliveryQuestions: true,
+        },
+      );
+      expect(client.query).toHaveBeenCalledTimes(1);
+      expect(client.query.mock.calls[0][0]).toContain(
+        "persist_revision_manifest",
+      );
+      const manifest = JSON.parse(client.query.mock.calls[0][1][4]);
+      expect(manifest.map((q) => q.content_ordinal)).toEqual(
+        questions.map((q) => q.sourcePlacementOrdinal),
+      );
+      expect(
+        manifest.every(
+          (q) => !Object.hasOwn(q, "text") && !Object.hasOwn(q, "explanation"),
+        ),
+      ).toBe(true);
+      expect(onArtifactPinned).toHaveBeenCalledWith(hash);
+      expect(delivery.map((q) => q.questionText)).toEqual(
+        manifest.map((q) => questionBodies[q.content_ordinal].text),
+      );
+      expect(
+        delivery
+          .map((q) => sanitizeQuestionForAttempt(q))
+          .every(
+            (q) =>
+              !Object.hasOwn(q, "correctAnswer") &&
+              !Object.hasOwn(q, "explanation"),
+          ),
+      ).toBe(true);
+      const duplicate = {
+        ...revision,
+        snapshot: {
+          ...revision.snapshot,
+          placements: [placement(41), placement(41)],
+        },
+      };
+      expect(await prepareFrozenRevisionArtifact(prepDb, duplicate)).toBeNull();
+      const image = {
+        ...revision,
+        snapshot: {
+          ...revision.snapshot,
+          placements: [
+            { ...placement(41), image_url: "https://example.com/image.png" },
+            placement(42),
+          ],
+        },
+      };
+      expect(await prepareFrozenRevisionArtifact(prepDb, image)).toBeNull();
+      const changed = questions.map((q, i) =>
+        i === 0 ? { ...q, questionText: "changed" } : q,
+      );
+      const legacy = {
+        query: jest.fn().mockResolvedValue({ rows: [{ id: 172 }] }),
+      };
+      await saveAttemptQuestionSnapshots(legacy, 172, changed, {
+        newlyInsertedAttempt: true,
+        preparedArtifact: prepared,
+        revisionId: rev,
+      });
+      expect(legacy.query.mock.calls[0][0]).toContain(
+        "INSERT INTO attempt_question_snapshots",
+      );
+    }));
+  it("maps exact artifact row reads and fails closed when pin not visible", async () =>
+    withFlag(async () => {
+      const prepDb = {
+        query: jest.fn().mockResolvedValue({ rows: [{ artifact_hash: hash }] }),
+      };
+      const prepared = await prepareFrozenRevisionArtifact(prepDb, revision);
+      const body = JSON.parse(prepDb.query.mock.calls[0][1][1]);
+      const questions = prepareAttemptQuestions(
+        extractQuestionsFromRevisionSnapshot(revision),
+        { shuffleQuestions: true, shuffleOptions: true },
+        171,
+      );
+      const client = {
+        query: jest.fn().mockResolvedValue({
+          rows: [{ id: 171, question_count: "2", passage_count: "0" }],
+        }),
+      };
+      await saveAttemptQuestionSnapshots(client, 171, questions, {
+        newlyInsertedAttempt: true,
+        preparedArtifact: prepared,
+        revisionId: rev,
+        ownerId: 42,
+        testId: 10,
+      });
+      const physical = JSON.parse(client.query.mock.calls[0][1][4]).map(
+        (q, i) => ({
+          ...q,
+          id: i + 100,
+          attempt_id: 171,
+          text: "",
+          explanation: null,
+        }),
+      );
+      const payload = [
+        {
+          kind: "artifact",
+          payload: body,
+          attempt_meta: { questionSnapshotCount: 2 },
+        },
+        ...physical.map((q) => ({ kind: "question", payload: q })),
+      ];
+      const db = { query: jest.fn().mockResolvedValue({ rows: payload }) };
+      const attempt = {
+        id: 171,
+        user_id: 42,
+        test_id: 10,
+        artifact_hash: hash,
+        metadata: { questionSnapshotCount: 2, artifactSnapshot: true },
+      };
+      const full = await fetchPinnedAttemptQuestions(attempt, db);
+      expect(full.map((q) => q.questionText)).toEqual(
+        physical.map((q) => body.questionBodies[q.content_ordinal].text),
+      );
+      const delivery = (
+        await fetchPinnedAttemptQuestions(attempt, db, { deliveryOnly: true })
+      ).map(sanitizeQuestionForAttempt);
+      expect(
+        delivery.every(
+          (q) =>
+            !Object.hasOwn(q, "correctAnswer") &&
+            !Object.hasOwn(q, "explanation") &&
+            !Object.hasOwn(q, "sourcePlacementOrdinal"),
+        ),
+      ).toBe(true);
+      db.query.mockResolvedValueOnce({ rows: [] });
+      await expect(
+        fetchPinnedAttemptQuestions(attempt, db),
+      ).rejects.toMatchObject({ code: "REVISION_UNAVAILABLE" });
+    }));
+});
+
+describe("stage artifact prepare commit and revision cache", () => {
+  it("promotes artifact only after commit, preserves private immutable cache and invalidates on xmin change", async () => {
+    const testId = 9911,
+      row = {
+        id: "bbbbbbbb-aaaa-4ccc-8ddd-eeeeeeeeeeee",
+        status: "published",
+        snapshot_version: "510",
+        snapshot: { test: { id: testId }, placements: [{ question_id: 14 }] },
+      };
+    const artifact = {
+      hash: "a".repeat(64),
+      revisionId: row.id,
+      questions: ["digest"],
+      passages: [],
+    };
+    const phases = [];
+    const client = {
+      query: jest.fn(async (sql) => {
+        phases.push(sql);
+        if (sql.includes("pg_try_advisory_xact_lock"))
+          return { rows: [{ locked: true }] };
+        if (sql.includes("FROM test_revisions")) return { rows: [row] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    await expect(
+      prepareInitialTestRevision(
+        { connect: async () => client },
+        testId,
+        52101,
+        {
+          prepareArtifact: async (c, r) => {
+            expect(c).toBe(client);
+            expect(r).toBe(row);
+            phases.push("artifact");
+            return artifact;
+          },
+        },
+      ),
+    ).resolves.toEqual({ prepared: true });
+    expect(phases.slice(-2)).toEqual(["artifact", "COMMIT"]);
+    const lookup = {
+      query: jest
+        .fn()
+        .mockResolvedValue({ rows: [{ ...row, snapshot: null }] }),
+    };
+    const cached = await getLatestPublishedRevision(lookup, testId, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(cached.preparedArtifact).toEqual(artifact);
+    expect(JSON.stringify(cached)).not.toContain("preparedArtifact");
+    cached.preparedArtifact.questions[0] = "modified";
+    expect(
+      (
+        await getLatestPublishedRevision(lookup, testId, {
+          includeSnapshot: true,
+          usePreparedSnapshot: true,
+        })
+      ).preparedArtifact,
+    ).toEqual(artifact);
+    lookup.query.mockResolvedValueOnce({
+      rows: [{ ...row, snapshot_version: "511" }],
+    });
+    const edited = await getLatestPublishedRevision(lookup, testId, {
+      includeSnapshot: true,
+      usePreparedSnapshot: true,
+    });
+    expect(edited.preparedArtifact).toBeUndefined();
+  });
+  it("does not cache an artifact from a failed commit", async () => {
+    const testId = 9912,
+      row = {
+        id: "cccccccc-aaaa-4ccc-8ddd-eeeeeeeeeeee",
+        status: "published",
+        snapshot_version: "512",
+        snapshot: { test: { id: testId }, placements: [{ question_id: 21 }] },
+      };
+    const client = {
+      query: jest.fn(async (sql) => {
+        if (sql === "COMMIT") throw Error("commit failed");
+        if (sql.includes("pg_try_advisory_xact_lock"))
+          return { rows: [{ locked: true }] };
+        if (sql.includes("FROM test_revisions")) return { rows: [row] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    await expect(
+      prepareInitialTestRevision(
+        { connect: async () => client },
+        testId,
+        52102,
+        {
+          prepareArtifact: async () => ({
+            hash: "a".repeat(64),
+            revisionId: row.id,
+            questions: ["digest"],
+            passages: [],
+          }),
+        },
+      ),
+    ).rejects.toThrow("commit failed");
+    expect(client.query.mock.calls.map(([q]) => q)).toContain("ROLLBACK");
+    const lookup = { query: jest.fn().mockResolvedValue({ rows: [row] }) };
+    expect(
+      (
+        await getLatestPublishedRevision(lookup, testId, {
+          includeSnapshot: true,
+          usePreparedSnapshot: true,
+        })
+      ).preparedArtifact,
+    ).toBeUndefined();
+    expect(lookup.query.mock.calls[0][0]).not.toContain("CASE WHEN id");
+  });
+});
+
+it("fails closed when latest result projection lacks physical questions and pin", async () => {
+  const db = {
+    query: jest
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ artifact_hash: "a".repeat(64) }] }),
+  };
+  await expect(
+    fetchPinnedAttemptQuestions({ id: 171, user_id: 42, test_id: 10 }, db),
+  ).rejects.toMatchObject({ code: "REVISION_UNAVAILABLE" });
+  expect(db.query.mock.calls[1][1]).toEqual([171, 42, 10]);
+  const old = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+  expect(
+    await fetchPinnedAttemptQuestions(
+      { id: 172, user_id: 42, test_id: 10, artifact_hash: null },
+      old,
+    ),
+  ).toEqual([]);
+  expect(old.query).toHaveBeenCalledTimes(1);
 });

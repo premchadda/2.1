@@ -65,6 +65,7 @@ import {
   fetchPinnedAttemptQuestions,
   areAttemptQuestionsPinned,
   prepareAttemptQuestions,
+  prepareFrozenRevisionArtifact,
   findAttemptByIdentifier,
   findSeriesByIdentifier,
   getTestSeriesId,
@@ -1021,6 +1022,14 @@ router.get("/:testId/questions", protect, async (req, res) => {
             })
           : await fetchTestQuestions(test);
     } catch (qErr) {
+      if (qErr?.code === "REVISION_UNAVAILABLE")
+        return res
+          .status(409)
+          .json({
+            success: false,
+            code: qErr.code,
+            message: "Pinned attempt questions are unavailable",
+          });
       logger.error("Error fetching questions for test:", qErr.message);
       return res.status(404).json({
         success: false,
@@ -1118,6 +1127,9 @@ router.post("/:testId/prepare", protect, async (req, res) => {
       dbHelpers.pool,
       getInternalId(test),
       req.user.id,
+      ...(process.env.TRSTPREP_REVISION_ARTIFACTS === "true"
+        ? [{ prepareArtifact: prepareFrozenRevisionArtifact }]
+        : []),
     );
     return res.json({ success: true, prepared: result.prepared });
   } catch (error) {
@@ -1610,6 +1622,16 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           pinnedRevision,
           {
             newlyInsertedAttempt: true,
+            ...(process.env.TRSTPREP_REVISION_ARTIFACTS === "true" &&
+            !isLiveTest &&
+            (effectiveTest.contentSource ?? effectiveTest.content_source) !==
+              "json-file"
+              ? {
+                  allowArtifact: true,
+                  ownerId: req.user.id,
+                  testId: getInternalId(effectiveTest),
+                }
+              : {}),
             ...(req.body?.includeQuestions === true && !isLiveTest
               ? {
                   onFreshDeliveryQuestions: (rows) => {
@@ -1620,7 +1642,15 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           },
         );
         req.assessmentTrace?.mark("snapshotWriteMs");
-        attempt.metadata = { ...parseAttemptMeta(attempt), ...snapshotMeta };
+        const { artifactHash, ...snapshotMetadata } = snapshotMeta;
+        attempt.metadata = {
+          ...parseAttemptMeta(attempt),
+          ...snapshotMetadata,
+        };
+        if (artifactHash) {
+          attempt.artifactHash = artifactHash;
+          attempt.artifact_hash = artifactHash;
+        }
         if (!isLiveTest) {
           const readyIso = new Date().toISOString();
           await dbHelpers.updateById(
@@ -2890,6 +2920,16 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     }
 
     if (
+      !pinnedAnswerQuestions &&
+      ((attempt.artifactHash ?? attempt.artifact_hash) ||
+        meta.artifactSnapshot === true)
+    )
+      pinnedAnswerQuestions = await fetchPinnedAttemptQuestions(
+        attempt,
+        client,
+        { gradingOnly: true },
+      );
+    if (
       isSectionalTiming(policy) ||
       policy?.navigationMode === "forward_only" ||
       policy?.navigationMode === "locked"
@@ -2980,7 +3020,10 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     const responseNow = new Date();
     res.json({
       success: true,
-      data: updated,
+      data: (() => {
+        const { artifactHash: _hash, artifact_hash: _snake, ...safe } = updated;
+        return safe;
+      })(),
       ...(transitionSection === true && currentUnitKey
         ? {
             transition: {
@@ -3004,6 +3047,14 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     });
   } catch (error) {
     await settle(false).catch(() => {});
+    if (error?.code === "REVISION_UNAVAILABLE")
+      return res
+        .status(409)
+        .json({
+          success: false,
+          code: "REVISION_UNAVAILABLE",
+          message: "Pinned attempt questions are unavailable",
+        });
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -4036,6 +4087,14 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       logger.error("[test-submit error after headers sent]:", error);
       return;
     }
+    if (error?.code === "REVISION_UNAVAILABLE")
+      return res
+        .status(409)
+        .json({
+          success: false,
+          code: "REVISION_UNAVAILABLE",
+          message: "Pinned attempt questions are unavailable",
+        });
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -4218,6 +4277,14 @@ router.get(
         data: result,
       });
     } catch (error) {
+      if (error?.code === "REVISION_UNAVAILABLE")
+        return res
+          .status(409)
+          .json({
+            success: false,
+            code: "REVISION_UNAVAILABLE",
+            message: "Pinned attempt questions are unavailable",
+          });
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -4320,21 +4387,42 @@ router.get(
         );
         latest = combined[0];
         linkedAttemptId = latest?.attemptId ?? latest?.attempt_id;
+        const actual = matchingAttempts.find(
+          (row) =>
+            row === latest ||
+            (linkedAttemptId != null && idsMatch(row.id, linkedAttemptId)),
+        );
         attempt =
-          matchingAttempts.find((row) => idsMatch(row.id, linkedAttemptId)) ??
-          latest;
+          actual ??
+          (linkedAttemptId != null
+            ? await findAttemptByIdentifier(linkedAttemptId)
+            : null);
       }
 
-      if (!attempt) {
-        return res.status(404).json({
-          success: false,
-          message: "No completed attempt found for this test",
-        });
+      const latestStatus = String(attempt?.status ?? "").toLowerCase();
+      if (
+        !attempt ||
+        !idsMatch(attempt.userId ?? attempt.user_id, req.user.id) ||
+        !idsMatch(attempt.testId ?? attempt.test_id, numericTestId) ||
+        attempt.isDeleted === true ||
+        attempt.is_deleted === true ||
+        ["abandoned", "expired", "revoked", "in_progress", "paused"].includes(
+          latestStatus,
+        ) ||
+        !(
+          ["completed", "submitted"].includes(latestStatus) ||
+          (attempt.isCompleted ?? attempt.is_completed) === true
+        )
+      ) {
+        return res
+          .status(404)
+          .json({
+            success: false,
+            message: "No completed attempt found for this test",
+          });
       }
 
-      const snapshotQuestions = await fetchPinnedAttemptQuestions(
-        linkedAttemptId ? { ...attempt, id: linkedAttemptId } : attempt,
-      );
+      const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
       const latestRevisionId = getAttemptRevisionId(attempt);
       const [latestResultRevision, communityStats] = await Promise.all([
         latestRevisionId
@@ -4397,6 +4485,14 @@ router.get(
         data: result,
       });
     } catch (error) {
+      if (error?.code === "REVISION_UNAVAILABLE")
+        return res
+          .status(409)
+          .json({
+            success: false,
+            code: "REVISION_UNAVAILABLE",
+            message: "Pinned attempt questions are unavailable",
+          });
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
