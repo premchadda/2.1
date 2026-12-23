@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import TestResult from "../pages/tests/TestResult";
 import { markCommittedResultReceipt } from "../shared/utils/committedResultReceipt.js";
@@ -41,14 +41,30 @@ vi.mock("../shared/lib/dataService", () => ({
   },
 }));
 
-const renderTestResult = (state) =>
+function ReviewLinkFixture() {
+  const { pathname, search } = useLocation();
+  return (
+    <div data-testid="review-url">
+      {pathname}
+      {search}
+    </div>
+  );
+}
+
+const renderTestResult = (state, search = "") =>
   render(
     <HelmetProvider>
       <MemoryRouter
-        initialEntries={[{ pathname: "/ssc-cgl/tests/test-123/result", state }]}
+        initialEntries={[
+          { pathname: "/ssc-cgl/tests/test-123/result", search, state },
+        ]}
         future={ROUTER_FUTURE_FLAGS}
       >
         <Routes>
+          <Route
+            path="/:seriesSlug/tests/:testId/review"
+            element={<ReviewLinkFixture />}
+          />
           <Route
             path="/:seriesSlug/tests/:testId/result"
             element={<TestResult />}
@@ -59,6 +75,81 @@ const renderTestResult = (state) =>
   );
 
 describe("TestResult Analysis View", () => {
+  it("opens exact historical results from a copied URL with no router state", async () => {
+    mockGet.mockClear().mockImplementation(() => new Promise(() => {}));
+    const attemptId = "att_2cfe0c63-9365-44d1-a49c-7394e5266834";
+    renderTestResult(undefined, `?attemptId=${attemptId}`);
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        `/api/tests/test-123/result/${attemptId}`,
+        expect.anything(),
+      ),
+    );
+    expect(
+      mockGet.mock.calls.filter(
+        ([url]) => url === "/api/tests/test-123/result",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("prefers the URL attempt over stale state and rejects malformed explicit attempts", async () => {
+    mockGet.mockClear().mockImplementation(() => new Promise(() => {}));
+    const first = renderTestResult(
+      { attemptId: "att-old" },
+      "?attemptId=att-new",
+    );
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        "/api/tests/test-123/result/att-new",
+        expect.anything(),
+      ),
+    );
+    expect(
+      mockGet.mock.calls.some(([url]) => url.includes("/result/att-old")),
+    ).toBe(false);
+    first.unmount();
+    mockGet.mockClear();
+    renderTestResult(undefined, "?attemptId=..%2Fwrong");
+    expect(await screen.findByText("Invalid attempt ID")).toBeInTheDocument();
+    expect(mockGet.mock.calls.some(([url]) => url.includes("/result"))).toBe(
+      false,
+    );
+  });
+
+  it("constructs a shareable historical solution link", async () => {
+    const id = "att_2cfe0c63-9365-44d1-a49c-7394e5266834";
+    mockGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: {
+          data: url.includes("/result")
+            ? {
+                attemptId: id,
+                testId: "test-123",
+                testTitle: "Historical source",
+                score: 2,
+                totalMarks: 2,
+                totalQuestions: 1,
+                questions: [
+                  {
+                    id: 1,
+                    questionText: "Historic question",
+                    options: ["A", "B"],
+                    correctAnswer: 0,
+                    userAnswer: 0,
+                  },
+                ],
+              }
+            : [],
+        },
+      }),
+    );
+    renderTestResult(undefined, "?attemptId=" + id);
+    fireEvent.click(await screen.findByTestId("top-solution-btn"));
+    expect(await screen.findByTestId("review-url")).toHaveTextContent(
+      "/ssc-cgl/tests/test-123/review?attemptId=" + id,
+    );
+  });
+
   it("shows confirmed receipt while detailed analysis is pending, without inventing rank", () => {
     mockGet.mockImplementation(() => new Promise(() => {}));
     markCommittedResultReceipt(42, "test-123", "att-1", {

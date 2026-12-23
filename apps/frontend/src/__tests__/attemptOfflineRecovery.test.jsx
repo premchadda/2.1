@@ -78,11 +78,11 @@ function ConfirmRetakeFixture() {
     </button>
   );
 }
-const mount = (state, pathname = "/series/tests/10") =>
+const mount = (state, pathname = "/series/tests/10", search = "") =>
   render(
     <HelmetProvider>
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter initialEntries={[{ pathname, state }]}>
+        <MemoryRouter initialEntries={[{ pathname, search, state }]}>
           <Routes>
             <Route path="/fixture-retake" element={<ConfirmRetakeFixture />} />
             <Route
@@ -616,6 +616,93 @@ describe("Standard attempt recovery", () => {
         { isReattempt: true, includeQuestions: true },
         expect.anything(),
       );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("loads copied historical review from the exact attempt with no state", async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        data: {
+          attemptId: "att-old",
+          questionsPinned: true,
+          questions: [
+            { ...question, questionText: "Historic first question" },
+            { ...question, id: 102, questionText: "Historic second question" },
+          ],
+        },
+      },
+    });
+    const view = mount(
+      undefined,
+      "/test-review/series/10",
+      "?attemptId=att-old&question=1",
+    );
+    try {
+      await waitFor(() =>
+        expect(mocks.get).toHaveBeenCalledWith(
+          "/api/tests/10/result/att-old",
+          expect.anything(),
+        ),
+      );
+      expect(
+        await screen.findByText("Historic second question"),
+      ).toBeInTheDocument();
+      expect(
+        mocks.get.mock.calls.some(([url]) => url === "/api/tests/10/result"),
+      ).toBe(false);
+      expect(mocks.post).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("never uses stale navigation result data for another exact attempt", async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        data: {
+          attemptId: "att-new",
+          questions: [{ ...question, questionText: "New attempt question" }],
+        },
+      },
+    });
+    const view = mount(
+      {
+        attemptId: "att-old",
+        resultData: {
+          attemptId: "att-old",
+          questions: [{ ...question, questionText: "Old attempt question" }],
+        },
+      },
+      "/test-review/series/10",
+      "?attemptId=att-new",
+    );
+    try {
+      expect(
+        await screen.findByText("New attempt question"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Old attempt question"),
+      ).not.toBeInTheDocument();
+      expect(mocks.post).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("rejects an ambiguous review attempt and does not start or fetch latest", async () => {
+    const view = mount(
+      undefined,
+      "/test-review/series/10",
+      "?attemptId=att-old&attemptId=att-new",
+    );
+    try {
+      expect(await screen.findByText("Invalid attempt ID")).toBeInTheDocument();
+      expect(
+        mocks.get.mock.calls.some(([url]) => url.includes("/result")),
+      ).toBe(false);
+      expect(mocks.post).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }

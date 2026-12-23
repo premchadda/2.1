@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { historicalResultHref } from "../../shared/utils/resultNavigation.js";
 import { logger } from "@trstprep/shared-config";
 import { Link, useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -942,7 +943,10 @@ export default function AttemptedTests() {
                         return (
                           <div className="relative z-10 flex items-center gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
                             <Link
-                              to={`/test-result/${seriesId}/${testId}`}
+                              to={historicalResultHref(test, {
+                                seriesId,
+                                testId,
+                              })}
                               className="relative overflow-hidden group/btn flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all shadow-xs hover:shadow-md hover:shadow-indigo-500/25 active:scale-[0.98]"
                             >
                               {/* Shimmer sweep on hover */}
@@ -1100,7 +1104,10 @@ export default function AttemptedTests() {
                                 return (
                                   <div className="inline-flex items-center gap-1.5">
                                     <Link
-                                      to={`/test-result/${seriesId}/${testId}`}
+                                      to={historicalResultHref(test, {
+                                        seriesId,
+                                        testId,
+                                      })}
                                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white font-bold text-xs transition-colors shadow-xs"
                                       title="View Result Report"
                                     >

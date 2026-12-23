@@ -89,6 +89,9 @@ describe("Dashboard catalog isolation", () => {
     expect(
       await screen.findByText("Actual recent attempt"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Actual recent attempt/ }),
+    ).toHaveAttribute("href", "/test-result/all/12?attemptId=81");
     expect(screen.queryByText("No Recent Tests")).not.toBeInTheDocument();
   });
 
