@@ -2,7 +2,10 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { getTestCategoryScopeError } from "../modules/tests/categoryScope.js";
 import { scoreMcqAnswer } from "../shared/utils/scoreAttempt.js";
 import { reconcileQuestionOptionIds } from "../modules/questions/questionOptionIdentity.js";
-import { ensureInitialRevision } from "../modules/tests/testRevisions.service.js";
+import {
+  ensureInitialRevision,
+  prepareInitialTestRevision,
+} from "../modules/tests/testRevisions.service.js";
 
 const resolveFreshAssetAccessUrl = jest.fn();
 
@@ -55,6 +58,157 @@ describe("test question history", () => {
     await expect(ensureInitialRevision(db, 985)).resolves.toBe(existing);
     expect(db.query).toHaveBeenCalledTimes(1);
     expect(db.query.mock.calls[0][0]).toContain("created_at, snapshot");
+  });
+
+  it("rechecks publication after taking the lock and reuses a concurrent publisher's snapshot", async () => {
+    const concurrent = {
+      id: "existing",
+      status: "published",
+      snapshot: { test: { id: 985 }, sections: [], placements: [] },
+    };
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [concurrent] }),
+    };
+    await expect(ensureInitialRevision(db, 985)).resolves.toBe(concurrent);
+    expect(db.query).toHaveBeenCalledTimes(3);
+    expect(db.query.mock.calls[1][0]).toContain("pg_advisory_xact_lock");
+    expect(db.query.mock.calls[2][0]).toContain("status = 'published'");
+    expect(db.query.mock.calls.some(([sql]) => /INSERT|UPDATE/.test(sql))).toBe(
+      false,
+    );
+  });
+
+  it("returns the exact new baseline payload without another read or a supersede write", async () => {
+    const test = {
+      id: 985,
+      status: "published",
+      duration: 60,
+      created_at: new Date(),
+      timing_config: { mode: "overall" },
+    };
+    const placement = {
+      question_id: 4,
+      public_id: "legacy-q4",
+      public_id_uuid: "e3a21111-1111-4111-8111-111111111111",
+      correct_option: 1,
+    };
+    const summary = {
+      id: "new-revision",
+      test_id: 985,
+      status: "published",
+      version_number: 3,
+    };
+    const db = {
+      query: jest.fn(async (sql) => {
+        if (
+          sql.includes("pg_advisory_xact_lock") ||
+          sql.includes("status = 'published'")
+        )
+          return { rows: [] };
+        if (sql.includes("SELECT * FROM tests WHERE")) return { rows: [test] };
+        if (sql.includes("SELECT * FROM test_sections")) return { rows: [] };
+        if (sql.includes("FROM test_questions tq"))
+          return { rows: [placement] };
+        if (sql.includes("MAX(version_number)")) return { rows: [{ next: 3 }] };
+        if (sql.includes("INSERT INTO test_revisions"))
+          return { rows: [summary] };
+        throw new Error(`Unexpected query: ${sql}`);
+      }),
+    };
+    const result = await ensureInitialRevision(db, 985, 42);
+    expect(db.query).toHaveBeenCalledTimes(8);
+    const [sql, params] = db.query.mock.calls.at(-1);
+    expect(sql).toContain("INSERT INTO test_revisions");
+    expect(params.slice(0, 2)).toEqual([985, 3]);
+    expect(result).toEqual({ ...summary, snapshot: JSON.parse(params[2]) });
+    expect(result.snapshot.placements[0]).toMatchObject(placement);
+    expect(
+      db.query.mock.calls.find(([q]) =>
+        q.includes("FROM test_questions tq"),
+      )[0],
+    ).toContain("q.public_id, q.public_id_uuid");
+    expect(
+      db.query.mock.calls.some(([q]) => q.includes("UPDATE test_revisions")),
+    ).toBe(false);
+  });
+
+  it("fails closed when the revision lock cannot be taken", async () => {
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(new Error("lock error")),
+    };
+    await expect(ensureInitialRevision(db, 985)).rejects.toThrow("lock error");
+    expect(db.query).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not backfill a test that stopped being published", async () => {
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 985, status: "draft" }] }),
+    };
+    await expect(ensureInitialRevision(db, 985)).resolves.toBeNull();
+    expect(db.query).toHaveBeenCalledTimes(4);
+  });
+
+  it("prepares only a summary of an existing revision and bounds repeats", async () => {
+    const row = { id: "already-published", status: "published" };
+    const client = {
+      query: jest.fn(async (sql) => {
+        if (sql.includes("pg_try_advisory_xact_lock"))
+          return { rows: [{ locked: true }] };
+        if (sql.includes("FROM test_revisions")) return { rows: [row] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    const pool = { connect: jest.fn(async () => client) };
+    expect(await prepareInitialTestRevision(pool, 985, 50101)).toEqual({
+      prepared: true,
+    });
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual([
+      "BEGIN",
+      expect.stringContaining("pg_try_advisory_xact_lock"),
+      expect.stringContaining("FROM test_revisions"),
+      "COMMIT",
+    ]);
+    expect(client.query.mock.calls[2][0]).not.toContain(", snapshot");
+    expect(client.release).toHaveBeenCalledTimes(1);
+    expect(await prepareInitialTestRevision(pool, 986, 50101)).toMatchObject({
+      prepared: false,
+    });
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("speculative preparation yields to an active revision transaction", async () => {
+    const client = {
+      query: jest.fn(async (sql) => ({
+        rows: sql.includes("pg_try_advisory_xact_lock")
+          ? [{ locked: false }]
+          : [],
+      })),
+      release: jest.fn(),
+    };
+    const pool = { connect: jest.fn(async () => client) };
+    expect(await prepareInitialTestRevision(pool, 985, 50102)).toEqual({
+      prepared: false,
+      reason: "busy",
+    });
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual([
+      "BEGIN",
+      expect.stringContaining("pg_try_advisory_xact_lock"),
+      "ROLLBACK",
+    ]);
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 
   it("projects out answer and explanation text when delivering pinned questions", async () => {
@@ -382,6 +536,73 @@ describe("test question history", () => {
     expect(sanitized[0]).not.toHaveProperty("correctAnswer");
     expect(sanitized[0]).not.toHaveProperty("metadata");
     expect(fresh[0].metadata).not.toHaveProperty("answerKey");
+  });
+
+  it("reuses complete frozen bank identities without a delivery join", async () => {
+    const input = [
+      {
+        id: 42,
+        publicId: "q_383f3a61-11e1-4b37-8f8c-901430cd9bd5",
+        publicIdUuid: "383f3a61-11e1-4b37-8f8c-901430cd9bd5",
+        questionNumber: 1,
+        questionText: "Question",
+        options: ["A", "B"],
+        correctOption: 1,
+        explanation: "private",
+        passage: "A frozen passage",
+        passageHi: "गद्यांश",
+        marks: 1,
+        negativeMarks: 0.25,
+      },
+    ];
+    const client = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 21 }] }),
+    };
+    const fresh = await saveAttemptQuestionSnapshots(client, 21, input, {
+      newlyInsertedAttempt: true,
+      returnDeliveryQuestions: true,
+    });
+    const rows = JSON.parse(client.query.mock.calls[0][1][1]);
+    const passages = JSON.parse(client.query.mock.calls[1][1][1]);
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          rows: rows.map((row) => ({
+            ...row,
+            public_id: "changed-live-id",
+            public_id_uuid: "changed-live-uuid",
+          })),
+        })
+        .mockResolvedValueOnce({ rows: passages }),
+    };
+    const loaded = await fetchAttemptSnapshotQuestions(21, db, {
+      deliveryOnly: true,
+    });
+    expect(fresh.map(sanitizeQuestionForAttempt)).toEqual(
+      loaded.map(sanitizeQuestionForAttempt),
+    );
+    expect(sanitizeQuestionForAttempt(fresh[0])).toMatchObject({
+      id: 42,
+      _id: 42,
+      publicId: input[0].publicId,
+      passage: "A frozen passage",
+    });
+    expect(JSON.stringify(sanitizeQuestionForAttempt(fresh[0]))).not.toContain(
+      "private",
+    );
+    expect(fresh[0].metadata).not.toHaveProperty("answerKey");
+
+    const missing = { ...input[0], publicId: null, publicIdUuid: null };
+    const oldClient = {
+      query: jest.fn().mockResolvedValue({ rows: [{ id: 21 }] }),
+    };
+    await expect(
+      saveAttemptQuestionSnapshots(oldClient, 21, [missing], {
+        newlyInsertedAttempt: true,
+        returnDeliveryQuestions: true,
+      }),
+    ).resolves.toBeNull();
   });
 
   it("falls back to the DB when fresh snapshot delivery cannot preserve IDs", async () => {

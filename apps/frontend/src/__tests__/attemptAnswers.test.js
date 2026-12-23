@@ -113,3 +113,31 @@ it("uses canonical numeric identity for saves without changing final submission"
   ]);
   expect(serializeAttemptAnswers(rows, answers)[0].questionId).toBe("q_123");
 });
+
+it("retains the actual internal ID after the public id middleware rewrites id", () => {
+  const rows = [
+    mapQuestionToFrontend({
+      id: "q_123",
+      _id: 42,
+      optionIds: ["a", "b"],
+    }),
+    mapQuestionToFrontend({
+      id: "file-local-uuid",
+      _id: "file-local-uuid",
+      optionIds: ["x", "y"],
+    }),
+  ];
+  expect(rows[0].id).toBe("q_123");
+  expect(rows[0]._id).toBe(42);
+  expect(
+    serializeAttemptAnswers(
+      rows,
+      { 0: 1, 1: 0 },
+      {},
+      { preferInternalId: true },
+    ).map((a) => a.questionId),
+  ).toEqual([42, "file-local-uuid"]);
+  expect(
+    serializeAttemptAnswers(rows, { 0: 1, 1: 0 }).map((a) => a.questionId),
+  ).toEqual(["q_123", "file-local-uuid"]);
+});

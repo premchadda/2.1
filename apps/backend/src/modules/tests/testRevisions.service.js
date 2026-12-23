@@ -14,6 +14,7 @@ const PLACEMENT_SELECT = `
   SELECT tq.question_id, tq.section_id, tq.question_number, tq.order_index,
          COALESCE(tq.marks, q.marks) AS marks,
          COALESCE(tq.negative_marks, q.negative_marks) AS negative_marks,
+         q.public_id, q.public_id_uuid,
          q.question_text, q.question_text_hi, q.options, q.options_hi,
          q.explanation, q.explanation_hi, q.difficulty, q.type,
          q.question_type, q.question_format, q.directions, q.directions_hi,
@@ -110,22 +111,32 @@ export const publishTestRevision = async (
   client,
   testId,
   userId = null,
-  { source = "publish" } = {},
+  { source = "publish", includeSnapshot = true } = {},
 ) => {
-  try {
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext('test_revision:' || $1::text))",
-      [testId],
-    );
-  } catch {
-    // Advisory lock is a concurrency hardening aid; proceed without it if
-    // the surrounding context does not support it.
+  // Publication and lazy initialization share the same transaction lock.
+  // Recheck in a separate statement after waiting so a concurrent committed
+  // publication is visible. Never supersede a revision just to pin an attempt.
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtext('test_revision:' || $1::text))",
+    [testId],
+  );
+  const backfill = source === "backfill";
+  if (backfill) {
+    const latest = await getLatestPublishedRevision(client, testId, {
+      includeSnapshot,
+    });
+    if (latest) return latest;
   }
   const { rows: testRows } = await client.query(
     "SELECT * FROM tests WHERE id = $1",
     [testId],
   );
   if (!testRows[0]) return null;
+  if (
+    backfill &&
+    String(testRows[0].status || "").toLowerCase() !== "published"
+  )
+    return null;
 
   // This is one checked-out PostgreSQL client. Parallel promises would only
   // queue these queries internally and pg 9 removes that API behavior.
@@ -180,18 +191,26 @@ export const publishTestRevision = async (
   });
   const versionNumber = Number(versionRows[0]?.next) || 1;
 
-  await client.query(
-    `UPDATE test_revisions SET status = 'superseded'
-     WHERE test_id = $1 AND status = 'published'`,
-    [testId],
-  );
+  if (!backfill) {
+    await client.query(
+      `UPDATE test_revisions SET status = 'superseded'
+       WHERE test_id = $1 AND status = 'published'`,
+      [testId],
+    );
+  }
+  const serializedSnapshot = JSON.stringify(snapshot);
   const { rows } = await client.query(
     `INSERT INTO test_revisions (test_id, version_number, status, snapshot, changed_by)
      VALUES ($1, $2, 'published', $3, $4)
      RETURNING id, test_id, version_number, status, created_at`,
-    [testId, versionNumber, JSON.stringify(snapshot), userId],
+    [testId, versionNumber, serializedSnapshot, userId],
   );
-  return rows[0];
+  // Return the exact serialized payload to the attempt pinning caller,
+  // without another database read. Explicit admin publication keeps its
+  // existing summary-only response (the snapshot includes answer keys).
+  return backfill && includeSnapshot && rows[0]
+    ? { ...rows[0], snapshot: JSON.parse(serializedSnapshot) }
+    : rows[0];
 };
 
 export const getLatestPublishedRevision = async (
@@ -235,22 +254,79 @@ export const getTestRevision = async (client, testId, revisionId) => {
  * published configuration the first time one is requested. Unpublished
  * tests return null and keep using live config.
  */
-export const ensureInitialRevision = async (client, testId, userId = null) => {
+export const ensureInitialRevision = async (
+  client,
+  testId,
+  userId = null,
+  { includeSnapshot = true } = {},
+) => {
   // The attempt pinning caller always needs the immutable snapshot. Return it
   // with the latest published identity instead of fetching it in a second RTT.
   const latest = await getLatestPublishedRevision(client, testId, {
-    includeSnapshot: true,
+    includeSnapshot,
   });
   if (latest) return latest;
-  const { rows } = await client.query(
-    "SELECT id, status FROM tests WHERE id = $1",
-    [testId],
-  );
-  if (!rows[0] || String(rows[0].status || "").toLowerCase() !== "published") {
-    return null;
-  }
-  return publishTestRevision(client, testId, userId, { source: "backfill" });
+  return publishTestRevision(client, testId, userId, {
+    source: "backfill",
+    includeSnapshot,
+  });
 };
+
+// Instruction-only work is optional and bounded. No speculative attempts,
+// timers, or question responses. Existing revisions are never rewritten.
+const preparationCooldown = new Map();
+const PREPARE_COOLDOWN_MS = 60_000;
+const PREPARE_MAX_USERS = 256;
+let preparationBusy = false;
+
+export async function prepareInitialTestRevision(pool, testId, userId) {
+  const now = Date.now();
+  const key = String(userId);
+  if (
+    preparationBusy ||
+    now - (preparationCooldown.get(key) ?? 0) < PREPARE_COOLDOWN_MS
+  ) {
+    return { prepared: false, reason: "busy_or_recent" };
+  }
+  preparationBusy = true;
+  preparationCooldown.delete(key);
+  while (preparationCooldown.size >= PREPARE_MAX_USERS) {
+    preparationCooldown.delete(preparationCooldown.keys().next().value);
+  }
+  preparationCooldown.set(key, now);
+  let client;
+  let began = false;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    began = true;
+    // Speculative work yields immediately to an actual start/publication.
+    const { rows } = await client.query(
+      "SELECT pg_try_advisory_xact_lock(hashtext('test_revision:' || $1::text)) AS locked",
+      [testId],
+    );
+    if (!rows[0]?.locked) {
+      await client.query("ROLLBACK");
+      began = false;
+      return { prepared: false, reason: "busy" };
+    }
+    const revision = await ensureInitialRevision(client, testId, userId, {
+      includeSnapshot: false,
+    });
+    await client.query("COMMIT");
+    began = false;
+    return { prepared: Boolean(revision?.id) };
+  } catch (error) {
+    if (began) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    try {
+      client?.release();
+    } finally {
+      preparationBusy = false;
+    }
+  }
+}
 
 export const getTestRevisionById = async (
   client,

@@ -51,6 +51,7 @@ import {
   validateServerSectionTimers,
 } from "../../shared/utils/timingPolicy.js";
 import { getTestRevisionById } from "./testRevisions.service.js";
+import * as revisionService from "./testRevisions.service.js";
 import * as testContentStorage from "../../services/import/testContentStorage.js";
 import {
   attemptRevisionMetadata,
@@ -754,6 +755,19 @@ router.get("/:testId", optionalAuth, async (req, res) => {
         ...publicTest,
         hasAccess,
         canAttempt: entitlement.canAttempt,
+        // A client may make the separate bounded revision-preparation POST.
+        // No content or revision identity is exposed here.
+        canPrepareRevision:
+          req.query.prepare === "1" &&
+          Boolean(req.user && hasAccess && entitlement.canAttempt) &&
+          qTestStatus === "published" &&
+          (test.contentSource ?? test.content_source) !== "json-file" &&
+          !(
+            test.isLive ||
+            test.is_live ||
+            test.scheduledAt ||
+            test.scheduled_at
+          ),
         accessType: entitlement.accessType,
         requiresPro: entitlement.requiresPro,
       },
@@ -992,6 +1006,69 @@ const isResumableStandardAttempt = (row) => {
     ["", "in_progress", "paused"].includes(status)
   );
 };
+
+// Explicit instruction preparation is best-effort. It may create only the
+// first published revision; never a learner attempt and never a timed session.
+router.post("/:testId/prepare", protect, async (req, res) => {
+  try {
+    const test = await findTestByIdentifier(req.params.testId, dbHelpers);
+    if (
+      !test ||
+      String(test.status || "").toLowerCase() !== "published" ||
+      test.is_active === false ||
+      test.isActive === false ||
+      test.is_deleted === true ||
+      test.isDeleted === true
+    ) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not available" });
+    }
+    const isLive = Boolean(
+      test.is_live ||
+      test.isLive ||
+      ["live", "live-tests"].includes(
+        String(
+          test.testType ?? test.test_type ?? test.type ?? "",
+        ).toLowerCase(),
+      ) ||
+      test.scheduledAt ||
+      test.scheduled_at ||
+      test.startTime ||
+      test.start_time,
+    );
+    if (isLive) return res.json({ success: true, prepared: false });
+    const entitlement = EntitlementService.getTestEntitlement(req.user, test);
+    if (!entitlement.canAttempt)
+      return res
+        .status(403)
+        .json({ success: false, message: "Test access required" });
+    const context = await getInstructionAttemptContext(req.user, test);
+    if (!TestPolicyEngine.resolveTestAccess(req.user, test, context).canStart) {
+      return res
+        .status(403)
+        .json({ success: false, message: "Test start not allowed" });
+    }
+    // File paths retain their separate existing versioned prewarm. A baseline
+    // is built here only for database-backed tests where 3s was observed.
+    if ((test.contentSource ?? test.content_source) === "json-file") {
+      return res.json({ success: true, prepared: false });
+    }
+    const result = await revisionService.prepareInitialTestRevision(
+      dbHelpers.pool,
+      getInternalId(test),
+      req.user.id,
+    );
+    return res.json({ success: true, prepared: result.prepared });
+  } catch (error) {
+    // A failed optimization must not block the ordinary start flow.
+    logger.warn(
+      { code: error?.code },
+      "[tests.prepare] Initial revision preparation deferred",
+    );
+    return res.json({ success: true, prepared: false });
+  }
+});
 
 // @route   POST /api/tests/:testId/start
 // @desc    Start a test attempt

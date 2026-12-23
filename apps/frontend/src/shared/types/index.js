@@ -658,7 +658,9 @@ export function mapQuestionToFrontend(backendQuestion) {
     id:
       backendQuestion.public_id ||
       String(backendQuestion.id || backendQuestion._id),
-    _id: backendQuestion.id || backendQuestion._id,
+    // The API may rewrite id to a public alias while retaining the pinned
+    // numeric _id. Preserve it so autosave need not resolve every alias again.
+    _id: backendQuestion._id ?? backendQuestion.id,
     public_id: backendQuestion.public_id,
     text: textFormatted,
     options: optionsFormatted,
