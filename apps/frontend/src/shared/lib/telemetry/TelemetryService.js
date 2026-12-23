@@ -1,5 +1,5 @@
 import { apiClient, getErrorStatus } from "../apiClient.js";
-import { logger } from "@trstprep/shared-config";
+import { getCsrfToken, logger } from "@trstprep/shared-config";
 import OfflineQueue from "./OfflineQueue.js";
 
 // Helper to generate self-contained UUIDs
@@ -297,17 +297,19 @@ class TelemetryService {
     }));
 
     const url = `${apiClient.defaults.baseURL || ""}/api/attempt/${this.attemptId}/events`;
-    const payload = JSON.stringify({ events: payloadEvents });
-
-    // NOTE (CSRF limitation): navigator.sendBeacon cannot set custom headers,
-    // so the X-CSRF-Token header is intentionally omitted here. The beacon
-    // relies on the httpOnly cookie session; the backend must exempt this
-    // keepalive path from strict CSRF or accept the cookie-only fallback.
-    // Failures are best-effort and never re-queued (unload path).
+    // The server explicitly accepts body._csrf for beacon requests. This is
+    // the same token used by the API client; never disable CSRF for telemetry.
+    const csrfToken = getCsrfToken();
+    const payload = JSON.stringify({
+      events: payloadEvents,
+      ...(csrfToken ? { _csrf: csrfToken } : {}),
+    });
+    // Failures are best-effort (unload path).
     if (navigator.sendBeacon) {
       try {
         const blob = new Blob([payload], { type: "application/json" });
-        navigator.sendBeacon(url, blob);
+        if (!navigator.sendBeacon(url, blob))
+          this.fallbackFlushSync(url, payload);
       } catch {
         this.fallbackFlushSync(url, payload);
       }
@@ -317,18 +319,18 @@ class TelemetryService {
   }
 
   fallbackFlushSync(url, payload) {
-    try {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", url, false); // Synchronous XMLHttpRequest
-      xhr.setRequestHeader("Content-Type", "application/json");
-      // httpOnly cookie auth: browser sends cookies automatically for same-origin
-      // XHR (withCredentials is not set on sync XHR, but cookies are sent for
-      // same-origin requests). No Authorization header from JS storage.
-      xhr.withCredentials = true;
-      xhr.send(payload);
-    } catch (err) {
-      logger.error("[TelemetryService] Fallback sync flush failed:", err);
-    }
+    // A synchronous XHR can freeze the learner UI at submit and also fails
+    // on modern page unload. Keepalive fetch does not gate the result screen.
+    if (typeof fetch !== "function") return;
+    void fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      keepalive: true,
+      body: payload,
+    }).catch((err) => {
+      logger.warn("[TelemetryService] Keepalive flush failed:", err);
+    });
   }
 
   /**

@@ -132,13 +132,19 @@ export function serializeAttemptAnswers(
   questions,
   answers,
   questionTimers = {},
+  { preferInternalId = false } = {},
 ) {
   const hasTimers = questionTimers && typeof questionTimers === "object";
   return questions.flatMap((question, index) => {
     const selectedOption = answers[index];
     if (isAttemptAnswerBlank(question, selectedOption)) return [];
     const answer = {
-      questionId: question.id || question._id,
+      questionId:
+        preferInternalId &&
+        Number.isSafeInteger(question._id) &&
+        question._id > 0
+          ? question._id
+          : question.id || question._id,
       questionIndex: index,
       selectedOption,
     };

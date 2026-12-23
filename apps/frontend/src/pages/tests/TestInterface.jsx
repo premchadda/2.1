@@ -14,6 +14,7 @@ import {
   lazy,
 } from "react";
 import { logger } from "@trstprep/shared-config";
+import { claimFreshAttemptHandoff } from "../../shared/utils/attemptStartHandoff.js";
 import {
   useParams,
   useNavigate,
@@ -783,6 +784,7 @@ function TestInterface() {
   const autosaveInFlightRef = useRef(false);
   const autosaveDirtyRef = useRef(false);
   const autosaveSessionRef = useRef(null);
+  const initializedAttemptRef = useRef(null);
   const autosaveEditTimerRef = useRef(null);
   const accountKey = user?.id ?? user?._id ?? null;
 
@@ -887,6 +889,22 @@ function TestInterface() {
   // Fetch test and questions from API
   useEffect(() => {
     const controller = new AbortController();
+    // A re-render of the same authenticated route is not a new attempt.
+    // In particular, a journal created after initialization must not trigger
+    // another POST /start or reset the loaded question/timer state.
+    const initKey = JSON.stringify([
+      accountKey,
+      testId,
+      seriesId,
+      sectionalTimerParam,
+      location.key,
+    ]);
+    if (
+      !reviewMode &&
+      accountKey != null &&
+      initializedAttemptRef.current === initKey
+    )
+      return;
     const fetchData = async () => {
       try {
         // --- Review Mode: use state data or fetch from API ---
@@ -1088,12 +1106,16 @@ function TestInterface() {
         const preloadId = attemptData?.attemptId;
         const navigationEntry =
           window.performance?.getEntriesByType?.("navigation")?.[0];
+        const freshHandoff = claimFreshAttemptHandoff(accountKey, preloadId);
         const isReload =
-          navigationType === "POP" && navigationEntry?.type === "reload";
+          !freshHandoff &&
+          navigationType === "POP" &&
+          navigationEntry?.type === "reload";
         const buffered =
           preloadId != null &&
           readLocalAnswers(offlineScope(accountKey, preloadId));
-        if (!preloadId || isReload || buffered) {
+        const needsServerStart = !preloadId || isReload || buffered;
+        if (needsServerStart) {
           const response = await apiClient.post(
             `/api/tests/${requestTestId}/start`,
             {
@@ -1186,9 +1208,14 @@ function TestInterface() {
         const session = { scope, revision, conflict: false, pending: null };
         autosaveSessionRef.current = session;
         autosaveSeqRef.current = revision ?? 0;
+        const receivedAt =
+          !needsServerStart && freshHandoff
+            ? Math.min(Date.now(), freshHandoff.receivedAt)
+            : Date.now();
         const timing = readSectionDeadlines(
           attemptData,
           attemptData.serverTime,
+          receivedAt,
         );
         serverSectionsRef.current = timing;
         setAttemptId(attemptData.attemptId);
@@ -1201,8 +1228,15 @@ function TestInterface() {
             const serverNowMs = attemptData.serverTime
               ? new Date(attemptData.serverTime).getTime()
               : Date.now();
-            const remainingFromEndMs = Math.max(0, endMs - serverNowMs);
-            openedAlreadyExpiredRef.current = endMs <= serverNowMs;
+            const remainingFromEndMs = Math.max(
+              0,
+              endMs -
+                serverNowMs -
+                (attemptData.serverTime
+                  ? Math.max(0, Date.now() - receivedAt)
+                  : 0),
+            );
+            openedAlreadyExpiredRef.current = remainingFromEndMs <= 0;
             endTimeRef.current = Date.now() + remainingFromEndMs;
             pausedRemainingMsRef.current = remainingFromEndMs;
             serverDeadlineAnchoredRef.current = true;
@@ -1323,6 +1357,8 @@ function TestInterface() {
           });
           sectionTimersMsRef.current = seededMs;
         }
+        if (!controller.signal.aborted && accountKey != null)
+          initializedAttemptRef.current = initKey;
       } catch (error) {
         if (isCancel(error)) return;
         // The shared-config apiClient interceptor maps all HTTP error responses to
@@ -1405,6 +1441,7 @@ function TestInterface() {
     sectionalTimerParam,
     accountKey,
     navigationType,
+    location.key,
   ]);
 
   // Timer
@@ -1596,6 +1633,7 @@ function TestInterface() {
           state.questions,
           snapshot.answers,
           state.getRoundedQuestionTimers?.() ?? {},
+          { preferInternalId: true },
         ),
         timeSpent: Math.max(
           0,

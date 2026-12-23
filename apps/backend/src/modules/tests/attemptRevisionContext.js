@@ -82,8 +82,10 @@ export const persistAttemptSnapshot = async (
   questions,
   testConfig,
   revision,
+  { newlyInsertedAttempt = false } = {},
 ) => {
   await saveAttemptQuestionSnapshots(client, attemptId, questions, {
+    newlyInsertedAttempt,
     jsonContent:
       (testConfig.contentSource ?? testConfig.content_source) === "json-file",
   });

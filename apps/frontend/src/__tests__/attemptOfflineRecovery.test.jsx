@@ -10,6 +10,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import TestInterface from "../pages/tests/TestInterface";
+import { markFreshAttemptHandoff } from "../shared/utils/attemptStartHandoff.js";
 
 const mocks = vi.hoisted(() => ({
   post: vi.fn(),
@@ -302,6 +303,41 @@ describe("Standard attempt recovery", () => {
       }
     },
   );
+
+  it("does not restart an already prepared attempt after an earlier document reload", async () => {
+    const original = window.performance.getEntriesByType;
+    Object.defineProperty(window.performance, "getEntriesByType", {
+      configurable: true,
+      value: vi.fn().mockReturnValue([{ type: "reload" }]),
+    });
+    const started = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(started);
+    markFreshAttemptHandoff(42, 200, started - 5000);
+    const view = mount({
+      preloadedTest: { id: 10, title: "Recovery fixture", duration: 60 },
+      preloadedAttemptData: prior({
+        serverTime: new Date(started - 5000).toISOString(),
+        serverEndTime: new Date(started + 3_550_000).toISOString(),
+      }),
+      preloadedQuestions: [question],
+      preloadedQuestionAttemptId: 200,
+      preloadedQuestionsPinned: true,
+    });
+    try {
+      await screen.findByText("Fixture question one");
+      expect(mocks.post).not.toHaveBeenCalled();
+      expect(mocks.questions).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Submit Test"));
+      expect(screen.getAllByText("00m 50s").length).toBeGreaterThan(0);
+    } finally {
+      view.unmount();
+      now.mockRestore();
+      Object.defineProperty(window.performance, "getEntriesByType", {
+        configurable: true,
+        value: original,
+      });
+    }
+  });
 
   it("freezes answering time on the summary without extending the deadline", async () => {
     const started = Date.now();

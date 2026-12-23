@@ -879,7 +879,9 @@ describe("Answer save receipts and section transactions", () => {
     expect(mockFindEntityByIdentifier.mock.calls[0][1]).toBe("attempts");
     expect(mockPool.connect).toHaveBeenCalledTimes(1);
     expect(mockPoolQuery).not.toHaveBeenCalled();
-    expect(mockGetTestRevisionById).toHaveBeenCalledWith(mockClient, REV_ID);
+    expect(mockGetTestRevisionById).toHaveBeenCalledWith(mockClient, REV_ID, {
+      includePlacements: false,
+    });
     expect(mockClientQuery).toHaveBeenCalledWith(
       expect.stringContaining("FROM attempt_question_snapshots"),
       [200],

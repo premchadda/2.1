@@ -46,6 +46,7 @@ import {
 import { checkFeatureAccess } from "../../shared/utils/pass-helpers";
 import { checkIsLive } from "../../shared/utils/testClassification";
 import { getTestEntitlement } from "../../shared/utils/entitlement";
+import { markFreshAttemptHandoff } from "../../shared/utils/attemptStartHandoff.js";
 
 const EXACT_DETAILS_TTL_MS = 30_000;
 
@@ -312,6 +313,7 @@ function TestInstructions() {
   const prefetchPromiseRef = useRef(null);
 
   const handleStartTest = () => {
+    if (prefetchPromiseRef.current) return;
     if (
       test?.sourceTable === "quizzes" ||
       routeParams.seriesSlug === "quizzes"
@@ -337,6 +339,9 @@ function TestInstructions() {
         user?.attemptedTestIds?.includes(String(test?.id || test?._id)),
       );
 
+      // Warm the assessment code while the existing countdown and attempt
+      // preparation run, rather than waiting for route navigation to fetch it.
+      void import("./TestInterface.jsx").catch(() => {});
       // Start the attempt during the countdown, then preload its exact questions.
       prefetchPromiseRef.current = (async () => {
         try {
@@ -346,13 +351,19 @@ function TestInstructions() {
             exact?.test === test &&
             exact.viewerId === viewerId &&
             exact.expiresAt > Date.now();
-          const [fetchedTestData, attemptResponse] = await Promise.all([
-            reuseExact ? test : getTestById(targetTestId).catch(() => test),
-            apiClient.post(`/api/tests/${requestTestId}/start`, {
-              isReattempt,
-              includeQuestions: true,
-            }),
-          ]);
+          const [fetchedTestData, { attemptResponse, receivedAt }] =
+            await Promise.all([
+              reuseExact ? test : getTestById(targetTestId).catch(() => test),
+              apiClient
+                .post(`/api/tests/${requestTestId}/start`, {
+                  isReattempt,
+                  includeQuestions: true,
+                })
+                .then((attemptResponse) => ({
+                  attemptResponse,
+                  receivedAt: Date.now(),
+                })),
+            ]);
           const attempt = attemptResponse.data?.data;
           const bundled =
             attempt?.attemptId &&
@@ -379,6 +390,8 @@ function TestInstructions() {
             preloadedQuestionsPinned: questionSet?.questionsPinned === true,
             preloadedAttemptData: attempt,
             isReattempt,
+            ownerId: viewerId,
+            receivedAt,
           };
         } catch (err) {
           const isCanceled =
@@ -430,6 +443,11 @@ function TestInstructions() {
         prefetchPromiseRef.current = null;
         setCountdown(null);
         if (preloaded?.canceled) return;
+        if (
+          preloaded?.ownerId != null &&
+          String(preloaded.ownerId) !== String(viewerId)
+        )
+          return;
         if (preloaded?.startError) {
           toast.error(preloaded.startError, { id: "start-test-error" });
           return;
@@ -455,6 +473,11 @@ function TestInstructions() {
         } else {
           targetUrl = `/test/${test?.seriesId || test?.series_id || "default"}/${targetTestId}?${searchParams.toString()}`;
         }
+        markFreshAttemptHandoff(
+          viewerId,
+          preloaded?.preloadedAttemptData?.attemptId,
+          preloaded?.receivedAt,
+        );
         navigate(targetUrl, {
           replace: true,
           state: {
@@ -485,6 +508,7 @@ function TestInstructions() {
     attemptNo,
     isHindi,
     sectionalTimerEnabled,
+    viewerId,
   ]);
 
   const _cancelCountdown = useCallback(() => {
