@@ -120,7 +120,7 @@ export default function Footer({ isLeftNavMode = false }) {
                   to="/current-affairs"
                   className="hover:text-white transition-colors"
                 >
-                  Daily Current Affairs
+                  Current Affairs &amp; Articles
                 </Link>
               </li>
               <li>
@@ -129,11 +129,6 @@ export default function Footer({ isLeftNavMode = false }) {
                   className="hover:text-white transition-colors"
                 >
                   Exams &amp; Syllabus
-                </Link>
-              </li>
-              <li>
-                <Link to="/blog" className="hover:text-white transition-colors">
-                  Articles &amp; Prep Guides
                 </Link>
               </li>
             </ul>
@@ -173,24 +168,8 @@ export default function Footer({ isLeftNavMode = false }) {
             </h4>
             <ul className="space-y-2 text-[11px] md:text-xs">
               <li>
-                <Link
-                  to="/about"
-                  className="hover:text-white transition-colors"
-                >
-                  About Us
-                </Link>
-              </li>
-              <li>
-                <Link
-                  to="/contact"
-                  className="hover:text-white transition-colors"
-                >
-                  Contact &amp; Support
-                </Link>
-              </li>
-              <li>
                 <Link to="/faq" className="hover:text-white transition-colors">
-                  FAQs &amp; Help
+                  Help, About &amp; Support
                 </Link>
               </li>
               <li>

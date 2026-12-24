@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import {
   Calendar,
@@ -19,7 +19,7 @@ import { getSocket } from "../../shared/lib/websocket.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { toast } from "react-hot-toast";
-import { AnimatedHero, Breadcrumb, TestCard } from "../../shared/components";
+import { TestCard } from "../../shared/components";
 import {
   getTestStartDate,
   getTestEndDate,
@@ -44,20 +44,48 @@ const normalizeExamFilter = (value) =>
     .replace(/[-_\s]+/g, " ")
     .trim();
 
-export default function LiveTests() {
+const VALID_FORMATS = new Set(["tests", "quizzes"]);
+
+export default function LiveTests({ defaultFormat = "tests" }) {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+
+  const urlFormat = searchParams.get("tab");
+  const initialFormat = VALID_FORMATS.has(urlFormat)
+    ? urlFormat
+    : defaultFormat;
 
   // State
   const [activeTab, setActiveTab] = useState("active"); // 'active' | 'upcoming' | 'past'
-  const [formatFilter, setFormatFilter] = useState("tests"); // 'tests' | 'quizzes'
+  const [formatFilter, setFormatFilter] = useState(initialFormat); // 'tests' | 'quizzes'
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedExam, setSelectedExam] = useState("all");
   const [selectedSubject, setSelectedSubject] = useState("all");
   const [registeringId, setRegisteringId] = useState(null);
   const [registeredTests, setRegisteredTests] = useState(() => new Set());
   const [scheduleRevision, setScheduleRevision] = useState(0);
+
+  // Sync format filter when navigating between /live-tests and /quizzes
+  useEffect(() => {
+    const paramTab = searchParams.get("tab");
+    setFormatFilter(VALID_FORMATS.has(paramTab) ? paramTab : defaultFormat);
+  }, [defaultFormat, searchParams]);
+
+  const handleFormatChange = useCallback(
+    (nextFormat) => {
+      setFormatFilter(nextFormat);
+      const next = new URLSearchParams(searchParams);
+      if (nextFormat === defaultFormat) {
+        next.delete("tab");
+      } else {
+        next.set("tab", nextFormat);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [defaultFormat, searchParams, setSearchParams],
+  );
 
   // Fetch Live Tests & Quizzes Query
   const {
@@ -72,6 +100,22 @@ export default function LiveTests() {
     },
     staleTime: 1000 * 60 * 2, // 2 mins
     refetchInterval: 1000 * 30, // 30s
+  });
+
+  // Fetch full Quizzes catalog lazily when viewing the Quizzes tab
+  const {
+    data: catalogQuizzes = EMPTY_ROSTER,
+    isLoading: loadingQuizzes,
+    refetch: refetchQuizzes,
+  } = useQuery({
+    queryKey: ["catalog-quizzes-merged"],
+    queryFn: async () => {
+      const response = await api.get("/api/tests/tag/quizzes");
+      const items = response.data?.data;
+      return Array.isArray(items) ? items : [];
+    },
+    enabled: formatFilter === "quizzes",
+    staleTime: 1000 * 60 * 2,
   });
 
   // Fetch user attempts to pre-populate registered tests
@@ -346,15 +390,45 @@ export default function LiveTests() {
     else if (activeTab === "upcoming") list = upcomingTests;
     else if (activeTab === "past") list = pastTests;
 
+    // On the Quizzes tab, include non-archived daily/practice catalog quizzes
+    // (deduped by id) matching the current status window — never leak expired
+    // or future-scheduled quizzes into "Live Now".
+    if (formatFilter === "quizzes" && catalogQuizzes.length > 0) {
+      const seen = new Set(list.map((t) => String(getTestIdShared(t))));
+      const extraQuizzes = catalogQuizzes.filter((q) => {
+        const active =
+          q.isActive !== false &&
+          q.is_active !== false &&
+          q.status !== "archived" &&
+          q.status !== "draft";
+        if (!active || checkIsArchivedLive(q)) return false;
+        const isExpired = checkIsLiveExpired(q);
+        const isUpcoming = checkIsUpcoming(q);
+        const matchesTab =
+          activeTab === "active"
+            ? !isExpired && !isUpcoming
+            : activeTab === "upcoming"
+              ? isUpcoming && !isExpired
+              : isExpired;
+        if (!matchesTab) return false;
+        const id = String(getTestIdShared(q));
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+      list = [...list, ...extraQuizzes];
+    }
+
     const selectedExamLabel = normalizeExamFilter(
       examOptions.find(({ id }) => id === selectedExam)?.label,
     );
     const searchText = searchQuery.trim().toLowerCase();
 
     return list.filter((test) => {
-      // Format Filter (Live Tests vs Live Quizzes)
-      if (formatFilter === "tests" && isQuiz(test)) return false;
-      if (formatFilter === "quizzes" && !isQuiz(test)) return false;
+      // Format Filter (Live Tests vs Quizzes)
+      const treatAsQuiz = isQuiz(test) || test.sourceTable === "quizzes";
+      if (formatFilter === "tests" && treatAsQuiz) return false;
+      if (formatFilter === "quizzes" && !treatAsQuiz) return false;
 
       // Search query filter
       if (searchText) {
@@ -443,6 +517,7 @@ export default function LiveTests() {
     liveTests,
     upcomingTests,
     pastTests,
+    catalogQuizzes,
     searchQuery,
     selectedExam,
     examOptions,
@@ -526,418 +601,353 @@ export default function LiveTests() {
     }
   };
 
-  // Render Section based on active format filter (Live Tests vs Live Quizzes)
+  // Unified count for Quizzes tab (live quizzes + non-archived catalog quizzes in current tab)
+  const mergedQuizCount = useMemo(() => {
+    if (catalogQuizzes.length === 0) {
+      return formatCounts.quizzes;
+    }
+    const baseList =
+      activeTab === "active"
+        ? liveTests
+        : activeTab === "upcoming"
+          ? upcomingTests
+          : pastTests;
+    const seen = new Set(
+      baseList.filter((t) => isQuiz(t)).map((t) => String(getTestIdShared(t))),
+    );
+    let extra = 0;
+    catalogQuizzes.forEach((q) => {
+      const active =
+        q.isActive !== false &&
+        q.is_active !== false &&
+        q.status !== "archived" &&
+        q.status !== "draft";
+      if (!active || checkIsArchivedLive(q)) return;
+      const isExpired = checkIsLiveExpired(q);
+      const isUpcoming = checkIsUpcoming(q);
+      const matchesTab =
+        activeTab === "active"
+          ? !isExpired && !isUpcoming
+          : activeTab === "upcoming"
+            ? isUpcoming && !isExpired
+            : isExpired;
+      if (!matchesTab) return;
+      const id = String(getTestIdShared(q));
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        extra++;
+      }
+    });
+    return formatCounts.quizzes + extra;
+  }, [
+    activeTab,
+    catalogQuizzes,
+    formatCounts.quizzes,
+    liveTests,
+    upcomingTests,
+    pastTests,
+    isQuiz,
+  ]);
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    selectedExam !== "all" ||
+    selectedSubject !== "all";
+
+  const handleResetFilters = () => {
+    setSearchQuery("");
+    setSelectedExam("all");
+    setSelectedSubject("all");
+  };
+
+  const handleRefresh = () => {
+    refetch();
+    if (formatFilter === "quizzes") refetchQuizzes();
+  };
+
+  const showLoading =
+    (isLoading && allTests.length === 0) ||
+    (formatFilter === "quizzes" &&
+      loadingQuizzes &&
+      displayedTests.length === 0);
+
+  // Render clean 2-column grid (no redundant sub-headers or filler text)
   const renderTwoColumnSection = (items, extraCardProps = {}) => {
     if (!items || items.length === 0) return null;
 
-    const testItems = items.filter((t) => !isQuiz(t));
-    const quizItems = items.filter((t) => isQuiz(t));
-
-    // If filtered for 'quizzes'
-    if (formatFilter === "quizzes") {
-      return (
-        <div key="quizzes-view" className="space-y-4 animate-slide-up">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-slate-800">
-            <div className="flex items-center gap-2.5">
-              <span className="flex items-center justify-center w-7 h-7 rounded-xl bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400">
-                <Zap className="w-4 h-4 text-amber-500" />
-              </span>
-              <div>
-                <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base tracking-tight">
-                  Speed Quizzes & Real-Time Battles
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  10-15 min quick sprints for topic mastery
-                </p>
-              </div>
-            </div>
-            <span className="px-2.5 py-0.5 text-xs font-bold rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 shrink-0">
-              {quizItems.length} Quizzes
-            </span>
-          </div>
-
-          {quizItems.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-              {quizItems.map((test) => {
-                const testId = getTestId(test);
-                const isLiveBadge = checkIsLive(test);
-                const isUpcomingBadge = checkIsUpcoming(test);
-                const scheduleText = getScheduleWindowText(test);
-
-                const dateRangeText = formatDateRangeShared(
-                  getTestStartDate(test),
-                  getTestEndDate(test),
-                  test.duration || 60,
-                );
-
-                return (
-                  <div key={testId} className="flex flex-col gap-2">
-                    <div
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1"
-                      aria-live="polite"
-                    >
-                      {isLiveBadge && (
-                        <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
-                          LIVE
-                        </span>
-                      )}
-                      {isUpcomingBadge && (
-                        <LiveStartsIn start={getTestStartDate(test)} />
-                      )}
-                      <span title={scheduleText}>{scheduleText}</span>
-                      <LiveTimeLeft end={getTestEndDate(test)} />
-                      {dateRangeText && (
-                        <span
-                          className="text-slate-400 dark:text-slate-500"
-                          title={dateRangeText}
-                        >
-                          {dateRangeText}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleEnterArena(test)}
-                        className="ml-auto inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-bold"
-                        title={`Enter arena: ${test.title || "live quiz"}`}
-                      >
-                        Enter Arena{" "}
-                        <ArrowRight
-                          className="w-3.5 h-3.5"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </div>
-                    <TestCard
-                      key={testId}
-                      test={test}
-                      user={user}
-                      isLiveArena={true}
-                      onRegister={extraCardProps.onRegister}
-                      isRegistered={
-                        extraCardProps.isRegistered?.(testId) ??
-                        extraCardProps.isRegistered
-                      }
-                      isRegistering={
-                        extraCardProps.isRegistering?.(testId) ??
-                        extraCardProps.isRegistering
-                      }
-                      showLeaderboardAndReview={
-                        extraCardProps.showLeaderboardAndReview
-                      }
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="text-center py-10 px-4 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700/60">
-              <Zap className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                No Speed Quizzes in this View
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Explore the live tests tab for full mock exams
-              </p>
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    // Default: 'tests' (Live Tests)
     return (
-      <div key="tests-view" className="space-y-4 animate-slide-up">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <span className="flex items-center justify-center w-7 h-7 rounded-xl bg-rose-500/10 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400">
-              <Radio className="w-4 h-4 text-rose-500 animate-pulse" />
-            </span>
-            <div>
-              <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base tracking-tight">
-                Live & Full-Length Tests
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Full exam pattern & multi-section battles
-              </p>
-            </div>
-          </div>
-          <span className="px-2.5 py-0.5 text-xs font-bold rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 shrink-0">
-            {testItems.length} Tests
-          </span>
-        </div>
+      <div
+        key={`${activeTab}-${formatFilter}`}
+        className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-fade-in motion-reduce:animate-none"
+      >
+        {items.map((test) => {
+          const testId = getTestId(test);
+          const isLiveSession =
+            Boolean(
+              test.isLive ||
+              test.is_live ||
+              test.liveTestId ||
+              test.live_test_id,
+            ) || Boolean(getTestStartDate(test));
+          const isLiveBadge = isLiveSession && checkIsLive(test);
+          const isUpcomingBadge = isLiveSession && checkIsUpcoming(test);
+          const scheduleText = getScheduleWindowText(test);
+          const dateRangeText = formatDateRangeShared(
+            getTestStartDate(test),
+            getTestEndDate(test),
+            test.duration || 60,
+          );
 
-        {testItems.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-            {testItems.map((test) => {
-              const testId = getTestId(test);
-              const isLiveBadge = checkIsLive(test);
-              const isUpcomingBadge = checkIsUpcoming(test);
-              const scheduleText = getScheduleWindowText(test);
-
-              const dateRangeText = formatDateRangeShared(
-                getTestStartDate(test),
-                getTestEndDate(test),
-                test.duration || 60,
-              );
-
-              return (
-                <div key={testId} className="flex flex-col gap-2">
-                  <div
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1"
-                    aria-live="polite"
-                  >
-                    {isLiveBadge && (
-                      <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
-                        LIVE
-                      </span>
-                    )}
-                    {isUpcomingBadge && (
-                      <LiveStartsIn start={getTestStartDate(test)} />
-                    )}
-                    <span title={scheduleText}>{scheduleText}</span>
-                    <LiveTimeLeft end={getTestEndDate(test)} />
-                    {dateRangeText && (
-                      <span
-                        className="text-slate-400 dark:text-slate-500"
-                        title={dateRangeText}
-                      >
-                        {dateRangeText}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleEnterArena(test)}
-                      className="ml-auto inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-bold"
-                      title={`Enter arena: ${test.title || "live test"}`}
+          return (
+            <div key={testId} className="flex flex-col gap-1.5">
+              {isLiveSession && (
+                <div
+                  className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1"
+                  aria-live="polite"
+                >
+                  {isLiveBadge && (
+                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse motion-reduce:animate-none" />
+                      LIVE
+                    </span>
+                  )}
+                  {isUpcomingBadge && (
+                    <LiveStartsIn start={getTestStartDate(test)} />
+                  )}
+                  <span title={scheduleText} className="truncate">
+                    {scheduleText}
+                  </span>
+                  <LiveTimeLeft end={getTestEndDate(test)} />
+                  {dateRangeText && (
+                    <span
+                      className="text-slate-400 dark:text-slate-500 hidden sm:inline"
+                      title={dateRangeText}
                     >
-                      Enter Arena{" "}
-                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                  <TestCard
-                    key={testId}
-                    test={test}
-                    user={user}
-                    isLiveArena={true}
-                    onRegister={extraCardProps.onRegister}
-                    isRegistered={
-                      extraCardProps.isRegistered?.(testId) ??
-                      extraCardProps.isRegistered
-                    }
-                    isRegistering={
-                      extraCardProps.isRegistering?.(testId) ??
-                      extraCardProps.isRegistering
-                    }
-                    showLeaderboardAndReview={
-                      extraCardProps.showLeaderboardAndReview
-                    }
-                  />
+                      {dateRangeText}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleEnterArena(test)}
+                    className="ml-auto inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-bold shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                    title={`Enter arena: ${test.title || "live session"}`}
+                  >
+                    Enter Arena{" "}
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="text-center py-10 px-4 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700/60">
-            <Radio className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-            <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-              No Full Tests in this View
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Explore the live quizzes tab for quick sprint battles
-            </p>
-          </div>
-        )}
+              )}
+              <TestCard
+                key={testId}
+                test={test}
+                user={user}
+                isLiveArena={isLiveSession}
+                onRegister={extraCardProps.onRegister}
+                isRegistered={
+                  extraCardProps.isRegistered?.(testId) ??
+                  extraCardProps.isRegistered
+                }
+                isRegistering={
+                  extraCardProps.isRegistering?.(testId) ??
+                  extraCardProps.isRegistering
+                }
+                showLeaderboardAndReview={
+                  extraCardProps.showLeaderboardAndReview
+                }
+              />
+            </div>
+          );
+        })}
       </div>
     );
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-200 pb-10">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-10">
       <Helmet>
-        <title>Live Tests & Real-Time Quizzes Arena | Trstprep</title>
+        <title>
+          {formatFilter === "quizzes"
+            ? "Quizzes & Live Tests | Trstprep"
+            : "Live Tests & Quizzes | Trstprep"}
+        </title>
         <meta
           name="description"
-          content="Compete in real-time synchronized live tests and speed quizzes on Trstprep. Measure your All-India Rank, speed, accuracy, and percentile with thousands of students nationwide."
+          content="Attempt synchronized live tests and daily quizzes with real-time leaderboards on Trstprep."
         />
-        <meta
-          property="og:title"
-          content="Live Tests & Real-Time Quizzes Arena | Trstprep"
-        />
-        <meta
-          property="og:description"
-          content="Compete in real-time synchronized live tests and speed quizzes on Trstprep with instant leaderboards."
-        />
-        <meta property="og:type" content="website" />
       </Helmet>
 
-      {/* Top Breadcrumb Bar */}
-      <div className="hidden sm:block bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 sticky top-0 z-30 transition-colors">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <Breadcrumb
-            items={[{ label: "Home", path: "/" }, { label: "Live Arena" }]}
-          />
-        </div>
-      </div>
-
-      {/* Animated Hero Header with Integrated Navigation Tabs */}
-      <AnimatedHero
-        pageType="liveTests"
-        title="Live Tests & Quizzes Arena"
-        subtitle="Synchronized competitive mock tests & daily speed quizzes with real-time All-India rankings."
-        compact={true}
-      >
-        {/* Status / Period Tabs */}
-        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pt-2 -mx-1 px-1">
-          {[
-            {
-              id: "active",
-              label: "Live Now",
-              count: liveTests.length,
-              icon: Radio,
-              isLive: true,
-            },
-            {
-              id: "upcoming",
-              label: "Upcoming",
-              count: upcomingTests.length,
-              icon: Calendar,
-            },
-            {
-              id: "past",
-              label: "Past Tests",
-              count: pastTests.length,
-              icon: Trophy,
-            },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all duration-200 shrink-0 ${
-                  isActive
-                    ? "bg-white text-indigo-950 shadow-md shadow-black/20 font-black ring-2 ring-white/80 scale-[1.02]"
-                    : "bg-white/15 hover:bg-white/25 text-white border border-white/20 backdrop-blur-md"
-                }`}
-              >
-                <Icon
-                  className={`w-3.5 h-3.5 ${tab.isLive && isActive ? "animate-pulse text-rose-600" : tab.isLive ? "animate-pulse text-rose-300" : ""}`}
-                />
-                <span>{tab.label}</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                    isActive
-                      ? "bg-indigo-100 text-indigo-900"
-                      : "bg-white/20 text-white"
-                  }`}
-                >
-                  {tab.count}
+      {/* Compact Unified Header */}
+      <section className="bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 py-4 sm:py-5">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/60 border border-rose-200/70 dark:border-rose-800/60 text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse motion-reduce:animate-none" />
+                  Live Arena
                 </span>
-              </button>
-            );
-          })}
-        </div>
-      </AnimatedHero>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white mt-1.5">
+                Live Tests &amp; Quizzes
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+                Scheduled live tests and daily quizzes in one place.
+              </p>
+            </div>
 
-      {/* Main Content Container */}
-      <div className="max-w-7xl mx-auto px-3 pt-4 sm:pt-6">
-        {/* Filter & Search Bar */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl p-2.5 sm:p-4 border border-slate-200/80 dark:border-slate-800/80 shadow-xs mb-4 sm:mb-6">
-          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2 sm:gap-3">
-            {/* Format Selector Pills (Live Tests vs Live Quizzes) with Animated Sliding Glider */}
-            <div className="relative w-full lg:w-[280px] grid grid-cols-2 p-1 bg-slate-100/90 dark:bg-slate-800/80 rounded-xl sm:rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shrink-0 select-none">
-              {/* Sliding Active Background Indicator */}
+            {/* Status Tabs */}
+            <div className="flex items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 overflow-x-auto no-scrollbar self-start md:self-auto shrink-0">
+              {[
+                {
+                  id: "active",
+                  label: "Live Now",
+                  count: liveTests.length,
+                  icon: Radio,
+                  isLive: true,
+                },
+                {
+                  id: "upcoming",
+                  label: "Upcoming",
+                  count: upcomingTests.length,
+                  icon: Calendar,
+                },
+                {
+                  id: "past",
+                  label: "Past Tests",
+                  count: pastTests.length,
+                  icon: Trophy,
+                },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-all motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                      isActive
+                        ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 ${
+                        tab.isLive
+                          ? "text-rose-500 animate-pulse motion-reduce:animate-none"
+                          : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums font-bold ${
+                        isActive
+                          ? "bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300"
+                          : "bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Main Content */}
+      <div className="max-w-7xl mx-auto px-4 py-4 sm:py-5 space-y-4">
+        {/* Compact Filter & Format Bar */}
+        <div className="bg-white dark:bg-slate-900 rounded-xl p-2.5 sm:p-3 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+            {/* Sliding Format Toggle */}
+            <div className="relative w-full lg:w-[270px] grid grid-cols-2 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200/80 dark:border-slate-700/80 shrink-0 select-none">
               <div
-                className={`absolute top-1 bottom-1 rounded-lg sm:rounded-xl bg-white dark:bg-slate-900 shadow-xs ring-1 ring-black/5 dark:ring-white/10 transition-all duration-300 ease-out pointer-events-none ${
+                aria-hidden="true"
+                className={`absolute top-1 bottom-1 rounded-md bg-white dark:bg-slate-900 shadow-sm transition-all duration-200 ease-out motion-reduce:transition-none pointer-events-none ${
                   formatFilter === "tests"
                     ? "left-1 w-[calc(50%-4px)]"
                     : "left-[calc(50%+2px)] w-[calc(50%-4px)]"
                 }`}
               />
-
-              {/* Live Tests Tab */}
               <button
                 type="button"
-                onClick={() => setFormatFilter("tests")}
-                className={`relative z-10 flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors duration-200 ${
+                aria-pressed={formatFilter === "tests"}
+                onClick={() => handleFormatChange("tests")}
+                className={`relative z-10 min-h-[34px] flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   formatFilter === "tests"
-                    ? "text-indigo-600 dark:text-indigo-400 font-black"
+                    ? "text-indigo-700 dark:text-indigo-300"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
                 <Target
-                  className={`w-3.5 h-3.5 text-rose-500 shrink-0 transition-transform duration-200 ${formatFilter === "tests" ? "scale-110" : ""}`}
+                  className="w-3.5 h-3.5 text-rose-500 shrink-0"
+                  aria-hidden="true"
                 />
-                <span className="whitespace-nowrap">Live Tests</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-black shrink-0 transition-colors duration-200 ${
-                    formatFilter === "tests"
-                      ? "bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300"
-                      : "bg-slate-200/70 dark:bg-slate-700/60 text-slate-600 dark:text-slate-400"
-                  }`}
-                >
+                <span>Live Tests</span>
+                <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 rounded bg-slate-200/70 dark:bg-slate-700/70">
                   {formatCounts.tests}
                 </span>
               </button>
-
-              {/* Live Quizzes Tab */}
               <button
                 type="button"
-                onClick={() => setFormatFilter("quizzes")}
-                className={`relative z-10 flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors duration-200 ${
+                aria-pressed={formatFilter === "quizzes"}
+                onClick={() => handleFormatChange("quizzes")}
+                className={`relative z-10 min-h-[34px] flex items-center justify-center gap-1.5 px-2.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   formatFilter === "quizzes"
-                    ? "text-indigo-600 dark:text-indigo-400 font-black"
+                    ? "text-indigo-700 dark:text-indigo-300"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
                 <Zap
-                  className={`w-3.5 h-3.5 text-amber-500 shrink-0 transition-transform duration-200 ${formatFilter === "quizzes" ? "scale-110" : ""}`}
+                  className="w-3.5 h-3.5 text-amber-500 shrink-0"
+                  aria-hidden="true"
                 />
-                <span className="whitespace-nowrap">Live Quizzes</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-black shrink-0 transition-colors duration-200 ${
-                    formatFilter === "quizzes"
-                      ? "bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300"
-                      : "bg-slate-200/70 dark:bg-slate-700/60 text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  {formatCounts.quizzes}
+                <span>Quizzes</span>
+                <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 rounded bg-slate-200/70 dark:bg-slate-700/70">
+                  {mergedQuizCount}
                 </span>
               </button>
             </div>
 
-            {/* Search Bar + Exams Dropdown + Subjects Dropdown (Single Row on Mobile & Desktop) */}
-            <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0 w-full">
-              {/* Search Input */}
+            {/* Search + Filters + Refresh */}
+            <div className="flex items-center gap-2 flex-1 min-w-0">
               <div className="relative flex-1 min-w-0">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search
+                  className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
                 <input
-                  aria-label="Search live tests"
+                  aria-label="Search live tests and quizzes"
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search..."
-                  className="w-full pl-7 sm:pl-8 pr-6 sm:pr-7 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl sm:rounded-2xl text-[11px] sm:text-xs md:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+                  placeholder={
+                    formatFilter === "quizzes"
+                      ? "Search quizzes..."
+                      : "Search live tests..."
+                  }
+                  className="w-full min-h-[38px] pl-8 pr-8 py-1.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                 />
                 {searchQuery && (
                   <button
+                    type="button"
                     onClick={() => setSearchQuery("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
                     aria-label="Clear search"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
 
-              {/* Exams Dropdown */}
               <select
                 value={selectedExam}
                 onChange={(e) => setSelectedExam(e.target.value)}
-                className="max-w-[85px] sm:max-w-none sm:min-w-[120px] px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl sm:rounded-2xl text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer transition-all truncate shrink-0"
+                className="min-h-[38px] max-w-[100px] sm:max-w-none sm:min-w-[130px] px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer truncate shrink-0"
                 aria-label="Exams"
               >
                 {examOptions.map((opt) => (
@@ -947,11 +957,10 @@ export default function LiveTests() {
                 ))}
               </select>
 
-              {/* Subjects Dropdown */}
               <select
                 value={selectedSubject}
                 onChange={(e) => setSelectedSubject(e.target.value)}
-                className="max-w-[90px] sm:max-w-none sm:min-w-[120px] px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl sm:rounded-2xl text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer transition-all truncate shrink-0"
+                className="min-h-[38px] max-w-[100px] sm:max-w-none sm:min-w-[130px] px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer truncate shrink-0"
                 aria-label="Subjects"
               >
                 {subjectOptions.map((opt) => (
@@ -961,25 +970,21 @@ export default function LiveTests() {
                 ))}
               </select>
 
-              {/* Manual refresh button */}
               <button
                 type="button"
-                onClick={() => refetch()}
-                disabled={isLoading}
-                className="p-1.5 sm:p-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/90 dark:border-slate-700/80 rounded-xl sm:rounded-2xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all shrink-0 disabled:opacity-50"
-                title="Refresh live arena"
-                aria-label="Refresh live arena"
+                onClick={handleRefresh}
+                disabled={isLoading || loadingQuizzes}
+                className="min-w-[38px] min-h-[38px] flex items-center justify-center bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                title="Refresh"
+                aria-label="Refresh"
               >
-                {isLoading ? (
+                {isLoading || loadingQuizzes ? (
                   <Loader2
-                    className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin"
+                    className="w-4 h-4 animate-spin"
                     aria-hidden="true"
                   />
                 ) : (
-                  <RefreshCw
-                    className="w-3.5 h-3.5 sm:w-4 sm:h-4"
-                    aria-hidden="true"
-                  />
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -987,169 +992,96 @@ export default function LiveTests() {
         </div>
 
         {/* Loading Skeleton */}
-        {isLoading && allTests.length === 0 && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8 animate-pulse">
-            <div className="space-y-4">
-              <div className="h-8 bg-slate-200 dark:bg-slate-800 rounded-xl w-1/2 mb-4"></div>
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-44 bg-slate-200 dark:bg-slate-850 rounded-2xl border border-slate-200 dark:border-slate-800"
-                ></div>
-              ))}
-            </div>
-            <div className="space-y-4">
-              <div className="h-8 bg-slate-200 dark:bg-slate-800 rounded-xl w-1/2 mb-4"></div>
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-44 bg-slate-200 dark:bg-slate-850 rounded-2xl border border-slate-200 dark:border-slate-800"
-                ></div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Live Active Cards Section (Live Now) */}
-        {activeTab === "active" && (
-          <div className="space-y-6">
-            {displayedTests.length > 0 ? (
-              renderTwoColumnSection(displayedTests, {
-                onRegister: handleRegister,
-                isRegistered: (testId) => registeredTests.has(testId),
-                isRegistering: (testId) => registeringId === testId,
-              })
-            ) : (
-              <EmptyState
-                title="No Live Sessions Right Now"
-                desc="There are no live tests or quizzes ongoing at this moment. Check the upcoming schedule to register early, or browse past tests to review solutions and rankings."
-                onReset={() => {
-                  setSearchQuery("");
-                  setFormatFilter("tests");
-                  setSelectedExam("all");
-                  setSelectedSubject("all");
-                }}
-                onNavigate={() => setActiveTab("upcoming")}
-                ctaText="View Upcoming Schedule"
+        {showLoading ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading live tests and quizzes"
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+          >
+            <span className="sr-only">Loading...</span>
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={`lt-skel-${i}`}
+                className="h-40 rounded-xl border border-slate-200/80 dark:border-slate-800 skeleton-enhanced"
+                aria-hidden="true"
               />
-            )}
+            ))}
           </div>
-        )}
-
-        {/* Upcoming Schedule Section */}
-        {activeTab === "upcoming" && (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-600 text-white shadow-md shadow-indigo-600/20">
-                  <Calendar className="w-4 h-4" />
-                </span>
-                <div>
-                  <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                    Battle Calendar & Upcoming Schedule
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Scheduled live tests and speed quizzes. Register in advance
-                    for free slot reservation and start alerts.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {displayedTests.length > 0 ? (
-              renderTwoColumnSection(displayedTests, {
-                onRegister: handleRegister,
-                isRegistered: (testId) => registeredTests.has(testId),
-                isRegistering: (testId) => registeringId === testId,
-              })
-            ) : (
-              <EmptyState
-                title="No Upcoming Scheduled Sessions in this Filter"
-                desc="We could not find scheduled live tests or quizzes matching your filter. Check back soon for newly published exam schedules!"
-                onReset={() => {
-                  setSearchQuery("");
-                  setFormatFilter("tests");
-                  setSelectedExam("all");
-                  setSelectedSubject("all");
-                }}
-                onNavigate={() => setActiveTab("past")}
-                ctaText="View Past Tests"
-              />
-            )}
-          </div>
-        )}
-
-        {/* Past Tests & Results Section */}
-        {activeTab === "past" && (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-amber-500 text-white shadow-md shadow-amber-500/20">
-                  <Trophy className="w-4 h-4" />
-                </span>
-                <div>
-                  <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                    Past Tests & Results
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    View final ranks, topper scorecards, and review full
-                    step-by-step solutions for concluded events
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {displayedTests.length > 0 ? (
-              renderTwoColumnSection(displayedTests, {
-                showLeaderboardAndReview: true,
-              })
-            ) : (
-              <EmptyState
-                title="No Past Tests Found"
-                desc="Past completed tests and quizzes with rankings will appear here after live sessions conclude."
-                onReset={() => {
-                  setSearchQuery("");
-                  setFormatFilter("tests");
-                  setSelectedExam("all");
-                  setSelectedSubject("all");
-                }}
-                onNavigate={() => setActiveTab("active")}
-                ctaText="View Live Now"
-              />
-            )}
-          </div>
+        ) : displayedTests.length > 0 ? (
+          renderTwoColumnSection(displayedTests, {
+            ...(activeTab === "past"
+              ? { showLeaderboardAndReview: true }
+              : {
+                  onRegister: handleRegister,
+                  isRegistered: (testId) => registeredTests.has(testId),
+                  isRegistering: (testId) => registeringId === testId,
+                }),
+          })
+        ) : (
+          <EmptyState
+            title={
+              formatFilter === "quizzes"
+                ? activeTab === "upcoming"
+                  ? "No Upcoming Quizzes"
+                  : activeTab === "past"
+                    ? "No Past Quizzes"
+                    : "No Quizzes Found"
+                : activeTab === "upcoming"
+                  ? "No Upcoming Live Tests"
+                  : activeTab === "past"
+                    ? "No Past Live Tests"
+                    : "No Live Tests Right Now"
+            }
+            desc={
+              hasActiveFilters
+                ? "No sessions match your current filters."
+                : activeTab === "active"
+                  ? "Check Upcoming for scheduled sessions or switch tabs."
+                  : activeTab === "upcoming"
+                    ? "No scheduled sessions yet."
+                    : "Completed sessions will appear here."
+            }
+            onReset={hasActiveFilters ? handleResetFilters : null}
+            onNavigate={() =>
+              setActiveTab(activeTab === "active" ? "upcoming" : "active")
+            }
+            ctaText={activeTab === "active" ? "View Upcoming" : "View Live Now"}
+          />
         )}
       </div>
     </div>
   );
 }
 
-// Reusable Empty State Component
+// Compact Empty State Component
 function EmptyState({ title, desc, onReset, onNavigate, ctaText }) {
   return (
-    <div className="text-center py-7 sm:py-9 px-4 sm:px-6 bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800/80 shadow-xs max-w-xl mx-auto my-2">
-      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-3.5 sm:mb-4 border border-indigo-200/60 dark:border-indigo-800/60 shadow-2xs">
-        <Trophy className="w-7 h-7 sm:w-8 sm:h-8" />
+    <div className="text-center py-8 px-4 bg-white dark:bg-slate-900 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 max-w-lg mx-auto">
+      <div className="w-11 h-11 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-3 border border-indigo-200/60 dark:border-indigo-800/60">
+        <Trophy className="w-5 h-5" aria-hidden="true" />
       </div>
-      <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white mb-1.5 sm:mb-2">
+      <h2 className="text-base font-bold text-slate-900 dark:text-white mb-1">
         {title}
-      </h3>
-      <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed mb-5 max-w-md mx-auto">
+      </h2>
+      <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mb-4">
         {desc}
       </p>
-      <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-2">
         {onReset && (
           <button
+            type="button"
             onClick={onReset}
-            className="px-3.5 sm:px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+            className="min-h-[36px] px-3.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
           >
             Clear Filters
           </button>
         )}
         {onNavigate && ctaText && (
           <button
+            type="button"
             onClick={onNavigate}
-            className="px-4 sm:px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 active:scale-95 transition-all cursor-pointer"
+            className="min-h-[36px] px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
           >
             {ctaText}
           </button>

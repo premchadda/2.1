@@ -73,10 +73,7 @@ const Notifications = lazy(() => import("./pages/dashboard/Notifications"));
 const Achievements = lazy(() => import("./pages/dashboard/Achievements"));
 const ReferAndEarn = lazy(() => import("./pages/dashboard/ReferAndEarn"));
 const Settings = lazy(() => import("./pages/dashboard/Settings"));
-const AIStudyPlanner = lazy(() => import("./pages/dashboard/AIStudyPlanner"));
-const PerformanceInsights = lazy(
-  () => import("./pages/dashboard/PerformanceInsights"),
-);
+const LearningHub = lazy(() => import("./pages/dashboard/LearningHub"));
 
 // --- Exam Pages (lazy) ---
 const Exams = lazy(() => import("./pages/exams/Exams"));
@@ -120,7 +117,6 @@ const StudyMaterialChapter = lazy(
 const Videos = lazy(() => import("./pages/study/Videos"));
 const VideoDetail = lazy(() => import("./pages/study/VideoDetail"));
 const CurrentAffairs = lazy(() => import("./pages/study/CurrentAffairs"));
-const SpacedRepetition = lazy(() => import("./pages/study/SpacedRepetition"));
 
 // --- Community Pages (lazy) ---
 const Community = lazy(() => import("./pages/community/Community"));
@@ -226,16 +222,20 @@ const layoutRoutes = [
   createRoute("/login", <Login />),
   createRoute("/signup", <Signup />),
   createRoute("/dashboard", <Dashboard />, { protected: true }),
-  createRoute("/dashboard/ai-planner", <AIStudyPlanner />, { protected: true }),
-  createRoute("/ai-tutor", <AIStudyPlanner />, { protected: true }),
-  createRoute("/dashboard/insights", <PerformanceInsights />, {
+  createRoute("/dashboard/ai-planner", <LearningHub defaultTab="planner" />, {
+    protected: true,
+  }),
+  createRoute("/ai-tutor", <LearningHub defaultTab="planner" />, {
+    protected: true,
+  }),
+  createRoute("/dashboard/insights", <LearningHub defaultTab="insights" />, {
     protected: true,
     featureKey: "analytics",
   }),
   createRoute("/dashboard/rankings", <Leaderboard />, { protected: true }),
   createRoute("/test-series", <TestSeries />),
   createRoute("/tests", <TestSeries />),
-  createRoute("/live-tests", <LiveTests />),
+  createRoute("/live-tests", <LiveTests defaultFormat="tests" />),
   createRoute("/live", <Navigate to="/live-tests" replace />),
   createRoute("/pricing", <Navigate to="/pass" replace />),
   createRoute("/results", <Navigate to="/attempted-tests" replace />),
@@ -301,7 +301,9 @@ const layoutRoutes = [
   createRoute("/live-tests/:liveTestId/review", <LiveTestReview />, {
     protected: true,
   }),
-  createRoute("/spaced-repetition", <SpacedRepetition />, { protected: true }),
+  createRoute("/spaced-repetition", <LearningHub defaultTab="revision" />, {
+    protected: true,
+  }),
   createRoute("/current-affairs", <CurrentAffairs />, {
     pageKey: "currentAffairs",
   }),
@@ -333,7 +335,7 @@ const layoutRoutes = [
     protected: true,
   }),
   createRoute("/practice/:subpage", <PracticeLab />, { protected: true }),
-  createRoute("/quizzes", <TagPage tagProp="quizzes" />),
+  createRoute("/quizzes", <LiveTests defaultFormat="quizzes" />),
   createRoute("/blog", <Blog />),
   createRoute("/blog/:id", <BlogDetail />),
   createRoute("/community", <Community />, { pageKey: "doubtForum" }),

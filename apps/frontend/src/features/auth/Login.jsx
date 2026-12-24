@@ -68,7 +68,9 @@ function Login() {
   const [formError, setFormError] = useState("");
   const [platformStats, setPlatformStats] = useState({
     activeLearners: 0,
+    tests: 0,
     mockTests: 0,
+    questions: 0,
     satisfaction: null,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -93,7 +95,9 @@ function Login() {
         if (stats) {
           setPlatformStats({
             activeLearners: stats.activeLearners || 0,
+            tests: stats.tests || 0,
             mockTests: stats.mockTests || 0,
+            questions: stats.questions || 0,
             satisfaction: stats.satisfaction ?? null,
           });
         }
@@ -814,32 +818,48 @@ function Login() {
               className="text-white/80 text-lg animate-slide-up"
               style={{ animationDelay: "0.1s" }}
             >
-              Access {platformStats.mockTests} mock tests, previous year papers,
-              and live tests for SSC, Railway, and Banking exams.
+              Access {platformStats.mockTests.toLocaleString()} mock tests,
+              previous year papers, and live tests for SSC, Railway, and Banking
+              exams.
             </p>
             <div
               className="mt-8 flex justify-center gap-6 animate-slide-up"
               style={{ animationDelay: "0.2s" }}
             >
               <div className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
-                  {platformStats.activeLearners}
+                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                  {platformStats.activeLearners.toLocaleString()}
                 </div>
                 <div className="text-white/70 text-sm">Students</div>
               </div>
               <div className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
-                  {platformStats.mockTests}
+                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                  {(
+                    platformStats.tests || platformStats.mockTests
+                  ).toLocaleString()}
                 </div>
                 <div className="text-white/70 text-sm">Tests</div>
               </div>
               <div className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
-                  {platformStats.satisfaction != null
-                    ? `${Number(platformStats.satisfaction).toFixed(1)}⭐`
-                    : "—"}
-                </div>
-                <div className="text-white/70 text-sm">Rating</div>
+                {platformStats.satisfaction != null ? (
+                  <>
+                    <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                      {`${Number(platformStats.satisfaction).toFixed(1)}⭐`}
+                    </div>
+                    <div className="text-white/70 text-sm">Rating</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                      {platformStats.questions > 0
+                        ? platformStats.questions.toLocaleString()
+                        : "—"}
+                    </div>
+                    <div className="text-white/70 text-sm">
+                      {platformStats.questions > 0 ? "Questions" : "Rating"}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>

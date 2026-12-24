@@ -375,7 +375,7 @@ function Pass() {
           ondismiss: () => {
             setVerifying(false);
             setPurchaseLoading(null);
-            toast.info("Payment cancelled");
+            toast("Payment cancelled");
           },
         },
       };
@@ -594,11 +594,11 @@ function Pass() {
       </Helmet>
 
       {/* Hero Section with Animated Background */}
-      <AnimatedHero pageType="pass">
-        <div className="text-center px-2 sm:px-4 py-2 sm:py-4">
-          <div className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1 sm:py-1.5 bg-white/20 backdrop-blur-sm rounded-full mb-3 sm:mb-4 animate-shimmer">
-            <Crown className="w-4 h-4 text-amber-300" />
-            <span className="font-semibold text-xs sm:text-sm text-white">
+      <AnimatedHero pageType="pass" compact={true}>
+        <div className="text-center px-2 sm:px-4 py-0.5 sm:py-1">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/20 backdrop-blur-sm rounded-full mb-2 animate-shimmer">
+            <Crown className="w-3.5 h-3.5 text-amber-300" />
+            <span className="font-semibold text-[11px] sm:text-xs text-white">
               {proPass.isAdmin
                 ? "Admin Unlimited Access Active"
                 : isYearlyUser && proPass.isActive
@@ -609,7 +609,7 @@ function Pass() {
             </span>
           </div>
 
-          <h1 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-extrabold mb-2.5 sm:mb-4 animate-slide-up text-white tracking-tight">
+          <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold mb-1.5 animate-slide-up text-white tracking-tight">
             {proPass.isAdmin
               ? "Welcome, Administrator"
               : isTopTierUser
@@ -620,7 +620,7 @@ function Pass() {
           </h1>
 
           <p
-            className="text-white/80 text-xs sm:text-sm md:text-base max-w-xl mx-auto mb-4 sm:mb-6 animate-slide-up leading-relaxed"
+            className="text-white/80 text-xs sm:text-sm max-w-xl mx-auto mb-3 animate-slide-up leading-snug"
             style={{ animationDelay: "0.1s" }}
           >
             {proPass.isAdmin
@@ -632,7 +632,7 @@ function Pass() {
                   : "Get unlimited access to all tests, study materials, and premium features to crack your dream exam."}
           </p>
 
-          <div className="mt-4 sm:mt-6 flex flex-row items-center justify-center gap-2 sm:gap-4 w-full max-w-sm sm:max-w-none mx-auto">
+          <div className="mt-2.5 sm:mt-3 flex flex-row items-center justify-center gap-2 sm:gap-3 w-full max-w-sm sm:max-w-none mx-auto">
             {isTopTierUser ? (
               <>
                 <Link
@@ -671,7 +671,7 @@ function Pass() {
 
           {(platformStats.activeLearners > 0 ||
             platformStats.satisfaction != null) && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-white/80 text-xs font-semibold animate-slide-up">
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-white/80 text-[11px] sm:text-xs font-semibold animate-slide-up">
               {platformStats.activeLearners > 0 && (
                 <span className="inline-flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-white/70" />
@@ -978,7 +978,7 @@ function Pass() {
       )}
 
       {/* Pricing Cards Section */}
-      <div className="max-w-7xl mx-auto px-3py-6 sm:py-10">
+      <div className="max-w-7xl mx-auto px-3 py-6 sm:py-10">
         <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-center text-gray-900 dark:text-white mb-1.5 sm:mb-2">
           Choose Your Plan
         </h2>
@@ -1496,7 +1496,7 @@ function Pass() {
                     <span className="text-base sm:text-lg font-black text-purple-700 dark:text-purple-400">
                       ₹{finalPrice}
                     </span>
-                    {currentSelectedPlan.savingsPercent != null && (
+                    {currentSelectedPlan?.savingsPercent != null && (
                       <span className="text-xs text-gray-400 line-through ml-1">
                         ₹{currentSelectedPlan.originalPrice}
                       </span>

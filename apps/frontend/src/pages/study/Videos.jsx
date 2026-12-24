@@ -4,7 +4,6 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { getAccountStorageKey } from "../../shared/lib/accountStorage";
-import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import {
   Search,
@@ -611,15 +610,6 @@ function Videos() {
         />
         <meta property="og:type" content="website" />
       </Helmet>
-
-      {/* Breadcrumb */}
-      <div className="hidden sm:block bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5">
-          <Breadcrumb
-            items={[{ label: "Home", path: "/" }, { label: "Video Lectures" }]}
-          />
-        </div>
-      </div>
 
       {/* Hero */}
       <AnimatedHero pageType="videos" compact>

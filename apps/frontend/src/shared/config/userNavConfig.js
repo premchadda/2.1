@@ -19,11 +19,6 @@ import {
   Gift,
   Newspaper,
   Sparkles,
-  TrendingUp,
-  Brain,
-  Info,
-  Shield,
-  Mail,
 } from "lucide-react";
 
 /**
@@ -43,7 +38,7 @@ export const userNavSections = [
         color: "text-blue-500",
       },
       {
-        label: "Live Tests",
+        label: "Live Tests & Quizzes",
         path: "/live-tests",
         Icon: Radio,
         color: "text-red-500",
@@ -60,12 +55,6 @@ export const userNavSections = [
         path: "/practice",
         Icon: Target,
         color: "text-purple-500",
-      },
-      {
-        label: "Quizzes",
-        path: "/quizzes",
-        Icon: HelpCircle,
-        color: "text-yellow-500",
       },
       {
         label: "Attempted Tests",
@@ -126,22 +115,10 @@ export const userNavSections = [
 
 export const moreNavItems = [
   {
-    label: "AI Study Planner",
+    label: "AI Learning Hub",
     path: "/dashboard/ai-planner",
     Icon: Sparkles,
     color: "text-purple-500",
-  },
-  {
-    label: "Performance Insights",
-    path: "/dashboard/insights",
-    Icon: TrendingUp,
-    color: "text-indigo-500",
-  },
-  {
-    label: "Spaced Repetition",
-    path: "/spaced-repetition",
-    Icon: Brain,
-    color: "text-violet-500",
   },
   {
     label: "Achievements",
@@ -156,34 +133,16 @@ export const moreNavItems = [
     color: "text-emerald-500",
   },
   {
-    label: "Current Affairs",
+    label: "Current Affairs & Blog",
     path: "/current-affairs",
     Icon: Newspaper,
     color: "text-cyan-500",
   },
   {
-    label: "Blog & Articles",
-    path: "/blog",
-    Icon: FileText,
-    color: "text-rose-500",
-  },
-  {
-    label: "FAQ & Help",
+    label: "Help & Support",
     path: "/faq",
-    Icon: Info,
+    Icon: HelpCircle,
     color: "text-teal-500",
-  },
-  {
-    label: "About Trstprep",
-    path: "/about",
-    Icon: Shield,
-    color: "text-gray-400",
-  },
-  {
-    label: "Contact Support",
-    path: "/contact",
-    Icon: Mail,
-    color: "text-slate-400",
   },
 ];
 
@@ -192,7 +151,7 @@ export const topBarNavCategories = [
     title: "Tests & Practice",
     items: [
       {
-        label: "Live Tests",
+        label: "Live Tests & Quizzes",
         path: "/live-tests",
         Icon: Radio,
         color: "text-red-500",
@@ -211,12 +170,6 @@ export const topBarNavCategories = [
         color: "text-green-500",
       },
       {
-        label: "Quizzes",
-        path: "/quizzes",
-        Icon: HelpCircle,
-        color: "text-yellow-500",
-      },
-      {
         label: "Attempted Tests",
         path: "/attempted-tests",
         Icon: ClipboardCheck,
@@ -228,22 +181,10 @@ export const topBarNavCategories = [
     title: "AI & Insights",
     items: [
       {
-        label: "AI Study Planner",
+        label: "AI Learning Hub",
         path: "/dashboard/ai-planner",
         Icon: Sparkles,
         color: "text-purple-500",
-      },
-      {
-        label: "Performance Insights",
-        path: "/dashboard/insights",
-        Icon: TrendingUp,
-        color: "text-indigo-500",
-      },
-      {
-        label: "Spaced Repetition",
-        path: "/spaced-repetition",
-        Icon: Brain,
-        color: "text-violet-500",
       },
       {
         label: "Analysis",
@@ -309,34 +250,16 @@ export const topBarSecondaryItems = [
     color: "text-emerald-500",
   },
   {
-    label: "Current Affairs",
+    label: "Current Affairs & Blog",
     path: "/current-affairs",
     Icon: Newspaper,
     color: "text-cyan-500",
   },
   {
-    label: "Blog",
-    path: "/blog",
-    Icon: FileText,
-    color: "text-rose-500",
-  },
-  {
-    label: "FAQ",
+    label: "Help & Support",
     path: "/faq",
-    Icon: Info,
+    Icon: HelpCircle,
     color: "text-teal-500",
-  },
-  {
-    label: "About",
-    path: "/about",
-    Icon: Shield,
-    color: "text-blue-500",
-  },
-  {
-    label: "Contact",
-    path: "/contact",
-    Icon: Mail,
-    color: "text-indigo-500",
   },
 ];
 

@@ -67,14 +67,24 @@ const typeConfig = {
   },
 };
 
-function AIStudyPlanner() {
+export function AIStudyPlannerPanel({ embedded = false }) {
   const { user } = useAuth();
   const userId = user?.id ?? user?._id;
   const accountKey = userId == null ? null : String(userId);
-  return <PlannerView key={accountKey ?? "guest"} accountKey={accountKey} />;
+  return (
+    <PlannerView
+      key={accountKey ?? "guest"}
+      accountKey={accountKey}
+      embedded={embedded}
+    />
+  );
 }
 
-function PlannerView({ accountKey }) {
+function AIStudyPlanner() {
+  return <AIStudyPlannerPanel embedded={false} />;
+}
+
+function PlannerView({ accountKey, embedded = false }) {
   const _queryClient = useQueryClient();
   const today = new Date();
   // Use local date components to avoid UTC midnight mismatch in non-UTC timezones
@@ -392,36 +402,52 @@ function PlannerView({ accountKey }) {
     );
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-24 md:pb-8">
-      <Helmet>
-        <title>AI Study Planner | Trstprep</title>
-        <meta
-          name="description"
-          content="Build a personalized weekly study schedule with AI recommendations, weak-topic drills, and live mentor chat."
-        />
-      </Helmet>
+    <div
+      className={
+        embedded
+          ? "space-y-4"
+          : "min-h-screen bg-gray-50 dark:bg-gray-900 pb-24 md:pb-8"
+      }
+    >
+      {!embedded && (
+        <>
+          <Helmet>
+            <title>AI Study Planner | Trstprep</title>
+            <meta
+              name="description"
+              content="Build a personalized weekly study schedule with AI recommendations, weak-topic drills, and live mentor chat."
+            />
+          </Helmet>
 
-      <AnimatedHero pageType="dashboard" compact>
-        <div className="flex items-center gap-3">
-          <Link
-            to="/dashboard"
-            aria-label="Back to Dashboard"
-            className="min-w-[40px] min-h-[40px] w-10 h-10 flex items-center justify-center rounded-xl bg-white/15 dark:bg-white/10 hover:bg-white/25 dark:hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5 text-white" aria-hidden="true" />
-          </Link>
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
-              AI Study Planner
-            </h1>
-            <p className="text-purple-100 text-xs sm:text-sm mt-0.5 sm:mt-1">
-              Personalized weekly schedule powered by AI
-            </p>
-          </div>
-        </div>
-      </AnimatedHero>
+          <AnimatedHero pageType="dashboard" compact>
+            <div className="flex items-center gap-3">
+              <Link
+                to="/dashboard"
+                aria-label="Back to Dashboard"
+                className="min-w-[40px] min-h-[40px] w-10 h-10 flex items-center justify-center rounded-xl bg-white/15 dark:bg-white/10 hover:bg-white/25 dark:hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5 text-white" aria-hidden="true" />
+              </Link>
+              <div className="min-w-0">
+                <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
+                  AI Study Planner
+                </h1>
+                <p className="text-purple-100 text-xs sm:text-sm mt-0.5 sm:mt-1">
+                  Personalized weekly schedule powered by AI
+                </p>
+              </div>
+            </div>
+          </AnimatedHero>
+        </>
+      )}
 
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 -mt-4 relative z-20">
+      <div
+        className={
+          embedded
+            ? "relative z-10"
+            : "max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 -mt-4 relative z-20"
+        }
+      >
         <ScrollReveal>
           {/* Week Navigation */}
           <Card variant="elevated" className="mb-5 sm:mb-6">

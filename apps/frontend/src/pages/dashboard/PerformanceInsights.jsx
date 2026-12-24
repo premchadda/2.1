@@ -45,7 +45,7 @@ const TIMEFRAME_MAP = {
   "All Time": "all",
 };
 
-function PerformanceInsights() {
+export function PerformanceInsightsPanel({ embedded = false }) {
   const { user } = useAuth();
   const userId = user?.id ?? user?._id;
   const accountKey = userId == null ? null : String(userId);
@@ -236,36 +236,52 @@ function PerformanceInsights() {
   }));
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-24 md:pb-8">
-      <Helmet>
-        <title>Performance Insights | Trstprep</title>
-        <meta
-          name="description"
-          content="Detailed performance breakdown, exam readiness cutoff predictor, weak areas, and AI-powered study recommendations."
-        />
-      </Helmet>
+    <div
+      className={
+        embedded
+          ? "space-y-4"
+          : "min-h-screen bg-gray-50 dark:bg-gray-900 pb-24 md:pb-8"
+      }
+    >
+      {!embedded && (
+        <>
+          <Helmet>
+            <title>Performance Insights | Trstprep</title>
+            <meta
+              name="description"
+              content="Detailed performance breakdown, exam readiness cutoff predictor, weak areas, and AI-powered study recommendations."
+            />
+          </Helmet>
 
-      <AnimatedHero pageType="analysis" compact>
-        <div className="flex items-center gap-3">
-          <Link
-            to="/dashboard"
-            aria-label="Back to Dashboard"
-            className="min-w-[40px] min-h-[40px] w-10 h-10 flex items-center justify-center rounded-xl bg-white/15 dark:bg-white/10 hover:bg-white/25 dark:hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5 text-white" aria-hidden="true" />
-          </Link>
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
-              Performance Insights
-            </h1>
-            <p className="text-blue-100 text-xs sm:text-sm mt-0.5 sm:mt-1">
-              Detailed analysis of your preparation progress
-            </p>
-          </div>
-        </div>
-      </AnimatedHero>
+          <AnimatedHero pageType="analysis" compact>
+            <div className="flex items-center gap-3">
+              <Link
+                to="/dashboard"
+                aria-label="Back to Dashboard"
+                className="min-w-[40px] min-h-[40px] w-10 h-10 flex items-center justify-center rounded-xl bg-white/15 dark:bg-white/10 hover:bg-white/25 dark:hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5 text-white" aria-hidden="true" />
+              </Link>
+              <div className="min-w-0">
+                <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white">
+                  Performance Insights
+                </h1>
+                <p className="text-blue-100 text-xs sm:text-sm mt-0.5 sm:mt-1">
+                  Detailed analysis of your preparation progress
+                </p>
+              </div>
+            </div>
+          </AnimatedHero>
+        </>
+      )}
 
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 -mt-4 relative z-20">
+      <div
+        className={
+          embedded
+            ? "relative z-10"
+            : "max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 -mt-4 relative z-20"
+        }
+      >
         {/* Timeframe Filter */}
         <ScrollReveal>
           <Card variant="elevated" size="md" className="mb-5 sm:mb-6">
@@ -758,6 +774,10 @@ function EmptyHint({ icon: Icon, message }) {
       </Link>
     </div>
   );
+}
+
+function PerformanceInsights() {
+  return <PerformanceInsightsPanel embedded={false} />;
 }
 
 export default PerformanceInsights;

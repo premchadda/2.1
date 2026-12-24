@@ -7,7 +7,6 @@ import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
 import { getExamCategories } from "../../shared/lib/dataService";
 import api from "../../shared/lib/api";
-import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { toast } from "react-hot-toast";
 import {
   Bell,
@@ -388,18 +387,6 @@ function ExamUpdates() {
         </div>
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 relative z-10">
-          <div className="hidden sm:block mb-8">
-            <Breadcrumb
-              items={[
-                { label: "Exams", path: "/exams" },
-                { label: exam?.category || "Category", path: "/exams" },
-                { label: exam?.title || examId, path: `/exam/${examId}` },
-                { label: "Updates" },
-              ]}
-              light
-            />
-          </div>
-
           <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6">
             <div className="animate-slide-in-right">
               <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-white/10 backdrop-blur-md rounded-full border border-white/20 text-sm font-semibold mb-5 shadow-sm">

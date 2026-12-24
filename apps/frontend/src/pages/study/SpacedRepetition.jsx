@@ -508,7 +508,7 @@ function RevisionPlanCard({ plan, loading }) {
 /**
  * Main SpacedRepetition Page Component
  */
-export default function SpacedRepetition() {
+export function SpacedRepetitionPanel({ embedded = false }) {
   const [dueCards, setDueCards] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -619,56 +619,110 @@ export default function SpacedRepetition() {
       : 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-gray-900 pb-24 md:pb-8 page-transition fade-in">
-      <Helmet>
-        <title>Spaced Repetition | Trstprep</title>
-        <meta
-          name="description"
-          content="Smart active recall with spaced repetition — review questions at optimal cognitive intervals."
-        />
-      </Helmet>
+    <div
+      className={
+        embedded
+          ? "space-y-4"
+          : "min-h-screen bg-slate-50 dark:bg-gray-900 pb-24 md:pb-8 page-transition fade-in"
+      }
+    >
+      {!embedded ? (
+        <>
+          <Helmet>
+            <title>Spaced Repetition | Trstprep</title>
+            <meta
+              name="description"
+              content="Smart active recall with spaced repetition — review questions at optimal cognitive intervals."
+            />
+          </Helmet>
 
-      {/* Hero Header */}
-      <AnimatedHero pageType="dashboard">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/20 dark:bg-white/15 backdrop-blur-md flex items-center justify-center text-white shadow-lg shrink-0">
-              <Brain className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl sm:text-2xl md:text-3xl font-black text-white">
-                  Spaced Repetition
-                </h1>
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20 dark:bg-white/15 text-white backdrop-blur-xs border border-white/20">
-                  <Zap className="w-2.5 h-2.5" aria-hidden="true" />
-                  SM-2 Active Recall
-                </span>
+          {/* Hero Header */}
+          <AnimatedHero pageType="dashboard">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/20 dark:bg-white/15 backdrop-blur-md flex items-center justify-center text-white shadow-lg shrink-0">
+                  <Brain className="w-6 h-6 sm:w-7 sm:h-7" aria-hidden="true" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-xl sm:text-2xl md:text-3xl font-black text-white">
+                      Spaced Repetition
+                    </h1>
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/20 dark:bg-white/15 text-white backdrop-blur-xs border border-white/20">
+                      <Zap className="w-2.5 h-2.5" aria-hidden="true" />
+                      SM-2 Active Recall
+                    </span>
+                  </div>
+                  <p className="text-purple-100 text-xs sm:text-sm mt-0.5 font-medium">
+                    Review at optimal intervals for lasting memory retention
+                  </p>
+                </div>
               </div>
-              <p className="text-purple-100 text-xs sm:text-sm mt-0.5 font-medium">
-                Review at optimal intervals for lasting memory retention
+
+              <button
+                type="button"
+                onClick={generatePlan}
+                disabled={planLoading}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white/20 dark:bg-white/15 hover:bg-white/30 dark:hover:bg-white/25 backdrop-blur-md text-white text-xs sm:text-sm font-bold rounded-xl border border-white/25 shadow-xs transition-all motion-reduce:transition-none disabled:opacity-50 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                {planLoading ? (
+                  <RefreshCw
+                    className="w-4 h-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{planLoading ? "Analyzing..." : "Generate AI Plan"}</span>
+              </button>
+            </div>
+          </AnimatedHero>
+        </>
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-gray-200/80 dark:border-slate-800 rounded-xl px-4 py-3 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-lg bg-violet-50 dark:bg-violet-950/60 border border-violet-200/70 dark:border-violet-800/60 flex items-center justify-center shrink-0">
+              <Zap
+                className="w-4 h-4 text-violet-600 dark:text-violet-400"
+                aria-hidden="true"
+              />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-gray-900 dark:text-white">
+                SM-2 Active Recall Queue
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Press Space to reveal, 1 for Needs Review, 2 for Know It
               </p>
             </div>
           </div>
-
           <button
             type="button"
             onClick={generatePlan}
             disabled={planLoading}
-            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white/20 dark:bg-white/15 hover:bg-white/30 dark:hover:bg-white/25 backdrop-blur-md text-white text-xs sm:text-sm font-bold rounded-xl border border-white/25 shadow-xs transition-all motion-reduce:transition-none disabled:opacity-50 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors motion-reduce:transition-none disabled:opacity-50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
           >
             {planLoading ? (
-              <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
+              <RefreshCw
+                className="w-3.5 h-3.5 animate-spin"
+                aria-hidden="true"
+              />
             ) : (
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span>{planLoading ? "Analyzing..." : "Generate AI Plan"}</span>
           </button>
         </div>
-      </AnimatedHero>
+      )}
 
       {/* Body Content Container */}
-      <div className="max-w-5xl mx-auto px-3 sm:px-4 -mt-5 sm:-mt-6 relative z-10 space-y-4 sm:space-y-6">
+      <div
+        className={
+          embedded
+            ? "space-y-4 sm:space-y-5"
+            : "max-w-5xl mx-auto px-3 sm:px-4 -mt-5 sm:-mt-6 relative z-10 space-y-4 sm:space-y-6"
+        }
+      >
         {/* Compact Responsive Stats Bar */}
         <StatsBar stats={stats} />
 
@@ -939,4 +993,8 @@ export default function SpacedRepetition() {
       </div>
     </div>
   );
+}
+
+export default function SpacedRepetition() {
+  return <SpacedRepetitionPanel embedded={false} />;
 }
