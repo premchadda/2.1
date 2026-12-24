@@ -65,36 +65,44 @@ router.get("/performance", async (req, res) => {
   }
 });
 
-router.get("/weak-topics", async (req, res) => {
-  try {
-    const minAttempts = Number(req.query.minAttempts || 3);
-    const limit = Number(req.query.limit || 10);
-    const data = await analyticsService.getUserWeakTopics(req.user.id, {
-      minAttempts,
-      limit,
-    });
-    res.json({ success: true, data });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
+router.get(
+  "/weak-topics",
+  responseCache("intelligence-weak-topics", 60),
+  async (req, res) => {
+    try {
+      const minAttempts = Number(req.query.minAttempts || 3);
+      const limit = Number(req.query.limit || 10);
+      const data = await analyticsService.getUserWeakTopics(req.user.id, {
+        minAttempts,
+        limit,
+      });
+      res.json({ success: true, data });
+    } catch (error) {
+      res
+        .status(500)
+        .json({ success: false, message: sanitizeErrorMessage(error) });
+    }
+  },
+);
 
-router.get("/recommendations", async (req, res) => {
-  try {
-    const limit = Number(req.query.limit || 6);
-    const data = await recommendationService.getRecommendationsForUser(
-      req.user.id,
-      { limit },
-    );
-    res.json({ success: true, data });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
+router.get(
+  "/recommendations",
+  responseCache("intelligence-recommendations", 60),
+  async (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 6);
+      const data = await recommendationService.getRecommendationsForUser(
+        req.user.id,
+        { limit },
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      res
+        .status(500)
+        .json({ success: false, message: sanitizeErrorMessage(error) });
+    }
+  },
+);
 
 router.get("/rank-prediction", async (req, res) => {
   try {

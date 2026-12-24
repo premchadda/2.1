@@ -7,10 +7,24 @@ try {
 }
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Pool } from "pg";
+import pg, { Pool } from "pg";
 import dotenv from "dotenv";
 
 dotenv.config();
+
+// PostgreSQL runs with TimeZone=UTC, so `timestamp without time zone` (OID 1114)
+// stores UTC wall-clock values. node-pg's default parser interprets them in the
+// Node host's local timezone (e.g. Asia/Calcutta UTC+05:30), shifting every read
+// back by 5h30m and causing brand-new test attempts to expire immediately with
+// HTTP 409 TEST_EXPIRED. Parse OID 1114 explicitly as UTC.
+const PG_TIMESTAMP_OID = 1114;
+pg.types.setTypeParser(PG_TIMESTAMP_OID, (value) => {
+  if (value === null || value === undefined) return value;
+  const text = String(value).trim();
+  if (!text) return null;
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(text)) return new Date(text);
+  return new Date(`${text.replace(" ", "T")}Z`);
+});
 
 const parsePositiveInt = (value, fallback) => {
   const parsed = Number.parseInt(value, 10);

@@ -36,6 +36,7 @@ const invalidateCategoryCaches = async () => {
     invalidateResponseCache("admin-test-categories"),
     invalidateResponseCache("test-categories"),
     invalidateResponseCache("test-categories-tree"),
+    invalidateResponseCache("test-categories-roots"),
     invalidateResponseCache("exam-categories"),
     invalidateResponseCache("admin-test-series-list"),
     invalidateCurriculumCaches(),

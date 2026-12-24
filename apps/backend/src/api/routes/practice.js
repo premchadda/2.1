@@ -701,10 +701,16 @@ async function bumpStreak(
  */
 let _practiceTreeCache = null;
 let _practiceTreeCacheExpires = 0;
+let _practiceTreeInFlight = null;
+const _practiceSubjectsCache = new Map();
+const _practiceSubjectsInFlight = new Map();
 
 registerPracticeCacheReset(() => {
   _practiceTreeCache = null;
   _practiceTreeCacheExpires = 0;
+  _practiceTreeInFlight = null;
+  _practiceSubjectsCache.clear();
+  _practiceSubjectsInFlight.clear();
 });
 
 router.get(
@@ -720,11 +726,12 @@ router.get(
         });
       }
 
-      // Practice question counts per topic_id
-      // Curriculum metadata is independent of the question aggregate, so run
-      // both reads together. The old implementation did four serial queries.
-      const [qCounts, curriculum] = await Promise.all([
-        pool.query(`
+      if (!_practiceTreeInFlight) {
+        // Curriculum metadata is independent of the question aggregate, so run
+        // both reads together via the read pool and share one in-flight load.
+        _practiceTreeInFlight = (async () => {
+          const [qCounts, curriculum] = await Promise.all([
+            readQuery(`
         SELECT q.topic_id AS topic_id, COUNT(*)::int AS c,
                SUM(CASE WHEN LOWER(q.difficulty)='easy' THEN 1 ELSE 0 END)::int AS easy,
                SUM(CASE WHEN LOWER(q.difficulty)='medium' THEN 1 ELSE 0 END)::int AS medium,
@@ -736,7 +743,7 @@ router.get(
           AND q.topic_id IS NOT NULL
         GROUP BY q.topic_id
       `),
-        pool.query(`
+            readQuery(`
         SELECT s.id AS subject_id, s.name AS subject_title, s.slug AS subject_slug, s.color,
                c.id AS chapter_id, c.title AS chapter_title, c.slug AS chapter_slug,
                t.id AS topic_id, t.name AS topic_name, t.slug AS topic_slug
@@ -753,90 +760,96 @@ router.get(
           AND (s.is_deleted = false OR s.is_deleted IS NULL)
         ORDER BY s.sort_order, s.name, c.order_index, c.title, t.order_index, t.name
       `),
-      ]);
-      const topicMap = {};
-      for (const r of qCounts.rows) {
-        topicMap[r.topic_id] = {
-          count: r.c,
-          easy: r.easy,
-          medium: r.medium,
-          hard: r.hard,
-        };
-      }
+          ]);
+          const topicMap = {};
+          for (const r of qCounts.rows) {
+            topicMap[r.topic_id] = {
+              count: r.c,
+              easy: r.easy,
+              medium: r.medium,
+              hard: r.hard,
+            };
+          }
 
-      if (!Object.keys(topicMap).length) {
-        return res.json({ success: true, data: { subjects: [] } });
-      }
+          if (!Object.keys(topicMap).length) {
+            return [];
+          }
 
-      // Build nested tree
-      const subjectsById = {};
-      const chaptersBySubject = {};
-      const topicsByChapter = {};
-      for (const row of curriculum.rows) {
-        if (
-          !topicMap[row.topic_id] ||
-          !isCurriculumSubject({
-            slug: row.subject_slug,
-            title: row.subject_title,
-          })
-        )
-          continue;
-        if (!subjectsById[row.subject_id]) {
-          subjectsById[row.subject_id] = {
-            id: row.subject_id,
-            title: row.subject_title,
-            slug: row.subject_slug,
-            color: row.color,
-          };
-        }
-        if (!chaptersBySubject[row.subject_id])
-          chaptersBySubject[row.subject_id] = {};
-        if (!chaptersBySubject[row.subject_id][row.chapter_id]) {
-          chaptersBySubject[row.subject_id][row.chapter_id] = {
-            id: row.chapter_id,
-            title: row.chapter_title,
-            slug: row.chapter_slug,
-          };
-        }
-        if (!topicsByChapter[row.chapter_id])
-          topicsByChapter[row.chapter_id] = [];
-        topicsByChapter[row.chapter_id].push({
-          id: row.topic_id,
-          name: row.topic_name,
-          slug: row.topic_slug,
+          // Build nested tree
+          const subjectsById = {};
+          const chaptersBySubject = {};
+          const topicsByChapter = {};
+          for (const row of curriculum.rows) {
+            if (
+              !topicMap[row.topic_id] ||
+              !isCurriculumSubject({
+                slug: row.subject_slug,
+                title: row.subject_title,
+              })
+            )
+              continue;
+            if (!subjectsById[row.subject_id]) {
+              subjectsById[row.subject_id] = {
+                id: row.subject_id,
+                title: row.subject_title,
+                slug: row.subject_slug,
+                color: row.color,
+              };
+            }
+            if (!chaptersBySubject[row.subject_id])
+              chaptersBySubject[row.subject_id] = {};
+            if (!chaptersBySubject[row.subject_id][row.chapter_id]) {
+              chaptersBySubject[row.subject_id][row.chapter_id] = {
+                id: row.chapter_id,
+                title: row.chapter_title,
+                slug: row.chapter_slug,
+              };
+            }
+            if (!topicsByChapter[row.chapter_id])
+              topicsByChapter[row.chapter_id] = [];
+            topicsByChapter[row.chapter_id].push({
+              id: row.topic_id,
+              name: row.topic_name,
+              slug: row.topic_slug,
+            });
+          }
+
+          const built = Object.values(subjectsById)
+            .map((s) => ({
+              id: s.id,
+              name: s.title,
+              slug: s.slug,
+              color: s.color,
+              chapters: Object.values(chaptersBySubject[s.id] || {})
+                .map((c) => ({
+                  id: c.id,
+                  name: c.title,
+                  slug: c.slug,
+                  topics: (topicsByChapter[c.id] || [])
+                    .map((t) => ({
+                      id: t.id,
+                      name: t.name,
+                      slug: t.slug,
+                      questionCount: topicMap[t.id]?.count || 0,
+                      easy: topicMap[t.id]?.easy || 0,
+                      medium: topicMap[t.id]?.medium || 0,
+                      hard: topicMap[t.id]?.hard || 0,
+                    }))
+                    .filter((t) => t.questionCount > 0),
+                }))
+                .filter((c) => c.topics.length > 0),
+            }))
+            .filter((s) => s.chapters.length > 0);
+
+          _practiceTreeCache = built;
+          _practiceTreeCacheExpires = Date.now() + 5 * 60 * 1000;
+          return built;
+        })().finally(() => {
+          _practiceTreeInFlight = null;
         });
       }
 
-      const tree = Object.values(subjectsById)
-        .map((s) => ({
-          id: s.id,
-          name: s.title,
-          slug: s.slug,
-          color: s.color,
-          chapters: Object.values(chaptersBySubject[s.id] || {})
-            .map((c) => ({
-              id: c.id,
-              name: c.title,
-              slug: c.slug,
-              topics: (topicsByChapter[c.id] || [])
-                .map((t) => ({
-                  id: t.id,
-                  name: t.name,
-                  slug: t.slug,
-                  questionCount: topicMap[t.id]?.count || 0,
-                  easy: topicMap[t.id]?.easy || 0,
-                  medium: topicMap[t.id]?.medium || 0,
-                  hard: topicMap[t.id]?.hard || 0,
-                }))
-                .filter((t) => t.questionCount > 0),
-            }))
-            .filter((c) => c.topics.length > 0),
-        }))
-        .filter((s) => s.chapters.length > 0);
-
-      _practiceTreeCache = tree;
-      _practiceTreeCacheExpires = Date.now() + 5 * 60 * 1000;
-
+      const tree = await _practiceTreeInFlight;
       res.json({ success: true, data: { subjects: tree } });
     } catch (err) {
       logger.error("GET /api/practice/tree error:", err);
@@ -862,10 +875,19 @@ router.get(
     try {
       // Both old queries scanned questions independently. Materialise the
       // active question projection once and derive subject/chapter totals from
-      // it in one read-pool round trip.
-      const isProUser = EntitlementService.isPro(req.user);
-      const catalogRes = await readQuery(
-        `
+      // it in one read-pool round trip, cached per entitlement tier (Pro/Free)
+      // so concurrent/different users never repeat the 52k-row scan.
+      const isProUser = Boolean(EntitlementService.isPro(req.user));
+      const cached = _practiceSubjectsCache.get(isProUser);
+      if (cached && Date.now() < cached.expiresAt) {
+        return res.json({ success: true, data: { subjects: cached.subjects } });
+      }
+
+      let load = _practiceSubjectsInFlight.get(isProUser);
+      if (!load) {
+        load = (async () => {
+          const catalogRes = await readQuery(
+            `
       WITH active_questions AS MATERIALIZED (
         SELECT subject_id, chapter_id, topic_id
         FROM questions q
@@ -916,40 +938,53 @@ router.get(
 
       ORDER BY row_type, sort_order NULLS LAST, order_index NULLS LAST, title
     `,
-        [isProUser],
-      );
+            [isProUser],
+          );
 
-      const chaptersBySubject = {};
-      const subjectsRes = [];
-      for (const row of catalogRes.rows) {
-        if (row.row_type === "subject") {
-          if (isCurriculumSubject(row)) subjectsRes.push(row);
-          continue;
-        }
-        const c = row;
-        const key = c.subject_id;
-        if (!chaptersBySubject[key]) chaptersBySubject[key] = [];
-        chaptersBySubject[key].push({
-          id: c.id,
-          title: c.title,
-          slug: c.slug,
-          count: c.question_count || 0,
-          badge: (c.question_count || 0) > 30 ? "High Yield" : "Core Concept",
-          tag: (c.question_count || 0) > 50 ? "Most Asked" : "Essential",
+          const chaptersBySubject = {};
+          const subjectsRes = [];
+          for (const row of catalogRes.rows) {
+            if (row.row_type === "subject") {
+              if (isCurriculumSubject(row)) subjectsRes.push(row);
+              continue;
+            }
+            const c = row;
+            const key = c.subject_id;
+            if (!chaptersBySubject[key]) chaptersBySubject[key] = [];
+            chaptersBySubject[key].push({
+              id: c.id,
+              title: c.title,
+              slug: c.slug,
+              count: c.question_count || 0,
+              badge:
+                (c.question_count || 0) > 30 ? "High Yield" : "Core Concept",
+              tag: (c.question_count || 0) > 50 ? "Most Asked" : "Essential",
+            });
+          }
+
+          const built = subjectsRes.map((s) => ({
+            id: s.id,
+            title: s.title,
+            label: s.title,
+            slug: s.slug,
+            icon: s.icon || "📚",
+            color: s.color || "indigo",
+            questionCount: s.question_count || 0,
+            chapters: chaptersBySubject[s.id] || [],
+          }));
+
+          _practiceSubjectsCache.set(isProUser, {
+            subjects: built,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          });
+          return built;
+        })().finally(() => {
+          _practiceSubjectsInFlight.delete(isProUser);
         });
+        _practiceSubjectsInFlight.set(isProUser, load);
       }
 
-      const subjects = subjectsRes.map((s) => ({
-        id: s.id,
-        title: s.title,
-        label: s.title,
-        slug: s.slug,
-        icon: s.icon || "📚",
-        color: s.color || "indigo",
-        questionCount: s.question_count || 0,
-        chapters: chaptersBySubject[s.id] || [],
-      }));
-
+      const subjects = await load;
       res.json({ success: true, data: { subjects } });
     } catch (err) {
       logger.error("GET /api/practice/subjects error:", err);

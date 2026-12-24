@@ -464,23 +464,27 @@ router.put("/:id/member/:memberId/role", protect, async (req, res) => {
 // @access  Private
 router.get("/my", protect, async (req, res) => {
   try {
-    const members = await dbHelpers.find("studyGroupMembers", {
-      userId: req.user.id,
-      isActive: { $ne: false },
-    });
-    const groupIds = members.map((m) => m.groupId);
-
-    const groups = await Promise.all(
-      groupIds.map(async (groupId) => {
-        const group = await dbHelpers.findById("studyGroups", groupId);
-        const member = members.find((m) => idsMatch(m.groupId, groupId));
-        return group ? { ...group, role: member?.role } : null;
-      }),
+    // Single JOIN replaces the previous N+1 (members lookup + 1 query per group),
+    // which paid BEGIN + SET LOCAL + SELECT + COMMIT for every group.
+    const { rows } = await pool.query(
+      `SELECT g.*, m.role AS member_role
+         FROM study_group_members m
+         JOIN study_groups g ON g.id = m.group_id
+        WHERE m.user_id = $1
+          AND m.is_active IS NOT FALSE
+          AND COALESCE(g.is_deleted, false) = false
+          AND COALESCE(g.is_active, true) = true`,
+      [req.user.id],
     );
+
+    const groups = rows.map(({ member_role: memberRole, ...groupRow }) => ({
+      ...dbHelpers.toCamel(groupRow),
+      role: memberRole,
+    }));
 
     res.json({
       success: true,
-      data: groups.filter(Boolean),
+      data: groups,
     });
   } catch (error) {
     res
@@ -1041,12 +1045,10 @@ router.post("/duels/create", protect, async (req, res) => {
     });
     const duelSize = 5;
     if (candidates.length < duelSize) {
-      return res
-        .status(422)
-        .json({
-          success: false,
-          message: "Not enough published practice questions for this subject.",
-        });
+      return res.status(422).json({
+        success: false,
+        message: "Not enough published practice questions for this subject.",
+      });
     }
     for (let i = 0; i < duelSize; i += 1) {
       const j = randomInt(i, candidates.length);

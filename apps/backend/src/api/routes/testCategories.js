@@ -75,24 +75,28 @@ router.get(
 );
 
 // Get root categories only (public endpoint)
-router.get("/roots", async (req, res) => {
-  try {
-    const { examCategory } = req.query;
-    const categories = examCategory
-      ? await TestCategory.findRoots(examCategory)
-      : await TestCategory.findByParent(null);
-    categories.sort(
-      (a, b) =>
-        (a.displayOrder ?? a.display_order ?? 0) -
-        (b.displayOrder ?? b.display_order ?? 0),
-    );
-    res.json({ success: true, data: categories });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
+router.get(
+  "/roots",
+  responseCache("test-categories-roots", 600, { userScoped: false }),
+  async (req, res) => {
+    try {
+      const { examCategory } = req.query;
+      const categories = examCategory
+        ? await TestCategory.findRoots(examCategory)
+        : await TestCategory.findByParent(null);
+      categories.sort(
+        (a, b) =>
+          (a.displayOrder ?? a.display_order ?? 0) -
+          (b.displayOrder ?? b.display_order ?? 0),
+      );
+      res.json({ success: true, data: categories });
+    } catch (error) {
+      res
+        .status(500)
+        .json({ success: false, message: sanitizeErrorMessage(error) });
+    }
+  },
+);
 
 // Get test categories by exam category (public endpoint)
 router.get("/by-exam-category/:examCategoryId", async (req, res) => {
@@ -197,6 +201,7 @@ router.put("/orphaned/reassign", protect, admin, async (req, res) => {
       await invalidateResponseCache("admin-test-categories");
       await invalidateResponseCache("test-categories");
       await invalidateResponseCache("test-categories-tree");
+      await invalidateResponseCache("test-categories-roots");
     } catch {
       // cache invalidation fallback
     }

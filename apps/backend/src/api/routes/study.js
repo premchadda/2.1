@@ -256,24 +256,34 @@ router.get(
         });
       }
 
-      const [subjects, studyMaterials, videosRes, pdfsRes, testsRes] =
-        await Promise.all([
-          dbHelpers.find("subjects", { isActive: true }),
-          getActiveStudyMaterials(dbHelpers),
-          dbHelpers.pool.query(
-            `SELECT id, study_material_id, chapter_id, topic_id FROM subject_videos WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
-          ),
-          dbHelpers.pool.query(
-            `SELECT id, study_material_id, chapter_id, topic_id FROM subject_pdfs WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
-          ),
-          dbHelpers.pool.query(
-            `SELECT id, study_material_id, chapter_id, topic_id FROM topic_tests WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
-          ),
-        ]);
+      const [subjects, studyMaterials, mediaRes] = await Promise.all([
+        dbHelpers.find("subjects", { isActive: true }),
+        getActiveStudyMaterials(dbHelpers),
+        // Combine the 3 independent media ID scans into one round trip so a
+        // cold /api/study load uses 3 pool connections instead of 5.
+        dbHelpers.pool.query(
+          `SELECT 'video'::text AS media_kind, id, study_material_id, chapter_id, topic_id
+             FROM subject_videos
+            WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)
+           UNION ALL
+           SELECT 'pdf'::text AS media_kind, id, study_material_id, chapter_id, topic_id
+             FROM subject_pdfs
+            WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)
+           UNION ALL
+           SELECT 'test'::text AS media_kind, id, study_material_id, chapter_id, topic_id
+             FROM topic_tests
+            WHERE is_active = true AND (is_deleted = false OR is_deleted IS NULL)`,
+        ),
+      ]);
 
-      const allVideos = videosRes.rows;
-      const allPdfs = pdfsRes.rows;
-      const allTests = testsRes.rows;
+      const allVideos = [];
+      const allPdfs = [];
+      const allTests = [];
+      for (const row of mediaRes.rows) {
+        if (row.media_kind === "video") allVideos.push(row);
+        else if (row.media_kind === "pdf") allPdfs.push(row);
+        else if (row.media_kind === "test") allTests.push(row);
+      }
 
       const subjectIds = subjects
         .map((s) => s.id ?? s._id)

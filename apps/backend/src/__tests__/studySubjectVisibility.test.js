@@ -176,7 +176,7 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
   mockPoolQuery.mockImplementation(async (sql) => {
     // Production subject_videos links through material/chapter/topic only.
     // Simulate PostgreSQL rejecting a nonexistent projected column.
-    if (sql.includes("FROM subject_videos")) {
+    if (sql.includes("UNION ALL") && sql.includes("FROM subject_videos")) {
       if (/\bsubject_id\b/.test(sql)) {
         throw Object.assign(new Error("column subject_id does not exist"), {
           code: "42703",
@@ -184,17 +184,38 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
       }
       return {
         rows: [
-          { id: 1, chapter_id: 101, study_material_id: null },
-          { id: 2, topic_id: 1001, study_material_id: null },
-          { id: 3, chapter_id: 102, study_material_id: null },
+          {
+            media_kind: "video",
+            id: 1,
+            chapter_id: 101,
+            study_material_id: null,
+          },
+          {
+            media_kind: "video",
+            id: 2,
+            topic_id: 1001,
+            study_material_id: null,
+          },
+          {
+            media_kind: "video",
+            id: 3,
+            chapter_id: 102,
+            study_material_id: null,
+          },
+          {
+            media_kind: "pdf",
+            id: 1,
+            chapter_id: 101,
+            study_material_id: null,
+          },
+          {
+            media_kind: "test",
+            id: 1,
+            topic_id: 1001,
+            study_material_id: null,
+          },
         ],
       };
-    }
-    if (sql.includes("FROM subject_pdfs")) {
-      return { rows: [{ id: 1, chapter_id: 101, study_material_id: null }] };
-    }
-    if (sql.includes("FROM topic_tests")) {
-      return { rows: [{ id: 1, topic_id: 1001, study_material_id: null }] };
     }
     if (sql.includes("FROM subject_chapters")) {
       return {
@@ -209,7 +230,7 @@ it("lists canonical subjects once without dropping chapters from a legacy GK col
   const response = await fetch(base);
   expect(response.status).toBe(200);
   const { data } = await response.json();
-  expect(mockPoolQuery).toHaveBeenCalledTimes(4);
+  expect(mockPoolQuery).toHaveBeenCalledTimes(2);
   expect(mockPoolQuery).toHaveBeenCalledWith(
     expect.stringContaining("LEFT JOIN subject_topics"),
     [[4, 8, 169, 173, 177], [4]],
@@ -249,7 +270,7 @@ it("preserves standalone notes and redacts Pro content", async () => {
   );
   mockPoolQuery.mockImplementation(async (sql) => ({
     rows: sql.includes("FROM subject_videos")
-      ? [{ id: 7, study_material_id: 55 }]
+      ? [{ media_kind: "video", id: 7, study_material_id: 55 }]
       : [],
   }));
   const response = await fetch(base);
@@ -271,14 +292,14 @@ it("preserves standalone notes and redacts Pro content", async () => {
   );
   const cached = await (await fetch(base)).json();
   expect(cached.data).toEqual(data);
-  expect(mockPoolQuery).toHaveBeenCalledTimes(4);
+  expect(mockPoolQuery).toHaveBeenCalledTimes(2);
 });
 
 it("skips hierarchy reads for an empty visible catalog", async () => {
   const response = await fetch(base);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ success: true, count: 0, data: [] });
-  expect(mockPoolQuery).toHaveBeenCalledTimes(3);
+  expect(mockPoolQuery).toHaveBeenCalledTimes(1);
 });
 
 it("does not cache a failed hierarchy read as an empty successful catalog", async () => {
@@ -289,11 +310,7 @@ it("does not cache a failed hierarchy read as an empty successful catalog", asyn
   );
   mockPoolQuery
     .mockResolvedValueOnce({ rows: [] })
-    .mockResolvedValueOnce({ rows: [] })
-    .mockResolvedValueOnce({ rows: [] })
     .mockRejectedValueOnce(new Error("temporary hierarchy failure"))
-    .mockResolvedValueOnce({ rows: [] })
-    .mockResolvedValueOnce({ rows: [] })
     .mockResolvedValueOnce({ rows: [] })
     .mockResolvedValueOnce({
       rows: [{ id: 77, subject_id: 7, topic_ids: [701] }],
@@ -307,7 +324,7 @@ it("does not cache a failed hierarchy read as an empty successful catalog", asyn
     chapters: 1,
     topics: 1,
   });
-  expect(mockPoolQuery).toHaveBeenCalledTimes(8);
+  expect(mockPoolQuery).toHaveBeenCalledTimes(4);
 });
 
 it("returns one enriched chapter and preserves ordered sibling navigation in the compact view", async () => {
