@@ -148,9 +148,14 @@ const deleteOldProfileAsset = (oldPath, userId = null) => {
   if (!oldPath || typeof oldPath !== "string") return;
 
   const fileName = path.basename(oldPath);
+  const isRemoteUrl =
+    oldPath.startsWith("http://") || oldPath.startsWith("https://");
   // Strict format check: must be avatar_<userId>_<timestamp>.<ext> or banner_<userId>_<timestamp>.<ext>
+  // Remote storage providers (e.g. Supabase) prepend `<epochMs>-` to the stored filename.
   const fileMatch = fileName.match(
-    /^(avatar|banner)_(\d+)_\d+\.(webp|jpg|jpeg|png)$/i,
+    isRemoteUrl
+      ? /^(?:\d+-)?(avatar|banner)_(\d+)_\d+\.(webp|jpg|jpeg|png)$/i
+      : /^(avatar|banner)_(\d+)_\d+\.(webp|jpg|jpeg|png)$/i,
   );
   if (!fileMatch) {
     return;
@@ -161,7 +166,7 @@ const deleteOldProfileAsset = (oldPath, userId = null) => {
   }
 
   // Full URLs (Supabase/S3) — try to extract storage key and delete via provider
-  if (oldPath.startsWith("http://") || oldPath.startsWith("https://")) {
+  if (isRemoteUrl) {
     try {
       const url = new URL(oldPath);
       // Supabase public URL pattern: /storage/v1/object/public/<bucket>/<key>
@@ -229,8 +234,9 @@ const saveProfileAsset = async (imageData, userId, prefix) => {
   }
 
   // Compress and transcode to WebP: avatars are square thumbnails, banners are wide.
-  const maxWidth = prefix === "banner" ? 1280 : 256;
-  const maxHeight = prefix === "banner" ? 480 : 256;
+  const maxWidth = prefix === "banner" ? 1920 : 256;
+  const maxHeight = prefix === "banner" ? 640 : 256;
+  const webpQuality = prefix === "banner" ? 88 : 80;
   let compressedBuffer;
   const fileName = `${prefix}_${userId}_${Date.now()}${String(randomInt(1_000_000)).padStart(6, "0")}.webp`;
   const mimetype = "image/webp";
@@ -240,7 +246,7 @@ const saveProfileAsset = async (imageData, userId, prefix) => {
     compressedBuffer = await sharp(buffer)
       .rotate()
       .resize(maxWidth, maxHeight, { fit: "inside", withoutEnlargement: true })
-      .webp({ quality: 80 })
+      .webp({ quality: webpQuality })
       .toBuffer();
   } catch (error) {
     logger.error(

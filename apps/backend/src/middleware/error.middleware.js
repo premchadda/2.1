@@ -197,6 +197,20 @@ export const errorHandler = (err, req, res, next) => {
     });
   }
 
+  if (
+    err.type === "entity.too.large" ||
+    err.status === 413 ||
+    err.statusCode === 413
+  ) {
+    return res.status(413).json({
+      success: false,
+      error: {
+        code: "PAYLOAD_TOO_LARGE",
+        message: "Request payload exceeds the allowed limit",
+      },
+    });
+  }
+
   if (err.code === "LIMIT_FILE_SIZE") {
     return res.status(400).json({
       success: false,

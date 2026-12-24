@@ -48,21 +48,27 @@ function ProfileHeader({
       <div className="relative">
         <div className="md:hidden h-52 relative overflow-hidden">
           <div className="absolute inset-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-500">
-            {showCover && (
+            {showCover ? (
+              <img
+                src={user.banner}
+                alt="Cover"
+                onError={() => setFailedCoverSrc(user.banner)}
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+            ) : (
               <>
-                <img
-                  src={user.banner}
-                  alt="Cover"
-                  onError={() => setFailedCoverSrc(user.banner)}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/40 backdrop-blur-[2px]" />
+                <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4" />
+                <div className="absolute bottom-0 left-0 w-48 h-48 bg-purple-400/10 rounded-full blur-2xl translate-y-1/2 -translate-x-1/4" />
               </>
             )}
-            <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4" />
-            <div className="absolute bottom-0 left-0 w-48 h-48 bg-purple-400/10 rounded-full blur-2xl translate-y-1/2 -translate-x-1/4" />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-black/50" />
+          <div
+            className={
+              showCover
+                ? "absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-black/35"
+                : "absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-black/50"
+            }
+          />
           <button
             onClick={() => bannerFileInputRef.current?.click()}
             className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-3 py-2 bg-white/20 hover:bg-white/30 backdrop-blur-xl rounded-xl text-xs font-bold text-white border border-white/30 transition-all shadow-lg hover:scale-105 active:scale-95"
@@ -74,22 +80,28 @@ function ProfileHeader({
         <div className="hidden md:block max-w-5xl mx-auto">
           <div className="h-72 relative overflow-hidden rounded-b-3xl">
             <div className="absolute inset-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-pink-500">
-              {showCover && (
+              {showCover ? (
+                <img
+                  src={user.banner}
+                  alt="Cover"
+                  onError={() => setFailedCoverSrc(user.banner)}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              ) : (
                 <>
-                  <img
-                    src={user.banner}
-                    alt="Cover"
-                    onError={() => setFailedCoverSrc(user.banner)}
-                    className="absolute inset-0 w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/40 backdrop-blur-[2px]" />
+                  <div className="absolute top-0 right-0 w-96 h-96 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4" />
+                  <div className="absolute bottom-0 left-0 w-72 h-72 bg-purple-400/10 rounded-full blur-2xl translate-y-1/2 -translate-x-1/4" />
+                  <div className="absolute top-1/2 left-1/4 w-40 h-40 bg-pink-400/8 rounded-full blur-xl" />
                 </>
               )}
-              <div className="absolute top-0 right-0 w-96 h-96 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4" />
-              <div className="absolute bottom-0 left-0 w-72 h-72 bg-purple-400/10 rounded-full blur-2xl translate-y-1/2 -translate-x-1/4" />
-              <div className="absolute top-1/2 left-1/4 w-40 h-40 bg-pink-400/8 rounded-full blur-xl" />
             </div>
-            <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-black/50" />
+            <div
+              className={
+                showCover
+                  ? "absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-black/35"
+                  : "absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-black/50"
+              }
+            />
             <button
               onClick={() => bannerFileInputRef.current?.click()}
               className="absolute top-5 right-5 z-20 flex items-center gap-2 px-4 py-2.5 bg-white/20 hover:bg-white/30 backdrop-blur-xl rounded-xl text-sm font-bold text-white border border-white/30 transition-all shadow-lg hover:scale-105 active:scale-95"

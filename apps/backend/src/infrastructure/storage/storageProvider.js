@@ -233,9 +233,16 @@ const getSupabaseConfig = () => {
   return { url: url.replace(/\/$/, ''), serviceKey, bucket }
 }
 
+const createSupabaseAuthHeaders = (serviceKey) => {
+  const headers = { apikey: serviceKey }
+  if (!String(serviceKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${serviceKey}`
+  }
+  return headers
+}
+
 const createSupabaseHeaders = (serviceKey, mimeType = 'application/octet-stream') => ({
-  Authorization: `Bearer ${serviceKey}`,
-  apikey: serviceKey,
+  ...createSupabaseAuthHeaders(serviceKey),
   'x-upsert': 'true',
   'Content-Type': mimeType
 })
@@ -264,8 +271,7 @@ const uploadSupabase = async (file, category, scope = {}) => {
     const signResponse = await fetch(`${url}/storage/v1/object/sign/${bucket}/${objectPath}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${serviceKey}`,
-        apikey: serviceKey,
+        ...createSupabaseAuthHeaders(serviceKey),
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ expiresIn: Number(process.env.SIGNED_URL_TTL_SECONDS || 3600) })
@@ -371,10 +377,7 @@ const deleteSupabase = async (storageKey) => {
   const objectPath = toSupabaseObjectPath(storageKey)
   const response = await fetch(`${url}/storage/v1/object/${bucket}/${objectPath}`, {
     method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${serviceKey}`,
-      apikey: serviceKey
-    }
+    headers: createSupabaseAuthHeaders(serviceKey)
   })
   return response.ok
 }
@@ -415,8 +418,7 @@ export const resolveFreshAssetAccessUrl = async (asset) => {
     const response = await fetch(`${url}/storage/v1/object/sign/${bucket}/${toSupabaseObjectPath(storageKey)}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${serviceKey}`,
-        apikey: serviceKey,
+        ...createSupabaseAuthHeaders(serviceKey),
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ expiresIn }),

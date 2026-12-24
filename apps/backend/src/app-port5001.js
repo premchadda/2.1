@@ -586,7 +586,10 @@ app.use(
   "/api/payments/webhook",
   express.raw({ type: "application/json", limit: "1mb" }),
 );
-// OBS-03: Reduced global body limit from 10MB to 1MB; upload routes override to 10MB.
+// Profile photo/cover uploads send base64 JSON payloads up to 10MB.
+// Mount BEFORE the global 1MB parser so it is not rejected before user.routes.js.
+app.put("/api/users/profile", express.json({ limit: "10mb" }));
+// OBS-03: Global body limit is 1MB; larger JSON routes must mount their parser above this line.
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(cookieParser());

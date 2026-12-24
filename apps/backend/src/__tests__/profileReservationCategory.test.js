@@ -164,6 +164,19 @@ it("keeps the previous cover if replacement validation, provider, or database sa
     expect(deleteStoredAssetFile.mock.invocationCallOrder[0]).toBeGreaterThan(
       updateById.mock.invocationCallOrder.at(-1),
     );
+
+    // Supabase object keys prepend `<epochMs>-` to the filename; replacing must delete them.
+    const prefixedOldCover =
+      "https://storage.example.test/storage/v1/object/public/avatars/assets/avatars/1798117219524-banner_1_1796629557711.webp";
+    savedUser = { id: 1, name: "Learner", banner: prefixedOldCover };
+    deleteStoredAssetFile.mockClear();
+    expect((await upload(validImage)).status).toBe(200);
+    expect(deleteStoredAssetFile).toHaveBeenCalledWith({
+      metadata: {
+        provider: "supabase",
+        storageKey: "assets/avatars/1798117219524-banner_1_1796629557711.webp",
+      },
+    });
   } finally {
     if (previousProvider === undefined) delete process.env.STORAGE_PROVIDER;
     else process.env.STORAGE_PROVIDER = previousProvider;

@@ -1128,6 +1128,9 @@ function ProfileView({ initialTab = "personal" }) {
         onCropComplete={handleCropComplete}
         aspect={cropperState.type === "avatar" ? 1 : 3}
         cropShape={cropperState.type === "avatar" ? "round" : "rect"}
+        maxWidth={cropperState.type === "banner" ? 1920 : 512}
+        maxHeight={cropperState.type === "banner" ? 640 : 512}
+        quality={cropperState.type === "banner" ? 0.92 : 0.85}
         title={
           cropperState.type === "avatar"
             ? "Adjust Profile Photo"

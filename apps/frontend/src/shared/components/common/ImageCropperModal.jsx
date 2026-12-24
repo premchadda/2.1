@@ -24,6 +24,7 @@ async function getCroppedImg(
   pixelCrop,
   rotation = 0,
   flip = { horizontal: false, vertical: false },
+  { maxWidth = 1280, maxHeight = 1280, quality = 0.85 } = {},
 ) {
   const image = await createImage(imageSrc);
   const canvas = document.createElement("canvas");
@@ -58,25 +59,40 @@ async function getCroppedImg(
   // draw rotated image
   ctx.drawImage(image, 0, 0);
 
-  // croppedAreaPixels values are bounding box relative
-  // extract the cropped image using these values
-  const data = ctx.getImageData(
+  // Downscale cropped region proportionally without enlarging small images so
+  // base64 payloads stay compact and match backend target dimensions.
+  const scale = Math.min(
+    1,
+    maxWidth / Math.max(1, pixelCrop.width),
+    maxHeight / Math.max(1, pixelCrop.height),
+  );
+  const targetWidth = Math.max(1, Math.round(pixelCrop.width * scale));
+  const targetHeight = Math.max(1, Math.round(pixelCrop.height * scale));
+
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = targetWidth;
+  outCanvas.height = targetHeight;
+  const outCtx = outCanvas.getContext("2d");
+  if (!outCtx) {
+    return null;
+  }
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = "high";
+  outCtx.drawImage(
+    canvas,
     pixelCrop.x,
     pixelCrop.y,
     pixelCrop.width,
     pixelCrop.height,
+    0,
+    0,
+    targetWidth,
+    targetHeight,
   );
 
-  // set canvas width to final desired crop size - this will clear existing context
-  canvas.width = pixelCrop.width;
-  canvas.height = pixelCrop.height;
-
-  // paste generated rotate image at the top left corner
-  ctx.putImageData(data, 0, 0);
-
-  // As a blob
+  // As a base64 data URL
   return new Promise((resolve, reject) => {
-    canvas.toBlob(
+    outCanvas.toBlob(
       (file) => {
         if (file) {
           const reader = new FileReader();
@@ -89,7 +105,7 @@ async function getCroppedImg(
         }
       },
       "image/jpeg",
-      0.95,
+      quality,
     );
   });
 }
@@ -102,6 +118,9 @@ export default function ImageCropperModal({
   aspect = 1,
   title = "Adjust Photo",
   cropShape = "rect", // "rect" or "round"
+  maxWidth = 1280,
+  maxHeight = 1280,
+  quality = 0.85,
 }) {
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -116,6 +135,15 @@ export default function ImageCropperModal({
     },
     [],
   );
+
+  // Reset pan/zoom whenever a new image is opened in the modal.
+  useEffect(() => {
+    if (isOpen) {
+      setCrop({ x: 0, y: 0 });
+      setZoom(1);
+      setCroppedAreaPixels(null);
+    }
+  }, [isOpen, imageSrc]);
 
   // Move focus into the dialog on open and restore it to the trigger on close.
   useEffect(() => {
@@ -176,8 +204,11 @@ export default function ImageCropperModal({
       const croppedImageBase64 = await getCroppedImg(
         imageSrc,
         croppedAreaPixels,
+        0,
+        { horizontal: false, vertical: false },
+        { maxWidth, maxHeight, quality },
       );
-      onCropComplete(croppedImageBase64);
+      await onCropComplete(croppedImageBase64);
     } catch (e) {
       logger.error(e);
       toast.error("Failed to crop image");
