@@ -115,7 +115,7 @@ function ProfileHeader({
       <div className="max-w-5xl mx-auto px-4 -mt-20 md:-mt-28 relative z-30">
         {/* Mobile */}
         <div className="md:hidden">
-          <div className="bg-slate-900/75 dark:bg-slate-900/80 backdrop-blur-xl rounded-3xl p-4 sm:p-5 border border-white/20 shadow-2xl">
+          <div className="bg-slate-900/25 dark:bg-slate-900/30 backdrop-blur-[2px] rounded-3xl p-4 sm:p-5 border border-white/25 shadow-xl">
             <div className="flex items-start gap-3.5 sm:gap-4">
               <div className="relative flex-shrink-0">
                 <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full p-1 bg-gradient-to-br from-white/40 to-white/10 shadow-xl">
@@ -149,7 +149,7 @@ function ProfileHeader({
 
               <div className="flex-1 min-w-0 pt-0.5">
                 <div className="flex items-center gap-1.5 sm:gap-2 mb-1 flex-wrap">
-                  <h1 className="text-lg sm:text-xl font-black text-white tracking-tight truncate">
+                  <h1 className="text-lg sm:text-xl font-black text-white tracking-tight truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
                     {user.name}
                   </h1>
                   {user.hasProPass && (
@@ -159,7 +159,7 @@ function ProfileHeader({
                   )}
                 </div>
                 <p
-                  className="text-xs sm:text-sm text-white/80 font-medium mb-2.5 truncate"
+                  className="text-xs sm:text-sm text-white/95 font-medium mb-2.5 truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
                   title={user.email}
                 >
                   {user.email}
@@ -168,7 +168,7 @@ function ProfileHeader({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {personalInfo.location && (
                     <span
-                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/20 text-white text-[11px] font-bold rounded-lg backdrop-blur-sm truncate max-w-[150px]"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900/65 border border-white/15 text-white text-[11px] font-bold rounded-lg truncate max-w-[150px]"
                       title={personalInfo.location}
                     >
                       <MapPin className="w-3 h-3 shrink-0" />{" "}
@@ -186,7 +186,7 @@ function ProfileHeader({
                     </span>
                   )}
                   {(user.createdAt || user.created_at) && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/15 text-white/80 text-[11px] font-medium rounded-lg backdrop-blur-sm shrink-0">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900/65 border border-white/15 text-white/90 text-[11px] font-medium rounded-lg shrink-0">
                       <Calendar className="w-3 h-3" />{" "}
                       {new Date(
                         user.createdAt || user.created_at,
@@ -197,14 +197,14 @@ function ProfileHeader({
                     </span>
                   )}
                   {personalInfo.phone && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/15 text-white/80 text-[11px] font-medium rounded-lg backdrop-blur-sm shrink-0">
-                      <Phone className="w-3 h-3 text-white/60" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900/65 border border-white/15 text-white/90 text-[11px] font-medium rounded-lg shrink-0">
+                      <Phone className="w-3 h-3 text-white/75" />
                       <span>{personalInfo.phone}</span>
                     </span>
                   )}
                   {personalInfo.category && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[11px] font-bold rounded-lg backdrop-blur-sm shrink-0 shadow-2xs">
-                      <Award className="w-3 h-3 text-blue-300" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-600/75 border border-blue-300/40 text-white text-[11px] font-bold rounded-lg shrink-0 shadow-2xs">
+                      <Award className="w-3 h-3 text-blue-100" />
                       <span>Category: {personalInfo.category}</span>
                     </span>
                   )}
@@ -273,7 +273,7 @@ function ProfileHeader({
         {/* Desktop */}
         <div className="hidden md:block">
           <div className="flex flex-col lg:flex-row gap-4">
-            <div className="flex-1 bg-slate-900/60 backdrop-blur-xl rounded-2xl p-4 md:p-5 border border-white/20 shadow-2xl">
+            <div className="flex-1 bg-slate-900/25 dark:bg-slate-900/30 backdrop-blur-[2px] rounded-2xl p-4 md:p-5 border border-white/25 shadow-xl">
               <div className="flex items-start gap-4">
                 <div className="relative flex-shrink-0">
                   <div className="w-20 h-20 md:w-24 md:h-24 rounded-full p-1 bg-gradient-to-br from-white/40 via-white/20 to-white/10 shadow-xl">
@@ -306,7 +306,7 @@ function ProfileHeader({
 
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                    <h1 className="text-xl md:text-2xl font-black text-white tracking-tight">
+                    <h1 className="text-xl md:text-2xl font-black text-white tracking-tight drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
                       {user.name}
                     </h1>
                     {user.hasProPass && (
@@ -316,13 +316,13 @@ function ProfileHeader({
                     )}
                   </div>
 
-                  <p className="text-sm text-white/70 font-medium mb-2">
+                  <p className="text-sm text-white/95 font-medium mb-2 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                     {user.email}
                   </p>
 
                   <div className="flex flex-wrap items-center gap-1.5 mb-3">
                     {personalInfo.location && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/20 text-white text-xs font-semibold rounded-lg backdrop-blur-sm">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900/65 border border-white/15 text-white text-xs font-semibold rounded-lg">
                         <MapPin className="w-3 h-3" />{" "}
                         {personalInfo.location?.split(" -")[0]}
                       </span>
@@ -332,7 +332,7 @@ function ProfileHeader({
                         <Flame className="w-3 h-3" /> {userStats.streak}d
                       </span>
                     )}
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/10 text-white/70 text-xs font-medium rounded-lg">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900/65 border border-white/15 text-white/90 text-xs font-medium rounded-lg">
                       <Calendar className="w-3 h-3" />{" "}
                       {user.createdAt || user.created_at
                         ? new Date(
@@ -344,18 +344,18 @@ function ProfileHeader({
                         : "N/A"}
                     </span>
                     {personalInfo.category && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-500/20 border border-blue-400/30 text-blue-200 text-xs font-bold rounded-lg backdrop-blur-sm shadow-2xs">
-                        <Award className="w-3.5 h-3.5 text-blue-300" />{" "}
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-600/75 border border-blue-300/40 text-white text-xs font-bold rounded-lg shadow-2xs">
+                        <Award className="w-3.5 h-3.5 text-blue-100" />{" "}
                         Category: {personalInfo.category}
                       </span>
                     )}
                   </div>
 
                   <div className="flex items-center gap-3">
-                    <span className="text-[10px] font-semibold text-white/60 uppercase tracking-wider">
+                    <span className="text-[10px] font-semibold text-white/90 uppercase tracking-wider drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                       Accuracy
                     </span>
-                    <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden max-w-[200px]">
+                    <div className="flex-1 h-1.5 bg-slate-900/50 rounded-full overflow-hidden max-w-[200px]">
                       <div
                         className="h-full rounded-full transition-all duration-1000"
                         style={{
@@ -364,7 +364,7 @@ function ProfileHeader({
                         }}
                       />
                     </div>
-                    <span className="text-xs font-bold text-white">
+                    <span className="text-xs font-bold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                       {userStats.avgAccuracy || 0}%
                     </span>
                   </div>
@@ -372,12 +372,12 @@ function ProfileHeader({
               </div>
             </div>
 
-            <div className="lg:w-80 xl:w-96 flex-shrink-0 bg-slate-900/60 backdrop-blur-xl rounded-2xl p-4 border border-white/20 shadow-2xl">
+            <div className="lg:w-80 xl:w-96 flex-shrink-0 bg-slate-900/25 dark:bg-slate-900/30 backdrop-blur-[2px] rounded-2xl p-4 border border-white/25 shadow-xl">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-xs font-bold text-white/90 uppercase tracking-wider">
+                <h2 className="text-xs font-bold text-white uppercase tracking-wider drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                   Your Progress
                 </h2>
-                <TrendingUp className="w-4 h-4 text-green-400" />
+                <TrendingUp className="w-4 h-4 text-green-400 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]" />
               </div>
               <div className="grid grid-cols-5 gap-2">
                 {[
@@ -409,11 +409,11 @@ function ProfileHeader({
                 ].map(({ label, value, icon }) => (
                   <div
                     key={label}
-                    className="text-center p-2 bg-white/10 rounded-xl"
+                    className="text-center p-2 bg-slate-900/55 border border-white/10 rounded-xl"
                   >
                     <div className="text-lg mb-0.5">{icon}</div>
                     <div className="text-sm font-black text-white">{value}</div>
-                    <div className="text-[8px] font-semibold text-white/60 uppercase tracking-wider">
+                    <div className="text-[8px] font-semibold text-white/80 uppercase tracking-wider">
                       {label}
                     </div>
                   </div>
