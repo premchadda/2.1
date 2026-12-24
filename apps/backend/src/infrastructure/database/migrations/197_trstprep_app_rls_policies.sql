@@ -1,4 +1,4 @@
--- Migration 155: Add trstprep_app RLS policies for 16 tables that only had authenticated/anon policies
+-- Migration 197: Add trstprep_app RLS policies for 16 tables that only had authenticated/anon policies
 --
 -- Findings (live DB audit):
 --   When DATABASE_APP_URL is active, the backend connects as `trstprep_app`, which is
@@ -22,7 +22,7 @@
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'trstprep_app') THEN
-    RAISE NOTICE '155: role trstprep_app does not exist — skipping policy creation';
+    RAISE NOTICE '197: role trstprep_app does not exist — skipping policy creation';
     RETURN;
   END IF;
 
