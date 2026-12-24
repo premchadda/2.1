@@ -2194,32 +2194,33 @@ function TestDetailsContent() {
                         }
 
                         return (
-                          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 mt-4 border-t border-gray-100 dark:border-gray-700/60 px-3 sm:px-4">
+                          <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-3 pt-4 mt-4 border-t border-gray-100 dark:border-gray-700/60 px-2 sm:px-4">
                             <button
                               type="button"
+                              aria-label="Previous page"
                               onClick={() =>
                                 setCurrentPage((p) => Math.max(1, p - 1))
                               }
                               disabled={currentPage === 1}
-                              className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                              className="shrink-0 px-1.5 sm:px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer shadow-xs whitespace-nowrap"
                             >
-                              <ChevronLeft className="w-4 h-4" />
-                              <span>Previous</span>
+                              <ChevronLeft className="w-4 h-4 shrink-0" />
+                              <span className="hidden sm:inline">Previous</span>
                             </button>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
                               {/* Jump to first page if window starts after page 1 */}
                               {startPage > 1 && (
                                 <>
                                   <button
                                     type="button"
                                     onClick={() => setCurrentPage(1)}
-                                    className="w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
+                                    className="shrink-0 w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
                                   >
                                     1
                                   </button>
                                   {startPage > 2 && (
-                                    <span className="text-gray-400 dark:text-gray-500 text-xs px-0.5">
+                                    <span className="shrink-0 text-gray-400 dark:text-gray-500 text-xs px-0 sm:px-0.5 leading-none">
                                       ...
                                     </span>
                                   )}
@@ -2232,7 +2233,7 @@ function TestDetailsContent() {
                                   key={page}
                                   type="button"
                                   onClick={() => setCurrentPage(page)}
-                                  className={`w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                  className={`shrink-0 w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                                     currentPage === page
                                       ? "bg-indigo-600 text-white shadow-xs"
                                       : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
@@ -2246,7 +2247,7 @@ function TestDetailsContent() {
                               {endPage < totalTestPages && (
                                 <>
                                   {endPage < totalTestPages - 1 && (
-                                    <span className="text-gray-400 dark:text-gray-500 text-xs px-0.5">
+                                    <span className="shrink-0 text-gray-400 dark:text-gray-500 text-xs px-0 sm:px-0.5 leading-none">
                                       ...
                                     </span>
                                   )}
@@ -2255,7 +2256,7 @@ function TestDetailsContent() {
                                     onClick={() =>
                                       setCurrentPage(totalTestPages)
                                     }
-                                    className="w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
+                                    className="shrink-0 w-7 h-7 md:w-8 md:h-8 rounded-lg text-xs font-bold transition-all cursor-pointer bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
                                   >
                                     {totalTestPages}
                                   </button>
@@ -2265,16 +2266,17 @@ function TestDetailsContent() {
 
                             <button
                               type="button"
+                              aria-label="Next page"
                               onClick={() =>
                                 setCurrentPage((p) =>
                                   Math.min(totalTestPages, p + 1),
                                 )
                               }
                               disabled={currentPage === totalTestPages}
-                              className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                              className="shrink-0 px-1.5 sm:px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer shadow-xs whitespace-nowrap"
                             >
-                              <span>Next</span>
-                              <ChevronRight className="w-4 h-4" />
+                              <span className="hidden sm:inline">Next</span>
+                              <ChevronRight className="w-4 h-4 shrink-0" />
                             </button>
                           </div>
                         );

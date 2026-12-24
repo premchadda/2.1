@@ -132,7 +132,10 @@ function TestInstructions() {
   const [questionsLoading, setQuestionsLoading] = useState(true);
   const [noQuestions, setNoQuestions] = useState(false);
 
-  const isHindi = language === "HI" || language === "hi";
+  // Selected language applies only to questions & options inside the test;
+  // the instructions page UI itself always remains in English.
+  const isHindiSelected = language === "HI" || language === "hi";
+  const isHindi = false;
 
   const getSectionNameInLanguage = (name) => {
     if (!isHindi || !name) return name;
@@ -141,10 +144,7 @@ function TestInstructions() {
       /General Intelligence & Reasoning|General Intelligence|Reasoning/gi,
       "सामान्य बुद्धिमत्ता और तर्कशक्ति",
     );
-    n = n.replace(
-      /General Awareness|General Knowledge|GK/gi,
-      "सामान्य जागरूकता",
-    );
+    n = n.replace(/General Awareness|General Knowledge|GK/gi, "सामान्य जागरूकता");
     n = n.replace(
       /Quantitative Aptitude|Mathematics|Quant/gi,
       "मात्रात्मक योग्यता",
@@ -575,8 +575,6 @@ function TestInstructions() {
 
   const handleLanguageChange = (lang) => {
     setLanguage(lang);
-    document.documentElement.lang =
-      lang === "hi" || lang === "HI" ? "hi" : "en";
     try {
       localStorage.setItem("test_language", lang);
       localStorage.setItem("trstprep_language", lang);
@@ -683,9 +681,7 @@ function TestInstructions() {
         role="status"
         aria-busy="true"
         aria-label={
-          isHindi
-            ? "परीक्षण निर्देश लोड हो रहे हैं"
-            : "Loading Test Instructions"
+          isHindi ? "परीक्षण निर्देश लोड हो रहे हैं" : "Loading Test Instructions"
         }
         className="min-h-screen flex flex-col bg-tcs-surface dark:bg-slate-950 pb-10 lg:pb-3"
       >
@@ -991,80 +987,80 @@ function TestInstructions() {
 
   return (
     <div className="min-h-screen flex flex-col bg-tcs-surface pb-10 lg:pb-3 overscroll-none overscroll-y-none touch-pan-y">
-      {/* Top Header Bar - Non Sticky on Desktop */}
-      <header className="bg-white border-b border-tcs-border shrink-0 z-10">
-        <div className="w-full px-4 sm:px-6 lg:px-8">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between py-2.5 sm:h-14 gap-2">
-            {/* Left: Breadcrumbs & Mobile Test Name */}
+      {/* Top Header Bar - Desktop Only (on mobile these controls live inside the unified title banner) */}
+      <header className="hidden sm:block bg-white border-b border-tcs-border shrink-0 z-10">
+        <div className="w-full px-3 sm:px-6 lg:px-8">
+          <div className="flex sm:flex-row sm:items-center justify-between py-2 sm:h-14 gap-2">
+            {/* Left: Desktop Breadcrumbs */}
             <div className="flex-1 min-w-0">
-              <div className="hidden sm:block">
-                <Breadcrumb
-                  items={[
-                    {
-                      label: isHindi ? "परीक्षण श्रृंखला" : "Test Series",
-                      path: "/test-series",
-                    },
-                    {
-                      label: series?.title || (isHindi ? "श्रृंखला" : "Series"),
-                      path: `/test-series/${seriesId}`,
-                    },
-                    { label: isHindi ? "निर्देश" : "Instructions" },
-                  ]}
-                />
-              </div>
-              <div
-                className="sm:hidden font-bold text-tcs-text-primary text-sm truncate"
-                title={test.title}
-              >
-                {test.title}
-              </div>
+              <Breadcrumb
+                enabled
+                items={[
+                  {
+                    label: isHindi ? "परीक्षण श्रृंखला" : "Test Series",
+                    path: "/test-series",
+                  },
+                  {
+                    label: series?.title || (isHindi ? "श्रृंखला" : "Series"),
+                    path: `/test-series/${seriesId}`,
+                  },
+                  { label: isHindi ? "निर्देश" : "Instructions" },
+                ]}
+              />
             </div>
 
             {/* Right: Language Switcher, Test Status & Attempt Number */}
-            <div className="flex items-center gap-2.5 sm:ml-4 shrink-0">
-              <div className="inline-flex items-center p-0.5 rounded-full border border-indigo-200/80 dark:border-indigo-800/60 bg-slate-100 dark:bg-slate-800 shadow-inner">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 sm:ml-4 shrink-0">
+              <div
+                className="inline-flex items-center p-0.5 rounded-full border border-indigo-200/80 dark:border-indigo-800/60 bg-slate-100 dark:bg-slate-800 shadow-inner"
+                role="group"
+                aria-label="Test question language"
+                title="Language for questions and options"
+              >
                 <button
                   type="button"
+                  aria-pressed={!isHindiSelected}
                   onClick={() => handleLanguageChange("EN")}
-                  className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-full transition-all duration-200 cursor-pointer ${
-                    !isHindi
+                  className={`flex items-center gap-1 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold rounded-full transition-all duration-200 cursor-pointer ${
+                    !isHindiSelected
                       ? "bg-gradient-to-r from-indigo-600 to-indigo-700 text-white shadow-sm scale-[1.02]"
                       : "text-slate-600 dark:text-slate-300 hover:text-slate-900"
                   }`}
                 >
                   <Globe
-                    className={`w-3 h-3 ${!isHindi ? "text-indigo-200" : "text-slate-400"}`}
+                    className={`w-3 h-3 shrink-0 ${!isHindiSelected ? "text-indigo-200" : "text-slate-400"}`}
                   />
                   <span>English</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={isHindiSelected}
                   onClick={() => handleLanguageChange("HI")}
-                  className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-full transition-all duration-200 cursor-pointer ${
-                    isHindi
+                  className={`flex items-center gap-1 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold rounded-full transition-all duration-200 cursor-pointer ${
+                    isHindiSelected
                       ? "bg-gradient-to-r from-indigo-600 to-indigo-700 text-white shadow-sm scale-[1.02]"
                       : "text-slate-600 dark:text-slate-300 hover:text-slate-900"
                   }`}
                 >
                   <Globe
-                    className={`w-3 h-3 ${isHindi ? "text-indigo-200" : "text-slate-400"}`}
+                    className={`w-3 h-3 shrink-0 ${isHindiSelected ? "text-indigo-200" : "text-slate-400"}`}
                   />
                   <span>हिंदी</span>
                 </button>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold rounded-full shadow-xs">
-                <Award className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] sm:text-xs font-bold rounded-full shadow-xs whitespace-nowrap">
+                <Award className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 {isHindi ? `प्रयास #${attemptNo}` : `Attempt #${attemptNo}`}
               </span>
               {noQuestions ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-tcs-warning/10 text-tcs-warning text-xs font-medium rounded-full">
-                  <Construction className="w-3 h-3" />
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-tcs-warning/10 text-tcs-warning text-[11px] sm:text-xs font-medium rounded-full whitespace-nowrap">
+                  <Construction className="w-3 h-3 shrink-0" />
                   {isHindi ? "अद्यतन जारी" : "Updating"}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-tcs-success/10 text-tcs-success text-xs font-medium rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-tcs-success animate-pulse"></span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-tcs-success/10 text-tcs-success text-[11px] sm:text-xs font-medium rounded-full whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-tcs-success animate-pulse shrink-0"></span>
                   {isHindi ? "तैयार" : "Ready"}
                 </span>
               )}
@@ -1074,51 +1070,49 @@ function TestInstructions() {
       </header>
 
       {/* Main Content Area - Full Vertical Stretch */}
-      <div className="flex-1 flex flex-col w-full px-3 py-3 sm:px-5 lg:px-6">
+      <div className="flex-1 flex flex-col w-full px-2.5 py-2.5 sm:px-5 sm:py-3 lg:px-6">
         <div className="flex-1 flex flex-col w-full bg-white rounded-xl shadow-tcs border border-tcs-border overflow-hidden">
           {/* Window Title Bar - TCS High Contrast Style */}
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 px-5 py-3.5 border-b border-indigo-900/50 shadow-md shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="flex-shrink-0 w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shadow-inner">
-                <FileText className="w-5 h-5 text-indigo-400" />
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 px-3.5 py-3 sm:px-5 sm:py-3.5 border-b border-indigo-900/50 shadow-md shrink-0">
+            <div className="flex items-start sm:items-center gap-2.5 sm:gap-3">
+              <div className="flex-shrink-0 w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shadow-inner mt-0.5 sm:mt-0">
+                <FileText className="w-4 h-4 sm:w-5 sm:h-5 text-indigo-400" />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                  <h1 className="text-lg sm:text-xl font-black text-white tracking-tight drop-shadow-xs">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-1">
+                  <h1 className="text-base sm:text-lg md:text-xl font-black text-white tracking-tight leading-snug drop-shadow-xs break-words">
                     {test.title}
                   </h1>
-                  <span className="inline-flex items-center gap-1 px-3 py-0.5 text-xs font-bold rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
-                    🎯 {getTranslatedTestType(testType)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-3 py-0.5 text-xs font-bold rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                    🏆{" "}
-                    {isHindi ? `प्रयास #${attemptNo}` : `Attempt #${attemptNo}`}
+                  <span className="text-indigo-200/85 text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 min-w-0">
+                    <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-indigo-400 shrink-0" />
+                    <span className="break-words">
+                      {series?.title ||
+                        (isHindi ? "परीक्षण श्रृंखला" : "Test Series")}
+                    </span>
                   </span>
                 </div>
-                <p className="text-indigo-200/80 text-xs font-medium flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-indigo-400" />
-                  {series?.title ||
-                    (isHindi ? "परीक्षण श्रृंखला" : "Test Series")}
-                </p>
-                <p
-                  className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                <div
+                  className="mt-1.5 flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap"
                   aria-live="polite"
                 >
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 whitespace-nowrap shrink-0">
+                    🎯 {getTranslatedTestType(testType)}
+                  </span>
                   {checkIsLive(test) && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-500/20 text-rose-200 border border-rose-400/40">
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold rounded-full bg-rose-500/20 text-rose-200 border border-rose-400/40 whitespace-nowrap shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
                       {isHindi ? "लाइव टेस्ट" : "Live Test"}
                     </span>
                   )}
                   {isTestPro && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                      <Crown className="w-3 h-3" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 whitespace-nowrap shrink-0">
+                      <Crown className="w-3 h-3 shrink-0" aria-hidden="true" />
                       {isHindi ? "प्रो टेस्ट" : "Pro Test"}
                     </span>
                   )}
                   {isUserPro && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                      <Award className="w-3 h-3" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 whitespace-nowrap shrink-0">
+                      <Award className="w-3 h-3 shrink-0" aria-hidden="true" />
                       {isHindi ? "प्रो सदस्य" : "Pro Member"}
                     </span>
                   )}
@@ -1126,12 +1120,74 @@ function TestInstructions() {
                     "leaderboard",
                     user?.passType || "free",
                   ) && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/40">
-                      <BarChart3 className="w-3 h-3" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/40 whitespace-nowrap shrink-0">
+                      <BarChart3
+                        className="w-3 h-3 shrink-0"
+                        aria-hidden="true"
+                      />
                       {isHindi ? "रैंकिंग उपलब्ध" : "Rankings Unlocked"}
                     </span>
                   )}
-                </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile-only Controls Row (keeps header unified with zero duplicate title) */}
+            <div className="sm:hidden mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center p-0.5 rounded-full border border-white/20 bg-white/10 backdrop-blur-sm"
+                role="group"
+                aria-label="Test question language"
+                title="Language for questions and options"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!isHindiSelected}
+                  onClick={() => handleLanguageChange("EN")}
+                  className={`flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-full transition-all duration-200 cursor-pointer ${
+                    !isHindiSelected
+                      ? "bg-indigo-500 text-white shadow-sm"
+                      : "text-indigo-100/80 hover:text-white"
+                  }`}
+                >
+                  <Globe
+                    className={`w-3 h-3 shrink-0 ${!isHindiSelected ? "text-indigo-100" : "text-indigo-200/70"}`}
+                  />
+                  <span>English</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isHindiSelected}
+                  onClick={() => handleLanguageChange("HI")}
+                  className={`flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-full transition-all duration-200 cursor-pointer ${
+                    isHindiSelected
+                      ? "bg-indigo-500 text-white shadow-sm"
+                      : "text-indigo-100/80 hover:text-white"
+                  }`}
+                >
+                  <Globe
+                    className={`w-3 h-3 shrink-0 ${isHindiSelected ? "text-indigo-100" : "text-indigo-200/70"}`}
+                  />
+                  <span>हिंदी</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-indigo-500/25 text-indigo-100 border border-indigo-400/40 text-[11px] font-bold rounded-full whitespace-nowrap">
+                  <Award className="w-3 h-3 text-indigo-200 shrink-0" />
+                  {`Attempt #${attemptNo}`}
+                </span>
+                {noQuestions ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/20 text-amber-200 border border-amber-400/40 text-[11px] font-medium rounded-full whitespace-nowrap">
+                    <Construction className="w-3 h-3 shrink-0" />
+                    Updating
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 text-[11px] font-medium rounded-full whitespace-nowrap">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    Ready
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1139,32 +1195,32 @@ function TestInstructions() {
           {/* Content Grid */}
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-3">
             {/* Left Main Column: Full Exam Pattern & Rules */}
-            <div className="lg:col-span-2 p-4 sm:p-5 border-r border-tcs-border flex flex-col justify-between space-y-4">
+            <div className="lg:col-span-2 p-3 sm:p-5 lg:border-r border-tcs-border flex flex-col justify-between space-y-4 min-w-0">
               {/* Exam Pattern & Dynamic Section Breakdown Card */}
               <section className="bg-white rounded-xl border border-tcs-border overflow-hidden shadow-2xs">
-                <div className="bg-gradient-to-r from-indigo-50 to-slate-50 px-4 py-2.5 border-b border-tcs-border flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-indigo-600" />
+                <div className="bg-gradient-to-r from-indigo-50 to-slate-50 px-3 sm:px-4 py-2.5 border-b border-tcs-border flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+                    <BarChart3 className="w-4 h-4 text-indigo-600 shrink-0" />
                     <h2 className="text-sm sm:text-base font-bold text-tcs-text-primary">
                       {isHindi
                         ? "परीक्षा पैटर्न और योजना"
                         : "Exam Pattern & Scheme"}
                     </h2>
-                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                    <span className="text-[11px] sm:text-xs font-semibold px-2 sm:px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 whitespace-nowrap">
                       {effectiveSections.length}{" "}
                       {isHindi ? "अनुभाग" : "Sections"}
                     </span>
                   </div>
                   {sectionalTimerEnabled ? (
-                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
-                      <Timer className="w-3.5 h-3.5 text-emerald-600" />{" "}
+                    <span className="text-[11px] sm:text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 whitespace-nowrap">
+                      <Timer className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />{" "}
                       {isHindi
                         ? "अनुभाग टाइमर: सक्षम"
                         : "Sectional Timer: Enabled"}
                     </span>
                   ) : (
-                    <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-amber-100/80 text-amber-800 border border-amber-300 flex items-center gap-1">
-                      <Timer className="w-3.5 h-3.5 text-amber-600" />{" "}
+                    <span className="text-[11px] sm:text-xs font-medium px-2.5 py-0.5 rounded-full bg-amber-100/80 text-amber-800 border border-amber-300 flex items-center gap-1">
+                      <Timer className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 shrink-0" />{" "}
                       {isHindi
                         ? `अनुभाग टाइमर: निष्क्रिय (साझा ${duration ?? "—"} मिनट टाइमर)`
                         : `Sectional Timer: Disabled (Shared ${duration ?? "—"} Min Timer)`}
@@ -1192,8 +1248,7 @@ function TestInstructions() {
                         {isHindi ? "प्रश्न" : "Questions"}
                       </div>
                       <div className="font-bold text-tcs-text-primary text-xs sm:text-sm">
-                        {displayQuestionCount ?? "—"}{" "}
-                        {isHindi ? "प्रश्न" : "Qs"}
+                        {displayQuestionCount ?? "—"} {isHindi ? "प्रश्न" : "Qs"}
                       </div>
                     </div>
                   </div>
@@ -1227,85 +1282,327 @@ function TestInstructions() {
                   </div>
                 </div>
 
-                {/* Section Breakdown Table */}
+                {/* Section Breakdown Table (Desktop) + Card List (Mobile) */}
                 <div className="p-3 sm:p-4">
                   <h3 className="text-xs font-bold text-tcs-text-secondary uppercase tracking-wider mb-2.5">
-                    {isHindi ? "अनुभाग-वार विवरण" : "Section-wise Details"}
+                    {isHindi
+                      ? "अनुभाग एवं मॉड्यूल-वार विवरण"
+                      : "Section & Module-wise Details"}
                   </h3>
-                  <div className="w-full overflow-hidden rounded-lg border border-tcs-border bg-white shadow-2xs">
-                    <table className="w-full text-xs text-left table-fixed border-collapse">
-                      <colgroup>
-                        <col className="w-[36%] sm:w-[38%]" />
-                        <col className="w-[20%] sm:w-[19%]" />
-                        <col className="w-[20%] sm:w-[19%]" />
-                        <col className="w-[24%]" />
-                      </colgroup>
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-tcs-border text-tcs-text-secondary font-semibold uppercase text-[11px] tracking-wider">
-                          <th className="py-2.5 px-4 text-left whitespace-nowrap">
-                            {isHindi ? "# अनुभाग का नाम" : "# Section Name"}
-                          </th>
-                          <th className="py-2.5 px-2 text-center whitespace-nowrap">
-                            {isHindi ? "प्रश्न" : "Questions"}
-                          </th>
-                          <th className="py-2.5 px-2 text-center whitespace-nowrap">
-                            {isHindi ? "अंक" : "Marks"}
-                          </th>
-                          <th className="py-2.5 px-3 text-center whitespace-nowrap">
-                            {isHindi ? "समय सीमा" : "Section Time Limit"}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-tcs-border">
-                        {effectiveSections.map((sec, idx) => (
-                          <tr
-                            key={idx}
-                            className="hover:bg-indigo-50/40 transition-colors"
-                          >
-                            <td className="py-2.5 px-4 font-semibold text-tcs-text-primary text-xs sm:text-sm align-middle">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 text-[11px] font-bold flex items-center justify-center shrink-0">
-                                  {idx + 1}
-                                </span>
-                                <span
-                                  className="truncate whitespace-nowrap"
-                                  title={sec.name}
-                                >
-                                  {getSectionNameInLanguage(sec.name)}
+                  {effectiveSections.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50/70 p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">
+                          {isHindi
+                            ? "अनुभाग एवं मॉड्यूल विवरण अभी उपलब्ध नहीं है"
+                            : "Section & module breakdown is not yet synced"}
+                        </p>
+                        <p className="text-amber-800/90 leading-relaxed">
+                          {isHindi
+                            ? `इस परीक्षा के लिए अनुभागीय समय सक्रिय है (कुल ${displayQuestionCount ?? "—"} प्रश्न, ${totalMarks ?? "—"} अंक, ${duration ?? "—"} मिनट)। सटीक अनुभाग/मॉड्यूल डेटा उपलब्ध होते ही यहाँ दिखाई देगा।`
+                            : `Sectional timing is enabled for this paper (${displayQuestionCount ?? "—"} Qs, ${totalMarks ?? "—"} Marks, ${duration ?? "—"} Mins total). The exact section and module rows will appear here once synced.`}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Mobile Responsive Hierarchical Cards */}
+                      <div className="sm:hidden space-y-2.5">
+                        {effectiveSections.map((sec, idx) => {
+                          const hasPathDetail =
+                            sec.path &&
+                            sec.path.trim() &&
+                            sec.path.trim() !== String(sec.name || "").trim();
+                          const levelLabel =
+                            sec.componentLevel &&
+                            sec.componentLevel !== "section"
+                              ? sec.componentLevel
+                              : null;
+                          const mods = Array.isArray(sec.modules)
+                            ? sec.modules
+                            : [];
+                          return (
+                            <div
+                              key={sec.id ?? idx}
+                              className="rounded-xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs"
+                            >
+                              {/* Section Header Bar */}
+                              <div className="bg-slate-50/90 px-3 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                                <div className="flex items-start gap-2 min-w-0 flex-1">
+                                  <span className="w-5 h-5 rounded-md bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="font-bold text-slate-900 text-xs leading-snug break-words">
+                                        {getSectionNameInLanguage(sec.name)}
+                                      </p>
+                                      {levelLabel && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 text-[9px] font-bold uppercase tracking-wide">
+                                          {levelLabel}
+                                        </span>
+                                      )}
+                                      {sec.isQualifying && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200/80 text-[9px] font-bold">
+                                          Qualifying
+                                        </span>
+                                      )}
+                                    </div>
+                                    {hasPathDetail && (
+                                      <p className="text-[10px] text-slate-500 mt-0.5 leading-snug break-words">
+                                        {sec.path}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums">
+                                  <Timer className="w-3 h-3 text-indigo-500 shrink-0" />
+                                  {sec.timeLimit
+                                    ? `${sec.timeLimit}m`
+                                    : sectionalTimerEnabled
+                                      ? "—"
+                                      : "Shared"}
                                 </span>
                               </div>
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-mono font-medium text-tcs-text-primary text-xs sm:text-sm align-middle whitespace-nowrap">
-                              {sec.questionCount ?? "—"}{" "}
-                              {isHindi ? "प्रश्न" : "Qs"}
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-mono font-medium text-tcs-text-primary text-xs sm:text-sm align-middle whitespace-nowrap">
-                              {sec.totalMarks ?? "—"}{" "}
-                              {isHindi ? "अंक" : "Marks"}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-medium text-xs align-middle whitespace-nowrap">
-                              {sec.timeLimit ? (
-                                <span className="font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200 inline-flex items-center gap-1.5 whitespace-nowrap">
-                                  <Timer className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                                  <span>
-                                    {sec.timeLimit} {isHindi ? "मिनट" : "Mins"}
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="text-gray-500 font-medium text-xs whitespace-nowrap">
-                                  {sectionalTimerEnabled
-                                    ? "—"
-                                    : isHindi
-                                      ? `साझा (${duration ?? "—"} मिनट)`
-                                      : `Shared (${duration ?? "—"} Mins)`}
-                                </span>
+
+                              {/* Module Sub-rows (when present) */}
+                              {mods.length > 0 && (
+                                <div className="divide-y divide-slate-100 px-3 py-1 bg-white">
+                                  {mods.map((mod, mIdx) => (
+                                    <div
+                                      key={mod.subjectId ?? mIdx}
+                                      className="flex items-center justify-between gap-2 py-1.5"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="w-5 text-[10px] font-bold font-mono text-indigo-600/80 bg-indigo-50/80 border border-indigo-100 rounded text-center py-0.5 shrink-0">
+                                          {`M${mod.moduleNumber ?? mIdx + 1}`}
+                                        </span>
+                                        <span className="text-[11px] font-medium text-slate-700 leading-snug break-words">
+                                          {mod.name}
+                                        </span>
+                                      </div>
+                                      <span className="text-[11px] font-mono tabular-nums text-slate-600 whitespace-nowrap shrink-0">
+                                        <span className="font-semibold text-slate-800">
+                                          {mod.questionCount ?? "—"}
+                                        </span>
+                                        {" Qs"}
+                                        {mod.totalMarks != null && (
+                                          <>
+                                            <span className="text-slate-300 mx-1">
+                                              ·
+                                            </span>
+                                            <span className="font-semibold text-slate-800">
+                                              {mod.totalMarks}
+                                            </span>
+                                            {" M"}
+                                          </>
+                                        )}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
                               )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+
+                              {/* Section Subtotal Strip */}
+                              <div className="bg-slate-50/50 border-t border-slate-100 px-3 py-1.5 flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
+                                <span className="font-semibold text-slate-500">
+                                  {mods.length > 0
+                                    ? "Section Total"
+                                    : "Questions & Marks"}
+                                </span>
+                                <span className="font-mono font-bold text-slate-900">
+                                  {`${sec.questionCount ?? "—"} Qs`}
+                                  <span className="text-slate-300 font-normal mx-1.5">
+                                    |
+                                  </span>
+                                  {`${sec.totalMarks ?? "—"} Marks`}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {/* Mobile Overall Total Bar */}
+                        <div className="rounded-xl bg-indigo-50/80 border border-indigo-200/70 px-3 py-2 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                          <span className="font-bold text-indigo-900 uppercase tracking-wide">
+                            Total
+                          </span>
+                          <span className="font-mono font-bold text-indigo-900 whitespace-nowrap">
+                            {`${displayQuestionCount ?? "—"} Qs · ${totalMarks ?? "—"} M · ${duration ?? "—"}m`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Desktop / Tablet Hierarchical Section & Module Table */}
+                      <div className="hidden sm:block w-full overflow-x-auto rounded-xl border border-slate-200/90 bg-white shadow-2xs">
+                        <table className="w-full text-xs text-left border-collapse table-fixed">
+                          <colgroup>
+                            <col />
+                            <col className="w-[104px]" />
+                            <col className="w-[116px]" />
+                            <col className="w-[132px]" />
+                          </colgroup>
+                          <thead>
+                            <tr className="bg-slate-100/80 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] tracking-wider">
+                              <th className="py-2.5 px-4 text-left">
+                                Section / Module
+                              </th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                                Questions
+                              </th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                                Marks
+                              </th>
+                              <th className="py-2.5 px-4 text-center whitespace-nowrap">
+                                Time Limit
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {effectiveSections.flatMap((sec, idx) => {
+                              const hasPathDetail =
+                                sec.path &&
+                                sec.path.trim() &&
+                                sec.path.trim() !==
+                                  String(sec.name || "").trim();
+                              const levelLabel =
+                                sec.componentLevel &&
+                                sec.componentLevel !== "section"
+                                  ? sec.componentLevel
+                                  : null;
+                              const mods = Array.isArray(sec.modules)
+                                ? sec.modules
+                                : [];
+                              const sectionRow = (
+                                <tr
+                                  key={`sec-${sec.id ?? idx}`}
+                                  className={`bg-slate-50/85 hover:bg-indigo-50/40 transition-colors ${
+                                    idx > 0 ? "border-t border-slate-200" : ""
+                                  }`}
+                                >
+                                  <td className="py-2.5 px-4 align-middle">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-2xs tabular-nums">
+                                        {idx + 1}
+                                      </span>
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="text-sm font-bold text-slate-900 break-words">
+                                            {getSectionNameInLanguage(sec.name)}
+                                          </span>
+                                          {levelLabel && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 text-[10px] font-semibold uppercase tracking-wide">
+                                              {levelLabel}
+                                            </span>
+                                          )}
+                                          {sec.isQualifying && (
+                                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200/80 text-[10px] font-bold">
+                                              Qualifying
+                                            </span>
+                                          )}
+                                        </div>
+                                        {hasPathDetail && (
+                                          <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+                                            {sec.path}
+                                          </p>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 text-[13px] tabular-nums whitespace-nowrap align-middle">
+                                    {`${sec.questionCount ?? "—"} Qs`}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 text-[13px] tabular-nums whitespace-nowrap align-middle">
+                                    {sec.totalMarks ?? "—"}{" "}
+                                    <span className="text-[11px] font-sans font-medium text-slate-500">
+                                      Marks
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-4 text-center align-middle whitespace-nowrap">
+                                    {sec.timeLimit ? (
+                                      <span className="inline-flex items-center gap-1.5 font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-200/90 text-[11px] tabular-nums">
+                                        <Timer className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                        <span>{`${sec.timeLimit} Mins`}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-500 font-medium text-[11px]">
+                                        {sectionalTimerEnabled
+                                          ? "—"
+                                          : `Shared (${duration ?? "—"}m)`}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+
+                              const moduleRows = mods.map((mod, mIdx) => (
+                                <tr
+                                  key={`sec-${sec.id ?? idx}-mod-${mod.subjectId ?? mIdx}`}
+                                  className="bg-white border-t border-slate-100 hover:bg-indigo-50/25 transition-colors"
+                                >
+                                  <td className="py-2 pl-7 pr-4 align-middle">
+                                    <div className="flex items-center gap-2 pl-3 border-l-2 border-indigo-200 min-w-0">
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-100 text-indigo-700 text-[10px] font-mono font-bold shrink-0">
+                                        {`M${mod.moduleNumber ?? mIdx + 1}`}
+                                      </span>
+                                      <span className="text-xs font-medium text-slate-700 break-words">
+                                        {mod.name}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap align-middle">
+                                    {mod.questionCount != null
+                                      ? `${mod.questionCount} Qs`
+                                      : "—"}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap align-middle">
+                                    {mod.totalMarks != null ? (
+                                      <>
+                                        {mod.totalMarks}{" "}
+                                        <span className="text-[10px] font-sans text-slate-400">
+                                          Marks
+                                        </span>
+                                      </>
+                                    ) : (
+                                      "—"
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-4 text-center text-[11px] text-slate-400 font-medium whitespace-nowrap align-middle">
+                                    Shared
+                                  </td>
+                                </tr>
+                              ));
+
+                              return [sectionRow, ...moduleRows];
+                            })}
+                          </tbody>
+                          <tfoot>
+                            <tr className="bg-indigo-50/65 border-t-2 border-indigo-100">
+                              <td className="py-2.5 px-4 font-bold text-indigo-950 text-xs uppercase tracking-wider">
+                                Total ({effectiveSections.length} Sections)
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono font-extrabold text-indigo-950 text-[13px] tabular-nums whitespace-nowrap">
+                                {`${displayQuestionCount ?? "—"} Qs`}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono font-extrabold text-indigo-950 text-[13px] tabular-nums whitespace-nowrap">
+                                {totalMarks ?? "—"}{" "}
+                                <span className="text-[11px] font-sans font-semibold text-indigo-700/80">
+                                  Marks
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1 font-extrabold text-indigo-900 text-xs tabular-nums">
+                                  <Clock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                  {`${duration ?? "—"} Mins`}
+                                </span>
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </>
+                  )}
                 </div>
               </section>
 
@@ -1374,7 +1671,7 @@ function TestInstructions() {
             </div>
 
             {/* Right Sidebar Column: Desktop Actions & Readiness */}
-            <div className="lg:col-span-1 p-4 sm:p-5 border-l border-tcs-border bg-tcs-surface/30 flex flex-col justify-between space-y-3">
+            <div className="lg:col-span-1 p-3 sm:p-5 border-t lg:border-t-0 lg:border-l border-tcs-border bg-tcs-surface/30 flex flex-col justify-between space-y-3 min-w-0">
               {/* Sectional Timer Preference Card (Top) */}
               <div className="bg-white p-3.5 rounded-xl border border-tcs-border shadow-2xs">
                 <div className="flex items-center justify-between gap-3 mb-2.5">
@@ -1389,9 +1686,7 @@ function TestInstructions() {
                     role="switch"
                     aria-checked={sectionalTimerEnabled}
                     aria-label={
-                      isHindi
-                        ? "अनुभाग टाइमर टॉगल करें"
-                        : "Toggle sectional timer"
+                      isHindi ? "अनुभाग टाइमर टॉगल करें" : "Toggle sectional timer"
                     }
                     onClick={() =>
                       setSectionalTimerOverride(!sectionalTimerEnabled)
@@ -1431,9 +1726,7 @@ function TestInstructions() {
                 <div className="flex items-center gap-2 text-indigo-700 font-bold text-xs sm:text-sm">
                   <Zap className="w-4 h-4 text-indigo-600" />
                   <span>
-                    {isHindi
-                      ? "प्रॉक्टर्ड परीक्षा नियम"
-                      : "Proctored Test Rules"}
+                    {isHindi ? "प्रॉक्टर्ड परीक्षा नियम" : "Proctored Test Rules"}
                   </span>
                 </div>
                 <p className="text-tcs-text-secondary leading-relaxed text-xs">
@@ -1504,9 +1797,7 @@ function TestInstructions() {
                     className="w-full py-3 rounded-lg font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-lg cursor-pointer"
                   >
                     <Crown className="w-4 h-4" />
-                    {isHindi
-                      ? "प्रो पास प्राप्त करें"
-                      : "Get Pro Pass to Start"}
+                    {isHindi ? "प्रो पास प्राप्त करें" : "Get Pro Pass to Start"}
                   </button>
                 ) : noQuestions ? (
                   <button

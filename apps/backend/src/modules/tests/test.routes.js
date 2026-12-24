@@ -737,6 +737,10 @@ router.get("/:testId", optionalAuth, async (req, res) => {
     );
     const hasAccess = policy.canStart;
     let sections = enrichedTest?.sections;
+    let derivedMarksPerQuestion =
+      enrichedTest?.marksPerQuestion ??
+      enrichedTest?.marks_per_question ??
+      null;
     const internalTestId = getInternalId(test);
     // Authenticated instructions may warm server-only file data. Legacy
     // files must still revalidate upstream at start; no clock or attempt here.
@@ -774,16 +778,31 @@ router.get("/:testId", optionalAuth, async (req, res) => {
                       CASE WHEN COUNT(*) = COUNT(marks) THEN SUM(marks) END AS total_marks
                  FROM assigned WHERE section_id IS NOT NULL GROUP BY section_id
              )
-             SELECT s.name, s.duration, s.time_limit, s.display_order,
-                    t.question_count, t.total_marks
+             SELECT s.id, s.parent_id, s.component_level, s.section_code,
+                    s.path, s.is_qualifying, s.name, s.duration, s.time_limit,
+                    s.display_order,
+                    COALESCE(t.question_count, s.total_questions) AS question_count,
+                    COALESCE(t.total_marks, s.total_marks) AS total_marks
                FROM test_sections s LEFT JOIN totals t ON t.section_id = s.id
               WHERE s.test_id = $1 ORDER BY s.display_order, s.id`,
           [internalTestId],
         );
         sections = secResult.rows.map((s) => ({
+          id: s.id ?? null,
+          parentId: s.parent_id ?? null,
+          componentLevel: s.component_level || null,
+          sectionCode: s.section_code || null,
+          path: s.path || null,
+          isQualifying: Boolean(s.is_qualifying),
           name: s.name,
-          questionCount: s.question_count ?? null,
-          totalMarks: s.total_marks === null ? null : Number(s.total_marks),
+          questionCount:
+            s.question_count === null || s.question_count === undefined
+              ? null
+              : Number(s.question_count),
+          totalMarks:
+            s.total_marks === null || s.total_marks === undefined
+              ? null
+              : Number(s.total_marks),
           duration: s.duration ?? null,
           timeLimit: s.time_limit ?? null,
           displayOrder: s.display_order ?? 0,
@@ -793,8 +812,220 @@ router.get("/:testId", optionalAuth, async (req, res) => {
       }
     }
 
+    // For json-file tests, enrich section sub-modules (from sourceConfig) and
+    // uniform marksPerQuestion — and fall back to section rows if test_sections
+    // has not been published yet (never exposes questions or answers).
+    if (
+      (test.contentSource ?? test.content_source) === "json-file" &&
+      (test.contentPath ?? test.content_path) &&
+      testContentStorage.readTestContentByPath &&
+      (derivedMarksPerQuestion == null ||
+        !Array.isArray(sections) ||
+        sections.length === 0 ||
+        sections.some((s) => !Array.isArray(s.modules)))
+    ) {
+      try {
+        const fileContent = await testContentStorage.readTestContentByPath(
+          test.contentPath ?? test.content_path,
+          internalTestId,
+        );
+        if (
+          Array.isArray(fileContent?.sections) &&
+          fileContent.sections.length
+        ) {
+          // If the test row omits marksPerQuestion, derive it strictly when
+          // every single question in the file shares the exact same marks value.
+          if (derivedMarksPerQuestion == null) {
+            const distinctMarks = new Set();
+            let allHaveMarks = true;
+            let qSeen = 0;
+            for (const secObj of fileContent.sections) {
+              for (const q of Array.isArray(secObj?.questions)
+                ? secObj.questions
+                : []) {
+                qSeen += 1;
+                const qm = Number(q?.marks);
+                if (
+                  q?.marks !== null &&
+                  q?.marks !== undefined &&
+                  q?.marks !== "" &&
+                  Number.isFinite(qm)
+                ) {
+                  distinctMarks.add(qm);
+                } else {
+                  allHaveMarks = false;
+                }
+              }
+            }
+            if (qSeen > 0 && allHaveMarks && distinctMarks.size === 1) {
+              derivedMarksPerQuestion = [...distinctMarks][0];
+            }
+          }
+          const fileSections = fileContent.sections.map((s, idx) => {
+            const qList = Array.isArray(s.questions) ? s.questions : [];
+            const rawCount =
+              s.questionCount ??
+              s.question_count ??
+              s.totalQuestions ??
+              s.total_questions ??
+              (qList.length > 0 ? qList.length : null);
+            const rawMarks =
+              s.totalMarks ?? s.total_marks ?? s.maxMarks ?? s.marks ?? null;
+            // In json-file payloads, `s.duration` is stored in seconds (e.g. 3600, 900).
+            const rawSec =
+              s.timeLimit ??
+              s.time_limit ??
+              s.durationSeconds ??
+              s.duration_seconds ??
+              (Number(s.duration) > 0 ? Number(s.duration) : null);
+            const rawMin =
+              s.durationMinutes ??
+              s.duration_minutes ??
+              (rawSec !== null && Number.isFinite(Number(rawSec))
+                ? Number(rawSec) / 60
+                : null);
+
+            // Derive real sub-modules from question sourceConfig.moduleName/moduleNumber
+            // (authoritative in json-file imports), falling back to subjectId/subject.
+            const moduleBuckets = new Map();
+            for (const q of qList) {
+              const sc = q?.sourceConfig ?? q?.source_config ?? null;
+              const rawModuleName = String(
+                sc?.moduleName ?? sc?.module_name ?? "",
+              ).trim();
+              const rawModuleNumber =
+                sc?.moduleNumber ?? sc?.module_number ?? null;
+              const parsedModuleNumber =
+                rawModuleNumber !== null &&
+                rawModuleNumber !== undefined &&
+                rawModuleNumber !== "" &&
+                Number.isFinite(Number(rawModuleNumber))
+                  ? Number(rawModuleNumber)
+                  : null;
+              const rawSubject = String(
+                q?.subjectId ?? q?.subject_id ?? q?.subject ?? "",
+              ).trim();
+              const bucketKey = rawModuleName
+                ? `mod:${parsedModuleNumber ?? ""}:${rawModuleName.toLowerCase()}`
+                : rawSubject
+                  ? `subj:${rawSubject.toLowerCase()}`
+                  : "other";
+              if (!moduleBuckets.has(bucketKey)) {
+                const label = rawModuleName
+                  ? rawModuleName
+                  : rawSubject
+                    ? rawSubject
+                        .replace(/[-_]+/g, " ")
+                        .replace(/\b\w/g, (c) => c.toUpperCase())
+                        .replace(/\bAnd\b/g, "&")
+                    : "Other";
+                moduleBuckets.set(bucketKey, {
+                  moduleNumber: parsedModuleNumber,
+                  subjectId: rawSubject || null,
+                  name: label,
+                  questionCount: 0,
+                  marksSum: 0,
+                  hasAllMarks: true,
+                });
+              }
+              const bucket = moduleBuckets.get(bucketKey);
+              bucket.questionCount += 1;
+              const qm = Number(q?.marks);
+              if (Number.isFinite(qm) && q?.marks !== null && q?.marks !== "") {
+                bucket.marksSum += qm;
+              } else {
+                bucket.hasAllMarks = false;
+              }
+            }
+            const derivedModules = [...moduleBuckets.values()]
+              .sort((a, b) => {
+                if (a.moduleNumber != null && b.moduleNumber != null) {
+                  return a.moduleNumber - b.moduleNumber;
+                }
+                return 0;
+              })
+              .map((m) => ({
+                moduleNumber: m.moduleNumber,
+                subjectId: m.subjectId,
+                name: m.name,
+                questionCount: m.questionCount,
+                totalMarks: m.hasAllMarks ? m.marksSum : null,
+              }));
+
+            return {
+              id: s.id ?? null,
+              parentId: s.parentId ?? s.parent_id ?? null,
+              componentLevel: s.componentLevel ?? s.component_level ?? null,
+              sectionCode: s.sectionCode ?? s.section_code ?? null,
+              path: s.path || null,
+              isQualifying: Boolean(
+                s.isQualifying ?? s.is_qualifying ?? s.qualifying,
+              ),
+              name: s.name || s.section_name || s.title || `Section ${idx + 1}`,
+              questionCount:
+                rawCount === null || rawCount === undefined
+                  ? null
+                  : Number(rawCount),
+              totalMarks:
+                rawMarks === null || rawMarks === undefined
+                  ? null
+                  : Number(rawMarks),
+              duration: rawMin,
+              timeLimit: rawSec === null ? null : Number(rawSec),
+              displayOrder: s.displayOrder ?? s.display_order ?? idx + 1,
+              modules:
+                derivedModules.length > 1 ||
+                (derivedModules.length === 1 &&
+                  derivedModules[0].subjectId &&
+                  derivedModules[0].name.toLowerCase() !==
+                    String(s.name || "").toLowerCase())
+                  ? derivedModules
+                  : [],
+            };
+          });
+          if (!Array.isArray(sections) || sections.length === 0) {
+            sections = fileSections;
+          } else {
+            const byName = new Map(
+              fileSections.map((fs) => [
+                String(fs.name || "")
+                  .trim()
+                  .toLowerCase(),
+                fs,
+              ]),
+            );
+            sections = sections.map((sec, idx) => {
+              if (Array.isArray(sec.modules) && sec.modules.length > 0) {
+                return sec;
+              }
+              const match =
+                byName.get(
+                  String(sec.name || "")
+                    .trim()
+                    .toLowerCase(),
+                ) ?? fileSections[idx];
+              return {
+                ...sec,
+                isQualifying: sec.isQualifying ?? match?.isQualifying ?? false,
+                questionCount:
+                  sec.questionCount ?? match?.questionCount ?? null,
+                totalMarks: sec.totalMarks ?? match?.totalMarks ?? null,
+                modules: match?.modules ?? [],
+              };
+            });
+          }
+        }
+      } catch (fileSecErr) {
+        logger.debug(
+          "Could not enrich sections from json-file:",
+          fileSecErr.message,
+        );
+      }
+    }
+
     const publicTest = toPublicTestDTO({
       ...enrichedTest,
+      marksPerQuestion: derivedMarksPerQuestion,
       sections: sections || enrichedTest.sections || [],
       testSeriesId: getPublicResponseId(
         dbHelpers,
@@ -1023,13 +1254,11 @@ router.get("/:testId/questions", protect, async (req, res) => {
           : await fetchTestQuestions(test);
     } catch (qErr) {
       if (qErr?.code === "REVISION_UNAVAILABLE")
-        return res
-          .status(409)
-          .json({
-            success: false,
-            code: qErr.code,
-            message: "Pinned attempt questions are unavailable",
-          });
+        return res.status(409).json({
+          success: false,
+          code: qErr.code,
+          message: "Pinned attempt questions are unavailable",
+        });
       logger.error("Error fetching questions for test:", qErr.message);
       return res.status(404).json({
         success: false,
@@ -3048,13 +3277,11 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
   } catch (error) {
     await settle(false).catch(() => {});
     if (error?.code === "REVISION_UNAVAILABLE")
-      return res
-        .status(409)
-        .json({
-          success: false,
-          code: "REVISION_UNAVAILABLE",
-          message: "Pinned attempt questions are unavailable",
-        });
+      return res.status(409).json({
+        success: false,
+        code: "REVISION_UNAVAILABLE",
+        message: "Pinned attempt questions are unavailable",
+      });
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -4088,13 +4315,11 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       return;
     }
     if (error?.code === "REVISION_UNAVAILABLE")
-      return res
-        .status(409)
-        .json({
-          success: false,
-          code: "REVISION_UNAVAILABLE",
-          message: "Pinned attempt questions are unavailable",
-        });
+      return res.status(409).json({
+        success: false,
+        code: "REVISION_UNAVAILABLE",
+        message: "Pinned attempt questions are unavailable",
+      });
     res.status(500).json({
       success: false,
       message: sanitizeErrorMessage(error),
@@ -4278,13 +4503,11 @@ router.get(
       });
     } catch (error) {
       if (error?.code === "REVISION_UNAVAILABLE")
-        return res
-          .status(409)
-          .json({
-            success: false,
-            code: "REVISION_UNAVAILABLE",
-            message: "Pinned attempt questions are unavailable",
-          });
+        return res.status(409).json({
+          success: false,
+          code: "REVISION_UNAVAILABLE",
+          message: "Pinned attempt questions are unavailable",
+        });
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),
@@ -4414,12 +4637,10 @@ router.get(
           (attempt.isCompleted ?? attempt.is_completed) === true
         )
       ) {
-        return res
-          .status(404)
-          .json({
-            success: false,
-            message: "No completed attempt found for this test",
-          });
+        return res.status(404).json({
+          success: false,
+          message: "No completed attempt found for this test",
+        });
       }
 
       const snapshotQuestions = await fetchPinnedAttemptQuestions(attempt);
@@ -4486,13 +4707,11 @@ router.get(
       });
     } catch (error) {
       if (error?.code === "REVISION_UNAVAILABLE")
-        return res
-          .status(409)
-          .json({
-            success: false,
-            code: "REVISION_UNAVAILABLE",
-            message: "Pinned attempt questions are unavailable",
-          });
+        return res.status(409).json({
+          success: false,
+          code: "REVISION_UNAVAILABLE",
+          message: "Pinned attempt questions are unavailable",
+        });
       res.status(500).json({
         success: false,
         message: sanitizeErrorMessage(error),

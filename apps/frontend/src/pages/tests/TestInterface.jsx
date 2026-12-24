@@ -3567,6 +3567,131 @@ function TestInterfaceContent() {
   }
 
   const currentQ = questions[currentQuestion];
+  // Build sub-modules for the active section (e.g. Tier-II Section I → M1/M2).
+  // Primary: per-question moduleName/moduleNumber.
+  // Fallback: test.sections[].modules mapped by cumulative offsets so already-started
+  // attempt snapshots still display real module names immediately.
+  const { currentSectionModules, activeModuleKey } = (() => {
+    const secName = String(currentSection || "")
+      .trim()
+      .toLowerCase();
+    const secIndices = [];
+    for (let i = 0; i < questions.length; i += 1) {
+      if (
+        String(questions[i]?.section || "General")
+          .trim()
+          .toLowerCase() === secName
+      ) {
+        secIndices.push(i);
+      }
+    }
+    if (secIndices.length === 0) {
+      return { currentSectionModules: [], activeModuleKey: null };
+    }
+
+    const fromQuestions = new Map();
+    for (const idx of secIndices) {
+      const q = questions[idx];
+      const rawName = String(q?.moduleName ?? q?.module_name ?? "").trim();
+      if (!rawName) continue;
+      const numRaw = q?.moduleNumber ?? q?.module_number ?? null;
+      const modNum =
+        numRaw !== null &&
+        numRaw !== undefined &&
+        Number.isFinite(Number(numRaw))
+          ? Number(numRaw)
+          : null;
+      const key = `${modNum ?? ""}:${rawName.toLowerCase()}`;
+      if (!fromQuestions.has(key)) {
+        fromQuestions.set(key, {
+          key,
+          moduleNumber: modNum,
+          name: rawName,
+          firstIndex: idx,
+          endIndex: idx,
+          count: 0,
+        });
+      }
+      const entry = fromQuestions.get(key);
+      entry.endIndex = idx;
+      entry.count += 1;
+    }
+
+    if (fromQuestions.size > 1) {
+      const list = [...fromQuestions.values()].sort((a, b) => {
+        if (a.moduleNumber != null && b.moduleNumber != null) {
+          return a.moduleNumber - b.moduleNumber;
+        }
+        return a.firstIndex - b.firstIndex;
+      });
+      const curRaw = String(
+        currentQ?.moduleName ?? currentQ?.module_name ?? "",
+      ).trim();
+      const curNumRaw =
+        currentQ?.moduleNumber ?? currentQ?.module_number ?? null;
+      const curNum =
+        curNumRaw !== null &&
+        curNumRaw !== undefined &&
+        Number.isFinite(Number(curNumRaw))
+          ? Number(curNumRaw)
+          : null;
+      const activeKey = curRaw
+        ? `${curNum ?? ""}:${curRaw.toLowerCase()}`
+        : (list.find(
+            (m) =>
+              currentQuestion >= m.firstIndex && currentQuestion <= m.endIndex,
+          )?.key ?? list[0].key);
+      return { currentSectionModules: list, activeModuleKey: activeKey };
+    }
+
+    const matchedTestSection = (
+      Array.isArray(test?.sections) ? test.sections : []
+    ).find(
+      (s) =>
+        String(s?.name || "")
+          .trim()
+          .toLowerCase() === secName,
+    );
+    const metaMods = Array.isArray(matchedTestSection?.modules)
+      ? matchedTestSection.modules
+      : [];
+    if (metaMods.length <= 1) {
+      return { currentSectionModules: [], activeModuleKey: null };
+    }
+
+    let cursor = 0;
+    const list = metaMods
+      .map((m, idx) => {
+        const count = Number(m?.questionCount) || 0;
+        const firstPos = Math.min(cursor, secIndices.length - 1);
+        const lastPos = Math.min(
+          cursor + Math.max(count, 1) - 1,
+          secIndices.length - 1,
+        );
+        cursor += count;
+        const modNum =
+          m?.moduleNumber != null && Number.isFinite(Number(m.moduleNumber))
+            ? Number(m.moduleNumber)
+            : idx + 1;
+        return {
+          key: `${modNum}:${String(m?.name || "").toLowerCase()}`,
+          moduleNumber: modNum,
+          name: m?.name || `Module ${modNum}`,
+          firstIndex: secIndices[firstPos],
+          endIndex: secIndices[lastPos],
+          count,
+        };
+      })
+      .filter((m) => m.name);
+
+    const active = list.find(
+      (m) => currentQuestion >= m.firstIndex && currentQuestion <= m.endIndex,
+    );
+    return {
+      currentSectionModules: list,
+      activeModuleKey: active?.key ?? list[0]?.key ?? null,
+    };
+  })();
   const questionImageUrl =
     currentQ?.image ||
     currentQ?.imageUrl ||
@@ -3683,6 +3808,9 @@ function TestInterfaceContent() {
               reviewFilterCounts={reviewFilterCounts}
               language={language}
               setLanguage={setLanguage}
+              modules={currentSectionModules}
+              activeModule={activeModuleKey}
+              onSelectModule={(mod) => void goToQuestion(mod.firstIndex)}
             />
           )}
 
@@ -3708,6 +3836,9 @@ function TestInterfaceContent() {
                   reviewFilterCounts={reviewFilterCounts}
                   language={language}
                   setLanguage={setLanguage}
+                  modules={currentSectionModules}
+                  activeModule={activeModuleKey}
+                  onSelectModule={(mod) => void goToQuestion(mod.firstIndex)}
                 />
               )}
 

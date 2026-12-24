@@ -15,6 +15,9 @@ export default function SectionTabs({
   reviewFilterCounts = {},
   language = "en",
   setLanguage,
+  modules = [],
+  activeModule = null,
+  onSelectModule,
 }) {
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuRef = useRef(null);
@@ -368,6 +371,57 @@ export default function SectionTabs({
             </div>
           )}
         </div>
+
+        {/* Sub-bar: Modules within the active section (e.g. Tier-II Section I → M1/M2) */}
+        {Array.isArray(modules) && modules.length > 1 && (
+          <div className="flex items-center gap-1.5 px-2 md:px-3 py-1.5 border-t border-gray-100 dark:border-gray-700/80 bg-slate-50/75 dark:bg-gray-900/40 overflow-x-auto no-scrollbar">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 shrink-0 hidden sm:inline ml-1">
+              Module
+            </span>
+            <span className="w-px h-3 bg-gray-300 dark:bg-gray-600 hidden sm:inline mr-0.5" />
+            {modules.map((mod, idx) => {
+              const isModActive = activeModule === mod.key;
+              const modLabel = `M${mod.moduleNumber ?? idx + 1}`;
+              return (
+                <button
+                  key={mod.key ?? idx}
+                  type="button"
+                  onClick={() => onSelectModule?.(mod)}
+                  title={`${modLabel}: ${mod.name}`}
+                  className={`flex-shrink-0 inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    isModActive
+                      ? "bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 shadow-2xs"
+                      : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-indigo-200 dark:hover:border-indigo-700 hover:text-indigo-600 dark:hover:text-indigo-300"
+                  }`}
+                >
+                  <span
+                    className={`px-1 py-0.2 rounded text-[9px] font-mono font-bold ${
+                      isModActive
+                        ? "bg-indigo-600 text-white"
+                        : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400"
+                    }`}
+                  >
+                    {modLabel}
+                  </span>
+                  <span className="truncate max-w-[160px] sm:max-w-[260px]">
+                    {mod.name}
+                  </span>
+                  {mod.count > 0 && (
+                    <span
+                      className={`text-[10px] font-mono ${
+                        isModActive
+                          ? "text-indigo-500 dark:text-indigo-300"
+                          : "text-gray-400 dark:text-gray-500"
+                      }`}
+                    >
+                      {mod.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -389,4 +443,16 @@ SectionTabs.propTypes = {
   reviewFilterCounts: PropTypes.object,
   language: PropTypes.string,
   setLanguage: PropTypes.func,
+  modules: PropTypes.arrayOf(
+    PropTypes.shape({
+      key: PropTypes.string,
+      moduleNumber: PropTypes.number,
+      name: PropTypes.string.isRequired,
+      firstIndex: PropTypes.number.isRequired,
+      endIndex: PropTypes.number,
+      count: PropTypes.number,
+    }),
+  ),
+  activeModule: PropTypes.string,
+  onSelectModule: PropTypes.func,
 };

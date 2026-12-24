@@ -1537,7 +1537,7 @@ function TestSeries() {
           </div>
 
           {/* RIGHT SIDEBAR */}
-          <aside className="hidden lg:block space-y-5 lg:sticky lg:top-24 lg:self-start">
+          <aside className="hidden lg:block space-y-5 lg:self-start">
             {/* Your Activity */}
             <ScrollReveal direction="up" delay={0.06} distance={18}>
               <div className="card-hover-lift cursor-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">

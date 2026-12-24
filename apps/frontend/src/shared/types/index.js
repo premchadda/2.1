@@ -502,11 +502,17 @@ export function mapTestToFrontend(backendTest) {
     sections: Array.isArray(backendTest.sections) ? backendTest.sections : [],
     testSections: backendTest.testSections || backendTest.test_sections || null,
     instructions: backendTest.instructions || null,
+    timingPolicy: backendTest.timingPolicy || null,
     hasSectionalTiming: Boolean(
       backendTest.hasSectionalTiming ||
       backendTest.has_sectional_timing ||
       backendTest.sectionalTiming ||
-      backendTest.enableSectionalTiming,
+      backendTest.enableSectionalTiming ||
+      backendTest.timingConfig?.hasSectionalTiming ||
+      backendTest.timing_config?.hasSectionalTiming ||
+      ["sectional", "part", "module", "session", "mixed", "custom"].includes(
+        backendTest.timingPolicy?.mode,
+      ),
     ),
     createdAt: backendTest.created_at || backendTest.createdAt,
     updatedAt: backendTest.updated_at || backendTest.updatedAt,
@@ -687,6 +693,18 @@ export function mapQuestionToFrontend(backendQuestion) {
       backendQuestion.sectionPath ?? backendQuestion.section_path ?? null,
     section_path:
       backendQuestion.section_path ?? backendQuestion.sectionPath ?? null,
+    moduleName:
+      backendQuestion.moduleName ??
+      backendQuestion.module_name ??
+      backendQuestion.sourceConfig?.moduleName ??
+      backendQuestion.source_config?.moduleName ??
+      null,
+    moduleNumber:
+      backendQuestion.moduleNumber ??
+      backendQuestion.module_number ??
+      backendQuestion.sourceConfig?.moduleNumber ??
+      backendQuestion.source_config?.moduleNumber ??
+      null,
     communityStats:
       backendQuestion.communityStats ?? backendQuestion.community_stats ?? null,
     passage: backendQuestion.passage ?? backendQuestion.passageText ?? null,

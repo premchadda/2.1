@@ -327,6 +327,14 @@ export function getRecordedInstructionSections(test, count, sectional) {
         section.durationSeconds,
       );
       return {
+        id: section.id ?? null,
+        parentId: section.parentId ?? section.parent_id ?? null,
+        componentLevel:
+          section.componentLevel ?? section.component_level ?? null,
+        sectionCode: section.sectionCode ?? section.section_code ?? null,
+        path: section.path || null,
+        isQualifying: Boolean(section.isQualifying ?? section.is_qualifying),
+        modules: Array.isArray(section.modules) ? section.modules : [],
         name: section.name || section.section_name || "Unnamed section",
         questionCount: readRecordedNumber(
           section.questionCount,

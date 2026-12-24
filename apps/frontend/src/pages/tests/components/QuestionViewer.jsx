@@ -204,15 +204,6 @@ export default function QuestionViewer({
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-3 md:p-5 mb-3 border border-gray-100 dark:border-gray-700 flex-1">
-      <PassagePanel
-        key={currentQ?.passageId ?? currentQ?.passage_id ?? "passage"}
-        passage={currentQ?.passage ?? currentQ?.passageText}
-        passageHi={currentQ?.passageHi ?? currentQ?.passage_hi}
-        passageUnavailable={Boolean(currentQ?.passageUnavailable)}
-        language={language}
-        title={currentQ?.passageTitle}
-        defaultOpen={!reviewMode}
-      />
       {/* Question Info Header - One Row Only */}
       <div className="flex items-center justify-between gap-1.5 sm:gap-2 mb-3 sm:mb-4 border-b border-gray-100 dark:border-gray-700 pb-2.5 sm:pb-3 min-w-0 flex-nowrap">
         {/* Left: Q.No + Negative Marking + Question Timer */}
@@ -351,6 +342,17 @@ export default function QuestionViewer({
           </div>
         )}
       </div>
+
+      {/* Comprehension Passage */}
+      <PassagePanel
+        key={currentQ?.passageId ?? currentQ?.passage_id ?? "passage"}
+        passage={currentQ?.passage ?? currentQ?.passageText}
+        passageHi={currentQ?.passageHi ?? currentQ?.passage_hi}
+        passageUnavailable={Boolean(currentQ?.passageUnavailable)}
+        language={language}
+        title={currentQ?.passageTitle}
+        defaultOpen={!reviewMode}
+      />
 
       {/* Directions (separate from the question stem) */}
       <QuestionDirections

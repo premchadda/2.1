@@ -312,6 +312,18 @@ export const fetchQuestionsFromJsonFile = async (test) => {
         testId: content.testId,
         test_id: content.testId,
         sourceConfig: q.sourceConfig ?? q.source,
+        moduleName:
+          q.moduleName ??
+          q.module_name ??
+          (q.sourceConfig ?? q.source)?.moduleName ??
+          (q.sourceConfig ?? q.source)?.module_name ??
+          null,
+        moduleNumber:
+          q.moduleNumber ??
+          q.module_number ??
+          (q.sourceConfig ?? q.source)?.moduleNumber ??
+          (q.sourceConfig ?? q.source)?.module_number ??
+          null,
         ...getReviewSpeedGuidance(q),
         imageAssetId: q.imageAssetId ?? q.image_asset_id,
         imageUrl: q.imageUrl ?? q.image_url ?? q.image,
@@ -1332,6 +1344,18 @@ export const saveAttemptQuestionSnapshots = async (
         solutionImageUrl: q.solutionImageUrl ?? q.solution_image_url ?? null,
         sectionPath: q.sectionPath ?? q.section_path ?? null,
         sectionLevel: q.sectionLevel ?? q.section_level ?? null,
+        moduleName:
+          q.moduleName ??
+          q.module_name ??
+          (q.sourceConfig ?? q.source_config)?.moduleName ??
+          (q.sourceConfig ?? q.source_config)?.module_name ??
+          null,
+        moduleNumber:
+          q.moduleNumber ??
+          q.module_number ??
+          (q.sourceConfig ?? q.source_config)?.moduleNumber ??
+          (q.sourceConfig ?? q.source_config)?.module_number ??
+          null,
         optionsHi: q.optionsHi ?? q.options_hi ?? null,
         imageAssetId: q.imageAssetId ?? q.image_asset_id ?? null,
         versionedImageAsset:
@@ -2524,6 +2548,18 @@ export const buildResultPayload = (
       timeTaken: timeSpent,
       section: q.section || q.subject || "General",
       sectionPath: q.sectionPath ?? q.section_path ?? null,
+      moduleName:
+        q.moduleName ??
+        q.module_name ??
+        (q.sourceConfig ?? q.source_config)?.moduleName ??
+        (q.sourceConfig ?? q.source_config)?.module_name ??
+        null,
+      moduleNumber:
+        q.moduleNumber ??
+        q.module_number ??
+        (q.sourceConfig ?? q.source_config)?.moduleNumber ??
+        (q.sourceConfig ?? q.source_config)?.module_number ??
+        null,
       subject: q.subject || q.section || "General",
       topic: q.topic || q.topicName || null,
       chapter: q.chapter || q.chapterName || null,
