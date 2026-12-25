@@ -2,6 +2,7 @@
 import { describe, test, expect } from "vitest";
 import {
   hasPermission,
+  hasScopedApiPermission,
   getResourceFromSegment,
   getResourceFromPath,
   RESOURCE_ALIASES,
@@ -86,5 +87,35 @@ describe("live-operation resource mapping (backend-canonical)", () => {
     expect(getResourceFromSegment("blog")).toBe("content");
     expect(getResourceFromPath("/admin/blogs")).toBe("content");
     expect(getResourceFromPath("/admin/blog")).toBe("content");
+  });
+});
+
+describe("scoped API authorization parity", () => {
+  test.each([
+    [["content:manage"], "stage2", [true, false, false, false]],
+    [["stage2:read", "stage2:update"], "stage2", [true, false, true, false]],
+    [["content:write"], "stage2", [false, true, true, false]],
+    [["stage2:*"], "stage2", [true, true, true, true]],
+    [["tests:*"], "stage2", [false, false, false, false]],
+    [["moderation:manage"], "moderation", [false, false, false, false]],
+    [
+      ["moderation:view", "moderation:delete"],
+      "moderation",
+      [true, false, false, true],
+    ],
+    [["moderation:view"], "practice", [false, false, false, false]],
+    [["content:manage"], "practice", [true, false, false, false]],
+    [
+      ["practice:read", "practice:update"],
+      "practice",
+      [true, false, true, false],
+    ],
+    [["*"], "stage2", [true, true, true, true]],
+  ])("%j / %s", (permissions, resource, expected) => {
+    expect(
+      ["view", "create", "edit", "delete"].map((action) =>
+        hasScopedApiPermission(permissions, resource, action),
+      ),
+    ).toEqual(expected);
   });
 });

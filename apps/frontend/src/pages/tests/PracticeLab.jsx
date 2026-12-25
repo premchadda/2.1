@@ -10,6 +10,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { apiClient } from "../../shared/lib/apiClient";
+import { parseSimilarPractice } from "../../shared/utils/similarPractice.js";
 import { practiceAPI } from "../../shared/lib/practiceAPI";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import FundamentalsGym from "./components/FundamentalsGym";
@@ -43,7 +44,10 @@ import {
   RotateCcw,
   Check,
 } from "lucide-react";
-import { getErrorMessage } from "../../shared/lib/apiClient.js";
+import {
+  getErrorDetails,
+  getErrorMessage,
+} from "../../shared/lib/apiClient.js";
 
 // ════════════════════════════════════════════════════════════════════════════
 // SUBPAGE & SCREEN ROUTING MAPS
@@ -164,6 +168,11 @@ export default function PracticeLab() {
   const { subpage, subjectSlug, chapterSlug, examSlug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const similarRequest = parseSimilarPractice(searchParams);
+  const similarKey = similarRequest ? searchParams.toString() : null;
+  const [similarRetry, setSimilarRetry] = useState(0);
+  const [similarFailure, setSimilarFailure] = useState(null);
+  const similarLaunchRef = useRef(null);
 
   // Screen state initialized from URL subpage / searchParams if present
   const initialSubpage =
@@ -215,6 +224,7 @@ export default function PracticeLab() {
   // Dynamic root categories for target exams with EXAM_OPTIONS as baseline
   const { data: rootCategories } = useQuery({
     queryKey: ["test-categories-roots"],
+    enabled: !similarRequest,
     queryFn: async () => {
       const res = await apiClient.get("/api/test-categories/roots");
       return res.data?.data || res.data || [];
@@ -237,6 +247,7 @@ export default function PracticeLab() {
   // Authoritative curriculum tree from database
   const { data: treeData } = useQuery({
     queryKey: ["practice-tree"],
+    enabled: !similarRequest,
     queryFn: practiceAPI.getTree,
     staleTime: 5 * 60 * 1000,
   });
@@ -245,6 +256,7 @@ export default function PracticeLab() {
   // tree or partial backend response). Merged into dbSubjects below.
   const { data: subjectsFallback } = useQuery({
     queryKey: ["practice-subjects"],
+    enabled: !similarRequest,
     queryFn: practiceAPI.getSubjects,
     staleTime: 5 * 60 * 1000,
     retry: 1,
@@ -500,8 +512,52 @@ export default function PracticeLab() {
     }
   };
 
+  // Related-practice deep links must use their exact seed and never fall back
+  // to the generic dashboard or randomly selected questions. Reuse the single
+  // pending POST across StrictMode's effect replay; a failed request keeps the
+  // link intact and requires a deliberate retry.
+  useEffect(() => {
+    if (similarKey == null) return;
+    const request = parseSimilarPractice(new URLSearchParams(similarKey));
+    if (!request || request.error) return;
+    let active = true;
+    const key = JSON.stringify([location.key, similarKey, similarRetry]);
+    if (similarLaunchRef.current?.key !== key) {
+      similarLaunchRef.current = {
+        key,
+        promise: practiceAPI.startSession(request),
+      };
+    }
+    similarLaunchRef.current.promise
+      .then((session) => {
+        if (!active) return;
+        setSessionReturnScreen("dashboard");
+        try {
+          sessionStorage.setItem("practice_session_return", "dashboard");
+        } catch {}
+        setActiveSession(session);
+        navigateScreen("session", { replace: true });
+      })
+      .catch((err) => {
+        if (active)
+          setSimilarFailure({
+            key: similarKey,
+            retry: similarRetry,
+            message:
+              getErrorDetails(err)?.code === "NO_RELATED_PRACTICE_QUESTIONS"
+                ? "No eligible related practice questions are available for this question."
+                : getErrorMessage(err) ||
+                  "Related questions are unavailable. Try again.",
+          });
+      });
+    return () => {
+      active = false;
+    };
+  }, [similarKey, similarRetry, location.key]);
+
   // Handle URL query parameters (e.g. ?mode=mistakes&testId=123 or ?mode=subject&subjectId=...&chapterId=...)
   useEffect(() => {
+    if (parseSimilarPractice(searchParams)) return;
     const modeParam = searchParams.get("mode");
     const testIdParam = searchParams.get("testId");
     const subjectIdParam = searchParams.get("subjectId");
@@ -585,6 +641,47 @@ export default function PracticeLab() {
       difficulty: "medium",
     });
   };
+
+  if (similarRequest) {
+    const message =
+      similarRequest.error ||
+      (similarFailure?.key === similarKey &&
+      similarFailure.retry === similarRetry
+        ? similarFailure.message
+        : null);
+    return (
+      <section className="min-h-[50vh] flex flex-col items-center justify-center p-6 text-center">
+        <h1 className="text-xl font-bold mb-3">Practice Similar Questions</h1>
+        {message ? (
+          <>
+            <p role="alert" className="text-slate-600 dark:text-slate-300 mb-4">
+              {message}
+            </p>
+            {!similarRequest.error && (
+              <button
+                type="button"
+                onClick={() => setSimilarRetry((n) => n + 1)}
+                className="px-4 py-2 font-bold bg-indigo-600 text-white rounded-lg mb-3"
+              >
+                Retry
+              </button>
+            )}
+          </>
+        ) : (
+          <p role="status" aria-live="polite">
+            Preparing questions related to the selected question…
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => navigate("/practice", { replace: true })}
+          className="mt-4 text-indigo-600 font-bold"
+        >
+          Back to Practice Lab
+        </button>
+      </section>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-gray-900 font-sans">

@@ -9,6 +9,25 @@ function integerId(value) {
   return Number.isSafeInteger(n) && n <= 2147483647 ? n : null;
 }
 
+// Exact public/numeric IDs can be looked up on the caller's already-open
+// identity transaction; aliases continue through the old generic resolver.
+export function canonicalStartLookup(testId) {
+  const numeric = integerId(testId);
+  if (numeric) return { test: numeric, testColumn: "id" };
+  if (typeof testId === "string" && TEST_PUBLIC.test(testId.trim()))
+    return { test: testId.trim(), testColumn: "public_id" };
+  return null;
+}
+
+export async function readCanonicalStartTest(client, key) {
+  if (!key || !["id", "public_id"].includes(key.testColumn)) return null;
+  const predicate = key.testColumn === "id" ? "t.id = $1" : "t.public_id = $1";
+  const { rows } = await client.query(
+    `SELECT t.* FROM tests t WHERE ${predicate} LIMIT 1`, [key.test],
+  );
+  return rows[0] ?? null;
+}
+
 // The modern frontend emits exactly these identifiers. Leave slugs, raw UUIDs
 // and legacy forms to the existing generic identifier resolver.
 export function canonicalAssessmentLookup(testId, attemptId) {

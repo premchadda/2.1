@@ -1,3 +1,4 @@
+import { publishNotificationChange } from "../utils/notificationState.js";
 /**
  * AuthProvider - Authentication State Management Provider Component
  *
@@ -732,6 +733,11 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!socket) return;
     const cleanupNotification = on("notification:new", (data) => {
+      // Existing socket notification: refresh the account's actual server badge/list.
+      publishNotificationChange(user?.id ?? user?._id, {
+        kind: "new",
+        source: "socket",
+      });
       logger.debug("🔔 New Real-time Notification:", data);
       toast(data.message, {
         icon: data.type === "test:result_ready" ? "✅" : "🔔",
@@ -764,7 +770,7 @@ export function AuthProvider({ children }) {
       if (cleanupNotification) cleanupNotification();
       if (cleanupRevocation) cleanupRevocation();
     };
-  }, [socket, on, fetchCurrentUser, endSession]);
+  }, [socket, on, fetchCurrentUser, endSession, user?.id, user?._id]);
 
   // children is usually an element/array but may be a primitive — normalize
   // primitives into an explicit fragment so the provider always renders nodes.

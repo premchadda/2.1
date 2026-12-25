@@ -3,6 +3,7 @@ import {
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { addDays, idsMatch, safeNumber } from "./common.js";
+import { getServicePool, runWithRequestIdentity } from "../../../config/database-replicas.js";
 import { evaluateHistoricalAnswers } from "./historicalAnswerEvidence.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { CLOSED_ATTEMPT_STATUSES } from "../../modules/attempts/attemptGuards.js";
@@ -433,6 +434,7 @@ const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
     return byId &&
       !byId.isDeleted &&
       !byId.is_deleted &&
+      byId.isActive !== false && byId.is_active !== false &&
       idsMatch(byId.id ?? byId._id, attemptId) &&
       idsMatch(byId.userId ?? byId.user_id, userId) &&
       (!testId || idsMatch(byId.testId ?? byId.test_id, testId)) &&
@@ -450,6 +452,7 @@ const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
         idsMatch(attempt.testId ?? attempt.test_id, testId) &&
         !attempt.isDeleted &&
         !attempt.is_deleted &&
+        attempt.isActive !== false && attempt.is_active !== false &&
         isCompletedAttemptRecord(attempt)
       );
     })
@@ -463,76 +466,120 @@ const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
   return completed.length === 1 ? completed[0] : null;
 };
 
+// A submitted attempt can arrive both via queue replay and inline fallback.
+// Read the attempt and historical evidence with its exact learner identity.
+// Only the fixed projection transaction below uses the trusted service pool:
+// topic_analytics is a cross-learner aggregate with admin-only write policy.
 export const processTestSubmissionAnalytics = async ({
   userId,
   testId,
   attemptId,
 }) => {
-  const attempt = await getCompletedAttempt({ userId, testId, attemptId });
-  if (!attempt) {
+  const ownerId = Number(userId);
+  if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || ownerId > 2147483647) {
     return { processed: false, reason: "attempt_not_found" };
   }
+  return runWithRequestIdentity({ userId: ownerId, isAdmin: false }, async () => {
+    const attempt = await getCompletedAttempt({ userId, testId, attemptId });
+    if (!attempt) return { processed: false, reason: "attempt_not_found" };
+    const effectiveUserId = Number(attempt.userId ?? attempt.user_id);
+    const effectiveTestId = Number(attempt.testId ?? attempt.test_id);
+    const effectiveAttemptId = Number(attempt.id ?? attempt._id);
+    if (
+      effectiveUserId !== ownerId ||
+      !Number.isSafeInteger(effectiveTestId) || effectiveTestId <= 0 ||
+      !Number.isSafeInteger(effectiveAttemptId) || effectiveAttemptId <= 0
+    ) return { processed: false, reason: "attempt_not_found" };
 
-  const effectiveUserId = attempt.userId ?? attempt.user_id;
-  const effectiveTestId = attempt.testId ?? attempt.test_id;
-  const questionMap = await getQuestionMapForTest(effectiveTestId);
-  const evidence = await getHistoricalEvidence([attempt]);
-  const evaluated = evaluateHistoricalAnswers(
-    attempt,
-    questionMap,
-    evidence.get(String(attempt.id ?? attempt._id)),
-  );
-  const topicRows = aggregateByTopic(evaluated);
-  const submittedAt =
-    attempt.submittedAt || attempt.updatedAt || new Date().toISOString();
+    const submittedAt = attempt.submittedAt || attempt.updatedAt || new Date().toISOString();
+    const client = await getServicePool().connect();
+    try {
+      await client.query("BEGIN");
+      // Independently verify/lock the exact completed attempt and still-eligible
+      // owner before any privileged projection. No user-supplied score or topic
+      // is trusted; the grade and historical evidence come from stored rows.
+      const { rows: [locked] } = await client.query(
+        `SELECT a.id, a.user_id, a.test_id, a.status, a.is_completed, a.score,
+                a.total_marks, a.updated_at
+         FROM attempts a JOIN users u ON u.id = a.user_id
+         WHERE a.id = $1 AND a.user_id = $2 AND a.test_id = $3
+           AND a.is_active IS NOT FALSE AND a.is_deleted IS NOT TRUE
+           AND u.is_active = true AND u.is_deleted IS NOT TRUE AND u.deleted_at IS NULL
+         FOR UPDATE OF a FOR SHARE OF u`,
+        [effectiveAttemptId, effectiveUserId, effectiveTestId],
+      );
+      if (!locked || !isCompletedAttemptRecord(locked)) {
+        await client.query("ROLLBACK");
+        return { processed: false, reason: "attempt_not_found" };
+      }
+      // Refuse a changed result between owner-bound read and locked projection;
+      // a retry observes the new persisted evidence instead of mixing versions.
+      const observedUpdatedAt = attempt.updatedAt ?? attempt.updated_at;
+      if (
+        (observedUpdatedAt && locked.updated_at &&
+          new Date(observedUpdatedAt).getTime() !== new Date(locked.updated_at).getTime()) ||
+        Number(attempt.score) !== Number(locked.score) ||
+        Number(attempt.totalMarks ?? attempt.total_marks) !== Number(locked.total_marks)
+      ) throw new Error("Historical attempt changed during analytics projection");
 
-  // Wrap the 5-step analytics pipeline in a transaction so a crash mid-pipeline
-  // doesn't leave partial analytics (wrong questions tracked but no revision queue,
-  // etc.). Was: 5 independent awaits with no atomicity.
-  let client;
-  let released = false;
-  const releaseOnce = () => {
-    if (client && !released) {
-      released = true;
+      // Same processed-outbox marker pattern as scheduled reminders. Separate
+      // deterministic namespace; never claim/replay this row in the poller.
+      // Marker and all materialized stats commit or roll back together.
+      const markerKey = `analytics-projection-v1:${effectiveAttemptId}`;
+      const markerPayload = {
+        userId: effectiveUserId, testId: effectiveTestId, attemptId: effectiveAttemptId,
+        score: Number(locked.score), totalMarks: Number(locked.total_marks),
+        projection: "analytics-v1",
+      };
+      const marker = await client.query(
+        `INSERT INTO outbox_events (id, event_type, payload, status, retry_count, processed_at)
+         VALUES (md5($1)::uuid, 'test_submitted', $2::jsonb, 'processed', 0, NOW())
+         ON CONFLICT (id) DO NOTHING RETURNING id`,
+        [markerKey, JSON.stringify(markerPayload)],
+      );
+      if (!marker.rowCount) {
+        const existing = await client.query(
+          `SELECT 1 FROM outbox_events WHERE id = md5($1)::uuid
+             AND event_type = 'test_submitted' AND status = 'processed'
+             AND payload->>'projection' = 'analytics-v1'
+             AND payload->>'attemptId' = $2 AND payload->>'userId' = $3
+             AND payload->>'testId' = $4`,
+          [markerKey, String(effectiveAttemptId), String(effectiveUserId), String(effectiveTestId)],
+        );
+        if (!existing.rowCount) throw new Error("Analytics projection marker collision");
+        await client.query("COMMIT");
+        return { processed: true, alreadyProcessed: true, userId: effectiveUserId, testId: effectiveTestId };
+      }
+
+      // Reads remain scoped by the learner ALS context, even while the fixed
+      // service transaction locks the completed attempt for materialization.
+      const questionMap = await getQuestionMapForTest(effectiveTestId);
+      const evidence = await getHistoricalEvidence([attempt]);
+      const evaluated = evaluateHistoricalAnswers(
+        attempt, questionMap, evidence.get(String(effectiveAttemptId)),
+      );
+      const topicRows = aggregateByTopic(evaluated);
+      await upsertUserTopicStats(effectiveUserId, topicRows, submittedAt, client);
+      await upsertTopicAnalytics(topicRows, submittedAt, client);
+      await upsertWrongQuestions(attempt, evaluated, submittedAt, client);
+      await enqueueRevisionRows(attempt, evaluated, submittedAt, client);
+      const streak = await updateStudyStreak(effectiveUserId, submittedAt, client);
+
+      await client.query("COMMIT");
+      return {
+        processed: true, userId: effectiveUserId, testId: effectiveTestId,
+        topicsProcessed: topicRows.length,
+        wrongQuestions: evaluated.filter((row) => row.isWrong).length,
+        unknownAnswers: evaluated.filter((row) => row.unknown).length,
+        streak,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
       client.release();
     }
-  };
-  try {
-    client = await pool.connect();
-    await client.query("BEGIN");
-
-    await upsertUserTopicStats(effectiveUserId, topicRows, submittedAt, client);
-    await upsertTopicAnalytics(topicRows, submittedAt, client);
-    await upsertWrongQuestions(attempt, evaluated, submittedAt, client);
-    await enqueueRevisionRows(attempt, evaluated, submittedAt, client);
-
-    await client.query("COMMIT");
-  } catch (err) {
-    if (client) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // ignore rollback error on disconnected client
-      }
-    }
-    throw err;
-  } finally {
-    releaseOnce();
-  }
-
-  // Streak update is outside the transaction — it's a best-effort counter
-  // and shouldn't roll back the analytics pipeline if it fails.
-  const streak = await updateStudyStreak(effectiveUserId, submittedAt);
-
-  return {
-    processed: true,
-    userId: effectiveUserId,
-    testId: effectiveTestId,
-    topicsProcessed: topicRows.length,
-    wrongQuestions: evaluated.filter((row) => row.isWrong).length,
-    unknownAnswers: evaluated.filter((row) => row.unknown).length,
-    streak,
-  };
+  });
 };
 
 export const getUserWeakTopics = async (

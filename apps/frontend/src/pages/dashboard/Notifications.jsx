@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
@@ -16,6 +16,15 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
+import {
+  notificationId,
+  notificationIsRead,
+  notificationTarget,
+  openNotificationTarget,
+  readNotificationPage,
+  publishNotificationChange,
+  NOTIFICATIONS_CHANGED,
+} from "../../shared/utils/notificationState";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import {
   getNotifications,
@@ -25,150 +34,174 @@ import {
   clearAllNotifications,
 } from "../../shared/lib/dataService";
 
+const PAGE_SIZE = 20;
+const EMPTY_ROWS = [];
+
 export default function Notifications() {
   const { user } = useAuth();
+  const viewer = user?.id ?? user?._id ?? null;
+  const ownerRef = useRef(viewer);
+  ownerRef.current = viewer;
   const navigate = useNavigate();
   const { confirm, ConfirmDialog } = useConfirm();
-  const [notifications, setNotifications] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [filter, setFilter] = useState("all"); // all, unread, read
+  const [filter, setFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState(null);
+  const [failure, setFailure] = useState(null);
+  const [pendingKeys, setPendingKeys] = useState(() => new Set());
+  const pendingRef = useRef(new Set());
+  const scope = JSON.stringify([viewer, filter, page, retry]);
+  const current = result?.scope === scope ? result : null;
+  const notifications = current?.rows ?? EMPTY_ROWS;
+  const error = failure?.scope === scope ? failure.message : null;
+  const loading = Boolean(viewer != null && !current && !error);
+  const unreadCount = result?.viewer === viewer ? result.unreadCount : 0;
+  const total = current?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  const reload = () => setRetry((value) => value + 1);
+  const changeFilter = (next) => {
+    if (next === filter) return;
+    setFilter(next);
+    setPage(1);
+  };
 
   useEffect(() => {
+    if (viewer == null) return;
     const controller = new AbortController();
-    if (user) {
-      fetchNotifications(controller.signal);
-    } else {
-      setLoading(false);
-    }
-    return () => controller.abort();
-  }, [filter, user]);
-
-  const fetchNotifications = async (signal) => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const params = {};
-      if (filter === "unread") {
-        params.unreadOnly = true;
+    const load = async () => {
+      try {
+        const response = await getNotifications(
+          {
+            page,
+            limit: PAGE_SIZE,
+            ...(filter === "unread" ? { unreadOnly: true } : {}),
+            ...(filter === "read" ? { readOnly: true } : {}),
+          },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        if (response?.data?.success === false)
+          throw new Error("Notifications request failed");
+        const data = readNotificationPage(response);
+        const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+        if (page > last) {
+          setPage(last);
+          return;
+        }
+        setFailure(null);
+        setResult({ ...data, scope, viewer });
+        publishNotificationChange(viewer, {
+          kind: "snapshot",
+          source: "page",
+          unreadCount: data.unreadCount,
+          ...(filter === "all" && page === 1
+            ? { rows: data.rows.slice(0, 10) }
+            : {}),
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        logger.error("Failed to fetch notifications:", err);
+        setFailure({
+          scope,
+          message: "Failed to load notifications. Please try again.",
+        });
       }
+    };
+    load();
+    return () => controller.abort();
+  }, [viewer, filter, page, scope]);
 
-      const response = await getNotifications(params);
-      if (signal?.aborted) return;
-      setNotifications(response.data?.data || []);
+  useEffect(() => {
+    // Real-time notifications received by AuthProvider may update the global
+    // count while this page stays mounted. Ignore this page's own mutations.
+    const changed = (event) => {
+      if (
+        event.detail?.viewer === String(viewer) &&
+        event.detail?.source !== "page"
+      )
+        reload();
+    };
+    window.addEventListener(NOTIFICATIONS_CHANGED, changed);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED, changed);
+  }, [viewer]);
+
+  const runMutation = async (key, execute, change, message) => {
+    if (viewer == null || ownerRef.current !== viewer) return;
+    const request = JSON.stringify([viewer, key]);
+    if (pendingRef.current.has(request)) return;
+    pendingRef.current.add(request);
+    setPendingKeys(new Set(pendingRef.current));
+    try {
+      const response = await execute();
+      if (response?.data?.success !== true)
+        throw new Error("Action not confirmed");
+      if (ownerRef.current !== viewer) return;
+      const confirmed = { ...change, source: "page" };
+      if (Number.isInteger(response.data?.unreadCount))
+        confirmed.unreadCount = response.data.unreadCount;
+      if (Number.isInteger(response.data?.count))
+        confirmed.count = response.data.count;
+      publishNotificationChange(viewer, confirmed);
+      if (change.kind === "clear") setPage(1);
+      reload();
     } catch (err) {
-      if (signal?.aborted) return;
-      logger.error("Failed to fetch notifications:", err);
-      setError("Failed to load notifications. Please try again.");
-      setNotifications([]);
+      if (ownerRef.current === viewer) {
+        logger.error(message, err);
+        toast.error(message);
+      }
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      pendingRef.current.delete(request);
+      setPendingKeys(new Set(pendingRef.current));
     }
   };
 
-  const markAsRead = async (id) => {
-    try {
-      await markNotificationRead(id);
-      setNotifications((prev) =>
-        prev.map((n) =>
-          n._id === id || n.id === id ? { ...n, isRead: true, read: true } : n,
-        ),
-      );
-    } catch (err) {
-      logger.error("Failed to mark as read:", err);
-      toast.error("Failed to update notification");
-    }
+  const markAsRead = (notification) => {
+    const id = notificationId(notification);
+    if (id == null || notificationIsRead(notification)) return;
+    void runMutation(
+      `read:${id}`,
+      () => markNotificationRead(id),
+      { kind: "read", id, wasUnread: true },
+      "Failed to update notification",
+    );
   };
 
-  const getNotificationTargetUrl = (notif) => {
-    if (!notif) return null;
-    if (notif.link) return notif.link;
-    if (notif.linkUrl || notif.link_url) return notif.linkUrl || notif.link_url;
-    if (notif.actionUrl || notif.action_url)
-      return notif.actionUrl || notif.action_url;
-    if (notif.metadata?.link) return notif.metadata.link;
-    if (notif.metadata?.actionUrl) return notif.metadata.actionUrl;
-    if (notif.metadata?.resultUrl) return notif.metadata.resultUrl;
-
-    const testId =
-      notif.metadata?.testId ||
-      notif.metadata?.test_id ||
-      notif.testId ||
-      notif.test_id;
-    const seriesSlug =
-      notif.metadata?.seriesSlug ||
-      notif.metadata?.series_slug ||
-      notif.seriesSlug ||
-      "pyp";
-    const attemptId =
-      notif.metadata?.attemptId ||
-      notif.metadata?.attempt_id ||
-      notif.attemptId;
-
-    if (testId) {
-      return `/${seriesSlug}/tests/${testId}/result${attemptId ? `?attemptId=${attemptId}` : ""}`;
-    }
-
-    const title = (notif.title || "").toLowerCase();
-    const msg = (notif.message || "").toLowerCase();
-    if (
-      notif.type === "result" ||
-      notif.type === "result_declared" ||
-      title.includes("result") ||
-      msg.includes("result")
-    ) {
-      return `/${seriesSlug}/tests`;
-    }
-    return null;
+  const handleNotificationClick = (notification) => {
+    markAsRead(notification);
+    openNotificationTarget(navigate, notificationTarget(notification));
   };
-
-  const handleNotificationClick = (notif) => {
-    markAsRead(notif._id || notif.id);
-    const targetUrl = getNotificationTargetUrl(notif);
-    if (targetUrl) {
-      navigate(targetUrl);
-    }
+  const markAllAsRead = () =>
+    runMutation(
+      "all",
+      markAllNotificationsRead,
+      { kind: "read-all" },
+      "Failed to mark all as read",
+    );
+  const handleDeleteNotification = (notification) => {
+    const id = notificationId(notification);
+    if (id == null) return;
+    return runMutation(
+      `delete:${id}`,
+      () => deleteNotification(id),
+      { kind: "delete", id, wasUnread: !notificationIsRead(notification) },
+      "Failed to delete notification",
+    );
   };
-
-  const markAllAsRead = async () => {
-    try {
-      await markAllNotificationsRead();
-      setNotifications((prev) =>
-        prev.map((n) => ({ ...n, isRead: true, read: true })),
-      );
-    } catch (err) {
-      logger.error("Failed to mark all as read:", err);
-      toast.error("Failed to mark all as read");
-    }
-  };
-
-  const handleDeleteNotification = async (id) => {
-    try {
-      await deleteNotification(id);
-      setNotifications((prev) =>
-        prev.filter((n) => n._id !== id && n.id !== id),
-      );
-    } catch (err) {
-      logger.error("Failed to delete notification:", err);
-      toast.error("Failed to delete notification");
-    }
-  };
-
   const clearAll = async () => {
     const ok = await confirm({
       title: "Clear all notifications?",
       message: "Are you sure you want to clear all notifications?",
       danger: true,
     });
-    if (ok) {
-      try {
-        await clearAllNotifications();
-        setNotifications([]);
-      } catch (err) {
-        logger.error("Failed to clear notifications:", err);
-        toast.error("Failed to clear notifications");
-      }
+    if (ok && ownerRef.current === viewer) {
+      await runMutation(
+        "clear",
+        clearAllNotifications,
+        { kind: "clear" },
+        "Failed to clear notifications",
+      );
     }
   };
 
@@ -191,8 +224,13 @@ export default function Notifications() {
   const getIcon = (type) => {
     switch (type) {
       case "test":
+      case "test_reminder":
+      case "test_scheduled":
+      case "live_test_starting":
         return <BookOpen className="w-5 h-5" />;
       case "result":
+      case "result_declared":
+      case "test_result":
         return <Trophy className="w-5 h-5" />;
       case "offer":
         return <Gift className="w-5 h-5" />;
@@ -216,8 +254,13 @@ export default function Notifications() {
   const getIconColor = (type) => {
     switch (type) {
       case "test":
+      case "test_reminder":
+      case "test_scheduled":
+      case "live_test_starting":
         return "bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300";
       case "result":
+      case "result_declared":
+      case "test_result":
         return "bg-green-100 text-green-600 dark:bg-green-900 dark:text-green-300";
       case "offer":
       case "promo":
@@ -237,13 +280,16 @@ export default function Notifications() {
     }
   };
 
-  const filteredNotifications = notifications.filter((n) => {
-    if (filter === "unread") return !n.isRead && !n.read;
-    if (filter === "read") return n.isRead || n.read;
-    return true;
-  });
-
-  const unreadCount = notifications.filter((n) => !n.isRead && !n.read).length;
+  const filteredNotifications = notifications.filter((n) =>
+    filter === "unread"
+      ? !notificationIsRead(n)
+      : filter === "read"
+        ? notificationIsRead(n)
+        : true,
+  );
+  const mutationPending = [...pendingKeys].some(
+    (key) => JSON.parse(key)[0] === viewer,
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-8">
@@ -268,7 +314,7 @@ export default function Notifications() {
           <div className="flex gap-2">
             <button
               onClick={markAllAsRead}
-              disabled={unreadCount === 0}
+              disabled={unreadCount === 0 || mutationPending || loading}
               className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
             >
               <CheckCheck className="w-4 h-4" />
@@ -276,7 +322,9 @@ export default function Notifications() {
             </button>
             <button
               onClick={clearAll}
-              disabled={notifications.length === 0}
+              disabled={
+                mutationPending || loading || (filter === "all" && total === 0)
+              }
               className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-800 text-red-600 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed transition"
             >
               <Trash2 className="w-4 h-4" />
@@ -291,7 +339,7 @@ export default function Notifications() {
             <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
             <p className="text-red-700 dark:text-red-300">{error}</p>
             <button
-              onClick={fetchNotifications}
+              onClick={reload}
               className="ml-auto text-sm text-red-600 dark:text-red-400 hover:underline"
             >
               Retry
@@ -302,17 +350,17 @@ export default function Notifications() {
         {/* Filter Tabs */}
         <div className="flex gap-2 mb-6 bg-white dark:bg-gray-800 p-2 rounded-xl">
           <button
-            onClick={() => setFilter("all")}
+            onClick={() => changeFilter("all")}
             className={`flex-1 px-4 py-2 rounded-lg font-medium transition ${
               filter === "all"
                 ? "bg-brand-start text-white"
                 : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             }`}
           >
-            {filter === "all" ? `All (${notifications.length})` : "All"}
+            {filter === "all" && current ? `All (${total})` : "All"}
           </button>
           <button
-            onClick={() => setFilter("unread")}
+            onClick={() => changeFilter("unread")}
             className={`flex-1 px-4 py-2 rounded-lg font-medium transition ${
               filter === "unread"
                 ? "bg-brand-start text-white"
@@ -322,16 +370,18 @@ export default function Notifications() {
             Unread ({unreadCount})
           </button>
           <button
-            onClick={() => setFilter("read")}
+            onClick={() => changeFilter("read")}
             className={`flex-1 px-4 py-2 rounded-lg font-medium transition ${
               filter === "read"
                 ? "bg-brand-start text-white"
                 : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
             }`}
           >
-            {filter === "all" || filter === "read"
-              ? `Read (${notifications.filter((n) => n.isRead || n.read).length})`
-              : "Read"}
+            {current && filter === "all"
+              ? `Read (${Math.max(0, total - unreadCount)})`
+              : current && filter === "read"
+                ? `Read (${total})`
+                : "Read"}
           </button>
         </div>
 
@@ -371,24 +421,37 @@ export default function Notifications() {
         ) : (
           <div className="space-y-3">
             {filteredNotifications.map((notification) => {
-              const targetUrl = getNotificationTargetUrl(notification);
-              const isUnread = !notification.isRead && !notification.read;
+              const targetUrl = notificationTarget(notification);
+              const isUnread = !notificationIsRead(notification);
+              const canOpen = Boolean(targetUrl || isUnread);
 
               return (
                 <div
                   key={notification._id || notification.id}
-                  onClick={() => handleNotificationClick(notification)}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Open notification: ${notification.title || "Notification"}`}
-                  onKeyDown={(e) => {
-                    // Ignore keys that originate from the nested action buttons.
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleNotificationClick(notification);
-                    }
-                  }}
+                  onClick={
+                    canOpen
+                      ? () => handleNotificationClick(notification)
+                      : undefined
+                  }
+                  role={canOpen ? "button" : "article"}
+                  tabIndex={canOpen ? 0 : undefined}
+                  aria-label={
+                    canOpen
+                      ? `${targetUrl ? "Open notification" : "Mark notification read"}: ${notification.title || "Notification"}`
+                      : undefined
+                  }
+                  onKeyDown={
+                    canOpen
+                      ? (e) => {
+                          // Ignore keys that originate from the nested action buttons.
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            handleNotificationClick(notification);
+                          }
+                        }
+                      : undefined
+                  }
                   className={`w-full text-left bg-white dark:bg-gray-800 p-4 md:p-6 rounded-2xl transition-all duration-200 border border-gray-100 dark:border-gray-700/60 group outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-inset ${
                     targetUrl
                       ? "cursor-pointer hover:shadow-lg hover:border-brand-start/40 hover:-translate-y-0.5"
@@ -450,9 +513,8 @@ export default function Notifications() {
                             <button
                               type="button"
                               aria-label="Mark notification as read"
-                              onClick={() =>
-                                markAsRead(notification._id || notification.id)
-                              }
+                              disabled={mutationPending}
+                              onClick={() => markAsRead(notification)}
                               className="p-2 text-gray-400 hover:text-brand-start hover:bg-gray-100 dark:hover:bg-gray-700 rounded-xl transition"
                               title="Mark as read"
                             >
@@ -462,10 +524,9 @@ export default function Notifications() {
                           <button
                             type="button"
                             aria-label="Delete notification"
+                            disabled={mutationPending}
                             onClick={() =>
-                              handleDeleteNotification(
-                                notification._id || notification.id,
-                              )
+                              handleDeleteNotification(notification)
                             }
                             className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition"
                             title="Delete"
@@ -480,6 +541,33 @@ export default function Notifications() {
               );
             })}
           </div>
+        )}
+
+        {current && pageCount > 1 && (
+          <nav
+            aria-label="Notification pages"
+            className="mt-6 flex items-center justify-center gap-3 text-sm"
+          >
+            <button
+              type="button"
+              disabled={page === 1 || mutationPending}
+              onClick={() => setPage((p) => p - 1)}
+              className="px-3 py-2 rounded-lg border disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <span role="status">
+              {page} of {pageCount} pages · {total} notifications
+            </span>
+            <button
+              type="button"
+              disabled={page >= pageCount || mutationPending}
+              onClick={() => setPage((p) => p + 1)}
+              className="px-3 py-2 rounded-lg border disabled:opacity-50"
+            >
+              Next
+            </button>
+          </nav>
         )}
 
         {/* Notification Settings Info */}

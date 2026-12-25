@@ -4,6 +4,10 @@ const mockInsertOne = jest.fn();
 const mockFindById = jest.fn();
 const mockUpdateById = jest.fn();
 const mockPoolQuery = jest.fn();
+const mockServiceQuery = jest.fn();
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ query: (...args) => mockServiceQuery(...args) }),
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -42,6 +46,7 @@ const {
 describe("Push Notification Dispatcher & Quiet Hours Engine", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockServiceQuery.mockResolvedValue({ rows: [] });
     mockIsNotificationEnabled.mockResolvedValue(true);
     mockGetFullSettings.mockResolvedValue({
       notifications: { notificationFrequency: "instant" },
@@ -269,7 +274,8 @@ describe("Push Notification Dispatcher & Quiet Hours Engine", () => {
           userId: 302,
           title: "New reply from Mentor Ravi",
           actionUrl: "/discussions/q-reasoning-401",
-          type: "discussion",
+          type: "system",
+          metadata: expect.objectContaining({ notificationType: "discussion" }),
         }),
       );
     });
@@ -294,8 +300,9 @@ describe("Push Notification Dispatcher & Quiet Hours Engine", () => {
         expect.objectContaining({
           userId: 303,
           title: "Upcoming Mock Test: SSC CGL All India Live Mock #4",
-          actionUrl: "/ssc-cgl-2026/tests/mock-live-04",
-          type: "mock_reminder",
+          actionUrl: "/ssc-cgl-2026/tests/mock-live-04/instructions",
+          type: "test_reminder",
+          metadata: expect.objectContaining({ notificationType: "mock_reminder" }),
         }),
       );
     });

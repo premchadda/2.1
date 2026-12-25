@@ -2,6 +2,8 @@ import { jest } from "@jest/globals";
 import {
   answersNormalizeLocally,
   canonicalAssessmentLookup,
+  canonicalStartLookup,
+  readCanonicalStartTest,
   readAssessmentPair,
   readPhysicalResumeSummary,
 } from "../modules/tests/assessmentLookup.js";
@@ -32,6 +34,19 @@ describe("exact assessment pair query", () => {
     }
     expect(canonicalAssessmentLookup("982", 10)).toBeNull();
     expect(canonicalAssessmentLookup("982", "att_invalid")).toBeNull();
+  });
+
+  it("allowlists canonical start lookup and leaves numeric-like aliases to the fallback", async()=>{
+    expect(canonicalStartLookup("982")).toEqual({test:982,testColumn:"id"});
+    expect(canonicalStartLookup(testId)).toEqual({test:testId,testColumn:"public_id"});
+    for(const id of ["001","982x","982; DROP TABLE tests","2147483648","series-slug"]) expect(canonicalStartLookup(id)).toBeNull();
+    const client={query:jest.fn(async()=>({rows:[{id:982}]}))};
+    expect(await readCanonicalStartTest(client,canonicalStartLookup("982"))).toEqual({id:982});
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining("t.id = $1"),[982]);
+    await readCanonicalStartTest(client,canonicalStartLookup(testId));
+    expect(client.query).toHaveBeenLastCalledWith(expect.stringContaining("t.public_id = $1"),[testId]);
+    expect(await readCanonicalStartTest(client,{testColumn:"id;drop",test:1})).toBeNull();
+    expect(client.query).toHaveBeenCalledTimes(2);
   });
 
   it("joins one exact pair, locks only attempt, and strips placements from the revision", async () => {

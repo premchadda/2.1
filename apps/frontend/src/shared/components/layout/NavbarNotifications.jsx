@@ -1,8 +1,17 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { Bell } from "lucide-react";
 import { useAuth } from "../../providers/AuthContext";
+import {
+  notificationId,
+  notificationIsRead,
+  notificationTarget,
+  openNotificationTarget,
+  readNotificationPage,
+  publishNotificationChange,
+  NOTIFICATIONS_CHANGED,
+} from "../../utils/notificationState.js";
 import {
   markNotificationRead,
   markAllNotificationsRead,
@@ -11,153 +20,197 @@ import {
 } from "../../lib/dataService";
 
 /**
- * NavbarNotifications — extracted notification bell + dropdown.
- * Keeps notification targetUrl logic exactly as in original Navbar.jsx
- * and handles isCancel-safe fetch via dataService wrappers.
+ * An account-scoped notification preview. The API returns the global unread
+ * count even though this menu intentionally displays only ten recent rows.
  */
 export default function NavbarNotifications() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const onNotificationsPage = pathname.replace(/\/$/, "") === "/notifications";
   const { user } = useAuth();
+  const userId = user?.id ?? user?._id ?? null;
+  const ownerRef = useRef(userId);
+  ownerRef.current = userId;
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [preview, setPreview] = useState(null);
+  const [refresh, setRefresh] = useState(0);
   const notifRef = useRef(null);
-  const notifControllerRef = useRef(null);
-  const notifGenerationRef = useRef(0);
-
-  const userId = useMemo(() => user?.id, [user]);
+  const triggerRef = useRef(null);
+  const pendingRef = useRef(new Set());
+  const lastFetchRef = useRef(0);
+  const notifications = preview?.viewer === userId ? preview.rows : [];
+  const unreadCount = preview?.viewer === userId ? preview.unreadCount : 0;
 
   useEffect(() => {
-    if (!userId) {
-      setNotifications([]);
-      setUnreadCount(0);
-      return;
-    }
-    const generation = ++notifGenerationRef.current;
-    if (notifControllerRef.current) {
-      notifControllerRef.current.abort();
-    }
-    notifControllerRef.current = new AbortController();
+    if (userId == null || onNotificationsPage) return;
+    const controller = new AbortController();
     const fetchNotifications = async () => {
+      lastFetchRef.current = Date.now();
       try {
         const response = await apiClient.get("/api/notifications", {
           params: { limit: 10 },
-          signal: notifControllerRef.current.signal,
+          signal: controller.signal,
         });
-        if (notifGenerationRef.current !== generation) return;
-        const notificationsData = response.data?.data || [];
-        setNotifications(notificationsData);
-        setUnreadCount(notificationsData.filter((n) => !n.read).length);
+        if (controller.signal.aborted || ownerRef.current !== userId) return;
+        setPreview({ viewer: userId, ...readNotificationPage(response) });
+        lastFetchRef.current = Date.now();
       } catch (error) {
-        if (notifGenerationRef.current !== generation) return;
         if (
+          controller.signal.aborted ||
           isCancel?.(error) ||
           error?.name === "AbortError" ||
           error?.name === "CanceledError" ||
           error?.code === "ERR_CANCELED"
         )
           return;
+        if (ownerRef.current === userId) lastFetchRef.current = 0;
         logger.error("Failed to fetch notifications:", error);
-        setNotifications([]);
-        setUnreadCount(0);
       }
     };
     fetchNotifications();
-    return () => {
-      notifControllerRef.current?.abort();
-    };
+    return () => controller.abort();
+  }, [userId, refresh, onNotificationsPage]);
+
+  useEffect(() => {
+    setIsNotifOpen(false);
   }, [userId]);
 
   useEffect(() => {
+    const changed = (event) => {
+      const change = event.detail;
+      if (!change || change.viewer !== String(userId)) return;
+      if (change.kind === "snapshot") {
+        setPreview((prev) => ({
+          viewer: userId,
+          rows: Array.isArray(change.rows)
+            ? change.rows
+            : prev?.viewer === userId
+              ? prev.rows
+              : [],
+          unreadCount: change.unreadCount,
+        }));
+        lastFetchRef.current = Date.now();
+        return;
+      }
+      if (
+        change.kind === "new" ||
+        (change.kind === "delete" && !onNotificationsPage)
+      ) {
+        // The center already fetches and broadcasts the authoritative snapshot.
+        if (!onNotificationsPage) setRefresh((n) => n + 1);
+        return;
+      }
+      setPreview((prev) => {
+        if (prev?.viewer !== userId) return prev;
+        if (change.kind === "delete")
+          return {
+            ...prev,
+            rows: prev.rows.filter(
+              (n) => String(notificationId(n)) !== String(change.id),
+            ),
+            unreadCount: Number.isInteger(change.unreadCount)
+              ? change.unreadCount
+              : Math.max(0, prev.unreadCount - (change.wasUnread ? 1 : 0)),
+          };
+        if (change.kind === "clear")
+          return { ...prev, rows: [], unreadCount: 0 };
+        const readAll = change.kind === "read-all";
+        const rows = prev.rows.map((n) =>
+          readAll || String(notificationId(n)) === String(change.id)
+            ? { ...n, read: true, isRead: true }
+            : n,
+        );
+        const delta =
+          change.kind === "read" && change.wasUnread && change.count !== 0
+            ? 1
+            : 0;
+        const count = Number.isInteger(change.unreadCount)
+          ? change.unreadCount
+          : readAll
+            ? 0
+            : Math.max(0, prev.unreadCount - delta);
+        return { ...prev, rows, unreadCount: count };
+      });
+    };
+    window.addEventListener(NOTIFICATIONS_CHANGED, changed);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED, changed);
+  }, [userId, onNotificationsPage]);
+
+  useEffect(() => {
+    if (!isNotifOpen) return;
     const handleClickOutside = (e) => {
-      if (notifRef.current && !notifRef.current.contains(e.target)) {
+      if (notifRef.current && !notifRef.current.contains(e.target))
         setIsNotifOpen(false);
+    };
+    const handleEscape = (e) => {
+      if (
+        e.key === "Escape" &&
+        notifRef.current?.contains(document.activeElement)
+      ) {
+        e.preventDefault();
+        setIsNotifOpen(false);
+        triggerRef.current?.focus();
       }
     };
     document.addEventListener("click", handleClickOutside);
-    return () => document.removeEventListener("click", handleClickOutside);
-  }, []);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("click", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [isNotifOpen]);
 
-  const markAsRead = async (id) => {
+  const runMutation = async (key, execute, change) => {
+    if (userId == null) return;
+    const requestKey = JSON.stringify([userId, key]);
+    if (pendingRef.current.has(requestKey)) return;
+    pendingRef.current.add(requestKey);
     try {
-      await markNotificationRead(id);
-      setNotifications((prev) =>
-        prev.map((n) =>
-          n.id === id || n._id === id ? { ...n, read: true } : n,
-        ),
-      );
-      setUnreadCount((prev) => Math.max(0, prev - 1));
+      const response = await execute();
+      if (response?.data?.success !== true)
+        throw new Error("Action not confirmed");
+      if (ownerRef.current !== userId) return;
+      publishNotificationChange(userId, {
+        ...change,
+        source: "navbar",
+        unreadCount: response.data?.unreadCount,
+        count: response.data?.count,
+      });
     } catch (error) {
-      logger.error("Failed to mark notification as read:", error);
+      logger.error("Failed to update notification:", error);
+    } finally {
+      pendingRef.current.delete(requestKey);
     }
-  };
-
-  const getNotificationTargetUrl = (notif) => {
-    if (!notif) return null;
-    if (notif.link) return notif.link;
-    if (notif.linkUrl || notif.link_url) return notif.linkUrl || notif.link_url;
-    if (notif.actionUrl || notif.action_url)
-      return notif.actionUrl || notif.action_url;
-    if (notif.metadata?.link) return notif.metadata.link;
-    if (notif.metadata?.actionUrl) return notif.metadata.actionUrl;
-    if (notif.metadata?.resultUrl) return notif.metadata.resultUrl;
-
-    const testId =
-      notif.metadata?.testId ||
-      notif.metadata?.test_id ||
-      notif.testId ||
-      notif.test_id;
-    const seriesSlug =
-      notif.metadata?.seriesSlug ||
-      notif.metadata?.series_slug ||
-      notif.seriesSlug ||
-      "pyp";
-    const attemptId =
-      notif.metadata?.attemptId ||
-      notif.metadata?.attempt_id ||
-      notif.attemptId;
-
-    if (testId) {
-      return `/${seriesSlug}/tests/${testId}/result${attemptId ? `?attemptId=${attemptId}` : ""}`;
-    }
-
-    const title = (notif.title || "").toLowerCase();
-    const msg = (notif.message || "").toLowerCase();
-    if (
-      notif.type === "result" ||
-      notif.type === "result_declared" ||
-      title.includes("result") ||
-      msg.includes("result")
-    ) {
-      return `/${seriesSlug}/tests`;
-    }
-    return null;
   };
 
   const handleNotifClick = (notif) => {
-    markAsRead(notif.id || notif._id);
-    setIsNotifOpen(false);
-    const targetUrl = getNotificationTargetUrl(notif);
-    if (targetUrl) {
-      navigate(targetUrl);
+    const id = notificationId(notif);
+    // Reading an already-read item must never decrement the global badge or
+    // generate another write. Pending clicks on the same item are coalesced.
+    if (id != null && !notificationIsRead(notif)) {
+      void runMutation(`read:${id}`, () => markNotificationRead(id), {
+        kind: "read",
+        id,
+        wasUnread: true,
+      });
     }
+    setIsNotifOpen(false);
+    openNotificationTarget(navigate, notificationTarget(notif));
   };
 
-  const markAllAsRead = async () => {
-    try {
-      await markAllNotificationsRead();
-      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-      setUnreadCount(0);
-    } catch (error) {
-      logger.error("Failed to mark all notifications as read:", error);
-    }
-  };
+  const markAllAsRead = () =>
+    runMutation("all", markAllNotificationsRead, { kind: "read-all" });
 
   const getNotifColor = (type) => {
     switch (type) {
       case "test":
+      case "test_reminder":
+      case "test_scheduled":
+      case "live_test_starting":
         return "bg-blue-100 text-blue-600";
       case "result":
+      case "result_declared":
+      case "test_result":
         return "bg-green-100 text-green-600";
       case "promo":
         return "bg-amber-100 text-amber-600";
@@ -171,8 +224,13 @@ export default function NavbarNotifications() {
   const getNotifIcon = (type) => {
     switch (type) {
       case "test":
+      case "test_reminder":
+      case "test_scheduled":
+      case "live_test_starting":
         return "📝";
       case "result":
+      case "result_declared":
+      case "test_result":
         return "📊";
       case "promo":
         return "🎉";
@@ -186,9 +244,18 @@ export default function NavbarNotifications() {
   return (
     <div className="relative" ref={notifRef}>
       <button
+        ref={triggerRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          if (
+            !isNotifOpen &&
+            !onNotificationsPage &&
+            userId != null &&
+            Date.now() - lastFetchRef.current > 60_000
+          ) {
+            setRefresh((n) => n + 1);
+          }
           setIsNotifOpen(!isNotifOpen);
         }}
         className="p-2 text-slate-600 hover:text-brand-start hover:bg-purple-50 dark:text-gray-300 dark:hover:text-brand-start dark:hover:bg-gray-800 rounded-full transition-all duration-200 hover:scale-110 active:scale-95 relative cursor-pointer"
@@ -258,55 +325,68 @@ export default function NavbarNotifications() {
                 </button>
               </div>
             ) : notifications.length > 0 ? (
-              notifications.map((notif) => (
-                <div
-                  key={notif.id || notif._id}
-                  onClick={() => handleNotifClick(notif)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleNotifClick(notif);
-                    }
-                  }}
-                  className={`flex items-start gap-3 px-4 py-3 hover:bg-gray-50 cursor-pointer transition border-b border-gray-50 last:border-0 dark:hover:bg-gray-700/50 dark:border-gray-700/50 group ${
-                    !notif.read ? "bg-blue-50/50 dark:bg-blue-900/10" : ""
-                  }`}
-                >
+              notifications.map((notif) => {
+                const canOpen = Boolean(
+                  notificationTarget(notif) || !notificationIsRead(notif),
+                );
+                return (
                   <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 text-lg ${getNotifColor(notif.type)}`}
-                    aria-hidden="true"
+                    key={notif.id || notif._id}
+                    onClick={
+                      canOpen ? () => handleNotifClick(notif) : undefined
+                    }
+                    role={canOpen ? "button" : "article"}
+                    tabIndex={canOpen ? 0 : undefined}
+                    onKeyDown={
+                      canOpen
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleNotifClick(notif);
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`flex items-start gap-3 px-4 py-3 hover:bg-gray-50 cursor-pointer transition border-b border-gray-50 last:border-0 dark:hover:bg-gray-700/50 dark:border-gray-700/50 group ${
+                      !notificationIsRead(notif)
+                        ? "bg-blue-50/50 dark:bg-blue-900/10"
+                        : ""
+                    }`}
                   >
-                    {getNotifIcon(notif.type)}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p
-                        title={notif.title}
-                        className={`text-sm font-medium truncate group-hover:text-brand-start transition-colors ${!notif.read ? "text-gray-900 dark:text-white font-semibold" : "text-gray-700 dark:text-gray-300"}`}
-                      >
-                        {notif.title}
-                      </p>
-                      {!notif.read && (
-                        <span
-                          className="w-2 h-2 bg-blue-500 rounded-full flex-shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </div>
-                    <p
-                      className="text-xs text-gray-500 mt-0.5 line-clamp-2 dark:text-gray-400"
-                      title={notif.message}
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 text-lg ${getNotifColor(notif.type)}`}
+                      aria-hidden="true"
                     >
-                      {notif.message}
-                    </p>
-                    <p className="text-[10px] text-gray-400 mt-1 dark:text-gray-500">
-                      {notif.time}
-                    </p>
+                      {getNotifIcon(notif.type)}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p
+                          title={notif.title}
+                          className={`text-sm font-medium truncate group-hover:text-brand-start transition-colors ${!notificationIsRead(notif) ? "text-gray-900 dark:text-white font-semibold" : "text-gray-700 dark:text-gray-300"}`}
+                        >
+                          {notif.title}
+                        </p>
+                        {!notificationIsRead(notif) && (
+                          <span
+                            className="w-2 h-2 bg-blue-500 rounded-full flex-shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+                      <p
+                        className="text-xs text-gray-500 mt-0.5 line-clamp-2 dark:text-gray-400"
+                        title={notif.message}
+                      >
+                        {notif.message}
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-1 dark:text-gray-500">
+                        {notif.time}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             ) : (
               <div className="py-8 text-center">
                 <Bell
@@ -318,7 +398,7 @@ export default function NavbarNotifications() {
             )}
           </div>
 
-          {user && notifications.length > 0 && (
+          {user && (
             <div className="border-t border-gray-100 dark:border-gray-700">
               <button
                 type="button"

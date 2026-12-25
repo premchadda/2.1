@@ -18,6 +18,7 @@ const mockInsertOne = jest.fn();
 
 jest.unstable_mockModule("../../config/database-replicas.js", () => ({
   readQuery: (...args) => mockQuery(...args),
+  getServicePool: () => ({ query: (...args) => mockQuery(...args) }),
 }));
 
 jest.unstable_mockModule(
@@ -168,7 +169,7 @@ describe("Audit Fixes Verification Suite", () => {
 
   describe("Fix 3: Coming Soon Notification Subscription", () => {
     it("allows authenticated user to subscribe without providing body email", async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ user_id: 42, email_notifications: true }] });
 
       const res = await fetch(`${baseUrl}/api/notifications/subscribe`, {
         method: "POST",

@@ -50,10 +50,9 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
   describe("addToRevisionQueue", () => {
     it("inserts a new question into the revision queue with priority-based review interval", async () => {
-      // 1. SELECT id FROM revision_queue (empty)
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
-      // 2. INSERT INTO revision_queue
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
+      mockPoolClient.query.mockImplementation(async (sql) => ({
+        rows: sql.includes("INSERT INTO revision_queue") ? [{ id: 5 }] : [],
+      }));
 
       const result = await smartRevisionService.addToRevisionQueue(
         1,
@@ -66,17 +65,16 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       expect(result.nextReview).toBeInstanceOf(Date);
 
       // Priority high = 2, interval = 1 day
-      expect(mockPool.query).toHaveBeenCalledWith(
+      expect(mockPoolClient.query).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO revision_queue"),
         [1, 101, 2, expect.any(Date), 1],
       );
     });
 
     it("updates existing revision item priority if already queued", async () => {
-      // 1. SELECT id (existing found)
-      mockPool.query.mockResolvedValueOnce({ rows: [{ id: 5 }] });
-      // 2. UPDATE revision_queue
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
+      mockPoolClient.query.mockImplementation(async (sql) => ({
+        rows: sql.includes("UPDATE revision_queue") ? [{ id: 5 }] : [],
+      }));
 
       const result = await smartRevisionService.addToRevisionQueue(
         1,
@@ -86,7 +84,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
       expect(result.action).toBe("updated");
       expect(result.priority).toBe("medium");
-      expect(mockPool.query).toHaveBeenCalledWith(
+      expect(mockPoolClient.query).toHaveBeenCalledWith(
         expect.stringContaining("UPDATE revision_queue SET priority = $1"),
         [1, 1, 101], // medium = 1
       );
@@ -132,6 +130,12 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
       const result = await smartRevisionService.completeRevision(1, 999, true);
       expect(result).toBeNull();
+      expect(mockPoolClient.query).toHaveBeenCalledWith(
+        expect.stringContaining("due_at <= NOW()"),
+        [1, 999],
+      );
+      expect(mockPoolClient.query).toHaveBeenCalledWith("COMMIT");
+      expect(mockPoolClient.release).toHaveBeenCalled();
     });
 
     it("advances spaced repetition interval when remembered is true", async () => {
@@ -143,12 +147,9 @@ describe("Smart Revision & Spaced Repetition Service", () => {
         metadata: JSON.stringify({ reviewCount: 0 }),
       };
 
-      // 1. SELECT current revision
-      mockPool.query.mockResolvedValueOnce({ rows: [currentRevision] });
-      // 2. UPDATE other pre-inserted rows
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
-      // 3. UPDATE revision_queue with next due_at
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
+      mockPoolClient.query.mockImplementation(async (sql) => ({
+        rows: sql.includes("FOR UPDATE") ? [currentRevision] : [],
+      }));
 
       const result = await smartRevisionService.completeRevision(1, 301, true);
 
@@ -167,15 +168,47 @@ describe("Smart Revision & Spaced Repetition Service", () => {
         metadata: JSON.stringify({ reviewCount: 3 }),
       };
 
-      mockPool.query.mockResolvedValueOnce({ rows: [currentRevision] });
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
-      mockPool.query.mockResolvedValueOnce({ rows: [] });
+      mockPoolClient.query.mockImplementation(async (sql) => ({
+        rows: sql.includes("FOR UPDATE") ? [currentRevision] : [],
+      }));
 
       const result = await smartRevisionService.completeRevision(1, 302, false);
 
       expect(result.interval).toBe(1); // resets to index 0
       expect(result.reviewCount).toBe(4);
     });
+  });
+
+  it("rolls back the duplicate-clearing update if the reschedule fails", async () => {
+    mockPoolClient.query.mockImplementation(async (sql) => {
+      if (sql.includes("FOR UPDATE"))
+        return { rows: [{ id: 10, priority: 1, review_count: 1 }] };
+      if (sql.includes("due_at = $1"))
+        throw new Error("synthetic write failure");
+      return { rows: [] };
+    });
+    await expect(
+      smartRevisionService.completeRevision(1, 301, true),
+    ).rejects.toThrow("synthetic write failure");
+    expect(mockPoolClient.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(mockPoolClient.query).not.toHaveBeenCalledWith("COMMIT");
+    expect(mockPoolClient.release).toHaveBeenCalled();
+  });
+
+  it("scopes test mistake practice to canonical test evidence and excludes answer keys", async () => {
+    mockPool.query.mockResolvedValueOnce({ rows: [] });
+    await smartRevisionService.getMistakePracticeQuestions(1, {
+      testId: 42,
+      subjectId: 3,
+    });
+    const [sql, params] = mockPool.query.mock.calls[0];
+    expect(sql).toContain("a.test_id = $2");
+    expect(sql).not.toContain("wq.source_attempt_id = $2");
+    expect(sql).toContain("is_correct = false AND false");
+    expect(sql).toContain("q.subject_id = $3");
+    expect(sql).not.toContain("q.*");
+    expect(sql).not.toContain("q.correct_option");
+    expect(params).toEqual([1, 42, 3, 25]);
   });
 
   describe("getMostCommonTopics", () => {

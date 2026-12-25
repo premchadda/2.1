@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
+import { verifyDoubtForum } from "./lib/verify-doubt-forum.mjs";
 import { buildTextSearchQuery, FTS_CANDIDATE_CAP } from "../apps/backend/src/data/models/search/questionSearchTextQuery.js";
 
 if (process.env.TRSTPREP_DB_POLICY_REHEARSAL !== "1")
@@ -220,6 +221,7 @@ try {
   const serviceStill=await one("SELECT has_table_privilege('service_role','public.login_attempts','TRUNCATE') AS truncate, has_table_privilege('service_role','public.login_attempts','TRIGGER') AS trigger, has_table_privilege('service_role','public.login_attempts','MAINTAIN') AS maintain");
   assert.deepEqual(serviceStill,{truncate:true,trigger:true,maintain:true});
   console.log("Migration 207 browser nonrow ACL and security-invoker compatibility view checks passed.");
+  await verifyDoubtForum(client, token);
 } finally {
   try {
     await query("ROLLBACK");

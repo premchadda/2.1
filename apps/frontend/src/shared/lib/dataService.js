@@ -701,8 +701,8 @@ export const getTestimonials = () => examAPI.getTestimonials();
 export const getPromotions = () => examAPI.getPromotions();
 
 // Notification functions
-export const getNotifications = (params) =>
-  apiClient.get("/api/notifications", { params });
+export const getNotifications = (params, config = {}) =>
+  apiClient.get("/api/notifications", { ...config, params });
 export const markNotificationRead = (id) =>
   apiClient.put(`/api/notifications/${id}/read`);
 export const markAllNotificationsRead = () =>

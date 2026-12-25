@@ -611,8 +611,8 @@ export const adminAPI = {
     apiClient.get("/admin/questions/import-history", { params: { limit } }),
 
   // Moderation
-  getModerationDoubts: (params) =>
-    apiClient.get("/admin/moderation/doubts", { params }),
+  getModerationDoubts: (params, config = {}) =>
+    apiClient.get("/admin/moderation/doubts", { ...config, params }),
   getModerationStats: () => apiClient.get("/admin/moderation/stats"),
   updateDoubtStatus: (id, status) =>
     apiClient.put(`/admin/moderation/doubts/${requireId(id, "id")}/status`, {

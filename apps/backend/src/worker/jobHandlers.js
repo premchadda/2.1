@@ -1,5 +1,6 @@
 import { QUEUE_NAMES } from "../infrastructure/queue/queueManager.js";
-import { isUnavailableRecipient } from "./recipientGuard.js";
+import { isUnavailableRecipient, isUnavailableCompletedAttempt } from "./recipientGuard.js";
+import { runWithRequestIdentity } from "../../config/database-replicas.js";
 import { messageBroker } from "../infrastructure/events/messageBroker.js";
 import {
   analyticsService,
@@ -58,8 +59,14 @@ export const handlersByQueue = {
     const payload = job.data?.payload || {};
     if (await isUnavailableRecipient(payload))
       return defaultResult({ action: "recipient-unavailable" });
+    if (job.name !== "leaderboard.recalculate") {
+      return defaultResult({ action: "leaderboard-noop" });
+    }
+    if (await isUnavailableCompletedAttempt(payload)) {
+      return defaultResult({ action: "attempt-unavailable" });
+    }
     const recalculated = await leaderboardService.recalculateLeaderboards({
-      testId: payload.testId || null,
+      testId: Number(payload.testId),
     });
     return defaultResult({ action: "leaderboard-updated", recalculated });
   },
@@ -95,10 +102,15 @@ export const handlersByQueue = {
       });
     }
 
-    const dispatched = await notificationService.handleNotificationJob(
-      job.name,
-      payload,
-    );
+    // The preceding recipient guard verifies an active internal recipient
+    // against the service pool. Apply that exact owner identity to the
+    // runtime pool; unscoped trstprep_app sees no user/notification rows.
+    // Never use admin identity or loosen RLS for this queued delivery.
+    const recipientId = Number(payload.userId);
+    const deliver = () => notificationService.handleNotificationJob(job.name, payload);
+    const dispatched = Number.isInteger(recipientId) && recipientId > 0
+      ? await runWithRequestIdentity({ userId: recipientId, isAdmin: false }, deliver)
+      : await deliver();
     return defaultResult({ action: "notification-dispatched", dispatched });
   },
   [QUEUE_NAMES.RECOMMENDATIONS]: async (job) => {

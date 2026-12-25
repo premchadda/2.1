@@ -1,3 +1,4 @@
+import { similarPracticeHref } from "../../shared/utils/similarPractice.js";
 import { shouldSkipExamShortcut } from "../../shared/utils/examKeyboard.js";
 import {
   isAttemptAnswerBlank,
@@ -4040,6 +4041,14 @@ function TestInterfaceContent() {
               {/* Question Card */}
               <QuestionViewer
                 currentQ={currentQ}
+                relatedPracticeHref={
+                  reviewMode
+                    ? similarPracticeHref(
+                        currentQ,
+                        test?.attemptId ?? selectedReview.attemptId,
+                      )
+                    : null
+                }
                 currentQuestion={currentQuestion}
                 adaptiveLevel={adaptiveLevel}
                 adaptiveScore={adaptiveScore}

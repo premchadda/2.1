@@ -707,42 +707,45 @@ describe("Standard attempt recovery", () => {
   });
 
   it("submits if the overall deadline expires with the summary open", async () => {
+    vi.useFakeTimers();
     const started = Date.now();
-    const now = vi.spyOn(Date, "now").mockReturnValue(started);
     mocks.put.mockResolvedValue({
       data: { success: true, data: { attemptId: 200 } },
     });
-    const attempt = mount({
-      preloadedAttemptData: prior({
-        serverEndTime: new Date(started + 2_000).toISOString(),
-      }),
-    });
+    let attempt;
     try {
-      fireEvent.click(await screen.findByText("Submit Test"));
+      await act(async () => {
+        attempt = mount({
+          preloadedAttemptData: prior({
+            serverEndTime: new Date(started + 2_000).toISOString(),
+          }),
+        });
+      });
+      fireEvent.click(screen.getByText("Submit Test"));
       expect(
         screen.getByRole("button", { name: "Confirm & Submit" }),
       ).toBeVisible();
-      now.mockReturnValue(started + 2_000);
-      await waitFor(
-        () =>
-          expect(
-            screen.getByText("Result for attempt 200"),
-          ).toBeInTheDocument(),
-        { timeout: 2500 },
-      );
+      await act(() => vi.advanceTimersByTimeAsync(1999));
+      const submitCalls = () =>
+        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit");
+      expect(submitCalls()).toHaveLength(0);
       expect(
-        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit"),
-      ).toHaveLength(1);
+        screen.getByRole("button", { name: "Confirm & Submit" }),
+      ).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByText("Result for attempt 200")).toBeInTheDocument();
+      expect(submitCalls()).toHaveLength(1);
       expect(mocks.put).toHaveBeenCalledWith(
         "/api/tests/10/submit",
         expect.objectContaining({
+          attemptId: 200,
           timeSpent: 3600,
           answeringTimeSeconds: 3598,
         }),
       );
     } finally {
-      attempt.unmount();
-      now.mockRestore();
+      attempt?.unmount();
+      vi.useRealTimers();
     }
   });
 

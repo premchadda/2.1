@@ -2082,6 +2082,7 @@ function TestResultContent() {
               {mobileTab === "solution" && (
                 <TestMobileSolutionsCard
                   questions={questions}
+                  sourceAttemptId={result?.attemptId ?? selectedAttemptId}
                   language={language}
                   avgQuestionTimeSec={(() => {
                     const rawTotalSec =

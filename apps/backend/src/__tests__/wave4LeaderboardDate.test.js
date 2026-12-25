@@ -1,6 +1,9 @@
 import { describe, it, expect, jest, beforeEach } from "@jest/globals";
 import { getLeaderboardDateWindow } from "../services/core/leaderboardDateWindow.js";
 const query = jest.fn();
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ connect: async () => ({ query: (...args) => query(...args), release: jest.fn() }) }),
+}));
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({ pool: { query }, dbHelpers: {} }),
@@ -101,10 +104,11 @@ describe("IST calendar leaderboard binding without changing score/rank policy", 
       new Date("2026-12-24T18:30:00.000Z"),
     );
     expect(daily.batchDate).toBe("2026-12-25");
-    expect(query.mock.calls[0][0]).toContain(
+    const dailyRead = query.mock.calls.find(([sql]) => sql.includes("FROM attempts a"));
+    expect(dailyRead[0]).toContain(
       "COALESCE(a.submitted_at, a.updated_at, a.created_at)",
     );
-    expect(query.mock.calls[0][1]).toEqual([
+    expect(dailyRead[1]).toEqual([
       "2026-12-24T18:30:00.000Z",
       "2026-12-25T18:30:00.000Z",
     ]);
@@ -113,7 +117,8 @@ describe("IST calendar leaderboard binding without changing score/rank policy", 
       new Date("2026-12-20T18:30:00.000Z"),
     );
     expect(weekly.scopeKey).toBe("weekly:2026-12-21");
-    expect(query.mock.calls[0][1]).toEqual([
+    const weeklyRead = query.mock.calls.find(([sql]) => sql.includes("FROM attempts a"));
+    expect(weeklyRead[1]).toEqual([
       "2026-12-20T18:30:00.000Z",
       "2026-12-27T18:30:00.000Z",
     ]);

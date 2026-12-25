@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import {
   isAttemptAnswerBlank,
   matchesTypedAnswer,
@@ -117,6 +118,7 @@ const resolveReviewAttemptStatus = (
 
 export default function QuestionViewer({
   currentQ,
+  relatedPracticeHref,
   currentQuestion,
   adaptiveLevel,
   adaptiveScore,
@@ -906,6 +908,15 @@ export default function QuestionViewer({
             )}
           </aside>
         )}
+      {reviewMode && relatedPracticeHref && (
+        <Link
+          to={relatedPracticeHref}
+          className="mt-3 inline-flex text-xs font-bold text-indigo-600 dark:text-indigo-300 hover:underline"
+        >
+          Practice Similar Questions →
+        </Link>
+      )}
+
       {/* Solution / Explanation Content */}
       {reviewMode &&
         (currentQ?.explanation ||
@@ -1151,6 +1162,7 @@ export default function QuestionViewer({
 }
 
 QuestionViewer.propTypes = {
+  relatedPracticeHref: PropTypes.string,
   currentQ: PropTypes.object,
   currentQuestion: PropTypes.number.isRequired,
   adaptiveLevel: PropTypes.string,

@@ -42,10 +42,28 @@ class VideoTelemetry {
     initialOffset = 0,
     videoTitle = "",
     userId = null,
+    deferInitialProgress = false,
+    watchBasedProgress = false,
   }) {
     this.endSession(); // Clean up any active session
 
+    let previousProgress = {};
+    if (watchBasedProgress) {
+      try {
+        previousProgress =
+          JSON.parse(
+            localStorage.getItem(
+              getAccountStorageKey(
+                `video_progress_${videoId}`,
+                userId == null ? null : { id: userId },
+              ),
+            ) || "{}",
+          ) || {};
+      } catch {}
+    }
     this.currentSession = {
+      watchBasedProgress,
+      previousProgress,
       sessionId: `vses_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
       videoId,
       videoTitle,
@@ -71,7 +89,7 @@ class VideoTelemetry {
     }, 8000);
 
     // Save initial progress to localStorage
-    this.persistLocalProgress();
+    if (!deferInitialProgress) this.persistLocalProgress();
   }
 
   /**
@@ -240,17 +258,34 @@ class VideoTelemetry {
     const videoId = this.currentSession.videoId;
     const duration = this.currentSession.duration || 1;
     const lastTimestamp = Math.round(this.currentSession.currentSecond || 0);
-    const percentage = Math.min(
-      100,
-      Math.round((lastTimestamp / duration) * 100),
-    );
-
+    const watched = Math.round(this.currentSession.totalWatchSeconds || 0);
+    const previous = this.currentSession.previousProgress || {};
+    const priorTime = Number.isFinite(Number(previous.totalTimeSpent))
+      ? Math.max(0, Number(previous.totalTimeSpent))
+      : 0;
+    const priorPercentage = Number.isFinite(Number(previous.percentage))
+      ? Math.max(0, Math.min(100, Number(previous.percentage)))
+      : 0;
+    // A linked seek advances the playback position, not watched duration.
+    // Preserve old progress and use actual elapsed play time for this session,
+    // rather than marking a learner complete just by opening near the end.
+    const watchBased = this.currentSession.watchBasedProgress;
+    const percentage = watchBased
+      ? Math.max(
+          priorPercentage,
+          Math.min(100, Math.round((watched / duration) * 100)),
+        )
+      : Math.min(100, Math.round((lastTimestamp / duration) * 100));
     const record = {
       videoId,
       lastTimestamp,
-      totalTimeSpent: Math.round(this.currentSession.totalWatchSeconds || 0),
+      totalTimeSpent: watchBased ? priorTime + watched : watched,
       percentage,
-      completed: completed || percentage >= 90,
+      completed: watchBased
+        ? Boolean(
+            previous.completed || (completed && watched >= duration * 0.9),
+          )
+        : completed || percentage >= 90,
       updatedAt: Date.now(),
     };
 

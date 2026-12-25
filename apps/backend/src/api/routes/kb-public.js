@@ -2,6 +2,10 @@ import express from "express";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  activeStudyMaterialSql,
+  validStudyLinkTargetSql,
+} from "../../modules/ranking/studyLinkTarget.sql.js";
 
 const router = express.Router();
 
@@ -125,11 +129,16 @@ router.get(
     }
     try {
       const { rows } = await pool.query(
-        `SELECT id, link_type, study_material_id, kb_block_uid, video_id,
-                page_number, video_timestamp_sec, label, excerpt
-           FROM public.question_study_links
-          WHERE question_id = $1 AND is_verified = true
-          ORDER BY id ASC`,
+        `SELECT l.id, l.link_type, l.study_material_id, l.kb_block_uid, l.video_id,
+                l.page_number, l.video_timestamp_sec, l.label, l.excerpt,
+                CASE WHEN l.link_type IN ('book','pdf_page','note_block')
+                  THEN sm.public_id ELSE NULL END AS study_target_id
+           FROM public.question_study_links l
+           LEFT JOIN public.study_materials sm ON sm.id = l.study_material_id
+             AND (${activeStudyMaterialSql("sm")})
+          WHERE l.question_id = $1 AND l.is_verified = true
+            AND (${validStudyLinkTargetSql("l")})
+          ORDER BY l.id ASC`,
         [questionId],
       );
       return res.json({ success: true, data: rows });

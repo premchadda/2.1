@@ -154,4 +154,33 @@ describe("ProtectedRoute", () => {
     );
     expect(screen.getByTestId("secret")).toBeInTheDocument();
   });
+  test.each([
+    [["content:view"], true],
+    [["content:manage"], true],
+    [["stage2:read"], true],
+    [["stage2:*"], true],
+    [["tests:view"], false],
+    [["content:edit"], false],
+    [["stage2:edit"], false],
+    [["*"], true],
+  ])(
+    "matches the stage2 API's read authority for Adaptive Exams %j",
+    (permissions, allowed) => {
+      mockUser.mockReturnValue({
+        user: { id: 1, role: "admin", permissions },
+        loading: false,
+        authResolved: true,
+      });
+      renderRoute(
+        "/admin/adaptive-exams",
+        <Route path="adaptive-exams" element={<div />} />,
+      );
+      if (allowed)
+        expect(screen.getByTestId("admin-child")).toBeInTheDocument();
+      else
+        expect(
+          screen.getByRole("heading", { name: /access denied/i }),
+        ).toBeInTheDocument();
+    },
+  );
 });

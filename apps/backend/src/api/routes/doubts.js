@@ -2,14 +2,37 @@ import express from "express";
 import { protect } from "../../middleware/auth.middleware.js";
 import rateLimit from "express-rate-limit";
 import { idsMatch } from "../../services/core/common.js";
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  withTransaction,
+} from "../../infrastructure/database/postgres-helpers.js";
+import { parseNumericId } from "../../shared/utils/db-utils.js";
+import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
 
-const invalidateDoubtsCache = () => {
-  Promise.allSettled([invalidateResponseCache("doubts")]).catch(() => {});
+const invalidateDoubtsCache = async () => {
+  // Purge existing learner and moderation namespaces after commit. Give the
+  // existing invalidator a bounded chance to finish, but never report a
+  // persisted write as failed just because Redis is unavailable.
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled([
+        invalidateResponseCache("doubts"),
+        invalidateResponseCache("admin-mod-doubts"),
+        invalidateResponseCache("admin-mod-stats"),
+      ]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 500);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 };
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { sanitizeUserContent } from "../../middleware/htmlSanitizer.js";
@@ -41,31 +64,103 @@ const sanitizeInput = (input) => {
 const sanitizeDoubtInput = (data) => {
   const sanitized = {};
   if (data.title)
-    sanitized.title = sanitizeInput(String(data.title).substring(0, 200));
+    sanitized.title = sanitizeInput(String(data.title)).substring(0, 200);
   if (data.description)
-    sanitized.description = sanitizeInput(
-      String(data.description).substring(0, 5000),
+    sanitized.description = sanitizeInput(String(data.description)).substring(
+      0,
+      5000,
     );
   if (data.category)
-    sanitized.category = sanitizeInput(String(data.category).substring(0, 50));
+    sanitized.category = sanitizeInput(String(data.category)).substring(0, 50);
   if (data.tags && Array.isArray(data.tags)) {
     sanitized.tags = data.tags
       .slice(0, 10)
-      .map((tag) => sanitizeInput(String(tag).substring(0, 50)));
+      .map((tag) => sanitizeInput(String(tag)).substring(0, 50));
   }
   return sanitized;
 };
 
-const sanitizeDoubt = (doubt) => {
-  if (!doubt) return doubt;
-  const { userEmail, ...safeDoubt } = doubt;
-  return safeDoubt;
+const DOUBT_PUBLIC_COLUMNS = `id, public_id, user_id, user_name, title, description,
+  category, tags, status, views, is_active, is_resolved, upvotes, created_at, updated_at`;
+const REPLY_PUBLIC_COLUMNS = `id, public_id, doubt_id, user_id, user_name,
+  content, is_accepted, is_active, upvotes, created_at, updated_at`;
+
+const dtoKeys = (columns) =>
+  new Set([
+    "_id",
+    ...columns
+      .split(",")
+      .map((key) =>
+        key.trim().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
+      ),
+  ]);
+const doubtKeys = dtoKeys(DOUBT_PUBLIC_COLUMNS);
+const replyKeys = dtoKeys(REPLY_PUBLIC_COLUMNS);
+const publicFields = (record, keys) =>
+  record
+    ? Object.fromEntries(
+        Object.entries(record).filter(([key]) => keys.has(key)),
+      )
+    : null;
+const sanitizeDoubt = (doubt) => publicFields(doubt, doubtKeys);
+const sanitizeReply = (reply) => publicFields(reply, replyKeys);
+
+const identifier = (value, entity) => {
+  const numeric = parseNumericId(value);
+  if (Number.isSafeInteger(numeric) && numeric > 0 && numeric <= 2147483647) {
+    return { column: "id", value: numeric };
+  }
+  if (
+    typeof value === "string" &&
+    PUBLIC_ID_PATTERNS[entity].test(value.trim())
+  ) {
+    return { column: "public_id", value: value.trim() };
+  }
+  return null;
 };
 
-const sanitizeReply = (reply) => {
-  if (!reply) return reply;
-  const { userEmail, ...safeReply } = reply;
-  return safeReply;
+const findActiveDoubt = async (id, client = dbHelpers.pool) => {
+  const key = identifier(id, "doubts");
+  if (!key) return null;
+  const { rows } = await client.query(
+    `SELECT ${DOUBT_PUBLIC_COLUMNS} FROM doubts
+      WHERE ${key.column} = $1 AND is_active = true AND NOT COALESCE(is_deleted, false)
+        AND status IS DISTINCT FROM 'hidden'`,
+    [key.value],
+  );
+  return rows[0] ? dbHelpers.toCamel(rows[0]) : null;
+};
+
+const findActiveReplyId = async (id, doubtId) => {
+  const key = identifier(id, "doubt_replies");
+  if (!key) return null;
+  const { rows } = await dbHelpers.pool.query(
+    `SELECT id FROM doubt_replies WHERE ${key.column} = $1
+      AND doubt_id = $2 AND is_active = true AND NOT COALESCE(is_deleted, false)`,
+    [key.value, doubtId],
+  );
+  return rows[0]?.id ?? null;
+};
+
+const ownsDoubt = (doubt, user) =>
+  idsMatch(doubt.userId, user.id) || user.role === "admin";
+
+const notFound = (res, message = "Doubt not found") =>
+  res.status(404).json({ success: false, message });
+const forbidden = (res) =>
+  res.status(403).json({ success: false, message: "Not authorized" });
+
+const mutationError = (error, res, { vote = false } = {}) => {
+  if (error?.code === "P0002") return notFound(res);
+  if (error?.code === "42501") return forbidden(res);
+  if (vote && error?.code === "23505") {
+    return res
+      .status(400)
+      .json({ success: false, message: "You have already upvoted this reply" });
+  }
+  return res
+    .status(500)
+    .json({ success: false, message: sanitizeErrorMessage(error) });
 };
 
 // @route   GET /api/doubts
@@ -80,65 +175,67 @@ router.get("/", responseCache("doubts", 60), async (req, res) => {
     );
     const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
 
-    let doubts = await dbHelpers.find("doubts", { isActive: true });
-
-    // Filter by category
-    if (category && category !== "all") {
-      doubts = doubts.filter((d) => d.category === category);
+    if (
+      !Number.isSafeInteger(safeOffset) ||
+      [category, status, search].some(
+        (value) => value !== undefined && typeof value !== "string",
+      )
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid filters" });
     }
-
-    // Filter by status
-    if (status && status !== "all") {
-      doubts = doubts.filter((d) => d.status === status);
-    }
-
-    // Search
-    if (search) {
-      const searchLower = search.toLowerCase();
-      doubts = doubts.filter(
-        (d) =>
-          d.title?.toLowerCase().includes(searchLower) ||
-          d.description?.toLowerCase().includes(searchLower),
-      );
-    }
-
-    // Sort by date and apply pagination
-    doubts = doubts
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(safeOffset, safeOffset + safeLimit);
-
-    // Aggregate only the visible page's active replies in one statement.
-    // The previous list fetched every reply body and user field for each of
-    // up to 20 cards, just to count them and find an accepted answer.
-    const doubtIds = [
-      ...new Set(
-        doubts
-          .map((doubt) => Number(doubt._id || doubt.id))
-          .filter(
-            (id) => Number.isSafeInteger(id) && id > 0 && id <= 2147483647,
-          ),
-      ),
+    const conditions = [
+      "d.is_active = true",
+      "NOT COALESCE(d.is_deleted, false)",
+      "d.status IS DISTINCT FROM 'hidden'",
     ];
-    const counts = new Map();
-    if (doubtIds.length > 0) {
-      const { rows } = await dbHelpers.pool.query(
-        `SELECT doubt_id, COUNT(*) AS reply_count,
-                COALESCE(BOOL_OR(is_accepted), false) AS is_answered
-         FROM doubt_replies
-         WHERE doubt_id = ANY($1::int[]) AND is_active = true
-         GROUP BY doubt_id`,
-        [doubtIds],
-      );
-      for (const row of rows) counts.set(Number(row.doubt_id), row);
+    const params = [];
+    if (category && category !== "all") {
+      conditions.push(`d.category = $${params.push(category)}`);
     }
-    const doubtsWithCounts = doubts.map((doubt) => {
-      const stats = counts.get(Number(doubt._id || doubt.id));
-      return {
-        ...sanitizeDoubt(doubt),
-        replyCount: Number(stats?.reply_count || 0),
-        isAnswered: stats?.is_answered === true,
-      };
-    });
+    if (status && status !== "all") {
+      conditions.push(`d.status = $${params.push(status)}`);
+    }
+    if (search) {
+      const term = params.push(search.toLowerCase());
+      // Literal substring matching, including % and _, as in the old JS search.
+      conditions.push(
+        `(strpos(lower(d.title), $${term}) > 0 OR strpos(lower(d.description), $${term}) > 0)`,
+      );
+    }
+    const limitParam = params.push(safeLimit);
+    const offsetParam = params.push(safeOffset);
+
+    // Limit in SQL before loading reply aggregates. Never read author emails
+    // or moderation/deletion internals for the public card/discussion list.
+    const { rows } = await dbHelpers.pool.query(
+      `WITH page AS (
+         SELECT d.id, d.public_id, d.user_id, d.user_name, d.title, d.description,
+                d.category, d.tags, d.status, d.views, d.is_active,
+                d.created_at, d.updated_at, d.is_resolved, d.upvotes
+           FROM doubts d WHERE ${conditions.join(" AND ")}
+          ORDER BY d.created_at DESC NULLS LAST, d.id ASC
+          LIMIT $${limitParam} OFFSET $${offsetParam}
+       )
+       SELECT page.*, COALESCE(replies.reply_count, 0) AS reply_count,
+              COALESCE(replies.is_answered, false) AS is_answered
+         FROM page
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*) AS reply_count, BOOL_OR(r.is_accepted) AS is_answered
+             FROM doubt_replies r WHERE r.doubt_id = page.id
+               AND r.is_active = true AND NOT COALESCE(r.is_deleted, false)
+         ) replies ON true
+         ORDER BY page.created_at DESC NULLS LAST, page.id ASC`,
+      params,
+    );
+    const doubtsWithCounts = rows.map(
+      ({ reply_count, is_answered, ...row }) => ({
+        ...dbHelpers.toCamel(row),
+        replyCount: Number(reply_count || 0),
+        isAnswered: is_answered === true,
+      }),
+    );
 
     res.json({
       success: true,
@@ -160,32 +257,25 @@ router.get("/:id", async (req, res, next) => {
     const { id } = req.params;
     if (id === "categories") return next();
 
-    const doubt = await dbHelpers.findById("doubts", id);
+    const doubt = await findActiveDoubt(id);
+    if (!doubt) return notFound(res);
 
-    if (!doubt) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Doubt not found" });
-    }
-
-    // Get replies
-    const replies = await dbHelpers.find("doubtReplies", {
-      doubtId: doubt._id || doubt.id,
-    });
-    const sortedReplies = replies
-      .sort((a, b) => {
-        // Put accepted answer first
-        if (a.isAccepted && !b.isAccepted) return -1;
-        if (!a.isAccepted && b.isAccepted) return 1;
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      })
-      .map(sanitizeReply);
-
+    // Match list visibility and put accepted active answers first before LIMIT.
+    // The public detail response never includes reply emails or voter identities.
+    const { rows } = await dbHelpers.pool.query(
+      `SELECT ${REPLY_PUBLIC_COLUMNS} FROM doubt_replies
+        WHERE doubt_id = $1 AND is_active = true AND NOT COALESCE(is_deleted, false)
+        ORDER BY is_accepted DESC NULLS LAST, created_at DESC NULLS LAST, id ASC
+        LIMIT 1000`,
+      [doubt.id],
+    );
+    const replies = rows.map((row) => sanitizeReply(dbHelpers.toCamel(row)));
     res.json({
       success: true,
       data: {
         ...sanitizeDoubt(doubt),
-        replies: sortedReplies,
+        isAnswered: replies.some((reply) => reply.isAccepted === true),
+        replies,
       },
     });
   } catch (error) {
@@ -208,7 +298,12 @@ router.post(
     try {
       const { title, description, category, tags } = req.body;
 
-      if (!title || !description) {
+      if (
+        typeof title !== "string" ||
+        !title.trim() ||
+        typeof description !== "string" ||
+        !description.trim()
+      ) {
         return res
           .status(400)
           .json({ success: false, message: "Title and description required" });
@@ -222,23 +317,27 @@ router.post(
         tags,
       });
 
-      const doubt = await dbHelpers.insertOne("doubts", {
-        ...sanitizedData,
-        userId: req.user.id,
-        userName: req.user.name,
-        userEmail: req.user.email,
-        status: "open",
-        isActive: true,
-        views: 0,
-        createdAt: new Date().toISOString(),
-      });
-
-      invalidateDoubtsCache();
+      const { rows } = await dbHelpers.pool.query(
+        `INSERT INTO doubts (user_id, user_name, user_email, title, description,
+          category, tags, status, views, is_active)
+          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'open', 0, true)
+          RETURNING ${DOUBT_PUBLIC_COLUMNS}`,
+        [
+          req.user.id,
+          req.user.name,
+          req.user.email,
+          sanitizedData.title,
+          sanitizedData.description,
+          sanitizedData.category ?? null,
+          JSON.stringify(sanitizedData.tags ?? []),
+        ],
+      );
+      if (!rows[0]?.id) throw new Error("Doubt creation returned no row");
+      const doubt = dbHelpers.toCamel(rows[0]);
+      await invalidateDoubtsCache();
       res.status(201).json({ success: true, data: sanitizeDoubt(doubt) });
     } catch (error) {
-      res
-        .status(500)
-        .json({ success: false, message: sanitizeErrorMessage(error) });
+      return mutationError(error, res);
     }
   },
 );
@@ -250,36 +349,77 @@ router.put("/:id", protect, sanitizeUserContent(), async (req, res) => {
   try {
     const { id } = req.params;
     const { title, description, category, tags, status } = req.body;
+    const doubt = await findActiveDoubt(id);
+    if (!doubt) return notFound(res);
+    if (!ownsDoubt(doubt, req.user)) return forbidden(res);
 
-    const doubt = await dbHelpers.findById("doubts", id);
-
-    if (!doubt) {
+    const fields = [];
+    for (const [name, value, max] of [
+      ["title", title, 200],
+      ["description", description, 5000],
+      ["category", category, 50],
+      ["status", status, 20],
+    ]) {
+      if (value === undefined) continue;
+      if (typeof value !== "string" || !value.trim()) {
+        return res
+          .status(400)
+          .json({ success: false, message: `Invalid ${name}` });
+      }
+      const normalized = value.trim().slice(0, max);
+      if (
+        name === "status" &&
+        normalized.toLowerCase() === "hidden" &&
+        req.user.role !== "admin"
+      ) {
+        return forbidden(res);
+      }
+      fields.push([
+        name,
+        name === "status" ? normalized.toLowerCase() : normalized,
+      ]);
+    }
+    if (tags !== undefined) {
+      if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string")) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid tags" });
+      }
+      fields.push([
+        "tags",
+        JSON.stringify(tags.slice(0, 10).map((tag) => tag.slice(0, 50))),
+      ]);
+    }
+    if (!fields.length) {
       return res
-        .status(404)
-        .json({ success: false, message: "Doubt not found" });
+        .status(400)
+        .json({ success: false, message: "No changes supplied" });
     }
 
-    if (!idsMatch(doubt.userId, req.user.id) && req.user.role !== "admin") {
-      return res
-        .status(403)
-        .json({ success: false, message: "Not authorized" });
-    }
-
-    const updated = await dbHelpers.updateById("doubts", id, {
-      ...(title && { title }),
-      ...(description && { description }),
-      ...(category && { category }),
-      ...(tags && { tags }),
-      ...(status && { status }),
-      updatedAt: new Date().toISOString(),
+    const params = fields.map(([, value]) => value);
+    const assignment = fields
+      .map(([name], index) => `${name} = $${index + 1}`)
+      .join(", ");
+    const doubtParam = params.push(doubt.id);
+    const actorParam = params.push(req.user.id);
+    const adminParam = params.push(req.user.role === "admin");
+    // Recheck active state and actor in the same write even on owner-role DBs.
+    const { rows } = await dbHelpers.pool.query(
+      `UPDATE doubts SET ${assignment}, updated_at = NOW()
+        WHERE id = $${doubtParam} AND is_active = true AND NOT COALESCE(is_deleted, false)
+          AND status IS DISTINCT FROM 'hidden'
+          AND (user_id = $${actorParam} OR $${adminParam}::boolean)
+        RETURNING ${DOUBT_PUBLIC_COLUMNS}`,
+      params,
+    );
+    if (!rows[0]) return notFound(res);
+    await invalidateDoubtsCache();
+    res.json({
+      success: true,
+      data: sanitizeDoubt(dbHelpers.toCamel(rows[0])),
     });
-
-    invalidateDoubtsCache();
-    res.json({ success: true, data: updated });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    return mutationError(error, res);
   }
 });
 
@@ -288,30 +428,21 @@ router.put("/:id", protect, sanitizeUserContent(), async (req, res) => {
 // @access  Private (owner only)
 router.delete("/:id", protect, async (req, res) => {
   try {
-    const { id } = req.params;
+    const doubt = await findActiveDoubt(req.params.id);
+    if (!doubt) return notFound(res);
+    if (!ownsDoubt(doubt, req.user)) return forbidden(res);
 
-    const doubt = await dbHelpers.findById("doubts", id);
-
-    if (!doubt) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Doubt not found" });
-    }
-
-    if (!idsMatch(doubt.userId, req.user.id) && req.user.role !== "admin") {
-      return res
-        .status(403)
-        .json({ success: false, message: "Not authorized" });
-    }
-
-    await dbHelpers.softDelete("doubts", id, req.user.id);
-
-    invalidateDoubtsCache();
+    // The narrow DB function applies owner/admin checks atomically and avoids
+    // RETURNING a soft-deleted row through a public active-only SELECT policy.
+    const { rows } = await dbHelpers.pool.query(
+      "SELECT public.doubt_soft_delete($1) AS data",
+      [doubt.id],
+    );
+    if (rows[0]?.data !== true) return notFound(res);
+    await invalidateDoubtsCache();
     res.json({ success: true, message: "Doubt deleted" });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    return mutationError(error, res);
   }
 });
 
@@ -322,47 +453,41 @@ router.post("/:id/reply", protect, sanitizeUserContent(), async (req, res) => {
   try {
     const { id } = req.params;
     const { content, isAnswer } = req.body;
-
-    if (!content) {
+    if (typeof content !== "string" || !content.trim()) {
       return res
         .status(400)
         .json({ success: false, message: "Content required" });
     }
 
-    const doubt = await dbHelpers.findById("doubts", id);
+    const reply = await withTransaction(async (client) => {
+      const doubt = await findActiveDoubt(id, client);
+      if (!doubt) return null;
+      const { rows: inserted } = await client.query(
+        `INSERT INTO doubt_replies (doubt_id, user_id, user_name, user_email,
+          content, is_accepted, is_active, upvotes)
+          VALUES ($1, $2, $3, $4, $5, false, true, 0)
+          RETURNING ${REPLY_PUBLIC_COLUMNS}`,
+        [doubt.id, req.user.id, req.user.name, req.user.email, content],
+      );
+      if (!inserted[0]?.id) throw new Error("Reply creation returned no row");
+      const created = dbHelpers.toCamel(inserted[0]);
 
-    if (!doubt) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Doubt not found" });
-    }
-
-    const reply = await dbHelpers.insertOne("doubtReplies", {
-      doubtId: doubt._id || doubt.id,
-      content,
-      userId: req.user.id,
-      userName: req.user.name,
-      userEmail: req.user.email,
-      isAccepted: false,
-      isActive: true,
-      upvotes: 0,
-      createdAt: new Date().toISOString(),
+      // The actor-bound final check locks the visible parent in this same
+      // transaction. Legacy isAnswer only marks an open/pending question
+      // answered; it does not accept a reply or override moderation.
+      const { rows } = await client.query(
+        "SELECT public.doubt_mark_answered($1, $2, $3) AS data",
+        [doubt.id, created.id || created._id, isAnswer === true],
+      );
+      if (rows[0]?.data !== true)
+        throw new Error("Reply status update did not complete");
+      return created;
     });
-
-    // Update doubt status if it's an answer
-    if (isAnswer) {
-      await dbHelpers.updateById("doubts", id, {
-        status: "answered",
-        updatedAt: new Date().toISOString(),
-      });
-    }
-
-    invalidateDoubtsCache();
-    res.status(201).json({ success: true, data: reply });
+    if (!reply) return notFound(res);
+    await invalidateDoubtsCache();
+    res.status(201).json({ success: true, data: sanitizeReply(reply) });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    return mutationError(error, res);
   }
 });
 
@@ -371,61 +496,26 @@ router.post("/:id/reply", protect, sanitizeUserContent(), async (req, res) => {
 // @access  Private (doubt owner only)
 router.put("/:id/reply/:replyId/accept", protect, async (req, res) => {
   try {
-    const { replyId } = req.params;
+    const doubt = await findActiveDoubt(req.params.id);
+    if (!doubt) return notFound(res);
+    if (!ownsDoubt(doubt, req.user)) return forbidden(res);
+    const replyId = await findActiveReplyId(req.params.replyId, doubt.id);
+    if (!replyId) return notFound(res, "Reply not found for this doubt");
 
-    const doubt = await dbHelpers.findById("doubts", req.params.id);
-
-    if (!doubt) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Doubt not found" });
-    }
-
-    if (!idsMatch(doubt.userId, req.user.id) && req.user.role !== "admin") {
-      return res
-        .status(403)
-        .json({ success: false, message: "Not authorized" });
-    }
-
-    // Unaccept all other replies
-    const allReplies = await dbHelpers.find("doubtReplies", {
-      doubtId: doubt._id || doubt.id,
+    // The function locks the parent and validates this target again before
+    // clearing any other acceptance or changing the question's status.
+    const { rows } = await dbHelpers.pool.query(
+      "SELECT public.doubt_accept_reply($1, $2) AS data",
+      [doubt.id, replyId],
+    );
+    if (!rows[0]?.data?.id) throw new Error("Accept returned no reply");
+    await invalidateDoubtsCache();
+    res.json({
+      success: true,
+      data: sanitizeReply(dbHelpers.toCamel(rows[0].data)),
     });
-    for (const reply of allReplies) {
-      if (reply.isAccepted) {
-        await dbHelpers.updateById("doubtReplies", reply._id || reply.id, {
-          isAccepted: false,
-        });
-      }
-    }
-
-    const replyToAccept = await dbHelpers.findById("doubtReplies", replyId);
-    if (
-      !replyToAccept ||
-      !idsMatch(replyToAccept.doubtId, doubt._id || doubt.id)
-    ) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Reply not found for this doubt" });
-    }
-
-    // Accept this reply
-    const updated = await dbHelpers.updateById("doubtReplies", replyId, {
-      isAccepted: true,
-    });
-
-    // Update doubt status
-    await dbHelpers.updateById("doubts", req.params.id, {
-      status: "answered",
-      updatedAt: new Date().toISOString(),
-    });
-
-    invalidateDoubtsCache();
-    res.json({ success: true, data: updated });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    return mutationError(error, res);
   }
 });
 
@@ -434,40 +524,25 @@ router.put("/:id/reply/:replyId/accept", protect, async (req, res) => {
 // @access  Private
 router.put("/:id/reply/:replyId/upvote", protect, async (req, res) => {
   try {
-    const { replyId } = req.params;
+    const doubt = await findActiveDoubt(req.params.id);
+    if (!doubt) return notFound(res);
+    const replyId = await findActiveReplyId(req.params.replyId, doubt.id);
+    if (!replyId) return notFound(res, "Reply not found for this doubt");
 
-    const reply = await dbHelpers.findById("doubtReplies", replyId);
-
-    if (!reply) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Reply not found" });
-    }
-
-    // Issue #34: Prevent duplicate upvotes
-    const upvotedBy = reply.upvotedBy || [];
-    const userId = req.user.id;
-
-    // Check if user already upvoted
-    if (upvotedBy.some((uid) => idsMatch(uid, userId))) {
-      return res.status(400).json({
-        success: false,
-        message: "You have already upvoted this reply",
-      });
-    }
-
-    // Add user to upvotedBy list and increment count
-    const updated = await dbHelpers.updateById("doubtReplies", replyId, {
-      upvotes: (reply.upvotes || 0) + 1,
-      upvotedBy: [...upvotedBy, userId],
+    // One actor may vote once; the DB function validates the visible parent,
+    // locks the row and updates existing voter set and count together.
+    const { rows } = await dbHelpers.pool.query(
+      "SELECT public.doubt_upvote_reply($1, $2) AS data",
+      [doubt.id, replyId],
+    );
+    if (!rows[0]?.data?.id) throw new Error("Upvote returned no reply");
+    await invalidateDoubtsCache();
+    res.json({
+      success: true,
+      data: sanitizeReply(dbHelpers.toCamel(rows[0].data)),
     });
-
-    invalidateDoubtsCache();
-    res.json({ success: true, data: updated });
   } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    return mutationError(error, res, { vote: true });
   }
 });
 

@@ -13,6 +13,7 @@ import {
 import { runNormalization } from "../../modules/ranking/normalization.service.js";
 import { verifyMathEquivalence } from "../../modules/ai/mathVerifier.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { validStudyLinkTargetSql } from "../../modules/ranking/studyLinkTarget.sql.js";
 
 function extractBlockSearchText(block) {
   if (block.searchText && block.searchText.trim())
@@ -198,10 +199,14 @@ router.post(
     }
     const l = parsed.data;
     const { rows } = await pool.query(
-      `INSERT INTO public.question_study_links
+      `WITH input(question_id, link_type, study_material_id, kb_block_uid, video_id,
+                    page_number, video_timestamp_sec, label, excerpt, is_verified, created_by) AS (
+         VALUES ($1::int,$2::text,$3::int,$4::text,$5::text,$6::int,$7::int,$8::text,$9::text,$10::boolean,$11::int)
+       )
+       INSERT INTO public.question_study_links
          (question_id, link_type, study_material_id, kb_block_uid, video_id,
           page_number, video_timestamp_sec, label, excerpt, is_verified, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       SELECT * FROM input l WHERE NOT l.is_verified OR (${validStudyLinkTargetSql("l")})
        RETURNING *`,
       [
         l.questionId,
@@ -217,8 +222,57 @@ router.post(
         req.user?.id ?? null,
       ],
     );
+    if (!rows.length) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Study link target is not available for verification",
+        });
+    }
     await invalidateResponseCache("kb-public").catch(() => {});
     return res.status(201).json({ success: true, data: rows[0] });
+  }),
+);
+
+// Review the exact persisted reference. Admin mount already enforces
+// permissions, and the DB UPDATE policy independently requires admin identity.
+router.patch(
+  "/study-links/:id/verification",
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const { isVerified } = req.body ?? {};
+    if (
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      typeof isVerified !== "boolean"
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid id or verification state" });
+    }
+    const { rows } = await pool.query(
+      `UPDATE public.question_study_links l
+          SET is_verified = $2::boolean
+        WHERE l.id = $1
+          AND (NOT $2::boolean OR (${validStudyLinkTargetSql("l")}))
+        RETURNING l.*`,
+      [id, isVerified],
+    );
+    if (!rows.length) {
+      const existing = await pool.query(
+        "SELECT id FROM public.question_study_links WHERE id = $1",
+        [id],
+      );
+      return res.status(existing.rows.length ? 400 : 404).json({
+        success: false,
+        message: existing.rows.length
+          ? "Study link target is not available for verification"
+          : "Study link not found",
+      });
+    }
+    await invalidateResponseCache("kb-public").catch(() => {});
+    return res.json({ success: true, data: rows[0] });
   }),
 );
 

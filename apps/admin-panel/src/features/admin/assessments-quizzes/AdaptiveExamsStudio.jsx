@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState, useRef } from "react";
 import toast from "react-hot-toast";
 import {
   BookOpen,
@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { adminAPI } from "../../../shared/lib/dataService.js";
+import Pagination from "../../../shared/components/common/Pagination.jsx";
 
 const PyqGraphPanel = lazy(() => import("./components/PyqGraphPanel.jsx"));
 
@@ -143,7 +144,40 @@ const DEFAULT_KB_BLOCKS_JSON = JSON.stringify(
   2,
 );
 
-export default function AdaptiveExamsStudio() {
+const initialLink = () => ({
+  questionId: "",
+  linkType: "book",
+  label: "",
+  pageNumber: "",
+  studyMaterialId: "",
+  videoId: "",
+  videoTimestampSec: "",
+  kbBlockUid: "",
+  excerpt: "",
+  isVerified: false,
+});
+const positiveId = (value) =>
+  /^\d+$/.test(String(value)) &&
+  Number.isSafeInteger(Number(value)) &&
+  Number(value) > 0 &&
+  Number(value) <= 2147483647;
+const targetReady = (link) => {
+  const type = link.linkType ?? link.link_type;
+  const material = link.studyMaterialId ?? link.study_material_id;
+  const video = link.videoId ?? link.video_id;
+  const block = link.kbBlockUid ?? link.kb_block_uid;
+  if (type === "book" || type === "pdf_page") return positiveId(material);
+  if (type === "video") return Boolean(String(video ?? "").trim());
+  if (type === "note_block")
+    return positiveId(material) || Boolean(String(block ?? "").trim());
+  return type === "external_ref" && Boolean(String(link.label ?? "").trim());
+};
+
+export default function AdaptiveExamsStudio({
+  canCreateLinks = true,
+  canEditLinks = true,
+  canDeleteLinks = true,
+}) {
   const [tab, setTab] = useState("patterns");
 
   // Patterns state
@@ -156,19 +190,20 @@ export default function AdaptiveExamsStudio() {
   const [normInput, setNormInput] = useState(SAMPLE_ATTEMPTS);
   const [normResult, setNormResult] = useState(null);
   const [runningNorm, setRunningNorm] = useState(false);
+  const [normPage, setNormPage] = useState(1);
+  const [normLimit, setNormLimit] = useState(50);
 
   // Study links state
   const [linkQueryQId, setLinkQueryQId] = useState("");
   const [studyLinks, setStudyLinks] = useState([]);
-  const [newLink, setNewLink] = useState({
-    questionId: "",
-    linkType: "book",
-    label: "",
-    pageNumber: "",
-    videoId: "",
-    videoTimestampSec: "",
-    kbBlockUid: "",
-  });
+  const [newLink, setNewLink] = useState(initialLink);
+  const [loadedLinkQuestion, setLoadedLinkQuestion] = useState(null);
+  const [loadingLinks, setLoadingLinks] = useState(false);
+  const [linksError, setLinksError] = useState(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const linkRequestRef = useRef(null);
+  const linkActionRef = useRef(false);
+  useEffect(() => () => linkRequestRef.current?.abort(), []);
 
   // KB gaps state
   const [gapStatus, setGapStatus] = useState("open");
@@ -242,6 +277,7 @@ export default function AdaptiveExamsStudio() {
   }, [tab, gapStatus]);
 
   const handleCreateKbDoc = async () => {
+    if (!canCreateLinks) return;
     if (!kbForm.slug.trim() || !kbForm.title.trim()) {
       toast.error("Slug and title are required");
       return;
@@ -266,6 +302,7 @@ export default function AdaptiveExamsStudio() {
   };
 
   const handlePublishLatestKbRevision = async (docId) => {
+    if (!canEditLinks) return;
     try {
       const revRes = await adminAPI.apiClient.get(
         `/admin/stage2/kb/documents/${docId}/revisions`,
@@ -288,6 +325,7 @@ export default function AdaptiveExamsStudio() {
   };
 
   const handleVerifyMath = async () => {
+    if (!canCreateLinks) return;
     if (!mathLhs.trim() || !mathRhs.trim()) {
       toast.error("Enter both expressions");
       return;
@@ -307,6 +345,7 @@ export default function AdaptiveExamsStudio() {
   };
 
   const handleCreatePattern = async () => {
+    if (!canCreateLinks) return;
     try {
       const parsed = JSON.parse(patternDraft);
       await adminAPI.apiClient.post("/admin/stage2/exam-patterns", parsed);
@@ -320,6 +359,7 @@ export default function AdaptiveExamsStudio() {
   };
 
   const handlePublishPattern = async (id) => {
+    if (!canEditLinks) return;
     try {
       await adminAPI.apiClient.post(
         `/admin/stage2/exam-patterns/${id}/publish`,
@@ -332,14 +372,19 @@ export default function AdaptiveExamsStudio() {
   };
 
   const handlePreviewNormalization = async () => {
+    if (!canCreateLinks) return;
     setRunningNorm(true);
+    setNormResult(null);
+    setNormPage(1);
     try {
       const attempts = JSON.parse(normInput);
       const res = await adminAPI.apiClient.post(
         "/admin/stage2/normalization/preview",
         { method: normMethod, attempts },
       );
-      setNormResult(res.data?.data || null);
+      if (!Array.isArray(res.data?.data?.results))
+        throw new Error("Invalid normalization response");
+      setNormResult(res.data.data);
       toast.success("Dry-run normalization complete");
     } catch (err) {
       toast.error(
@@ -350,68 +395,188 @@ export default function AdaptiveExamsStudio() {
     }
   };
 
-  const handleFetchLinks = async () => {
-    const qId = Number(linkQueryQId);
-    if (!Number.isInteger(qId) || qId <= 0) {
-      toast.error("Enter a valid numeric Question ID");
-      return;
-    }
+  const loadLinks = async (qId) => {
+    linkRequestRef.current?.abort();
+    const controller = new AbortController();
+    linkRequestRef.current = controller;
+    setLoadingLinks(true);
+    setLinksError(null);
+    setStudyLinks([]);
+    setLoadedLinkQuestion(null);
     try {
       const res = await adminAPI.apiClient.get(
         `/admin/stage2/study-links?questionId=${qId}`,
+        { signal: controller.signal },
       );
-      setStudyLinks(Array.isArray(res.data?.data) ? res.data.data : []);
+      if (controller.signal.aborted) return;
+      if (!res.data?.success || !Array.isArray(res.data?.data))
+        throw new Error("Invalid study links response");
+      setStudyLinks(res.data.data);
+      setLoadedLinkQuestion(qId);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to load links");
+      if (controller.signal.aborted) return;
+      setLinksError(
+        err?.response?.data?.message || err?.message || "Failed to load links",
+      );
+    } finally {
+      if (!controller.signal.aborted) setLoadingLinks(false);
     }
+  };
+
+  const handleFetchLinks = async () => {
+    if (linkActionRef.current) return;
+    if (!positiveId(linkQueryQId)) {
+      toast.error("Enter a valid numeric Question ID");
+      return;
+    }
+    await loadLinks(Number(linkQueryQId));
   };
 
   const handleAddLink = async (e) => {
     e.preventDefault();
-    try {
-      const payload = {
-        questionId: Number(newLink.questionId),
-        linkType: newLink.linkType,
-        label: newLink.label.trim(),
-        pageNumber: newLink.pageNumber ? Number(newLink.pageNumber) : null,
-        videoId: newLink.videoId.trim() || null,
-        videoTimestampSec: newLink.videoTimestampSec
+    if (!canCreateLinks || linkActionRef.current) return;
+    const type = newLink.linkType;
+    if (!positiveId(newLink.questionId) || !newLink.label.trim()) {
+      toast.error("Enter a valid question ID and source label");
+      return;
+    }
+    if (newLink.studyMaterialId && !positiveId(newLink.studyMaterialId)) {
+      toast.error("Study material ID must be a positive integer");
+      return;
+    }
+    if (newLink.pageNumber && !positiveId(newLink.pageNumber)) {
+      toast.error("Page number must be a positive integer");
+      return;
+    }
+    if (
+      newLink.videoTimestampSec &&
+      (!/^\d+$/.test(newLink.videoTimestampSec) ||
+        Number(newLink.videoTimestampSec) > 2147483647)
+    ) {
+      toast.error("Video timestamp must be nonnegative whole seconds");
+      return;
+    }
+    if (newLink.isVerified && (!canEditLinks || !targetReady(newLink))) {
+      toast.error("Provide the source target before verifying for learners");
+      return;
+    }
+    const materialType = ["book", "pdf_page", "note_block"].includes(type);
+    const pageType = ["book", "pdf_page"].includes(type);
+    const payload = {
+      questionId: Number(newLink.questionId),
+      linkType: type,
+      label: newLink.label.trim(),
+      studyMaterialId:
+        materialType && newLink.studyMaterialId
+          ? Number(newLink.studyMaterialId)
+          : null,
+      pageNumber:
+        pageType && newLink.pageNumber ? Number(newLink.pageNumber) : null,
+      videoId: type === "video" ? newLink.videoId.trim() || null : null,
+      videoTimestampSec:
+        type === "video" && newLink.videoTimestampSec
           ? Number(newLink.videoTimestampSec)
           : null,
-        kbBlockUid: newLink.kbBlockUid.trim() || null,
-      };
-      await adminAPI.apiClient.post("/admin/stage2/study-links", payload);
-      toast.success("Study link attached");
+      kbBlockUid:
+        type === "note_block" ? newLink.kbBlockUid.trim() || null : null,
+      excerpt: newLink.excerpt.trim() || null,
+      isVerified: Boolean(canEditLinks && newLink.isVerified),
+    };
+    linkActionRef.current = true;
+    setLinkBusy(true);
+    try {
+      const res = await adminAPI.apiClient.post(
+        "/admin/stage2/study-links",
+        payload,
+      );
+      if (!res.data?.success)
+        throw new Error(res.data?.message || "Link was not confirmed");
+      toast.success(
+        payload.isVerified
+          ? "Verified source link attached"
+          : "Source link attached (hidden from learners)",
+      );
       setLinkQueryQId(String(payload.questionId));
       setNewLink({
+        ...initialLink(),
         questionId: String(payload.questionId),
-        linkType: newLink.linkType,
-        label: "",
-        pageNumber: "",
-        videoId: "",
-        videoTimestampSec: "",
-        kbBlockUid: "",
+        linkType: type,
       });
-      const res = await adminAPI.apiClient.get(
-        `/admin/stage2/study-links?questionId=${payload.questionId}`,
-      );
-      setStudyLinks(Array.isArray(res.data?.data) ? res.data.data : []);
+      await loadLinks(payload.questionId);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to attach link");
+      toast.error(
+        err?.response?.data?.message || err?.message || "Failed to attach link",
+      );
+    } finally {
+      linkActionRef.current = false;
+      setLinkBusy(false);
     }
   };
 
-  const handleDeleteLink = async (id) => {
+  const handleDeleteLink = async (linkId) => {
+    if (!canDeleteLinks || linkActionRef.current) return;
+    linkActionRef.current = true;
+    setLinkBusy(true);
     try {
-      await adminAPI.apiClient.delete(`/admin/stage2/study-links/${id}`);
-      setStudyLinks((prev) => prev.filter((item) => item.id !== id));
+      const res = await adminAPI.apiClient.delete(
+        `/admin/stage2/study-links/${linkId}`,
+      );
+      if (!res.data?.success) throw new Error("Link removal was not confirmed");
+      setStudyLinks((prev) => prev.filter((item) => item.id !== linkId));
       toast.success("Link removed");
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to delete link");
+      toast.error(
+        err?.response?.data?.message || err?.message || "Failed to delete link",
+      );
+    } finally {
+      linkActionRef.current = false;
+      setLinkBusy(false);
+    }
+  };
+
+  const handleVerifyLink = async (link) => {
+    if (!canEditLinks || linkActionRef.current) return;
+    const isVerified = !link.is_verified;
+    if (isVerified && !targetReady(link)) {
+      toast.error(
+        "This link has no verified source target. Attach a complete source instead.",
+      );
+      return;
+    }
+    linkActionRef.current = true;
+    setLinkBusy(true);
+    try {
+      const res = await adminAPI.apiClient.patch(
+        `/admin/stage2/study-links/${link.id}/verification`,
+        { isVerified },
+      );
+      if (!res.data?.success || res.data?.data?.is_verified !== isVerified) {
+        throw new Error("Verification change was not confirmed");
+      }
+      setStudyLinks((previous) =>
+        previous.map((item) =>
+          item.id === link.id ? { ...item, ...res.data.data } : item,
+        ),
+      );
+      toast.success(
+        isVerified
+          ? "Source link visible to learners"
+          : "Source link hidden from learners",
+      );
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message ||
+          err?.message ||
+          "Could not update link verification",
+      );
+    } finally {
+      linkActionRef.current = false;
+      setLinkBusy(false);
     }
   };
 
   const handleGapAction = async (id, status) => {
+    if (!canCreateLinks) return;
     try {
       await adminAPI.apiClient.post(`/admin/stage2/kb/gaps/${id}/status`, {
         status,
@@ -470,6 +635,17 @@ export default function AdaptiveExamsStudio() {
         })}
       </div>
 
+      {(!canCreateLinks || !canEditLinks || !canDeleteLinks) && (
+        <p
+          role="status"
+          className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-600 dark:text-slate-300"
+        >
+          Read-only or limited Stage2 access. Drafts, dry-runs, math checks and
+          gap updates require create permission; publication and verification
+          require edit permission; link removal requires delete permission.
+        </p>
+      )}
+
       {tab === "patterns" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
@@ -480,6 +656,7 @@ export default function AdaptiveExamsStudio() {
               <button
                 type="button"
                 onClick={handleCreatePattern}
+                disabled={!canCreateLinks}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Save Draft
@@ -538,6 +715,7 @@ export default function AdaptiveExamsStudio() {
                       <button
                         type="button"
                         onClick={() => handlePublishPattern(p.id)}
+                        disabled={!canEditLinks}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" /> Publish
@@ -557,7 +735,12 @@ export default function AdaptiveExamsStudio() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <select
                 value={normMethod}
-                onChange={(e) => setNormMethod(e.target.value)}
+                disabled={runningNorm}
+                onChange={(e) => {
+                  setNormMethod(e.target.value);
+                  setNormResult(null);
+                  setNormPage(1);
+                }}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold px-3 py-1.5 text-slate-900 dark:text-white"
               >
                 <option value="ssc_equipercentile">
@@ -569,7 +752,7 @@ export default function AdaptiveExamsStudio() {
               </select>
               <button
                 type="button"
-                disabled={runningNorm}
+                disabled={runningNorm || !canCreateLinks}
                 onClick={handlePreviewNormalization}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
               >
@@ -579,7 +762,12 @@ export default function AdaptiveExamsStudio() {
             </div>
             <textarea
               value={normInput}
-              onChange={(e) => setNormInput(e.target.value)}
+              disabled={runningNorm}
+              onChange={(e) => {
+                setNormInput(e.target.value);
+                setNormResult(null);
+                setNormPage(1);
+              }}
               rows={14}
               className="w-full font-mono text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
@@ -595,36 +783,54 @@ export default function AdaptiveExamsStudio() {
                 scores, percentiles, RANK(), and DENSE_RANK().
               </p>
             ) : (
-              <table className="w-full text-xs text-left">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500">
-                    <th className="py-1.5 pr-2">Attempt</th>
-                    <th className="py-1.5 pr-2">Shift</th>
-                    <th className="py-1.5 pr-2">Raw</th>
-                    <th className="py-1.5 pr-2">Norm</th>
-                    <th className="py-1.5 pr-2">%ile</th>
-                    <th className="py-1.5 pr-2">Rank</th>
-                    <th className="py-1.5">Dense</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
-                  {normResult.results.map((r) => (
-                    <tr key={r.attemptId}>
-                      <td className="py-1.5 pr-2 font-mono">{r.attemptId}</td>
-                      <td className="py-1.5 pr-2">{r.shiftKey}</td>
-                      <td className="py-1.5 pr-2">{r.rawScore}</td>
-                      <td className="py-1.5 pr-2 font-bold">
-                        {r.normalizedScore}
-                      </td>
-                      <td className="py-1.5 pr-2">{r.percentile}</td>
-                      <td className="py-1.5 pr-2 font-bold">
-                        #{r.rankStandard}
-                      </td>
-                      <td className="py-1.5">#{r.rankDense}</td>
+              <>
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500">
+                      <th className="py-1.5 pr-2">Attempt</th>
+                      <th className="py-1.5 pr-2">Shift</th>
+                      <th className="py-1.5 pr-2">Raw</th>
+                      <th className="py-1.5 pr-2">Norm</th>
+                      <th className="py-1.5 pr-2">%ile</th>
+                      <th className="py-1.5 pr-2">Rank</th>
+                      <th className="py-1.5">Dense</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
+                    {normResult.results
+                      .slice((normPage - 1) * normLimit, normPage * normLimit)
+                      .map((r) => (
+                        <tr key={r.attemptId}>
+                          <td className="py-1.5 pr-2 font-mono">
+                            {r.attemptId}
+                          </td>
+                          <td className="py-1.5 pr-2">{r.shiftKey}</td>
+                          <td className="py-1.5 pr-2">{r.rawScore}</td>
+                          <td className="py-1.5 pr-2 font-bold">
+                            {r.normalizedScore}
+                          </td>
+                          <td className="py-1.5 pr-2">{r.percentile}</td>
+                          <td className="py-1.5 pr-2 font-bold">
+                            #{r.rankStandard}
+                          </td>
+                          <td className="py-1.5">#{r.rankDense}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+                {normResult.results.length > normLimit && (
+                  <Pagination
+                    page={normPage}
+                    limit={normLimit}
+                    total={normResult.results.length}
+                    onPageChange={setNormPage}
+                    onLimitChange={(limit) => {
+                      setNormLimit(limit);
+                      setNormPage(1);
+                    }}
+                  />
+                )}
+              </>
             )}
           </div>
         </div>
@@ -639,76 +845,165 @@ export default function AdaptiveExamsStudio() {
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               Attach Book / Note / Video Link to PYQ
             </h2>
-            <div className="grid grid-cols-2 gap-2.5">
-              <input
-                type="number"
-                required
-                placeholder="Question ID"
-                value={newLink.questionId}
-                onChange={(e) =>
-                  setNewLink({ ...newLink, questionId: e.target.value })
-                }
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-              />
-              <select
-                value={newLink.linkType}
-                onChange={(e) =>
-                  setNewLink({ ...newLink, linkType: e.target.value })
-                }
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-              >
-                <option value="book">Book / NCERT Page</option>
-                <option value="note_block">KB Note Block</option>
-                <option value="video">Video Timestamp</option>
-                <option value="pdf_page">PDF Page</option>
-                <option value="external_ref">External Reference</option>
-              </select>
-            </div>
-            <input
-              type="text"
-              required
-              placeholder="Label (e.g. Laxmikanth Ch. 19 p. 214)"
-              value={newLink.label}
-              onChange={(e) =>
-                setNewLink({ ...newLink, label: e.target.value })
-              }
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-            />
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="number"
-                placeholder="Page #"
-                value={newLink.pageNumber}
-                onChange={(e) =>
-                  setNewLink({ ...newLink, pageNumber: e.target.value })
-                }
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-              />
+            <fieldset
+              disabled={linkBusy || !canCreateLinks}
+              className="m-0 min-w-0 border-0 p-0 space-y-3"
+            >
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  placeholder="Question ID"
+                  value={newLink.questionId}
+                  onChange={(e) =>
+                    setNewLink({ ...newLink, questionId: e.target.value })
+                  }
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                />
+                <select
+                  value={newLink.linkType}
+                  onChange={(e) =>
+                    setNewLink({
+                      ...newLink,
+                      linkType: e.target.value,
+                      studyMaterialId: "",
+                      pageNumber: "",
+                      videoId: "",
+                      videoTimestampSec: "",
+                      kbBlockUid: "",
+                      isVerified: false,
+                    })
+                  }
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                >
+                  <option value="book">Book / NCERT Page</option>
+                  <option value="note_block">KB Note Block</option>
+                  <option value="video">Video Timestamp</option>
+                  <option value="pdf_page">PDF Page</option>
+                  <option value="external_ref">External Reference</option>
+                </select>
+              </div>
               <input
                 type="text"
-                placeholder="Video ID"
-                value={newLink.videoId}
+                required
+                placeholder="Label (e.g. Laxmikanth Ch. 19 p. 214)"
+                value={newLink.label}
                 onChange={(e) =>
-                  setNewLink({ ...newLink, videoId: e.target.value })
+                  setNewLink({ ...newLink, label: e.target.value })
                 }
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
               />
-              <input
-                type="number"
-                placeholder="Sec"
-                value={newLink.videoTimestampSec}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {["book", "pdf_page", "note_block"].includes(
+                  newLink.linkType,
+                ) && (
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="Study material ID"
+                    aria-label="Study material ID"
+                    value={newLink.studyMaterialId}
+                    onChange={(e) =>
+                      setNewLink({
+                        ...newLink,
+                        studyMaterialId: e.target.value,
+                      })
+                    }
+                    className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                )}
+                {["book", "pdf_page"].includes(newLink.linkType) && (
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="Page #"
+                    aria-label="Page number"
+                    value={newLink.pageNumber}
+                    onChange={(e) =>
+                      setNewLink({ ...newLink, pageNumber: e.target.value })
+                    }
+                    className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                )}
+                {newLink.linkType === "note_block" && (
+                  <input
+                    type="text"
+                    maxLength={120}
+                    placeholder="KB block UID"
+                    aria-label="KB block UID"
+                    value={newLink.kbBlockUid}
+                    onChange={(e) =>
+                      setNewLink({ ...newLink, kbBlockUid: e.target.value })
+                    }
+                    className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                )}
+                {newLink.linkType === "video" && (
+                  <>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      placeholder="Video ID"
+                      aria-label="Video ID"
+                      value={newLink.videoId}
+                      onChange={(e) =>
+                        setNewLink({ ...newLink, videoId: e.target.value })
+                      }
+                      className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Sec"
+                      aria-label="Video timestamp in seconds"
+                      value={newLink.videoTimestampSec}
+                      onChange={(e) =>
+                        setNewLink({
+                          ...newLink,
+                          videoTimestampSec: e.target.value,
+                        })
+                      }
+                      className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                    />
+                  </>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                maxLength={4000}
+                placeholder="Source excerpt (optional)"
+                aria-label="Source excerpt"
+                value={newLink.excerpt}
                 onChange={(e) =>
-                  setNewLink({ ...newLink, videoTimestampSec: e.target.value })
+                  setNewLink({ ...newLink, excerpt: e.target.value })
                 }
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
               />
-            </div>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Attach Source Link
-            </button>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={Boolean(canEditLinks && newLink.isVerified)}
+                  disabled={!canEditLinks}
+                  onChange={(e) =>
+                    setNewLink({ ...newLink, isVerified: e.target.checked })
+                  }
+                />
+                Verified for learners
+              </label>
+              <p className="text-xs text-slate-500">
+                Unverified links stay hidden from learners. Verify only after
+                checking the source and its target.
+              </p>
+
+              <button
+                type="submit"
+                disabled={linkBusy || !canCreateLinks}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" /> Attach Source Link
+              </button>
+            </fieldset>
           </form>
 
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
@@ -717,20 +1012,46 @@ export default function AdaptiveExamsStudio() {
                 type="number"
                 placeholder="Lookup Question ID"
                 value={linkQueryQId}
-                onChange={(e) => setLinkQueryQId(e.target.value)}
+                disabled={linkBusy}
+                onChange={(e) => {
+                  linkRequestRef.current?.abort();
+                  setLoadingLinks(false);
+                  setStudyLinks([]);
+                  setLoadedLinkQuestion(null);
+                  setLinksError(null);
+                  setLinkQueryQId(e.target.value);
+                }}
                 className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
               />
               <button
                 type="button"
                 onClick={handleFetchLinks}
+                disabled={linkBusy}
                 className="px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold cursor-pointer"
               >
                 Load
               </button>
             </div>
-            {studyLinks.length === 0 ? (
+            {loadingLinks ? (
+              <p role="status" className="text-xs text-slate-500">
+                Loading source links…
+              </p>
+            ) : linksError ? (
+              <p role="alert" className="text-xs text-rose-600">
+                {linksError}{" "}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={handleFetchLinks}
+                >
+                  Retry
+                </button>
+              </p>
+            ) : studyLinks.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No study links loaded for this question yet.
+                {loadedLinkQuestion == null
+                  ? "Enter a question ID and load its study links."
+                  : "No study links for this question."}
               </p>
             ) : (
               <div className="space-y-2">
@@ -744,21 +1065,46 @@ export default function AdaptiveExamsStudio() {
                         {lk.label}
                       </div>
                       <div className="text-slate-500">
-                        {lk.link_type}
+                        {lk.link_type} ·{" "}
+                        {lk.is_verified
+                          ? "Verified • visible to learners"
+                          : "Unverified • hidden from learners"}
+                        {lk.study_material_id
+                          ? ` · Material #${lk.study_material_id}`
+                          : ""}
+                        {lk.kb_block_uid ? ` · Block ${lk.kb_block_uid}` : ""}
+                        {lk.video_id ? ` · Video ${lk.video_id}` : ""}
                         {lk.page_number ? ` · p.${lk.page_number}` : ""}
                         {lk.video_timestamp_sec != null
                           ? ` · ${lk.video_timestamp_sec}s`
                           : ""}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteLink(lk.id)}
-                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                      aria-label="Delete link"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex gap-2 shrink-0">
+                      {canEditLinks && (
+                        <button
+                          type="button"
+                          disabled={
+                            linkBusy || (!lk.is_verified && !targetReady(lk))
+                          }
+                          onClick={() => handleVerifyLink(lk)}
+                          className="px-2 py-1 rounded-lg text-xs text-indigo-600 underline disabled:opacity-50"
+                        >
+                          {lk.is_verified ? "Unverify" : "Verify for learners"}
+                        </button>
+                      )}
+                      {canDeleteLinks && (
+                        <button
+                          type="button"
+                          disabled={linkBusy}
+                          onClick={() => handleDeleteLink(lk.id)}
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          aria-label="Delete link"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -822,6 +1168,7 @@ export default function AdaptiveExamsStudio() {
                       <button
                         type="button"
                         onClick={() => handleGapAction(g.id, "resolved")}
+                        disabled={!canCreateLinks}
                         className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                       >
                         Resolve
@@ -831,6 +1178,7 @@ export default function AdaptiveExamsStudio() {
                       <button
                         type="button"
                         onClick={() => handleGapAction(g.id, "dismissed")}
+                        disabled={!canCreateLinks}
                         className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
                       >
                         Dismiss
@@ -902,6 +1250,7 @@ export default function AdaptiveExamsStudio() {
             <button
               type="button"
               onClick={handleCreateKbDoc}
+              disabled={!canCreateLinks}
               className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
             >
               Create Draft Living Note
@@ -948,6 +1297,7 @@ export default function AdaptiveExamsStudio() {
                     <button
                       type="button"
                       onClick={() => handlePublishLatestKbRevision(doc.id)}
+                      disabled={!canEditLinks}
                       className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
                     >
                       Publish Latest
@@ -993,7 +1343,7 @@ export default function AdaptiveExamsStudio() {
           </div>
           <button
             type="button"
-            disabled={verifyingMath}
+            disabled={verifyingMath || !canCreateLinks}
             onClick={handleVerifyMath}
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
           >

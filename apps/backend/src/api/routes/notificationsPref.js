@@ -2,6 +2,8 @@ import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { auth } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { isTransientDbError } from "../../shared/utils/db-errors.js";
+import { readOwnNotificationPreferences, updateOwnNotificationPreferences } from "../../services/core/notificationPreferences.js";
 
 const router = express.Router();
 
@@ -21,7 +23,7 @@ router.get("/", auth, async (req, res) => {
     const safeOffset = (safePage - 1) * safeLimit;
 
     let query =
-      "SELECT id, user_id, type, title, message, data, image, action_url, action_text, is_read, read_at, sent_via, scheduled_at, is_sent, sent_at, priority, expires_at, created_at, updated_at, is_active, public_id_uuid, public_id, channel, is_deleted, deleted_at, deleted_by, metadata FROM notifications WHERE user_id = $1";
+      "SELECT id, user_id, type, title, message, data, image, action_url, action_text, is_read, read_at, sent_via, scheduled_at, is_sent, sent_at, priority, expires_at, created_at, updated_at, is_active, public_id_uuid, public_id, channel, is_deleted, deleted_at, deleted_by, metadata FROM notifications WHERE user_id = $1 AND is_active = true AND NOT COALESCE(is_deleted, false)";
     const params = [userId];
     const paramCount = 2;
 
@@ -31,14 +33,14 @@ router.get("/", auth, async (req, res) => {
       query += ` AND is_read = false`;
     }
 
-    query += ` ORDER BY created_at DESC LIMIT $${paramCount} OFFSET $${paramCount + 1}`;
+    query += ` ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $${paramCount} OFFSET $${paramCount + 1}`;
     params.push(safeLimit, safeOffset);
 
     const result = await dbHelpers.query(query, params);
 
     // Get unread count
     const unreadResult = await dbHelpers.query(
-      "SELECT COUNT(*) as unread FROM notifications WHERE user_id = $1 AND is_read = false",
+      "SELECT COUNT(*) as unread FROM notifications WHERE user_id = $1 AND is_active = true AND NOT COALESCE(is_deleted, false) AND is_read = false",
       [userId],
     );
 
@@ -69,7 +71,7 @@ router.put("/:id/read", auth, async (req, res) => {
 
     const result = await dbHelpers.query(
       `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, NOW()), updated_at = NOW() 
-       WHERE id = $1 AND user_id = $2
+       WHERE id = $1 AND user_id = $2 AND is_active = true AND NOT COALESCE(is_deleted, false)
        RETURNING *`,
       [id, userId],
     );
@@ -98,7 +100,7 @@ router.put("/read-all", auth, async (req, res) => {
 
     await dbHelpers.query(
       `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, NOW()), updated_at = NOW() 
-       WHERE user_id = $1 AND is_read = false`,
+       WHERE user_id = $1 AND is_active = true AND NOT COALESCE(is_deleted, false) AND is_read = false`,
       [userId],
     );
 
@@ -119,11 +121,12 @@ router.delete("/:id", auth, async (req, res) => {
     const userId = req.user.id;
     const { id } = req.params;
 
-    await dbHelpers.query(
-      "DELETE FROM notifications WHERE id = $1 AND user_id = $2",
+    const result = await dbHelpers.query(
+      `UPDATE notifications SET is_active = false, deleted_at = COALESCE(deleted_at, NOW()), updated_at = NOW()
+       WHERE id = $1 AND user_id = $2 AND is_active = true AND NOT COALESCE(is_deleted, false)`,
       [id, userId],
     );
-
+    if (!result.rowCount) return res.status(404).json({ success: false, error: "Notification not found" });
     res.json({ success: true, message: "Notification deleted" });
   } catch (error) {
     res
@@ -136,162 +139,46 @@ router.delete("/:id", auth, async (req, res) => {
  * GET /api/notifications-pref/preferences
  * Get current user notification preferences
  */
+const preferenceFailure = (res, error) => res
+  .status(error.statusCode === 400 ? 400 : isTransientDbError(error) ? 503 : 500)
+  .json({ success: false, error: sanitizeErrorMessage(error) });
+
 router.get("/preferences", auth, async (req, res) => {
   try {
-    const userId = req.user.id;
-    let prefs = null;
-
-    try {
-      const result = await dbHelpers.query(
-        "SELECT * FROM notification_preferences WHERE user_id = $1 LIMIT 1",
-        [userId],
-      );
-      if (result.rows.length > 0) {
-        prefs = result.rows[0];
-      }
-    } catch {
-      // Table may not exist or query error
-    }
-
-    if (!prefs) {
-      prefs = {
-        user_id: userId,
-        email_notifications: true,
-        push_notifications: true,
-        sms_notifications: false,
-        marketing: false,
-        test_reminders: true,
-      };
-    }
-
-    res.json({ success: true, data: prefs });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, error: sanitizeErrorMessage(error) });
-  }
+    res.json({ success: true, data: await readOwnNotificationPreferences(req.user.id) });
+  } catch (error) { return preferenceFailure(res, error); }
 });
 
-/**
- * PUT /api/notifications-pref/preferences
- * Update current user notification preferences
- */
 router.put("/preferences", auth, async (req, res) => {
   try {
-    const userId = req.user.id;
-    const {
-      email_notifications = true,
-      push_notifications = true,
-      sms_notifications = false,
-      marketing = false,
-      test_reminders = true,
-    } = req.body;
-
-    const result = await dbHelpers.query(
-      `INSERT INTO notification_preferences 
-         (user_id, email_notifications, push_notifications, sms_notifications, marketing, test_reminders, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())
-       ON CONFLICT (user_id) DO UPDATE SET 
-         email_notifications = EXCLUDED.email_notifications,
-         push_notifications = EXCLUDED.push_notifications,
-         sms_notifications = EXCLUDED.sms_notifications,
-         marketing = EXCLUDED.marketing,
-         test_reminders = EXCLUDED.test_reminders,
-         updated_at = NOW()
-       RETURNING *`,
-      [
-        userId,
-        Boolean(email_notifications),
-        Boolean(push_notifications),
-        Boolean(sms_notifications),
-        Boolean(marketing),
-        Boolean(test_reminders),
-      ],
-    );
-    const updated = result.rows[0];
-
+    const updated = await updateOwnNotificationPreferences(req.user.id, req.body);
     res.json({ success: true, data: updated, message: "Preferences updated" });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, error: sanitizeErrorMessage(error) });
-  }
+  } catch (error) { return preferenceFailure(res, error); }
 });
 
-/**
- * POST /api/notifications-pref/unsubscribe
- * Unsubscribe from notifications
- */
 router.post("/unsubscribe", auth, async (req, res) => {
   try {
-    const userId = req.user.id;
-    await dbHelpers.query(
-      `UPDATE notification_preferences
-       SET email_notifications = false, push_notifications = false, marketing = false, updated_at = NOW()
-       WHERE user_id = $1`,
-      [userId],
-    );
-    res.json({ success: true, message: "Successfully unsubscribed" });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, error: sanitizeErrorMessage(error) });
-  }
+    const updated = await updateOwnNotificationPreferences(req.user.id, {
+      email_notifications: false, push_notifications: false, marketing: false,
+    });
+    res.json({ success: true, data: updated, message: "Successfully unsubscribed" });
+  } catch (error) { return preferenceFailure(res, error); }
 });
 
-/**
- * POST /api/notifications-pref/subscribe
- * Subscribe to notifications (authenticated)
- */
 router.post("/subscribe", auth, async (req, res) => {
   try {
-    const userId = req.user.id;
-    const { type = "coming_soon", email, push } = req.body;
-
-    const ALLOWED_TYPES = [
-      "coming_soon",
-      "marketing",
-      "product",
-      "security",
-      "system",
-    ];
-    if (type && !ALLOWED_TYPES.includes(type)) {
-      return res.status(400).json({
-        success: false,
-        error: `Invalid notification type. Allowed: ${ALLOWED_TYPES.join(", ")}`,
-      });
+    const { type = "coming_soon", email, push } = req.body ?? {};
+    const allowed = ["coming_soon", "marketing", "product", "security", "system"];
+    if (!allowed.includes(type)) {
+      return res.status(400).json({ success: false, error: "Invalid notification type" });
     }
-
-    try {
-      await dbHelpers.query(
-        `INSERT INTO notification_preferences (user_id, email_notifications, push_notifications, updated_at)
-         VALUES ($1, true, true, NOW())
-         ON CONFLICT (user_id) DO UPDATE SET 
-           email_notifications = true,
-           push_notifications = true,
-           updated_at = NOW()`,
-        [userId],
-      );
-    } catch (err) {
-      // Fallback only if schema uses legacy notification_type column
-      if (err?.code !== "42703" && err?.code !== "42P01") {
-        throw err;
-      }
-      await dbHelpers.query(
-        `INSERT INTO notification_preferences (user_id, notification_type, email, push, created_at)
-         VALUES ($1, $2, $3, $4, NOW())
-         ON CONFLICT (user_id, notification_type) DO UPDATE SET 
-         email = $3, push = $4, updated_at = NOW()`,
-        [userId, type, email ?? true, push ?? true],
-      );
-    }
-
-    res.json({ success: true, message: "Subscription updated" });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, error: sanitizeErrorMessage(error) });
-  }
+    const updated = await updateOwnNotificationPreferences(req.user.id, {
+      email_notifications: email ?? true,
+      push_notifications: push ?? true,
+      ...(type === "marketing" ? { marketing: true } : {}),
+    });
+    res.json({ success: true, data: updated, message: "Subscription updated" });
+  } catch (error) { return preferenceFailure(res, error); }
 });
 
 export default router;

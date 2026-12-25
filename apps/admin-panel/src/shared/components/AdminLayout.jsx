@@ -52,6 +52,8 @@ import {
   canAccessResource,
   getResourceFromPath,
   hasPermission,
+  hasScopedApiPermission,
+  scopedAdminPageResource,
 } from "../lib/rbac";
 import { isSafeImageUrl } from "../lib/sanitizeHtml";
 import { DEV_FALLBACK_URL } from "../lib/apiBase.js";
@@ -220,6 +222,9 @@ export default function AdminLayout() {
       const permissions = Array.isArray(user?.permissions)
         ? user.permissions
         : [];
+      const scopedResource = scopedAdminPageResource(path);
+      if (scopedResource)
+        return hasScopedApiPermission(permissions, scopedResource, "view");
       const resource = getResourceFromPath(path);
       if (!canAccessResource(permissions, resource, false)) return false;
 

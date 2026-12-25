@@ -42,59 +42,73 @@ router.get("/", optionalAuth, async (req, res) => {
       Math.max(1, Number.parseInt(limit, 10) || 20),
     );
     const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
-    const isAuth = req.user?.id;
-
-    let groups = await dbHelpers.find("studyGroups", { isActive: true });
-
-    if (!isAuth) {
-      groups = groups.filter((g) => !g.isPrivate);
-    } else {
-      const userMemberships = await dbHelpers.find("studyGroupMembers", {
-        userId: req.user.id,
-        isActive: { $ne: false },
-      });
-      const privateGroupIds = new Set(
-        userMemberships.map((m) => m.groupId?.toString()),
-      );
-      groups = groups.filter(
-        (g) => !g.isPrivate || privateGroupIds.has((g._id || g.id)?.toString()),
-      );
+    if (
+      !Number.isSafeInteger(safeOffset) ||
+      [category, search].some(
+        (value) => value !== undefined && typeof value !== "string",
+      )
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid filters" });
     }
 
-    // Filter by category
+    const userId = Number(req.user?.id);
+    const memberId =
+      Number.isSafeInteger(userId) && userId > 0 && userId <= 2147483647
+        ? userId
+        : null;
+    const params = [memberId];
+    // Only public groups or groups with a current membership. Do not broaden
+    // the list for administrators/owners beyond the existing membership rule.
+    const conditions = [
+      "g.is_active = true",
+      "NOT COALESCE(g.is_deleted, false)",
+      `(g.is_private IS NOT TRUE OR EXISTS (
+        SELECT 1 FROM study_group_members m
+        WHERE m.group_id = g.id AND m.user_id = $1
+          AND m.is_active IS NOT FALSE AND NOT COALESCE(m.is_deleted, false)
+      ))`,
+    ];
     if (category && category !== "all") {
-      groups = groups.filter((g) => g.category === category);
+      conditions.push(`g.category = $${params.push(category)}`);
     }
-
-    // Search
     if (search) {
-      const searchLower = search.toLowerCase();
-      groups = groups.filter(
-        (g) =>
-          g.name?.toLowerCase().includes(searchLower) ||
-          g.description?.toLowerCase().includes(searchLower),
+      const term = params.push(search.toLowerCase());
+      conditions.push(
+        `(strpos(lower(g.name), $${term}) > 0 OR strpos(lower(g.description), $${term}) > 0)`,
       );
     }
+    const limitParam = params.push(safeLimit);
+    const offsetParam = params.push(safeOffset);
 
-    // Sort by most active and apply pagination
-    groups = groups
-      .sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0))
-      .slice(safeOffset, safeOffset + safeLimit);
-
-    // Get member count for each group
-    const groupsWithCounts = await Promise.all(
-      groups.map(async (group) => {
-        const members = await dbHelpers.find("studyGroupMembers", {
-          groupId: group._id || group.id,
-          isActive: { $ne: false },
-        });
-        return {
-          ...group,
-          memberCount: members.length,
-          isPrivate: group.isPrivate || false,
-        };
-      }),
+    // The stored member count still determines list order; only count active
+    // membership rows for the visible page. Do not send invite codes, member
+    // rows, owner identity or private metadata to public list consumers.
+    const { rows } = await pool.query(
+      `WITH page AS (
+         SELECT g.id, g.name, g.description, g.category, g.is_private,
+                g.max_members, g.member_count AS stored_member_count
+           FROM study_groups g WHERE ${conditions.join(" AND ")}
+          ORDER BY COALESCE(g.member_count, 0) DESC, g.id ASC
+          LIMIT $${limitParam} OFFSET $${offsetParam}
+       )
+       SELECT page.id, page.name, page.description, page.category, page.is_private,
+              page.max_members, members.member_count
+         FROM page
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*) AS member_count FROM study_group_members m
+           WHERE m.group_id = page.id AND m.is_active IS NOT FALSE
+             AND NOT COALESCE(m.is_deleted, false)
+         ) members ON true
+         ORDER BY COALESCE(page.stored_member_count, 0) DESC, page.id ASC`,
+      params,
     );
+    const groupsWithCounts = rows.map(({ member_count, ...row }) => ({
+      ...dbHelpers.toCamel(row),
+      memberCount: Number(member_count || 0),
+      isPrivate: row.is_private === true,
+    }));
 
     res.json({
       success: true,

@@ -120,6 +120,9 @@ const CurrentAffairs = lazy(() => import("./pages/study/CurrentAffairs"));
 
 // --- Community Pages (lazy) ---
 const Community = lazy(() => import("./pages/community/Community"));
+const QuestionDiscussionPage = lazy(
+  () => import("./pages/community/QuestionDiscussionPage"),
+);
 
 // --- Error Pages (lazy) ---
 const NotFound = lazy(() => import("./pages/errors/NotFound"));
@@ -339,6 +342,9 @@ const layoutRoutes = [
   createRoute("/blog", <Blog />),
   createRoute("/blog/:id", <BlogDetail />),
   createRoute("/community", <Community />, { pageKey: "doubtForum" }),
+  createRoute("/discussions/:questionId", <QuestionDiscussionPage />, {
+    protected: true,
+  }),
   createRoute("/community/groups/:id", <Community />, {
     pageKey: "studyGroups",
   }),

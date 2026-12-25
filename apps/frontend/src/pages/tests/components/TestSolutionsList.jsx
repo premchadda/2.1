@@ -1,3 +1,4 @@
+import { similarPracticeHref } from "../../../shared/utils/similarPractice.js";
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import PropTypes from "prop-types";
 import {
@@ -48,6 +49,7 @@ export default function TestSolutionsList({
   isSkippedQuestion,
   normalizeResultOption,
   navigate,
+  sourceAttemptId,
   onReportQuestion,
   reportedQuestions,
 }) {
@@ -74,13 +76,26 @@ export default function TestSolutionsList({
       ? globalStatusCounts
       : statusCounts;
 
-  // Lazy per-question Multi-Way Solutions cache (zero DB migration — reuses
-  // existing GET /api/practice/questions/:id/approaches from migration 107).
+  // The public result DTO may use q_ IDs but preserves the database _id.
+  // These two API endpoints currently require a positive internal ID.
+  const numericQuestionId = (question) =>
+    [question?._id, question?.id]
+      .filter((value) => typeof value === "number" || typeof value === "string")
+      .map(Number)
+      .find((id) => Number.isSafeInteger(id) && id > 0) ?? null;
   const [approachesByQ, setApproachesByQ] = useState({});
   const [activeApproachIdx, setActiveApproachIdx] = useState({});
-  const loadQuestionApproaches = async (questionId) => {
-    const key = String(questionId);
-    if (!questionId || approachesByQ[key]) return;
+  const [studyLinksByQ, setStudyLinksByQ] = useState({});
+  const loadingDetails = useRef(new Set());
+  const loadQuestionApproaches = async (key, questionId) => {
+    const requestKey = `approach:${key}`;
+    if (
+      !questionId ||
+      loadingDetails.current.has(requestKey) ||
+      (approachesByQ[key] && !approachesByQ[key].error)
+    )
+      return;
+    loadingDetails.current.add(requestKey);
     setApproachesByQ((prev) => ({
       ...prev,
       [key]: { loading: true, items: [], error: false },
@@ -97,32 +112,42 @@ export default function TestSolutionsList({
         ...prev,
         [key]: { loading: false, items: [], error: true },
       }));
+    } finally {
+      loadingDetails.current.delete(requestKey);
     }
   };
 
-  // Lazy per-question verified study-links cache (GET /api/kb/questions/:id/study-links)
-  const [studyLinksByQ, setStudyLinksByQ] = useState({});
-  const loadQuestionStudyLinks = async (questionId) => {
-    const key = String(questionId);
-    const numId = Number(questionId);
-    if (!questionId || !Number.isInteger(numId) || numId <= 0) return;
-    if (studyLinksByQ[key]) return;
+  const loadQuestionStudyLinks = async (key, questionId) => {
+    const requestKey = `study:${key}`;
+    if (
+      !questionId ||
+      loadingDetails.current.has(requestKey) ||
+      studyLinksByQ[key]?.loaded
+    )
+      return;
+    loadingDetails.current.add(requestKey);
     setStudyLinksByQ((prev) => ({
       ...prev,
-      [key]: { loading: true, items: [], loaded: false },
+      [key]: { loading: true, items: [], loaded: false, error: false },
     }));
     try {
-      const res = await apiClient.get(`/api/kb/questions/${numId}/study-links`);
+      const res = await apiClient.get(
+        `/api/kb/questions/${questionId}/study-links`,
+      );
+      if (res?.data?.success === false)
+        throw new Error("Study links request failed");
       const items = Array.isArray(res?.data?.data) ? res.data.data : [];
       setStudyLinksByQ((prev) => ({
         ...prev,
-        [key]: { loading: false, items, loaded: true },
+        [key]: { loading: false, items, loaded: true, error: false },
       }));
     } catch {
       setStudyLinksByQ((prev) => ({
         ...prev,
-        [key]: { loading: false, items: [], loaded: true },
+        [key]: { loading: false, items: [], loaded: false, error: true },
       }));
+    } finally {
+      loadingDetails.current.delete(requestKey);
     }
   };
 
@@ -730,8 +755,7 @@ export default function TestSolutionsList({
                           const items = state?.items || [];
                           const activeIdx = activeApproachIdx[qKey] ?? 0;
                           const activeItem = items[activeIdx] || items[0];
-                          const isNumericQ =
-                            Number.isInteger(Number(qKey)) && Number(qKey) > 0;
+                          const questionId = numericQuestionId(q);
                           const studyState = studyLinksByQ[qKey];
                           const studyLinks = studyState?.items || [];
                           return (
@@ -740,10 +764,10 @@ export default function TestSolutionsList({
                                 <div className="flex items-center justify-between gap-2 pr-2">
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      loadQuestionApproaches(qKey);
-                                      loadQuestionStudyLinks(qKey);
-                                    }}
+                                    onClick={() =>
+                                      loadQuestionApproaches(qKey, questionId)
+                                    }
+                                    disabled={!questionId || state?.loading}
                                     className="flex-1 px-3.5 py-2 flex items-center justify-between text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 transition-colors cursor-pointer"
                                   >
                                     <span className="inline-flex items-center gap-1.5">
@@ -752,16 +776,18 @@ export default function TestSolutionsList({
                                         ? "Loading alternative approaches..."
                                         : items.length > 0
                                           ? `Multi-Way Solutions (${items.length})`
-                                          : state
-                                            ? "No alternative approaches saved yet"
-                                            : "View Multi-Way Solutions (Shortcuts / Concept / Formula)"}
+                                          : state?.error
+                                            ? "Retry alternative approaches"
+                                            : state
+                                              ? "No alternative approaches saved yet"
+                                              : "View Multi-Way Solutions (Shortcuts / Concept / Formula)"}
                                     </span>
                                   </button>
-                                  {isNumericQ && !studyState?.loaded && (
+                                  {questionId && !studyState?.loaded && (
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        loadQuestionStudyLinks(qKey)
+                                        loadQuestionStudyLinks(qKey, questionId)
                                       }
                                       disabled={studyState?.loading}
                                       className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/70 dark:border-emerald-800/60 transition-colors cursor-pointer disabled:opacity-60"
@@ -769,7 +795,9 @@ export default function TestSolutionsList({
                                       <BookOpen className="w-3 h-3" />
                                       {studyState?.loading
                                         ? "Loading..."
-                                        : "Study Links"}
+                                        : studyState?.error
+                                          ? "Retry Study Links"
+                                          : "Study Links"}
                                     </button>
                                   )}
                                 </div>
@@ -822,6 +850,13 @@ export default function TestSolutionsList({
                                 )}
                               </div>
 
+                              {studyState?.loaded &&
+                                studyLinks.length === 0 && (
+                                  <p className="text-xs text-slate-500 px-2">
+                                    No verified study links available for this
+                                    question yet.
+                                  </p>
+                                )}
                               {studyLinks.length > 0 && (
                                 <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
                                   <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
@@ -836,7 +871,9 @@ export default function TestSolutionsList({
                                         link.link_type || "",
                                       ).toLowerCase();
                                       const isVideo = linkType === "video";
-                                      const isNote = linkType === "note";
+                                      const isNote =
+                                        linkType === "note_block" ||
+                                        linkType === "note";
                                       const Icon = isVideo
                                         ? PlayCircle
                                         : isNote
@@ -855,8 +892,17 @@ export default function TestSolutionsList({
                                       const targetPath =
                                         isVideo && link.video_id
                                           ? `/videos/${encodeURIComponent(link.video_id)}${formattedTs ? `?t=${Math.floor(ts)}` : ""}`
-                                          : link.study_material_id
-                                            ? `/study/${encodeURIComponent(link.study_material_id)}`
+                                          : [
+                                                "book",
+                                                "pdf_page",
+                                                "note_block",
+                                              ].includes(linkType) &&
+                                              /^stm_[A-Za-z0-9_-]+$/.test(
+                                                String(
+                                                  link.study_target_id || "",
+                                                ),
+                                              )
+                                            ? `/study/${encodeURIComponent(link.study_target_id)}`
                                             : null;
                                       const title =
                                         link.label ||
@@ -864,7 +910,9 @@ export default function TestSolutionsList({
                                           ? "Video Explanation"
                                           : isNote
                                             ? "Study Note"
-                                            : "Book Reference");
+                                            : linkType === "external_ref"
+                                              ? "External Reference"
+                                              : "Book Reference");
                                       return (
                                         <div
                                           key={link.id || idx}
@@ -951,18 +999,19 @@ export default function TestSolutionsList({
                                   : "Report"}
                               </button>
                             )}
-                            {navigate && (
-                              <button
-                                onClick={() =>
-                                  navigate(
-                                    `/practice?mode=custom&questionId=${q.id || q._id}`,
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                              >
-                                Practice Similar Questions →
-                              </button>
-                            )}
+                            {navigate &&
+                              similarPracticeHref(q, sourceAttemptId) && (
+                                <button
+                                  onClick={() =>
+                                    navigate(
+                                      similarPracticeHref(q, sourceAttemptId),
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                >
+                                  Practice Similar Questions →
+                                </button>
+                              )}
                           </div>
                         </div>
                       </div>
@@ -988,6 +1037,7 @@ export default function TestSolutionsList({
 }
 
 TestSolutionsList.propTypes = {
+  sourceAttemptId: PropTypes.oneOfType([PropTypes.string, PropTypes.number]),
   sectionRef: PropTypes.oneOfType([PropTypes.func, PropTypes.object]),
   questions: PropTypes.array,
   filteredQuestions: PropTypes.array,

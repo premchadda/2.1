@@ -25,6 +25,8 @@ import { resolveAttemptEventQuestions } from "../attempts/attemptEventBatch.js";
 import { isAdaptiveAttempt } from "../attempts/attemptMode.js";
 import {
   canonicalAssessmentLookup,
+  canonicalStartLookup,
+  readCanonicalStartTest,
   answersNormalizeLocally,
   readAssessmentPair,
   readPhysicalResumeSummary,
@@ -1432,10 +1434,58 @@ router.post("/:testId/prepare", protect, async (req, res) => {
 // @access  Private
 router.post("/:testId/start", traceStart, protect, async (req, res) => {
   req.assessmentTrace?.mark("authAndMiddlewareMs");
+  let startClient = null;
+  let startSettled = true;
+  const finalizeStartTxn = async (commit) => {
+    if (!startClient || startSettled) return;
+    startSettled = true;
+    const client = startClient;
+    startClient = null;
+    let releaseError;
+    try {
+      await client.query(commit ? "COMMIT" : "ROLLBACK");
+    } catch (error) {
+      releaseError = error;
+      throw error;
+    } finally {
+      if (releaseError) client.release(releaseError);
+      else client.release();
+    }
+  };
+  const openStartTxn = async () => {
+    startClient = await dbHelpers.pool.connect();
+    startSettled = false;
+    req.assessmentTrace?.mark("poolWaitMs");
+    await startClient.query("BEGIN");
+  };
   try {
-    const test = await findTestByIdentifier(req.params.testId, dbHelpers);
+    let test;
+    let canonicalTestRead = false;
+    const startKey = canonicalStartLookup(req.params.testId);
+    if (startKey) {
+      await openStartTxn();
+      let exact;
+      try {
+        exact = await readCanonicalStartTest(startClient, startKey);
+      } catch (error) {
+        // Older test schemas could lack the generated public_id column.
+        // Preserve the legacy alias fallback only for this exact case;
+        // database overload/transport errors must never trigger another read.
+        if (startKey.testColumn !== "public_id" || error?.code !== "42703") throw error;
+      }
+      if (exact) {
+        test = dbHelpers.toCamel(exact);
+        canonicalTestRead = true;
+      } else {
+        // A number-like slug or alias may exist. Do not occupy a scarce
+        // transaction connection while the legacy resolver performs lookups.
+        await finalizeStartTxn(false);
+      }
+    }
+    if (!test) test = await findTestByIdentifier(req.params.testId, dbHelpers);
 
     if (!test) {
+      await finalizeStartTxn(false);
       return res.status(404).json({
         success: false,
         message: "Test not found",
@@ -1447,6 +1497,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
     if (!qIsAdmin) {
       if (qTestStatus === "draft" || qTestStatus === "review") {
+        await finalizeStartTxn(false);
         return res.status(403).json({
           success: false,
           code: "TEST_NOT_AVAILABLE",
@@ -1459,6 +1510,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         test.is_active === false ||
         test.isActive === false
       ) {
+        await finalizeStartTxn(false);
         return res.status(404).json({
           success: false,
           code: "TEST_UNAVAILABLE",
@@ -1472,6 +1524,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     const isAdmin = req.user?.role === "admin";
     if (!isAdmin) {
       if (testStatus === "draft" || testStatus === "review") {
+        await finalizeStartTxn(false);
         return res.status(403).json({
           success: false,
           code: "TEST_NOT_AVAILABLE",
@@ -1484,6 +1537,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         test.is_active === false ||
         test.isActive === false
       ) {
+        await finalizeStartTxn(false);
         return res.status(404).json({
           success: false,
           code: "TEST_UNAVAILABLE",
@@ -1495,6 +1549,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         test.scheduledAt &&
         new Date() < new Date(test.scheduledAt)
       ) {
+        await finalizeStartTxn(false);
         return res.status(403).json({
           success: false,
           code: "LIVE_TEST_NOT_STARTED",
@@ -1505,6 +1560,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
 
     const entitlement = EntitlementService.getTestEntitlement(req.user, test);
     if (!entitlement.canAttempt) {
+      await finalizeStartTxn(false);
       return res.status(403).json({
         success: false,
         code: entitlement.reason || "PRO_REQUIRED",
@@ -1518,23 +1574,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     // TestAttemptController.createAttempt BEGIN + SELECT ... FOR UPDATE, and
     // the submit handler below which passes a connected client to dbHelpers).
     req.assessmentTrace?.mark("testAndEntitlementMs");
-    const startClient = await dbHelpers.pool.connect();
-    req.assessmentTrace?.mark("poolWaitMs");
-    let startSettled = false;
-    const finalizeStartTxn = async (commit) => {
-      if (startSettled) return;
-      startSettled = true;
-      let releaseError;
-      try {
-        await startClient.query(commit ? "COMMIT" : "ROLLBACK");
-      } catch (error) {
-        releaseError = error;
-        throw error;
-      } finally {
-        if (releaseError) startClient.release(releaseError);
-        else startClient.release();
-      }
-    };
+    if (!startClient) await openStartTxn();
     let startEventPayload = null;
     let attemptListChanged = false;
     let attempt = null;
@@ -1544,7 +1584,6 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     let pinnedRevision = null;
     let prefetchedFileQuestions = null;
     try {
-      await startClient.query("BEGIN");
       // patchPoolConnect() automatically applies identity GUCs on BEGIN.
       // Serialize concurrent start requests for this user without requiring
       // an UPDATE RLS policy on public.users under trstprep_app.
@@ -1575,25 +1614,52 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       ];
       const testIdPredicate =
         testIdForms.length > 0 ? { $in: testIdForms } : (test._id ?? test.id);
-      const existingAttempts = await dbHelpers.find(
-        "attempts",
-        {
-          userId: req.user.id,
-          testId: testIdPredicate,
-          isCompleted: false,
-        },
-        null,
-        null,
-        null,
-        startClient,
-      );
-
-      req.assessmentTrace?.mark("lockAndAttemptLookupMs");
-      // A restored history entry or disconnected learner may only resume.
-      // Do not create or switch to another attempt when its exact pin closed.
       const resumeAttemptId = req.body?.resumeAttemptId;
       const resumeOnly =
         req.body?.resumeOnly === true || resumeAttemptId != null;
+
+      // The lock acquisition is intentionally a separate SQL statement.
+      // READ COMMITTED gets a fresh snapshot *after* any advisory lock wait.
+      // For ordinary canonical starts, combine the exact history count with
+      // the bounded active-row lookup. Resume-only and reattempts preserve
+      // their separate read/update order (the latter may abandon a row).
+      let startHistory = null;
+      let existingAttempts;
+      if (canonicalTestRead && !resumeOnly && !req.body?.isReattempt) {
+        const { rows } = await startClient.query(
+          `SELECT a.*, h.total AS _start_total, h.completed AS _start_completed
+           FROM (
+             SELECT COUNT(*)::int AS total,
+               COUNT(*) FILTER (WHERE ${COMPLETED_ATTEMPT_FOR_LIMIT_SQL})::int AS completed
+             FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true
+           ) h
+           LEFT JOIN LATERAL (
+             SELECT * FROM attempts WHERE user_id = $1 AND test_id = $2
+               AND is_active = true AND is_completed = false
+             ORDER BY id ASC LIMIT 1000
+           ) a ON true ORDER BY a.id ASC`,
+          [req.user.id, canonicalTestId],
+        );
+        startHistory = { total: rows[0]?._start_total, completed: rows[0]?._start_completed };
+        existingAttempts = rows.filter((row) => row.id != null)
+          .map(({ _start_total, _start_completed, ...row }) => dbHelpers.toCamel(row));
+      } else if (canonicalTestRead) {
+        const { rows } = await startClient.query(
+          `SELECT * FROM attempts WHERE user_id = $1 AND test_id = $2
+           AND is_active = true AND is_completed = false ORDER BY id ASC LIMIT 1000`,
+          [req.user.id, canonicalTestId],
+        );
+        existingAttempts = rows.map((row) => dbHelpers.toCamel(row));
+      } else {
+        existingAttempts = await dbHelpers.find(
+          "attempts",
+          { userId: req.user.id, testId: testIdPredicate, isCompleted: false },
+          null, null, null, startClient,
+        );
+      }
+      req.assessmentTrace?.mark("lockAndAttemptLookupMs");
+      // A restored history entry or disconnected learner may only resume.
+      // Do not create or switch to another attempt when its exact pin closed.
       const matchesRequestedAttempt = (a) =>
         resumeAttemptId == null ||
         [
@@ -1729,13 +1795,12 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         // Count active history under the start lock, without the generic
         // helper's 1000-row cap or transferring every prior attempt status.
         // Do not let a failed read silently become an empty history.
-        const { rows: historyRows } = await startClient.query(
+        const history = startHistory ?? (await startClient.query(
           `SELECT COUNT(*)::int AS total,
              COUNT(*) FILTER (WHERE ${COMPLETED_ATTEMPT_FOR_LIMIT_SQL})::int AS completed
            FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true`,
           [req.user.id, canonicalTestId],
-        );
-        const history = historyRows[0];
+        )).rows[0];
         if (!history || !Number.isSafeInteger(Number(history.total)) ||
             !Number.isSafeInteger(Number(history.completed))) {
           throw Object.assign(new Error("Attempt history unavailable"), { code: "DATABASE_BUSY" });
@@ -2207,6 +2272,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       throw startTxnErr;
     }
   } catch (error) {
+    await finalizeStartTxn(false).catch(() => {});
     if (isTransientDbError(error))
       return res.status(503).json({
         success: false,

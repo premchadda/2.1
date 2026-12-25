@@ -2,6 +2,8 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import emailService from "../EmailService.js";
 import { isNotificationEnabled, getFullSettings } from "../SettingsService.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { normalizeNotificationType } from "./notificationTypes.js";
+import { readOwnNotificationPreferences } from "./notificationPreferences.js";
 import {
   sendScheduledReminders,
   deliverScheduledReminderEmail,
@@ -15,19 +17,21 @@ export const createInAppNotification = async (
   if (!userId || !title || !message) return null;
 
   const linkUrl = actionUrl || metadata?.link || metadata?.actionUrl || null;
+  const normalized = normalizeNotificationType(type, metadata);
+  if (!normalized) throw new Error("Unsupported notification type");
 
   return dbHelpers.insertOne("notifications", {
     userId,
     title,
     message,
-    type,
+    type: normalized.type,
     channel: "in_app",
     isRead: false,
     // notifications.action_url is the canonical database column. The
     // postgres helper converts this camelCase field to action_url.
     actionUrl: linkUrl,
     metadata: {
-      ...metadata,
+      ...normalized.metadata,
       link: linkUrl || metadata?.link || null,
     },
     isActive: true,
@@ -197,6 +201,32 @@ export const dispatchNotification = async (
   let effectiveSendEmail = sendEmail;
   let effectiveSendPush = sendPush;
   let notificationFrequency = "instant";
+  if (sendEmail || sendPush) {
+    try {
+      const prefs = await readOwnNotificationPreferences(userId);
+      const legacy = typeof user.notificationPreferences === "string"
+        ? JSON.parse(user.notificationPreferences)
+        : user.notificationPreferences || user.notification_preferences || {};
+      const disabled = (...values) => values.some(v => v === false || v === "false");
+      if (disabled(prefs.email_notifications, legacy.email, legacy.email_notifications)) {
+        effectiveSendEmail = false;
+      }
+      if (disabled(prefs.push_notifications, legacy.push, legacy.push_notifications)) {
+        effectiveSendPush = false;
+      }
+      if (["reminder", "mock_reminder", "test_reminder", "test_scheduled"].includes(type) &&
+          disabled(prefs.test_reminders, legacy.testReminders, legacy.test_reminders)) {
+        effectiveSendEmail = false;
+        effectiveSendPush = false;
+      }
+    } catch (err) {
+      // An unavailable preference source must not turn a potential opt-out
+      // into permission to send externally; preserve the in-app record.
+      effectiveSendEmail = false;
+      effectiveSendPush = false;
+      logger.warn("[NotificationService] Recipient preferences unavailable; external channels skipped");
+    }
+  }
   const notificationEnabled = (key) => {
     const policy = preloadedSettings?.notifications;
     return policy && Object.hasOwn(policy, key)
@@ -304,17 +334,30 @@ export const dispatchNotification = async (
   };
 };
 
+async function resolveSeriesSlug(payload, testId) {
+  const supplied = payload.seriesSlug || payload.series_slug;
+  if (supplied) return supplied;
+  const id = /^\d+$/.test(String(testId)) ? Number(testId) : null;
+  if (!Number.isInteger(id) || id <= 0 || id > 2147483647) return null;
+  const { rows } = await dbHelpers.pool.query(
+    `SELECT s.slug FROM tests t JOIN test_series s ON s.id = t.series_id
+     WHERE t.id = $1 AND NOT COALESCE(t.is_deleted, false)
+       AND NOT COALESCE(s.is_deleted, false) LIMIT 1`,
+    [id],
+  );
+  return rows[0]?.slug || null;
+}
+
 export const handleNotificationJob = async (jobName, payload = {}) => {
   if (jobName === "notifications.scheduled-reminder-email") {
     return deliverScheduledReminderEmail(payload);
   }
   if (jobName === "notifications.test-result-ready") {
-    const seriesSlug =
-      payload.seriesSlug || payload.series_slug || "ssc-cgl-2026";
     const testId = payload.testId || payload.test_id;
+    const seriesSlug = await resolveSeriesSlug(payload, testId);
     const attemptId = payload.attemptId || payload.attempt_id;
-    const resultLink = testId
-      ? `/${seriesSlug}/tests/${testId}/result${attemptId ? `?attemptId=${attemptId}` : ""}`
+    const resultLink = testId && seriesSlug
+      ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/result${attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : ""}`
       : null;
 
     return dispatchNotification(payload.userId, {
@@ -387,9 +430,10 @@ export const handleNotificationJob = async (jobName, payload = {}) => {
 
   if (jobName === "notifications.mock-test-reminder") {
     const title = payload.testTitle || "Live Mock Test";
-    const seriesSlug = payload.seriesSlug || "ssc-cgl-2026";
-    const testLink = payload.testId
-      ? `/${seriesSlug}/tests/${payload.testId}`
+    const testId = payload.testId || payload.test_id;
+    const seriesSlug = await resolveSeriesSlug(payload, testId);
+    const testLink = testId && seriesSlug
+      ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/instructions`
       : null;
 
     return dispatchNotification(payload.userId, {
@@ -399,6 +443,8 @@ export const handleNotificationJob = async (jobName, payload = {}) => {
       actionUrl: testLink,
       metadata: {
         ...payload,
+        seriesSlug,
+        testId,
         link: testLink,
       },
     });
