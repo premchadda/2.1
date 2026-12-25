@@ -51,6 +51,52 @@ function isContentToxic(text) {
 
 const TRANSIENT_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
+const CB_FAILURE_THRESHOLD = parseInt(process.env.AI_CB_THRESHOLD, 10) || 5;
+const CB_COOLDOWN_MS = parseInt(process.env.AI_CB_COOLDOWN_MS, 10) || 30000;
+const circuitBreakers = new Map();
+
+function getBreaker(url) {
+  let state = circuitBreakers.get(url);
+  if (!state) {
+    state = { failures: 0, openedAt: 0 };
+    circuitBreakers.set(url, state);
+  }
+  return state;
+}
+
+function isCircuitOpen(url) {
+  const state = circuitBreakers.get(url);
+  if (!state || !state.openedAt) return false;
+  if (Date.now() - state.openedAt >= CB_COOLDOWN_MS) return false;
+  return true;
+}
+
+function recordCircuitSuccess(url) {
+  const state = circuitBreakers.get(url);
+  if (state) {
+    state.failures = 0;
+    state.openedAt = 0;
+  }
+}
+
+function recordCircuitFailure(url, status) {
+  if (status !== 0 && !TRANSIENT_STATUSES.has(status)) return;
+  const state = getBreaker(url);
+  state.failures += 1;
+  if (state.openedAt || state.failures >= CB_FAILURE_THRESHOLD) {
+    state.openedAt = Date.now();
+    logger.warn(
+      { url, failures: state.failures, cooldownMs: CB_COOLDOWN_MS },
+      "[AI] Circuit breaker opened",
+    );
+  }
+}
+
+function resetCircuitBreaker(url = null) {
+  if (url) circuitBreakers.delete(url);
+  else circuitBreakers.clear();
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function postChatCompletions(
@@ -59,6 +105,12 @@ async function postChatCompletions(
   body,
   { timeoutMs = 30000, retries = 1 } = {},
 ) {
+  if (isCircuitOpen(url)) {
+    const err = new Error(`AI circuit breaker open for ${url}`);
+    err.status = 503;
+    err.code = "AI_CIRCUIT_OPEN";
+    throw err;
+  }
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     let response;
@@ -78,18 +130,24 @@ async function postChatCompletions(
       if (attempt < retries) await sleep(500 * (attempt + 1));
       continue;
     }
-    if (response.ok) return response;
+    if (response.ok) {
+      recordCircuitSuccess(url);
+      return response;
+    }
     const errBody = await response.text().catch(() => "");
     const err = new Error(
       `AI API error: ${response.status}${errBody ? ` - ${errBody.slice(0, 500)}` : ""}`,
     );
     err.status = response.status;
     lastError = err;
-    if (!TRANSIENT_STATUSES.has(response.status) || attempt >= retries)
+    if (!TRANSIENT_STATUSES.has(response.status) || attempt >= retries) {
+      recordCircuitFailure(url, response.status);
       throw err;
+    }
     const backoff = response.status === 429 ? 1000 : 500 * (attempt + 1);
     await sleep(backoff);
   }
+  recordCircuitFailure(url, lastError?.status ?? 0);
   throw lastError;
 }
 
@@ -391,8 +449,7 @@ function buildSearchGroundedAnswer({
   const ctx = String(dbContext || "")
     .trim()
     .slice(0, 800);
-  if (ctx)
-    lines.push((hi ? "**पाठ्य संदर्भ:** " : "**Study context:** ") + ctx);
+  if (ctx) lines.push((hi ? "**पाठ्य संदर्भ:** " : "**Study context:** ") + ctx);
   if (promptType === "hint" || kind === "tutor") {
     lines.push(
       hi
@@ -414,9 +471,7 @@ function buildSearchGroundedAnswer({
           `${i + 1}. [${String(h.title || h.url).slice(0, 80)}](${h.url})${h.snippet ? ` — ${String(h.snippet).slice(0, 140)}` : ""}`,
       )
       .join("\n");
-    lines.push(
-      (hi ? "**और पढ़ें (वेब):**\n" : "**Read more (web):**\n") + srcs,
-    );
+    lines.push((hi ? "**और पढ़ें (वेब):**\n" : "**Read more (web):**\n") + srcs);
   }
   lines.push(
     hi
@@ -434,6 +489,8 @@ export {
   callAIWithFallback,
   generateEmbedding,
   isContentToxic,
+  isCircuitOpen,
+  resetCircuitBreaker,
   hasAiKey,
   freeWebSearch,
   buildSearchGroundedAnswer,

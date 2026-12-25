@@ -327,7 +327,12 @@ export const swrCache = (
         // Replace res.json/res.send so the downstream handler's response is
         // captured for the cache refresh but NOT written to the already-ended
         // response.
+        let refreshFinished = false;
+        let refreshTimer = null;
         const finishRefresh = () => {
+          if (refreshFinished) return;
+          refreshFinished = true;
+          if (refreshTimer) clearTimeout(refreshTimer);
           swrInFlight.delete(key);
         };
         res.json = (body) => {
@@ -348,15 +353,12 @@ export const swrCache = (
           finishRefresh();
           return res;
         };
-        // Fallback release for the stale-refresh run: if downstream throws
-        // synchronously or never calls res.json/res.send (e.g. a sendFile /
-        // streaming path), the swrInFlight key must not leak. Set.delete is
-        // idempotent so this can never double-release a normal refresh.
-        // NOTE: try/finally around next() would release the key immediately
-        // (before the async downstream completes) and defeat in-flight
-        // tracking — so only sync throws are caught here; async completion
-        // releases via the wrappers above, hangs via 'close' below.
-        res.on("close", finishRefresh);
+        // The stale response was already sent above, so do NOT bind
+        // finishRefresh to res.on("close") (that prematurely evicts the
+        // in-flight lock while the background refresh is still running).
+        // Use a bounded safety timeout instead so a hung handler cannot leak.
+        refreshTimer = setTimeout(finishRefresh, 30000);
+        if (refreshTimer.unref) refreshTimer.unref();
         try {
           return next();
         } catch (err) {

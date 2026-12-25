@@ -61,11 +61,12 @@ export async function isEnrolledInStudyMaterial(dbHelpers, userId, materialId) {
  * @param {object} options - Optional: isPaid, paymentId, amount, expiresAt
  * @returns {Promise<object>} Enrollment record
  */
-export async function enrollInSeries(
+const hasId = (list, target) =>
+  list.some((id) => String(id) === String(target));
+
+async function runAtomicEnroll(
   dbHelpers,
-  userId,
-  seriesId,
-  options = {},
+  { userId, fkCol, fkKey, fkValue, userCol, userKey, options = {} },
 ) {
   const {
     isPaid = false,
@@ -74,21 +75,73 @@ export async function enrollInSeries(
     expiresAt = null,
   } = options;
 
-  // Check if already enrolled
+  if (typeof dbHelpers?.pool?.connect === "function") {
+    const client = await dbHelpers.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: userRows } = await client.query(
+        `SELECT id, ${userCol} FROM users WHERE id = $1 FOR UPDATE`,
+        [userId],
+      );
+      const { rows: existingRows } = await client.query(
+        `SELECT * FROM enrollments
+          WHERE user_id = $1 AND ${fkCol} = $2 AND is_active = true
+          LIMIT 1`,
+        [userId, fkValue],
+      );
+      if (existingRows.length > 0) {
+        await client.query("COMMIT");
+        return {
+          alreadyEnrolled: true,
+          enrollment: dbHelpers.toCamel
+            ? dbHelpers.toCamel(existingRows[0])
+            : existingRows[0],
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const { rows: insertedRows } = await client.query(
+        `INSERT INTO enrollments
+           (user_id, ${fkCol}, status, progress, is_paid, payment_id, amount, expires_at, is_active, enrolled_at)
+         VALUES ($1, $2, 'active', 0, $3, $4, $5, $6, true, $7)
+         RETURNING *`,
+        [userId, fkValue, isPaid, paymentId, amount, expiresAt, nowIso],
+      );
+      if (userRows.length > 0) {
+        const currentIds = parseLegacyArray(userRows[0][userCol]);
+        if (!hasId(currentIds, fkValue)) {
+          await client.query(`UPDATE users SET ${userCol} = $1 WHERE id = $2`, [
+            JSON.stringify([...currentIds, fkValue]),
+            userId,
+          ]);
+        }
+      }
+      await client.query("COMMIT");
+      return {
+        alreadyEnrolled: false,
+        enrollment: dbHelpers.toCamel
+          ? dbHelpers.toCamel(insertedRows[0])
+          : insertedRows[0],
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Fallback path for lightweight unit-test dbHelpers mocks without pool.connect
   const existing = await dbHelpers.findOne("enrollments", {
     userId,
-    seriesId,
+    [fkKey]: fkValue,
     isActive: true,
   });
-
   if (existing) {
     return { alreadyEnrolled: true, enrollment: existing };
   }
-
-  // Create enrollment record in enrollments table
   const enrollment = await dbHelpers.insertOne("enrollments", {
     userId,
-    seriesId,
+    [fkKey]: fkValue,
     status: "active",
     progress: 0,
     isPaid,
@@ -98,19 +151,31 @@ export async function enrollInSeries(
     isActive: true,
     enrolledAt: new Date().toISOString(),
   });
-
-  // Also update users.enrolled_series for backward compatibility
   const user = await dbHelpers.findById("users", userId);
-  const enrolledSeries = parseLegacyArray(
-    user.enrolledSeries ?? user.enrolled_series,
-  );
-  if (!enrolledSeries.includes(seriesId)) {
+  const currentIds = parseLegacyArray(user[userKey] ?? user[userCol]);
+  if (!hasId(currentIds, fkValue)) {
     await dbHelpers.updateById("users", userId, {
-      enrolledSeries: [...enrolledSeries, seriesId],
+      [userKey]: [...currentIds, fkValue],
     });
   }
-
   return { alreadyEnrolled: false, enrollment };
+}
+
+export async function enrollInSeries(
+  dbHelpers,
+  userId,
+  seriesId,
+  options = {},
+) {
+  return runAtomicEnroll(dbHelpers, {
+    userId,
+    fkCol: "series_id",
+    fkKey: "seriesId",
+    fkValue: seriesId,
+    userCol: "enrolled_series",
+    userKey: "enrolledSeries",
+    options,
+  });
 }
 
 /**
@@ -162,48 +227,15 @@ export async function unenrollFromSeries(dbHelpers, userId, seriesId) {
  * @returns {Promise<object>} Enrollment record
  */
 export async function enrollInExam(dbHelpers, userId, examId, options = {}) {
-  const {
-    isPaid = false,
-    paymentId = null,
-    amount = 0,
-    expiresAt = null,
-  } = options;
-
-  const existing = await dbHelpers.findOne("enrollments", {
+  return runAtomicEnroll(dbHelpers, {
     userId,
-    examId,
-    isActive: true,
+    fkCol: "exam_id",
+    fkKey: "examId",
+    fkValue: examId,
+    userCol: "enrolled_exams",
+    userKey: "enrolledExams",
+    options,
   });
-
-  if (existing) {
-    return { alreadyEnrolled: true, enrollment: existing };
-  }
-
-  const enrollment = await dbHelpers.insertOne("enrollments", {
-    userId,
-    examId,
-    status: "active",
-    progress: 0,
-    isPaid,
-    paymentId,
-    amount,
-    expiresAt,
-    isActive: true,
-    enrolledAt: new Date().toISOString(),
-  });
-
-  // Also update users.enrolled_exams for backward compatibility
-  const user = await dbHelpers.findById("users", userId);
-  const enrolledExams = parseLegacyArray(
-    user.enrolledExams ?? user.enrolled_exams,
-  );
-  if (!enrolledExams.includes(examId)) {
-    await dbHelpers.updateById("users", userId, {
-      enrolledExams: [...enrolledExams, examId],
-    });
-  }
-
-  return { alreadyEnrolled: false, enrollment };
 }
 
 /**
@@ -257,48 +289,15 @@ export async function enrollInStudyMaterial(
   materialId,
   options = {},
 ) {
-  const {
-    isPaid = false,
-    paymentId = null,
-    amount = 0,
-    expiresAt = null,
-  } = options;
-
-  const existing = await dbHelpers.findOne("enrollments", {
+  return runAtomicEnroll(dbHelpers, {
     userId,
-    studyMaterialId: materialId,
-    isActive: true,
+    fkCol: "study_material_id",
+    fkKey: "studyMaterialId",
+    fkValue: materialId,
+    userCol: "enrolled_study_materials",
+    userKey: "enrolledStudyMaterials",
+    options,
   });
-
-  if (existing) {
-    return { alreadyEnrolled: true, enrollment: existing };
-  }
-
-  const enrollment = await dbHelpers.insertOne("enrollments", {
-    userId,
-    studyMaterialId: materialId,
-    status: "active",
-    progress: 0,
-    isPaid,
-    paymentId,
-    amount,
-    expiresAt,
-    isActive: true,
-    enrolledAt: new Date().toISOString(),
-  });
-
-  // Also update users.enrolled_study_materials for backward compatibility
-  const user = await dbHelpers.findById("users", userId);
-  const enrolledMaterials = parseLegacyArray(
-    user.enrolledStudyMaterials ?? user.enrolled_study_materials,
-  );
-  if (!enrolledMaterials.includes(materialId)) {
-    await dbHelpers.updateById("users", userId, {
-      enrolledStudyMaterials: [...enrolledMaterials, materialId],
-    });
-  }
-
-  return { alreadyEnrolled: false, enrollment };
 }
 
 /**
@@ -573,6 +572,44 @@ function parseLegacyArray(value) {
  */
 export async function getEnrollmentStats(dbHelpers, filters = {}) {
   const { seriesId, examId, status = "active" } = filters;
+
+  if (typeof dbHelpers?.pool?.query === "function") {
+    const conditions = ["is_active = TRUE"];
+    const params = [];
+    if (seriesId) {
+      params.push(seriesId);
+      conditions.push(`series_id = $${params.length}`);
+    }
+    if (examId) {
+      params.push(examId);
+      conditions.push(`exam_id = $${params.length}`);
+    }
+    if (status) {
+      params.push(status);
+      conditions.push(`status = $${params.length}`);
+    }
+    const { rows } = await dbHelpers.pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE series_id IS NOT NULL)::int AS series,
+         COUNT(*) FILTER (WHERE exam_id IS NOT NULL)::int AS exams,
+         COUNT(*) FILTER (WHERE study_material_id IS NOT NULL)::int AS "studyMaterials",
+         COUNT(*) FILTER (WHERE is_paid IS TRUE)::int AS paid,
+         COUNT(*) FILTER (WHERE is_paid IS NOT TRUE)::int AS free
+       FROM enrollments
+       WHERE ${conditions.join(" AND ")}`,
+      params,
+    );
+    const row = rows[0] || {};
+    return {
+      total: Number(row.total) || 0,
+      series: Number(row.series) || 0,
+      exams: Number(row.exams) || 0,
+      studyMaterials: Number(row.studyMaterials) || 0,
+      paid: Number(row.paid) || 0,
+      free: Number(row.free) || 0,
+    };
+  }
 
   const query = { isActive: true };
   if (seriesId) query.seriesId = seriesId;

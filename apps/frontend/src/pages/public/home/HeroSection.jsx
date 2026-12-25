@@ -89,8 +89,11 @@ function HeroSection({
               <div className="w-14 h-14 md:w-16 md:h-16 rounded-full overflow-hidden bg-white/20 backdrop-blur-sm border-2 border-white/40 flex items-center justify-center text-white shadow-lg group-hover:scale-105 group-hover:border-white/80 transition-all duration-300">
                 {user.avatar || user.avatarUrl || user.photoURL ? (
                   <img
-                    loading="lazy"
+                    loading="eager"
+                    fetchPriority="high"
                     decoding="async"
+                    width={64}
+                    height={64}
                     src={user.avatar || user.avatarUrl || user.photoURL}
                     alt={user.name || "User"}
                     className="w-full h-full object-cover"

@@ -298,7 +298,10 @@ export function qb(table, client = null) {
     /** Execute the SELECT and return the first row (or null). */
     async first() {
       const db = _client || defaultPool;
-      const sql = api._buildSelect() + " LIMIT 1";
+      const prevLimit = _limit;
+      _limit = 1;
+      const sql = api._buildSelect();
+      _limit = prevLimit;
       const result = await db.query(sql, _params);
       return result.rows[0] || null;
     },
@@ -333,6 +336,11 @@ export function qb(table, client = null) {
 
     /** Update rows matching the built WHERE clause, returning updated row(s). */
     async update(data) {
+      if (_conditions.length === 0) {
+        throw new Error(
+          `[qb] Refusing UPDATE on "${table}" without a WHERE condition`,
+        );
+      }
       const db = _client || defaultPool;
       const prepared = data || {};
       const keys = Object.keys(prepared);
@@ -341,10 +349,7 @@ export function qb(table, client = null) {
         .map((k, i) => `${quoteId(k)} = $${i + 1}`)
         .join(", ");
       const values = keys.map((k) => prepared[k]);
-      let sql = `UPDATE ${quoteId(table)} SET ${setClause}`;
-      if (_conditions.length > 0) {
-        sql += ` WHERE ${_conditions.join(" AND ")}`;
-      }
+      let sql = `UPDATE ${quoteId(table)} SET ${setClause} WHERE ${_conditions.join(" AND ")}`;
       let ret = _returning || "*";
       if (ret === "*") {
         const safeCols =

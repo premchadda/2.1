@@ -52,7 +52,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
-import { getErrorMessage } from "../../shared/lib/apiClient.js";
+import { apiClient, getErrorMessage } from "../../shared/lib/apiClient.js";
 
 // Springy Smooth Toggle Switch
 function ModernToggle({ checked, onChange, disabled = false, label, sub }) {
@@ -438,6 +438,45 @@ export default function Settings() {
     }
   }, [activeTab, user, fetchSessions, fetchTwoFAStatus]);
 
+  // Billing transaction history (lazy-fetched only when Billing tab is active)
+  const [transactions, setTransactions] = useState([]);
+  const [txLoading, setTxLoading] = useState(false);
+  const [txError, setTxError] = useState("");
+  const [txLoaded, setTxLoaded] = useState(false);
+
+  const fetchTransactions = useCallback(async () => {
+    setTxLoading(true);
+    setTxError("");
+    try {
+      const res = await apiClient.get("/api/payments/my-transactions", {
+        params: { limit: 20, offset: 0 },
+      });
+      const list = Array.isArray(res?.data?.data)
+        ? res.data.data
+        : Array.isArray(res?.data)
+          ? res.data
+          : [];
+      setTransactions(list);
+      setTxLoaded(true);
+    } catch (err) {
+      setTxError(getErrorMessage(err) || "Failed to load transaction history");
+    } finally {
+      setTxLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      activeTab === "billing" &&
+      user &&
+      !txLoaded &&
+      !txLoading &&
+      !txError
+    ) {
+      fetchTransactions();
+    }
+  }, [activeTab, user, txLoaded, txLoading, txError, fetchTransactions]);
+
   // Profile Form state
   const [profileForm, setProfileForm] = useState({
     name: user?.name || "",
@@ -479,6 +518,7 @@ export default function Settings() {
 
   // Danger Zone Modals
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
   const [exportingData, setExportingData] = useState(false);
 
@@ -690,6 +730,8 @@ export default function Settings() {
   };
 
   const handleDeleteAccount = async () => {
+    if (deletingAccount) return;
+    setDeletingAccount(true);
     try {
       await userAPI.deleteAccount();
       await logout();
@@ -699,6 +741,8 @@ export default function Settings() {
     } catch (err) {
       logger.error("Account deletion failed:", err?.message ?? err);
       toast.error("Failed to delete account");
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -2230,6 +2274,123 @@ export default function Settings() {
                     ))}
                   </div>
                 </div>
+                {/* Billing Transaction History */}
+                <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-7 border border-slate-200/80 dark:border-slate-800/80 shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <SectionHeading
+                      title="Transaction History"
+                      desc="Your recent Pro Pass orders and payment statuses"
+                      icon={Clock}
+                    />
+                    <button
+                      type="button"
+                      onClick={fetchTransactions}
+                      disabled={txLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${txLoading ? "animate-spin" : ""}`}
+                      />
+                      Refresh
+                    </button>
+                  </div>
+
+                  {txLoading && !txLoaded ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Loading transactions...
+                    </div>
+                  ) : txError ? (
+                    <div
+                      role="alert"
+                      className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3"
+                    >
+                      <span>{txError}</span>
+                      <button
+                        type="button"
+                        onClick={fetchTransactions}
+                        className="font-bold underline shrink-0"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : transactions.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No transactions yet. Your Pro Pass receipts will appear
+                      here after checkout.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto -mx-2 px-2">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            <th className="py-2.5 pr-3 font-semibold">Date</th>
+                            <th className="py-2.5 pr-3 font-semibold">Plan</th>
+                            <th className="py-2.5 pr-3 font-semibold">
+                              Order ID
+                            </th>
+                            <th className="py-2.5 pr-3 font-semibold">
+                              Amount
+                            </th>
+                            <th className="py-2.5 font-semibold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                          {transactions.map((tx) => (
+                            <tr
+                              key={tx.id || tx.orderId || tx.paymentId}
+                              className="text-slate-700 dark:text-slate-200"
+                            >
+                              <td className="py-3 pr-3 whitespace-nowrap">
+                                {tx.createdAt
+                                  ? new Date(tx.createdAt).toLocaleDateString(
+                                      "en-IN",
+                                      {
+                                        day: "2-digit",
+                                        month: "short",
+                                        year: "numeric",
+                                      },
+                                    )
+                                  : "—"}
+                              </td>
+                              <td className="py-3 pr-3 font-semibold">
+                                {tx.planId || "Pro Pass"}
+                              </td>
+                              <td className="py-3 pr-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                {tx.orderId || tx.paymentId || "—"}
+                              </td>
+                              <td className="py-3 pr-3 font-semibold whitespace-nowrap">
+                                {tx.currency === "INR"
+                                  ? "₹"
+                                  : `${tx.currency || ""} `}
+                                {Number(tx.amount || 0).toFixed(2)}
+                              </td>
+                              <td className="py-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    String(tx.status).toLowerCase() ===
+                                      "completed" ||
+                                    String(tx.status).toLowerCase() ===
+                                      "paid" ||
+                                    String(tx.status).toLowerCase() ===
+                                      "captured"
+                                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                                      : String(tx.status).toLowerCase() ===
+                                          "failed"
+                                        ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                                        : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                                  }`}
+                                >
+                                  {tx.status || "pending"}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2485,10 +2646,11 @@ export default function Settings() {
               </button>
               <button
                 type="button"
+                disabled={deletingAccount}
                 onClick={handleDeleteAccount}
-                className="flex-1 py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-md shadow-red-600/20 active:scale-95 transition-all"
+                className="flex-1 py-2.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-md shadow-red-600/20 active:scale-95 transition-all"
               >
-                Permanently Delete
+                {deletingAccount ? "Deleting..." : "Permanently Delete"}
               </button>
             </div>
           </div>

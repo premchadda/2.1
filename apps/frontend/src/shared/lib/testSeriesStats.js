@@ -145,7 +145,11 @@ export const getTestCategoryLabel = (test = {}) => {
   const sub = test.subCategory || test.subcategory || test.sub_category || "";
   const cat = test.categoryName || test.category_name || test.category || "";
 
-  if (sub && /^\d{4}$/.test(String(sub).trim())) {
+  const isPyq =
+    String(cat).toLowerCase() === "pyps" ||
+    test.isPyq === true ||
+    test.is_pyq === true;
+  if (isPyq && sub && /^\d{4}$/.test(String(sub).trim())) {
     return `Previous Year Papers (${String(sub).trim()})`;
   }
 

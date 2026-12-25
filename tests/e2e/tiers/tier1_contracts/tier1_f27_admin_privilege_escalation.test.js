@@ -17,8 +17,12 @@ describe("Tier 1 - Feature F27: Admin Role Privilege Escalation Guard", () => {
     expect(fs.existsSync(compPath)).toBe(true);
 
     const content = fs.readFileSync(compPath, "utf-8");
-    // Verify role management checks for super admin or isSuperPerms
-    expect(content).toContain("isSuperPerms");
+    // Hardened RBAC check: canManageRoles gates role mutations on superadmin or ROLE_MANAGEMENT_PERMISSIONS (never users:edit)
+    expect(content).toContain("canManageRoles");
+    expect(content).toContain("ROLE_MANAGEMENT_PERMISSIONS");
+    expect(content).not.toMatch(
+      /ROLE_MANAGEMENT_PERMISSIONS\s*=\s*\[[^\]]*users:edit/,
+    );
   });
 
   test("T1.F27.02: Super-Admin permission evaluation allows role administration", () => {

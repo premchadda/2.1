@@ -173,7 +173,7 @@ async function encryptVaultPayload(data, db) {
       encoded,
     );
     return {
-      iv: Array.from(iv),
+      iv,
       data: Array.from(new Uint8Array(ciphertext)),
     };
   } catch {
@@ -187,7 +187,10 @@ async function decryptVaultPayload(encrypted, db) {
     if (typeof window === "undefined" || !window.crypto?.subtle) return null;
     const key = await getVaultCryptoKey(getVaultOwnerId(), db);
     if (!key) return null;
-    const iv = new Uint8Array(encrypted.iv);
+    const iv =
+      encrypted.iv instanceof Uint8Array
+        ? encrypted.iv
+        : new Uint8Array(encrypted.iv);
     const ciphertext = new Uint8Array(encrypted.data);
     const decrypted = await window.crypto.subtle.decrypt(
       { name: "AES-GCM", iv },
@@ -398,15 +401,13 @@ export class IndexedDBAttemptVault {
     await this.init();
 
     const id = `${attemptId}_${questionId}`;
-    const existing = await this.getAnswer(attemptId, questionId);
 
     const record = {
       id,
       attemptId: String(attemptId),
       questionId: String(questionId),
       selectedOption: selectedOption !== undefined ? selectedOption : null,
-      timeSpentSeconds:
-        Number(timeSpentSeconds) || existing?.timeSpentSeconds || 0,
+      timeSpentSeconds: Number(timeSpentSeconds) || 0,
       markedForReview: Boolean(markedForReview),
       updatedAt: Date.now(),
       syncStatus: "pending_sync",
@@ -414,7 +415,7 @@ export class IndexedDBAttemptVault {
 
     if (!this.db) {
       this.memoryFallback.answers.set(id, record);
-      this.enqueueSyncMutation({
+      await this.enqueueSyncMutation({
         attemptId,
         action: "SAVE_ANSWER",
         payload: {
@@ -439,24 +440,12 @@ export class IndexedDBAttemptVault {
         }
       : record;
 
-    return new Promise((resolve, reject) => {
+    const stored = await new Promise((resolve, reject) => {
       try {
         const tx = this.db.transaction("answers", "readwrite");
         const store = tx.objectStore("answers");
         const req = store.put(dbRecord);
-        req.onsuccess = () => {
-          this.enqueueSyncMutation({
-            attemptId,
-            action: "SAVE_ANSWER",
-            payload: {
-              questionId,
-              selectedOption,
-              timeSpentSeconds: record.timeSpentSeconds,
-              markedForReview,
-            },
-          });
-          resolve(record);
-        };
+        req.onsuccess = () => resolve(true);
         req.onerror = () => reject(req.error);
       } catch (e) {
         if (import.meta.env.DEV)
@@ -465,9 +454,24 @@ export class IndexedDBAttemptVault {
             { answerId: id, error: e },
           );
         this.memoryFallback.answers.set(id, record);
-        resolve(record);
+        resolve(false);
       }
     });
+
+    if (stored) {
+      await this.enqueueSyncMutation({
+        attemptId,
+        action: "SAVE_ANSWER",
+        payload: {
+          questionId,
+          selectedOption,
+          timeSpentSeconds: record.timeSpentSeconds,
+          markedForReview,
+        },
+      });
+    }
+
+    return record;
   }
 
   /**

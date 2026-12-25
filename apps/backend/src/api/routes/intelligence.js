@@ -2,7 +2,10 @@ import { normalizeReservationCategory } from "../../shared/utils/reservationCate
 import express from "express";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
@@ -173,6 +176,10 @@ router.put("/revision-queue/:id/complete", protect, async (req, res) => {
         message: result.reason,
       });
     }
+    Promise.allSettled([
+      invalidateResponseCache("intelligence-weak-topics"),
+      invalidateResponseCache("intelligence-recommendations"),
+    ]).catch(() => {});
     res.json({ success: true, data: result.item });
   } catch (error) {
     res
@@ -222,6 +229,10 @@ router.post("/leaderboard/recalculate", async (req, res) => {
     const data = await leaderboardService.recalculateLeaderboards({
       testId: req.body?.testId || null,
     });
+    Promise.allSettled([
+      invalidateResponseCache("intelligence-top-performers"),
+      invalidateResponseCache("intelligence-leaderboard"),
+    ]).catch(() => {});
     res.json({ success: true, data });
   } catch (error) {
     res
@@ -272,6 +283,11 @@ router.post(
       if (!result.success) {
         return res.status(404).json({ success: false, message: result.reason });
       }
+      Promise.allSettled([
+        invalidateResponseCache("intelligence-top-performers"),
+        invalidateResponseCache("intelligence-leaderboard"),
+        invalidateResponseCache("intelligence-streak"),
+      ]).catch(() => {});
       res.json({ success: true, data: result.result });
     } catch (error) {
       res

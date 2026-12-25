@@ -2,7 +2,9 @@ name: Keep Render Backend Warm
 
 on:
   schedule:
-    # Ping every 10 minutes to keep the Render service warm and avoid cold starts
+    # Ping every 10 minutes to keep the Render service warm and avoid cold starts.
+    # NOTE (H21): ~4,320 runs/month exceeds the GitHub Actions free tier (2,000 min/mo).
+    # Prefer an external uptime monitor (e.g., UptimeRobot / cron-job.org) or scope to peak hours.
     - cron: "*/10 * * * *"
   workflow_dispatch:
 

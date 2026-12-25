@@ -1,6 +1,7 @@
 import "./middleware/expressAsyncErrors.js";
 import express from "express"; // server-boot-v8
 import dns from "dns";
+import { isIP } from "node:net";
 
 // Force IPv4-first DNS resolution (Supabase IPv6 often fails to resolve locally)
 dns.setDefaultResultOrder("ipv4first");
@@ -85,6 +86,7 @@ import logger from "./infrastructure/logger/logger.js";
 import testsRoutes from "./modules/tests/test.routes.js";
 import questionsRoutes from "./api/routes/questions.js";
 import studyRoutes from "./api/routes/study.js";
+import kbPublicRoutes from "./api/routes/kb-public.js";
 import assetRoutes from "./api/routes/assets.js";
 import { describeIntegrations } from "./integrations/optionalIntegrations.js";
 import usersRoutes from "./modules/users/user.routes.js";
@@ -288,11 +290,57 @@ app.use(compressionMiddleware);
 
 // FIX #14: Enable strong ETags for JSON API responses (static mounts already set etag).
 app.set("etag", "strong");
-const trustedProxyCidrs = (process.env.TRUST_PROXY_CIDRS || "")
-  .split(",")
-  .map((cidr) => cidr.trim())
-  .filter(Boolean);
-app.set("trust proxy", trustedProxyCidrs.length ? trustedProxyCidrs : false);
+const TRUST_PROXY_KEYWORDS = new Set(["loopback", "linklocal", "uniquelocal"]);
+const isValidTrustedProxyToken = (token) => {
+  if (!token) return false;
+  if (TRUST_PROXY_KEYWORDS.has(token.toLowerCase())) return true;
+  if (token.includes("/")) {
+    const parts = token.split("/");
+    if (parts.length !== 2) return false;
+    const [ip, prefixStr] = parts;
+    const version = isIP(ip);
+    if (!version || !/^\d+$/.test(prefixStr)) return false;
+    const prefix = Number(prefixStr);
+    return version === 4
+      ? prefix >= 0 && prefix <= 32
+      : prefix >= 0 && prefix <= 128;
+  }
+  return isIP(token) !== 0;
+};
+
+const rawTrustProxy = (process.env.TRUST_PROXY_CIDRS || "").trim();
+let trustProxyValue = false;
+if (!rawTrustProxy) {
+  if (["production", "staging"].includes(process.env.NODE_ENV)) {
+    trustProxyValue = ["loopback", "linklocal", "uniquelocal"];
+  }
+} else if (!["false", "none"].includes(rawTrustProxy.toLowerCase())) {
+  const validTokens = rawTrustProxy
+    .split(",")
+    .map((cidr) => cidr.trim())
+    .filter(Boolean)
+    .map((token) =>
+      TRUST_PROXY_KEYWORDS.has(token.toLowerCase())
+        ? token.toLowerCase()
+        : token,
+    )
+    .filter((token) => {
+      const valid = isValidTrustedProxyToken(token);
+      if (!valid) {
+        logger.warn(
+          { token },
+          "[app] Ignoring invalid TRUST_PROXY_CIDRS entry",
+        );
+      }
+      return valid;
+    });
+  if (validTokens.length > 0) {
+    trustProxyValue = validTokens;
+  } else if (["production", "staging"].includes(process.env.NODE_ENV)) {
+    trustProxyValue = ["loopback", "linklocal", "uniquelocal"];
+  }
+}
+app.set("trust proxy", trustProxyValue);
 
 // Correlate policy and body-parser rejections, not only requests that reach routes.
 app.use(traceMiddleware);
@@ -706,12 +754,20 @@ app.use(
           /* ignore */
         }
         logger.warn(`[CORS] Blocked unknown origin: ${origin}`);
-        return callback(
-          new Error(`Origin ${origin} not in development allowlist`),
-        );
+        const err = new Error(`Origin ${origin} not in development allowlist`);
+        err.statusCode = 403;
+        err.status = 403;
+        err.code = "CORS_ORIGIN_BLOCKED";
+        err.isOperational = true;
+        return callback(err);
       }
       logger.warn(`[CORS] Blocked origin: ${origin}`);
-      callback(new Error("Not allowed by CORS"));
+      const err = new Error("Not allowed by CORS");
+      err.statusCode = 403;
+      err.status = 403;
+      err.code = "CORS_ORIGIN_BLOCKED";
+      err.isOperational = true;
+      callback(err);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
@@ -1258,8 +1314,14 @@ app.use("/api/community", validateCsrfToken, communityRoutes);
 // Admin-only legacy analytics surface: run the canonical admin guard chain
 // (origin, API key, JWT, RBAC, CSRF, audit) instead of CSRF alone.
 app.use("/api/analytics", adminGuardRouter, analyticsRoutes);
-app.use("/api/fortspy", validateCsrfToken, fortskyRoutes);
-app.use("/api/import", protect, admin, adminLimiter, importRoutes);
+app.use("/api/fortspy", (_req, res) =>
+  res.status(410).json({
+    success: false,
+    code: "GONE",
+    message: "Legacy FortSpy streaming endpoints have been retired",
+  }),
+);
+app.use("/api/import", adminGuardRouter, importRoutes);
 app.use("/api/embeddings", validateCsrfToken, embeddingRoutes);
 app.use("/api/node-engine", validateCsrfToken, nodeEngineRoutes);
 
@@ -1287,6 +1349,7 @@ app.use("/api/question-builder", questionBuilderRoutes);
 app.use("/api/test-builder", validateCsrfToken, testBuilderRoutes);
 app.use("/api/sections", validateCsrfToken, sectionRoutes);
 app.use("/api/study-materials", studyRoutes);
+app.use("/api/kb", kbPublicRoutes);
 app.use("/api/assets", assetRoutes);
 
 // Certificate Generation & Verification Engine
@@ -1585,6 +1648,7 @@ const startServer = async () => {
           runSubscriptionSweep,
           60 * 60 * 1000,
         );
+        subscriptionSweeperHandle.unref?.();
         if (isProduction) {
           startAccountPurgeCron();
         }
@@ -1627,12 +1691,22 @@ const gracefulShutdown = async (signal, exitCode = 0) => {
     // parked SIGTERM behind keep-alive sockets until the 15s force path).
     try {
       if (httpServer) {
-        // Race the close against a 15s force path: a hung keep-alive socket
-        // must not park SIGTERM forever (container orchestrators SIGKILL).
+        let httpCloseTimer = null;
+        // Close idle keep-alive sockets immediately so SIGTERM drains fast.
+        httpServer.closeIdleConnections?.();
+        // Race the close against a 15s force path: a hung socket must not park
+        // SIGTERM forever (container orchestrators SIGKILL).
         await Promise.race([
           new Promise((resolve) => httpServer.close(resolve)),
-          new Promise((resolve) => setTimeout(resolve, 15000)),
+          new Promise((resolve) => {
+            httpCloseTimer = setTimeout(() => {
+              httpServer?.closeAllConnections?.();
+              resolve();
+            }, 15000);
+            httpCloseTimer.unref?.();
+          }),
         ]);
+        if (httpCloseTimer) clearTimeout(httpCloseTimer);
         httpServer = null;
       }
     } catch (err) {
@@ -1668,10 +1742,15 @@ const gracefulShutdown = async (signal, exitCode = 0) => {
     try {
       // Bound the email drain: an unreachable SMTP spool must not stall
       // shutdown past a 5s grace window (then queues/sockets/DB still close).
+      let emailDrainTimer = null;
       await Promise.race([
         drainEmailQueue(),
-        new Promise((resolve) => setTimeout(resolve, 5000)),
+        new Promise((resolve) => {
+          emailDrainTimer = setTimeout(resolve, 5000);
+          emailDrainTimer.unref?.();
+        }),
       ]);
+      if (emailDrainTimer) clearTimeout(emailDrainTimer);
       await closeQueueResources();
       await closeWebSocket();
       try {

@@ -42,72 +42,57 @@ fi
 DEPLOY_LOG="deploy-$(date +%Y%m%d-%H%M%S).log"
 exec > >(tee -a "$DEPLOY_LOG") 2>&1
 
-# Frontend deployment
-echo ""
-echo "📦 Deploying Frontend..."
-cd apps/frontend
-
-# Install dependencies (pnpm monorepo)
+# Install workspace dependencies from repo root
 if command -v pnpm &> /dev/null; then
-    echo "  → Installing dependencies with pnpm..."
-    pnpm install
+    echo "  → Installing workspace dependencies with pnpm..."
+    pnpm install --frozen-lockfile
 else
     echo "  → Installing dependencies with npm..."
     npm install
 fi
 
+# Frontend deployment
+echo ""
+echo "📦 Deploying Frontend..."
+
 # Build for production (skip if build exists and is newer than source)
-if [ -d "dist" ] && find src -newer dist -print -quit | grep -q .; then
+if [ -d "apps/frontend/dist" ] && find apps/frontend/src -newer apps/frontend/dist -print -quit | grep -q .; then
     echo "  → Building for production..."
-    pnpm run build
-elif [ -d "dist" ]; then
+    pnpm --filter trstprep-frontend run build
+elif [ -d "apps/frontend/dist" ]; then
     echo "  ⏭️  Build is up-to-date (skipping build)"
 else
     echo "  → Building for production (no dist found)..."
-    pnpm run build
+    pnpm --filter trstprep-frontend run build
 fi
 
 # Check if Vercel CLI is installed
 if command -v vercel &> /dev/null; then
     echo "  → Deploying to Vercel..."
-    vercel --prod
+    (cd apps/frontend && vercel --prod)
 else
     echo "  ⚠️  Vercel CLI not installed. Install with: npm i -g vercel"
     echo "  → Alternatively, connect your GitHub repo to Vercel for auto-deployment"
 fi
-
-cd ../..
 
 # Backend deployment
 echo ""
 echo "📦 Deploying Backend..."
-cd apps/backend
-
-# Install dependencies (pnpm monorepo)
-if command -v pnpm &> /dev/null; then
-    echo "  → Installing backend dependencies with pnpm..."
-    pnpm install --prod
-else
-    echo "  → Installing dependencies with npm..."
-    npm install --omit=dev
-fi
 
 # Run migrations before deploy
-if [ -f "src/migrate.js" ]; then
+if [ -f "scripts/run-migrations.mjs" ]; then
     echo "  → Running database migrations..."
-    node src/migrate.js || echo "  ⚠️  Migration warning (may already be applied)"
+    node scripts/run-migrations.mjs || echo "  ⚠️  Migration warning (may already be applied)"
 fi
 
-# Check if Vercel CLI is installed
-if command -v vercel &> /dev/null; then
-    echo "  → Deploying to Vercel..."
-    vercel --prod
+# Backend runs as a persistent Node/Docker container (not Vercel serverless).
+BACKEND_IMAGE="${BACKEND_IMAGE:-trstprep-backend:latest}"
+if [ -x "deploy/rolling-deploy.sh" ] && command -v docker &> /dev/null; then
+    echo "  → Rolling out backend Docker image ($BACKEND_IMAGE)..."
+    BACKEND_IMAGE="$BACKEND_IMAGE" bash deploy/rolling-deploy.sh
 else
-    echo "  ⚠️  Vercel CLI not installed. Install with: npm i -g vercel"
-    echo "  → Alternatively, connect your GitHub repo to Vercel for auto-deployment"
+    echo "  ⚠️  Deploy backend container ($BACKEND_IMAGE) via Docker Compose / Render / Railway (not Vercel)."
 fi
-
-cd ../..
 
 # FIX 2.19: Health check uses parameterized URL (not a hardcoded placeholder)
 echo ""

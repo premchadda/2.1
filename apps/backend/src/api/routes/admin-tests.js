@@ -59,11 +59,18 @@ const invalidateTestCaches = async () => {
     invalidateResponseCache("tests-tag-v2"),
     invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     invalidateResponseCache("admin-sections-batch"),
-    invalidateResponseCache("res:public:live:"),
+    invalidateResponseCache("res:public:live:v2:"),
+    invalidateResponseCache("res:public:test-series:"),
     invalidateResponseCache("series-list-v2"),
     invalidateResponseCache("series-detail"),
     invalidateResponseCache("tests-series-v3"),
-  ]);
+    invalidateResponseCache("public-stats-v2"),
+    invalidateResponseCache("public-search-v2"),
+    invalidateResponseCache("test-result"),
+    invalidateResponseCache("test-result-attempt"),
+    invalidateResponseCache("admin-analytics-funnel"),
+    invalidateResponseCache("admin-recent-activity"),
+  ]).catch(() => {});
 };
 
 const checkExpectedVersionConflict = (test, rawExpectedVersion) => {
@@ -991,37 +998,52 @@ router.get("/tests/export", async (req, res) => {
         break;
       }
 
+      const escapeCsvCell = (value) => {
+        if (value === null || value === undefined) return "";
+        let str = String(value);
+        // CWE-1236: guard spreadsheet formula injection on string cells
+        if (typeof value === "string" && /^[=+\-@\t\r]/.test(str)) {
+          str = `'${str}`;
+        }
+        if (/[",\r\n]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
       const csvRows = [];
       for (const t of tests) {
         const tSeriesId = String(getTestSeriesId(t) || "");
         const seriesItem =
-          seriesById.get(tSeriesId) ||
-          seriesByUuid.get(tSeriesId) ||
-          series.find((s) => String(s._id || s.id) === tSeriesId);
+          seriesById.get(tSeriesId) || seriesByUuid.get(tSeriesId);
         const row = [
-          t.id || t._id || "",
-          `"${(t.title || "").replace(/"/g, '""')}"`,
-          (t.slug || "").replace(/"/g, '""'),
-          seriesItem
-            ? seriesItem.id || seriesItem._id || ""
-            : getTestSeriesId(t) || "",
-          (t.category || "").replace(/"/g, '""'),
-          (t.subCategory || t.sub_category || "").replace(/"/g, '""'),
-          t.type || "mock",
-          t.duration || "",
-          t.totalQuestions || t.total_questions || 0,
-          t.totalMarks || t.total_marks || 0,
-          t.negativeMarking || t.negative_marking || 0,
-          (t.difficulty || "").replace(/"/g, '""'),
-          t.isPro || t.is_pro || false,
-          t.isComingSoon || t.is_coming_soon || false,
-          t.isLive || t.is_live || false,
-          Array.isArray(t.tags)
-            ? t.tags.join("+").replace(/"/g, '""')
-            : typeof t.tags === "string"
-              ? t.tags
-              : "",
-          t.createdAt || t.created_at || "",
+          escapeCsvCell(t.id || t._id || ""),
+          escapeCsvCell(t.title || ""),
+          escapeCsvCell(t.slug || ""),
+          escapeCsvCell(
+            seriesItem
+              ? seriesItem.id || seriesItem._id || ""
+              : getTestSeriesId(t) || "",
+          ),
+          escapeCsvCell(t.category || ""),
+          escapeCsvCell(t.subCategory || t.sub_category || ""),
+          escapeCsvCell(t.type || "mock"),
+          escapeCsvCell(t.duration ?? ""),
+          escapeCsvCell(t.totalQuestions ?? t.total_questions ?? 0),
+          escapeCsvCell(t.totalMarks ?? t.total_marks ?? 0),
+          escapeCsvCell(t.negativeMarking ?? t.negative_marking ?? 0),
+          escapeCsvCell(t.difficulty || ""),
+          escapeCsvCell(t.isPro ?? t.is_pro ?? false),
+          escapeCsvCell(t.isComingSoon ?? t.is_coming_soon ?? false),
+          escapeCsvCell(t.isLive ?? t.is_live ?? false),
+          escapeCsvCell(
+            Array.isArray(t.tags)
+              ? t.tags.join("+")
+              : typeof t.tags === "string"
+                ? t.tags
+                : "",
+          ),
+          escapeCsvCell(t.createdAt || t.created_at || ""),
         ];
         csvRows.push(row.join(","));
       }
@@ -2233,6 +2255,7 @@ router.post("/tests/:id/revisions", async (req, res) => {
     const revision = await runInTransaction((client) =>
       publishTestRevision(client, test.id, req.user?.id ?? null),
     );
+    await invalidateTestCaches();
     res.status(201).json({ success: true, data: revision });
   } catch (error) {
     if (error?.code === "TIMING_CONFIGURATION_INVALID") {

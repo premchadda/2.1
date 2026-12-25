@@ -125,6 +125,21 @@ const TABLE_CONFIG = {
   },
 };
 
+const MAX_SLUG_CACHE = 5000;
+const MAX_COLUMN_CACHE = 200;
+const MAX_CATEGORY_PATH_CACHE = 1000;
+
+function setBoundedCache(map, key, value, maxSize, onEvict) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+    if (onEvict) onEvict(oldestKey);
+  }
+  map.set(key, value);
+}
+
 const slugCache = new Map();
 
 /**
@@ -251,7 +266,7 @@ async function findSlug(client, table, slug, parentFilter = {}) {
         [numId],
       );
       if (rows[0]?.id) {
-        slugCache.set(cacheKey, rows[0].id);
+        setBoundedCache(slugCache, cacheKey, rows[0].id, MAX_SLUG_CACHE);
         return rows[0].id;
       }
     }
@@ -264,7 +279,7 @@ async function findSlug(client, table, slug, parentFilter = {}) {
       [slug],
     );
     if (rows[0]?.id) {
-      slugCache.set(cacheKey, rows[0].id);
+      setBoundedCache(slugCache, cacheKey, rows[0].id, MAX_SLUG_CACHE);
       return rows[0].id;
     }
   }
@@ -320,7 +335,7 @@ async function findSlug(client, table, slug, parentFilter = {}) {
   }
 
   if (resultId) {
-    slugCache.set(cacheKey, resultId);
+    setBoundedCache(slugCache, cacheKey, resultId, MAX_SLUG_CACHE);
   }
   return resultId;
 }
@@ -359,7 +374,7 @@ async function upsertSlug(client, table, slug, extra = {}) {
         [numId],
       );
       if (rows[0]?.id) {
-        slugCache.set(cacheKey, rows[0].id);
+        setBoundedCache(slugCache, cacheKey, rows[0].id, MAX_SLUG_CACHE);
         return rows[0].id;
       }
     }
@@ -371,7 +386,7 @@ async function upsertSlug(client, table, slug, extra = {}) {
       [slug],
     );
     if (rows[0]?.id) {
-      slugCache.set(cacheKey, rows[0].id);
+      setBoundedCache(slugCache, cacheKey, rows[0].id, MAX_SLUG_CACHE);
       return rows[0].id;
     }
   }
@@ -473,7 +488,7 @@ async function upsertSlug(client, table, slug, extra = {}) {
     }
   }
 
-  slugCache.set(cacheKey, resultId);
+  setBoundedCache(slugCache, cacheKey, resultId, MAX_SLUG_CACHE);
   return resultId;
 }
 
@@ -711,7 +726,9 @@ async function getTableColumns(client, table) {
     [table],
   );
   const cols = new Set(rows.map((r) => r.column_name));
-  columnCache.set(table, cols);
+  setBoundedCache(columnCache, table, cols, MAX_COLUMN_CACHE, (evicted) =>
+    columnTypes.delete(evicted),
+  );
   columnTypes.set(
     table,
     new Map(rows.map((row) => [row.column_name, row.data_type])),
@@ -836,7 +853,12 @@ async function getCategoryPath(client, categoryId) {
     }
   }
   const result = { pathIds, pathNames };
-  categoryPathCache.set(categoryId, result);
+  setBoundedCache(
+    categoryPathCache,
+    categoryId,
+    result,
+    MAX_CATEGORY_PATH_CACHE,
+  );
   return result;
 }
 
@@ -1120,6 +1142,7 @@ export async function importFullTest(input, config = {}) {
   columnCache.clear();
   columnTypes.clear();
   slugCache.clear();
+  categoryPathCache.clear();
 
   try {
     client = await pool.connect();

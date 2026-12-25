@@ -13,7 +13,10 @@ sys.stdout.reconfigure(encoding='utf-8')
 pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 os.environ["TESSDATA_PREFIX"] = os.path.abspath('tessdata_best')
 
-PDF_PATH = r"E:\Telegram Desktop\SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf"
+PDF_BASE_DIR = os.environ.get("TRSTPREP_PDF_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "Dev Files", "pdf-inputs"
+)
+PDF_PATH = os.path.join(PDF_BASE_DIR, "SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf")
 
 def clean_opt_text(txt):
     if not txt:
@@ -161,9 +164,9 @@ def process_shift_options(shift_idx, doc, base_output_dir):
     return shift_data
 
 def run_range(start_idx, end_idx, base_dir):
-    doc = pymupdf.open(PDF_PATH)
-    for s_idx in range(start_idx, end_idx + 1):
-        process_shift_options(s_idx, doc, base_dir)
+    with pymupdf.open(PDF_PATH) as doc:
+        for s_idx in range(start_idx, end_idx + 1):
+            process_shift_options(s_idx, doc, base_dir)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

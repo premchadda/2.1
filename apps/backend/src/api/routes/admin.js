@@ -63,6 +63,7 @@ import leaderboardRoutes from "./leaderboards-admin.js";
 import adminLiveTestsRoutes from "./admin-live-tests.js";
 import subscriptionAdminRoutes from "./subscriptions-admin.js";
 import blogRoutes from "./blog.js";
+import adminStage2Routes from "./admin-stage2.js";
 import questionBuilderRoutes from "../../modules/questions/questionBuilder.routes.js";
 import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
 
@@ -143,6 +144,7 @@ router.use("/logs", adminLogsRoutes);
 router.use("/leaderboards", leaderboardRoutes);
 router.use("/live-tests", adminLiveTestsRoutes);
 router.use("/blogs", blogRoutes);
+router.use("/stage2", adminStage2Routes);
 router.use("/question-builder", questionBuilderRoutes);
 
 export default router;

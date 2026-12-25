@@ -1,14 +1,21 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
 import Razorpay from "razorpay";
 import crypto from "crypto";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, optionalAuth } from "../../middleware/auth.middleware.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { getClientIp } from "../../shared/utils/clientIp.js";
 import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
-import { applyPercentageDiscount } from "../../shared/utils/money.js";
+import {
+  applyPercentageDiscount,
+  fromPaise,
+  toPaise,
+} from "../../shared/utils/money.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { isFeatureEnabled } from "../../services/SettingsService.js";
 import { PLAN_DURATION_DAYS } from "../../services/SubscriptionService.js";
@@ -300,9 +307,10 @@ const validateCouponHelper = async (couponCode, amount, userId, planId) => {
     discount = result.discountRupees;
     finalAmount = result.finalRupees;
   } else {
-    // fixed
-    discount = val;
-    finalAmount = Math.max(0, amount - val);
+    // fixed — integer paise math to avoid float rounding (M8)
+    const discountPaise = Math.max(0, toPaise(val));
+    discount = fromPaise(discountPaise);
+    finalAmount = fromPaise(Math.max(0, toPaise(amount) - discountPaise));
   }
 
   return {
@@ -313,11 +321,24 @@ const validateCouponHelper = async (couponCode, amount, userId, planId) => {
   };
 };
 
+const couponValidationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: process.env.NODE_ENV === "development" ? 50 : 5,
+  message: {
+    success: false,
+    message: "Too many coupon attempts, please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `coupon-${req.user?.id || getClientIp(req)}`,
+});
+
 // @route   POST /api/payments/validate-coupon
 // @desc    Validate a coupon code (supports guests previewing prices or authenticated users)
 // @access  Public / Optional Auth
 router.post(
   "/validate-coupon",
+  couponValidationLimiter,
   optionalAuth,
   asyncHandler(async (req, res) => {
     const { couponCode, amount, planId } = req.body;
@@ -357,6 +378,7 @@ router.post(
 // @route   POST /api/payments/apply-coupon (alias for /validate-coupon)
 router.post(
   "/apply-coupon",
+  couponValidationLimiter,
   optionalAuth,
   asyncHandler(async (req, res) => {
     const { couponCode, amount, planId } = req.body;
@@ -927,6 +949,12 @@ router.post(
         const user = verifyUser;
         const proExpiry = verifyProExpiry;
 
+        Promise.allSettled([
+          invalidateResponseCache("admin-analytics-funnel"),
+          invalidateResponseCache("admin-analytics-cohort"),
+          invalidateResponseCache("admin-payment-stats"),
+        ]).catch(() => {});
+
         res.json({
           success: true,
           message: "Payment verified successfully and Pro status updated",
@@ -951,7 +979,7 @@ router.post(
                   "Payment Confirmed — Trstprep Pro Pass",
                   `
                   <p>Hi ${escapeHtml(user.name || user.email)},</p>
-                  <p>Your payment has been confirmed and <strong>${authoritativePlanId === "pro-yearly" ? "Pro Yearly" : "Pro Monthly"}</strong> is now active.</p>
+                  <p>Your payment has been confirmed and <strong>${authoritativePlanId === "pro_yearly" ? "Pro Yearly" : "Pro Monthly"}</strong> is now active.</p>
                   <div style="background:#f9fafb;padding:16px;border-radius:8px;margin:16px 0;border:1px solid #e5e7eb;">
                     <p style="margin:4px 0"><strong>Order ID:</strong> ${escapeHtml(razorpay_order_id)}</p>
                     <p style="margin:4px 0"><strong>Payment ID:</strong> ${escapeHtml(razorpay_payment_id)}</p>
@@ -1038,6 +1066,31 @@ router.post(
     next();
   },
   async (req, res) => {
+    const WEBHOOK_PII_KEYS = new Set([
+      "email",
+      "phone",
+      "phone_number",
+      "contact",
+      "card",
+      "card_number",
+      "vpa",
+      "customer_email",
+      "customer_contact",
+    ]);
+    const redactWebhookPayload = (value) => {
+      if (Array.isArray(value)) return value.map(redactWebhookPayload);
+      if (value && typeof value === "object") {
+        const out = {};
+        for (const [k, v] of Object.entries(value)) {
+          out[k] = WEBHOOK_PII_KEYS.has(k.toLowerCase())
+            ? "[REDACTED]"
+            : redactWebhookPayload(v);
+        }
+        return out;
+      }
+      return value;
+    };
+
     // Helper: persist webhook event for admin audit (best-effort, never blocks response)
     const persistWebhookEvent = async ({
       event,
@@ -1052,21 +1105,26 @@ router.post(
         // once per process (a failure leaves the flag unset so the next
         // request retries the DDL instead of skipping it forever).
         if (!persistWebhookEvent.tableEnsured) {
-          await pool.query(
-            `CREATE TABLE IF NOT EXISTS webhook_events (
-              id SERIAL PRIMARY KEY,
-              gateway VARCHAR(50) NOT NULL DEFAULT 'razorpay',
-              event VARCHAR(100) NOT NULL,
-              gateway_payment_id VARCHAR(255),
-              order_id VARCHAR(255),
-              status VARCHAR(50) NOT NULL DEFAULT 'received',
-              payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-              headers JSONB NOT NULL DEFAULT '{}'::jsonb,
-              signature_valid BOOLEAN NOT NULL DEFAULT true,
-              error TEXT,
-              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )`,
-          );
+          // Migration 120 owns webhook_events; probe before fallback DDL.
+          try {
+            await pool.query("SELECT 1 FROM webhook_events LIMIT 1");
+          } catch {
+            await pool.query(
+              `CREATE TABLE IF NOT EXISTS webhook_events (
+                id SERIAL PRIMARY KEY,
+                gateway VARCHAR(50) NOT NULL DEFAULT 'razorpay',
+                event VARCHAR(100) NOT NULL,
+                gateway_payment_id VARCHAR(255),
+                order_id VARCHAR(255),
+                status VARCHAR(50) NOT NULL DEFAULT 'received',
+                payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+                headers JSONB NOT NULL DEFAULT '{}'::jsonb,
+                signature_valid BOOLEAN NOT NULL DEFAULT true,
+                error TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+              )`,
+            );
+          }
           persistWebhookEvent.tableEnsured = true;
         }
         await pool.query(
@@ -1077,7 +1135,7 @@ router.post(
             gatewayPaymentId || null,
             orderId || null,
             status || "received",
-            JSON.stringify(req.body || {}),
+            JSON.stringify(redactWebhookPayload(req.body || {})),
             JSON.stringify({
               "x-razorpay-signature":
                 req.headers["x-razorpay-signature"] || null,
@@ -1341,6 +1399,12 @@ router.post(
             webhookEventStatus = "needs_review";
           }
 
+          Promise.allSettled([
+            invalidateResponseCache("admin-analytics-funnel"),
+            invalidateResponseCache("admin-analytics-cohort"),
+            invalidateResponseCache("admin-payment-stats"),
+          ]).catch(() => {});
+
           // Post-commit receipt email (fire-and-forget): SMTP I/O must never
           // block webhook HTTP 200 or hold the advisory lock / transaction open.
           if (receipt?.receiptEmail) {
@@ -1498,6 +1562,11 @@ router.post(
               ],
             );
           });
+          Promise.allSettled([
+            invalidateResponseCache("admin-analytics-funnel"),
+            invalidateResponseCache("admin-analytics-cohort"),
+            invalidateResponseCache("admin-payment-stats"),
+          ]).catch(() => {});
         }
       }
 
@@ -1524,7 +1593,7 @@ router.post(
            VALUES ('razorpay', $1, 'failed', $2::jsonb, '{}'::jsonb, true, $3)`,
           [
             req.body?.event || "unknown",
-            JSON.stringify(req.body || {}),
+            JSON.stringify(redactWebhookPayload(req.body || {})),
             error.message,
           ],
         );
@@ -1547,16 +1616,16 @@ router.get(
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
     const offset = Math.max(parseInt(req.query.offset) || 0, 0);
     try {
-      const rows = await dbHelpers.find("transactions", { userId }, limit);
-      // sort by createdAt desc and apply offset manually (dbHelpers find no offset)
-      rows.sort(
-        (a, b) =>
-          new Date(b.createdAt || b.created_at) -
-          new Date(a.createdAt || a.created_at),
+      const txRes = await dbHelpers.pool.query(
+        `SELECT id, order_id, payment_id, amount, currency, status, plan_id, created_at, refund_id
+         FROM transactions
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2 OFFSET $3`,
+        [userId, limit, offset],
       );
-      const sliced = rows.slice(offset, offset + limit);
       // enrich with payments metadata if available
-      const enriched = sliced.map((r) => ({
+      const enriched = txRes.rows.map((r) => ({
         id: r.id || r._id,
         orderId: r.orderId || r.order_id,
         paymentId: r.paymentId || r.payment_id,

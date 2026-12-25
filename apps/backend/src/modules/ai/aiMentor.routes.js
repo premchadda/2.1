@@ -19,7 +19,22 @@ const router = express.Router();
 // of returning true (fail-open, which made the guard a no-op in a Redis
 // outage). Redis remains authoritative; reconcile this Map against the
 // ai:ratelimit:<user>:<minute> key during audits.
+const MAX_FALLBACK_ENTRIES = 10_000;
 const minuteFallbackUsage = new Map();
+
+function setBoundedEntry(map, key, value, isStale) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_FALLBACK_ENTRIES) {
+    for (const [k, v] of map) {
+      if (isStale(v)) map.delete(k);
+    }
+    if (map.size >= MAX_FALLBACK_ENTRIES) {
+      map.delete(map.keys().next().value);
+    }
+  }
+  map.set(key, value);
+}
 
 function checkMinuteFallback(userId) {
   const bucket = Math.floor(Date.now() / 60000);
@@ -29,7 +44,12 @@ function checkMinuteFallback(userId) {
     entry.bucket = bucket;
   }
   entry.count += 1;
-  minuteFallbackUsage.set(userId, entry);
+  setBoundedEntry(
+    minuteFallbackUsage,
+    userId,
+    entry,
+    (v) => v.bucket !== bucket,
+  );
   return entry.count <= parseInt(process.env.AI_RATE_LIMIT_MAX || "10");
 }
 
@@ -141,7 +161,7 @@ export async function checkTokenBudget(
   if (daily.count + requested > limit) return false;
   if (charge) {
     daily.count += requested;
-    userTokenUsage.set(userId, daily);
+    setBoundedEntry(userTokenUsage, userId, daily, (v) => v.date !== todayStr);
   }
   return true;
 }

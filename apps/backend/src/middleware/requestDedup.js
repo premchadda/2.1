@@ -94,8 +94,12 @@ const requestDedup = (req, res, next) => {
   };
 
   const originalJson = res.json.bind(res);
+  const originalSend =
+    typeof res.send === "function" ? res.send.bind(res) : null;
+  let jsonHandled = false;
 
   res.json = (body) => {
+    jsonHandled = true;
     const { statusCode } = res;
     if (statusCode >= 400) res.set("Cache-Control", "no-store");
     subscribers.splice(0).forEach(({ res: subRes }) => {
@@ -116,6 +120,16 @@ const requestDedup = (req, res, next) => {
     cleanup();
     return originalJson(body);
   };
+
+  if (originalSend) {
+    res.send = (body) => {
+      if (!jsonHandled) {
+        cleanup();
+        rejectSubscribers(entry, 503, "Deduplicated response unavailable");
+      }
+      return originalSend(body);
+    };
+  }
 
   // Clean up on finish, close, or error
   const finish = () => {

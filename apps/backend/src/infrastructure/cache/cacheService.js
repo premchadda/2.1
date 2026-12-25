@@ -208,29 +208,55 @@ export const getCache = async (namespace, key, ttlSeconds = 300) => {
             resolve(null);
           }, CACHE_IO_TIMEOUT_MS),
         );
-        const redisPromise = redis.get(cacheKey).catch(() => null);
-        const value = await Promise.race([redisPromise, timeoutPromise]);
-        if (timedOut) {
-          recordRedisFailure();
-          return null;
+        let value = null;
+        let remainSec = -1;
+        if (typeof redis.pipeline === "function") {
+          const pipePromise = redis
+            .pipeline()
+            .get(cacheKey)
+            .ttl(cacheKey)
+            .exec()
+            .catch(() => null);
+          const results = await Promise.race([pipePromise, timeoutPromise]);
+          if (timedOut) {
+            recordRedisFailure();
+            return null;
+          }
+          recordRedisSuccess();
+          if (Array.isArray(results)) {
+            const [getErr, getVal] = results[0] || [];
+            const [ttlErr, ttlVal] = results[1] || [];
+            if (!getErr) value = getVal;
+            if (!ttlErr && Number.isFinite(ttlVal)) remainSec = ttlVal;
+          }
+        } else {
+          const redisPromise = redis.get(cacheKey).catch(() => null);
+          value = await Promise.race([redisPromise, timeoutPromise]);
+          if (timedOut) {
+            recordRedisFailure();
+            return null;
+          }
+          recordRedisSuccess();
+          if (parseCachedValue(value) !== null) {
+            try {
+              const ttlResult = await withCacheTimeout(
+                redis.ttl(cacheKey).catch(() => -1),
+                -1,
+              );
+              if (Number.isFinite(ttlResult)) remainSec = ttlResult;
+            } catch {
+              // TTL probe failure must never block the cache hit.
+            }
+          }
         }
-        recordRedisSuccess();
         const parsed = parseCachedValue(value);
         if (parsed !== null) {
           // Warm L1 with the entry's remaining Redis TTL (capped at the
           // caller's ttlSeconds) so L1 never outlives L2. Falls back to
           // ttlSeconds when TTL is unknown/unavailable.
           let warmMs = ttlSeconds * 1000;
-          try {
-            const remainSec = await withCacheTimeout(
-              redis.ttl(cacheKey).catch(() => -1),
-              -1,
-            );
-            if (Number.isFinite(remainSec) && remainSec > 0) {
-              warmMs = Math.min(remainSec, ttlSeconds) * 1000;
-            }
-          } catch {
-            // TTL probe failure must never block the cache hit.
+          if (Number.isFinite(remainSec) && remainSec > 0) {
+            warmMs = Math.min(remainSec, ttlSeconds) * 1000;
           }
           setMemoryCache(cacheKey, parsed, warmMs);
           return parsed;

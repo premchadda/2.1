@@ -228,10 +228,16 @@ const buildAttemptLeaderboard = ({
           )
         : ranked;
 
-  const rankedForDisplay = sorted.map((entry, index) => ({
-    ...entry,
-    rank: index + 1,
-  }));
+  const total = sorted.length;
+  const rankedForDisplay = sorted.map((entry, index) => {
+    const rank = index + 1;
+    const percentile = total > 1 ? ((total - rank) / (total - 1)) * 100 : 100;
+    return {
+      ...entry,
+      rank,
+      percentile: Number(percentile.toFixed(2)),
+    };
+  });
   const offset = (page - 1) * limit;
   return {
     type,
@@ -459,17 +465,18 @@ export const recalculateDailyLeaderboard = async (date = new Date()) => {
 };
 
 export const recalculateWeeklyLeaderboard = async (date = new Date()) => {
-  const reference = new Date(date);
-  const dayOfWeek = reference.getUTCDay();
-  const monday = new Date(reference);
-  monday.setUTCDate(reference.getUTCDate() - ((dayOfWeek + 6) % 7));
-  monday.setUTCHours(0, 0, 0, 0);
-  const sunday = new Date(monday);
-  sunday.setUTCDate(monday.getUTCDate() + 6);
-  sunday.setUTCHours(23, 59, 59, 999);
+  // Compute Monday 00:00:00.000 -> Sunday 23:59:59.999 in IST (UTC+05:30)
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const istNow = new Date(new Date(date).getTime() + IST_OFFSET_MS);
+  const dayOfWeek = istNow.getUTCDay();
+  const mondayIst = new Date(istNow);
+  mondayIst.setUTCDate(istNow.getUTCDate() - ((dayOfWeek + 6) % 7));
+  mondayIst.setUTCHours(0, 0, 0, 0);
+  const monday = new Date(mondayIst.getTime() - IST_OFFSET_MS);
+  const sunday = new Date(monday.getTime() + 7 * 24 * 60 * 60 * 1000 - 1);
 
-  const scopeKey = `weekly:${monday.toISOString().slice(0, 10)}`;
-  const batchDate = toDateString(reference);
+  const scopeKey = `weekly:${mondayIst.toISOString().slice(0, 10)}`;
+  const batchDate = toDateString(istNow);
   const completed = await getCompletedAttempts();
 
   const weeklyAttempts = completed.filter((attempt) => {
@@ -530,20 +537,8 @@ export const recalculateLeaderboards = async ({ testId = null } = {}) => {
   results.push(await recalculateDailyLeaderboard());
   results.push(await recalculateWeeklyLeaderboard());
 
-  // Update rank predictions after leaderboard recalculation
-  try {
-    const { default: rankPredictionService } =
-      await import("./rankPredictionService.js");
-    if (
-      rankPredictionService &&
-      typeof rankPredictionService.batchUpdatePredictions === "function"
-    ) {
-      await rankPredictionService.batchUpdatePredictions(testId);
-    }
-  } catch (e) {
-    logger.error("Rank prediction update error:", e.message);
-  }
-
+  // Rank predictions are computed live on demand via
+  // rankPredictionService.predictRankForScore() directly from PostgreSQL.
   return results;
 };
 

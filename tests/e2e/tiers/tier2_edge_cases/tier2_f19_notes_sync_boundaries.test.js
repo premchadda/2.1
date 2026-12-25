@@ -5,7 +5,7 @@
 
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, screen, fireEvent } from "../../harness/domTester.js";
-import QuestionNotes from "../../../apps/frontend/src/shared/components/QuestionNotes.jsx";
+import QuestionNotes from "../../../../apps/frontend/src/shared/components/QuestionNotes.jsx";
 
 describe("Tier 2 - Feature F19: Question Notes Sync & Offline Boundaries", () => {
   test("T2.F19.01: Legacy localStorage key prefix format compliance", () => {
@@ -28,18 +28,36 @@ describe("Tier 2 - Feature F19: Question Notes Sync & Offline Boundaries", () =>
     });
 
     const textarea = globalThis.document.querySelector("textarea");
-    fireEvent.input(textarea, {
-      target: { value: "Draft note preserved locally in storage" },
+    // React 18 evaluates isInputEventSupported before DomEnvironment sets window/document
+    // (react-dom is statically imported by QuestionNotes), selecting the IE9 attachEvent polyfill.
+    // Invoke the mounted textarea's React onChange prop directly so the real setDraft handler runs.
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      globalThis.window.HTMLTextAreaElement.prototype,
+      "value",
+    ).set;
+    const noteText = "Draft note preserved locally in storage";
+    valueSetter.call(textarea, noteText);
+    const propsKey = Object.keys(textarea).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    expect(propsKey).toBeDefined();
+    textarea[propsKey].onChange({
+      target: textarea,
+      currentTarget: textarea,
     });
+    await new Promise((r) => setTimeout(r, 20));
 
     const saveBtn = screen.getByRole("button", { name: /save note/i });
+    expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
+    await new Promise((r) => setTimeout(r, 30));
 
+    // Keys are account-scoped via getAccountStorageKey (":guest" when unauthenticated)
     const stored = globalThis.localStorage.getItem(
-      "trstprep_question_notes_drill_101_q_42",
+      "trstprep_question_notes_drill_101_q_42:guest",
     );
     expect(stored).not.toBeNull();
-    expect(stored).toContain("Draft note preserved locally in storage");
+    expect(stored).toContain(noteText);
 
     env.cleanup();
   });

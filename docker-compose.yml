@@ -30,6 +30,7 @@ x-logging: &default_logging
 
 services:
   backend-1:
+    image: ${BACKEND_IMAGE:-trstprep-backend:latest}
     build:
       context: .
       dockerfile: apps/backend/Dockerfile
@@ -55,6 +56,7 @@ services:
       - ADMIN_PANEL_URL=${ADMIN_PANEL_URL:-}
       - COOKIE_SAMESITE=${COOKIE_SAMESITE:-}
       - COOKIE_DOMAIN=${COOKIE_DOMAIN:-}
+      - TRUST_PROXY_CIDRS=${TRUST_PROXY_CIDRS:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-}
       - SMTP_USER=${SMTP_USER:-}
@@ -103,6 +105,7 @@ services:
       - monitoring-net
 
   backend-2:
+    image: ${BACKEND_IMAGE:-trstprep-backend:latest}
     build:
       context: .
       dockerfile: apps/backend/Dockerfile
@@ -128,6 +131,7 @@ services:
       - ADMIN_PANEL_URL=${ADMIN_PANEL_URL:-}
       - COOKIE_SAMESITE=${COOKIE_SAMESITE:-}
       - COOKIE_DOMAIN=${COOKIE_DOMAIN:-}
+      - TRUST_PROXY_CIDRS=${TRUST_PROXY_CIDRS:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-}
       - SMTP_USER=${SMTP_USER:-}
@@ -181,7 +185,7 @@ services:
       - NODE_ENV=production
       - DATABASE_APP_URL=${DATABASE_APP_URL:-}
       - DATABASE_URL=${DATABASE_URL}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - REDIS_URL=${REDIS_URL:-redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379}
       - INSTANCE_ID=worker
       # INFRA-08: the worker also encrypts PII and sends mail, so it needs the
       # same deployment secrets as the API instances.
@@ -199,7 +203,7 @@ services:
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - SENTRY_DSN=${SENTRY_DSN:-}
-    command: npm run worker
+    command: node src/worker/index.js
     restart: unless-stopped
     logging: *default_logging
     cap_drop:
@@ -327,10 +331,13 @@ services:
       - backend-net
 
   # POSTGRES: self-contained database for the base stack (referenced by the
-  # backends' depends_on). For managed Postgres (Supabase/Neon), override
+  # backends' depends_on). Uses pgvector/pgvector:pg16 to keep PG16 volume
+  # compatibility while providing the `vector` extension required by migrations.
+  # Note: bootstrapping full Supabase migrations (pg_cron / auth helpers) uses
+  # supabase/postgres:17 as in CI. For managed Postgres (Supabase/Neon), override
   # DATABASE_URL in .env — the migration runner + dual-pool logic are unchanged.
   backend-db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -362,6 +369,7 @@ services:
       - "443:443"
     volumes:
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
       - ./deploy/nginx/certs:/etc/nginx/certs:ro
       - certbot-certs:/etc/letsencrypt:ro
       - certbot-www:/var/www/certbot:ro

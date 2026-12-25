@@ -1,4 +1,5 @@
 import { pool } from "../infrastructure/database/postgres-helpers.js";
+import * as dbReplicas from "../../config/database-replicas.js";
 
 /**
  * A queued job must never contact a soft-deleted or inactive user.
@@ -9,7 +10,11 @@ import { pool } from "../infrastructure/database/postgres-helpers.js";
 export const isUnavailableRecipient = async (payload = {}) => {
   if (!payload.userId && !payload.email) return false;
 
-  const { rows } = await pool.query(
+  const servicePool =
+    typeof dbReplicas.getServicePool === "function"
+      ? dbReplicas.getServicePool()
+      : pool;
+  const { rows } = await servicePool.query(
     `SELECT 1 FROM users WHERE
       (($1::text IS NOT NULL AND id::text=$1) OR ($1::text IS NULL AND lower(email)=lower($2)))
       AND is_active=true AND COALESCE(is_deleted,false)=false AND deleted_at IS NULL LIMIT 1`,

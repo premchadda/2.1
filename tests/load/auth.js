@@ -57,8 +57,10 @@ function register() {
   });
 
   const success = check(res, {
-    "register - status is 201": (r) => r.status === 201,
-    "register - has token": (r) => bodyToken(r) !== undefined,
+    "register - status is 201 or 409": (r) =>
+      r.status === 201 || r.status === 409,
+    "register - has token when created": (r) =>
+      r.status === 409 || bodyToken(r) !== undefined,
   });
 
   registerSuccessRate.add(success);

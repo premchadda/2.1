@@ -142,7 +142,7 @@ export const ragService = {
         await AiGenerationLog.logFailure({
           entityType: "rag_retrieve",
           prompt: String(query).substring(0, 500),
-          error: error.message,
+          errorMessage: error.message,
           metadata: { limit },
         }).catch(() => {});
       } catch {

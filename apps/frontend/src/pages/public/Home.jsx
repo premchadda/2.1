@@ -20,6 +20,11 @@ import { dedupeById } from "../../shared/utils/dedupeById";
 import { getPublicTestimonials } from "../../shared/utils/publicCatalog";
 import { publicExamCategoriesQuery } from "../../shared/lib/publicExamCategoriesQuery";
 
+const unwrapList = (payload) => {
+  const value = payload?.data?.data ?? payload?.data ?? payload;
+  return Array.isArray(value) ? value : [];
+};
+
 const categoryThemes = {
   ssc: {
     gradient: "from-blue-500/10 via-indigo-500/5 to-transparent",
@@ -178,7 +183,7 @@ function Home() {
       },
       {
         queryKey: ["home-catalog", "exams", isAuthenticated],
-        queryFn: () => examAPI.getExams(),
+        queryFn: async () => unwrapList(await examAPI.getExams()),
         ...homeQueryDefaults,
       },
       {
@@ -193,17 +198,20 @@ function Home() {
       },
       {
         queryKey: ["home-live", "live-tests", isAuthenticated],
-        queryFn: () => testsAPI.getByTag("live-tests", { limit: 12 }),
+        queryFn: async () =>
+          unwrapList(await testsAPI.getByTag("live-tests", { limit: 12 })),
         ...homeQueryDefaults,
       },
       {
         queryKey: ["home-live", "quizzes", isAuthenticated],
-        queryFn: () => testsAPI.getByTag("quizzes", { limit: 12 }),
+        queryFn: async () =>
+          unwrapList(await testsAPI.getByTag("quizzes", { limit: 12 })),
         ...homeQueryDefaults,
       },
       {
         queryKey: ["home-live", "testimonials", isAuthenticated],
-        queryFn: () => fetchFromAPI("/api/testimonials?limit=3"),
+        queryFn: async () =>
+          unwrapList(await fetchFromAPI("/api/testimonials?limit=3")),
         ...homeQueryDefaults,
       },
     ],
@@ -224,7 +232,7 @@ function Home() {
     [materialsQuery.data],
   );
   const featuredExams = useMemo(() => {
-    const exams = examsQuery.data?.data?.data || [];
+    const exams = examsQuery.data || [];
     return dedupeById(exams.filter((exam) => exam.isActive)).slice(0, 6);
   }, [examsQuery.data]);
   const examCategories = useMemo(
@@ -233,19 +241,15 @@ function Home() {
   );
   const platformStats = statsQuery.data;
   const liveTests = useMemo(() => {
-    const raw = liveQuery.data?.data?.data || liveQuery.data?.data || [];
-    return dedupeById(
-      (Array.isArray(raw) ? raw : []).filter((t) => !checkIsLiveExpired(t)),
-    ).slice(0, 3);
+    const raw = liveQuery.data || [];
+    return dedupeById(raw.filter((t) => !checkIsLiveExpired(t))).slice(0, 3);
   }, [liveQuery.data]);
   const freeQuizzes = useMemo(() => {
-    const raw = quizzesQuery.data?.data?.data || quizzesQuery.data?.data || [];
-    return dedupeById(
-      (Array.isArray(raw) ? raw : []).filter((q) => !checkIsLiveExpired(q)),
-    ).slice(0, 3);
+    const raw = quizzesQuery.data || [];
+    return dedupeById(raw.filter((q) => !checkIsLiveExpired(q))).slice(0, 3);
   }, [quizzesQuery.data]);
   const testimonials = useMemo(() => {
-    const raw = testimonialsQuery.data?.data || testimonialsQuery.data || [];
+    const raw = testimonialsQuery.data || [];
     return dedupeById(
       getPublicTestimonials(raw, examCategories),
       (t) => t?._id ?? t?.id ?? t?.name,

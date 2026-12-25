@@ -33,12 +33,15 @@ const processTransitions = async () => {
   isProcessing = true;
   const redis = getRedisClient();
   let lockAcquired = false;
+  const lockToken =
+    globalThis.crypto?.randomUUID?.() ||
+    `${process.pid}-${Date.now()}-${Math.random()}`;
   try {
     if (redis) {
-      // Attempt to acquire distributed lock
+      // Attempt to acquire distributed lock with unique owner token
       const locked = await redis.set(
         LOCK_KEY,
-        "locked",
+        lockToken,
         "PX",
         LOCK_TTL_MS,
         "NX",
@@ -113,7 +116,12 @@ const processTransitions = async () => {
     // full TTL after a fast sweep; TTL remains as the crash-safety net.
     if (redis && lockAcquired) {
       try {
-        await redis.del(LOCK_KEY);
+        await redis.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          LOCK_KEY,
+          lockToken,
+        );
       } catch {
         /* best-effort */
       }
@@ -126,11 +134,13 @@ export const startScheduler = () => {
   if (intervalHandle) return;
   processTransitions();
   intervalHandle = setInterval(processTransitions, CHECK_INTERVAL_MS);
+  intervalHandle.unref?.();
   // M22: lightweight daily maintenance (idempotent; never throws).
   maintenanceHandle = setInterval(
     runDatabaseMaintenance,
     MAINTENANCE_INTERVAL_MS,
   );
+  maintenanceHandle.unref?.();
   runDatabaseMaintenance();
   logger.info("[TestScheduler] Started (interval: 60s)");
 };

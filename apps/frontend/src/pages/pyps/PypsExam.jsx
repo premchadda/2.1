@@ -94,14 +94,10 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
         params.set("page", String(page));
         params.set("limit", String(pageSize));
 
-        const [pypsRes, insightsRes] = await Promise.all([
-          apiClient.get(`/api/pyps/exams/${examSlug}?${params.toString()}`, {
-            signal,
-          }),
-          apiClient
-            .get(`/api/pyps/exams/${examSlug}/insights`, { signal })
-            .catch(() => ({ data: { data: {} } })),
-        ]);
+        const pypsRes = await apiClient.get(
+          `/api/pyps/exams/${examSlug}?${params.toString()}`,
+          { signal },
+        );
         if (signal?.aborted) return;
 
         const pd = pypsRes.data?.data || {};
@@ -111,7 +107,6 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
         setTotalPages(
           pagination.totalPages || Math.ceil((pd.total || 0) / pageSize) || 1,
         );
-        setInsights(insightsRes.data?.data || null);
 
         // Apply intelligent defaults on first load
         if (!defaultApplied.current) {
@@ -158,6 +153,27 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
     fetchData(controller.signal);
     return () => controller.abort();
   }, [fetchData]);
+
+  // Fetch insights once per exam (independent of tier/category/search/page filters)
+  useEffect(() => {
+    if (!examSlug) return;
+    const controller = new AbortController();
+    apiClient
+      .get(`/api/pyps/exams/${examSlug}/insights`, {
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setInsights(res.data?.data || null);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setInsights(null);
+        }
+      });
+    return () => controller.abort();
+  }, [examSlug]);
 
   // Hierarchy mapping for Categories & Subcategories
   const { depth1Categories, kids, byId } = useMemo(() => {

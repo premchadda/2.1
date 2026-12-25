@@ -3,6 +3,7 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import {
   appendTestQuestionPlacements,
   retireTestQuestionPlacements,
@@ -25,7 +26,9 @@ const invalidatePlacementCaches = () =>
     invalidateResponseCache("admin-questions-stats"),
     invalidateResponseCache("admin-tests-list"),
     invalidateResponseCache("tests-list-v2"),
-  ]);
+    invalidateResponseCache("public-stats-v2"),
+    invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
+  ]).catch(() => {});
 
 const TEST_SERIES_ALLOWED_UPDATE_FIELDS = new Set([
   "name",
@@ -103,7 +106,8 @@ router.post("/test-series/bulk-operation", async (req, res) => {
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
           invalidateResponseCache("tests-list-v2"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+        ]).catch(() => {});
         break;
       }
 
@@ -154,7 +158,10 @@ router.post("/test-series/bulk-operation", async (req, res) => {
           invalidateResponseCache("tests-list-v2"),
           invalidateResponseCache("tests-tag-v2"),
           invalidateResponseCache("tests-series-v3"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+          invalidateResponseCache("public-stats-v2"),
+          invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
+        ]).catch(() => {});
         break;
       }
 
@@ -165,7 +172,8 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+        ]).catch(() => {});
         break;
 
       case "bulk-toggle-pro":
@@ -175,7 +183,8 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+        ]).catch(() => {});
         break;
 
       case "bulk-add-stages": {
@@ -189,7 +198,8 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+        ]).catch(() => {});
         break;
       }
 
@@ -206,7 +216,8 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         await Promise.allSettled([
           invalidateResponseCache("admin-test-series-list"),
           invalidateResponseCache("tests-series-v3"),
-        ]);
+          invalidateResponseCache("res:public:test-series:"),
+        ]).catch(() => {});
         break;
       }
 
@@ -306,6 +317,15 @@ router.post("/tests/bulk-reassign", async (req, res) => {
       ),
     );
     const updatedCount = updateResults.filter(Boolean).length;
+
+    await Promise.allSettled([
+      invalidateResponseCache("admin-tests-list"),
+      invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("tests-list-v2"),
+      invalidateResponseCache("tests-series-v3"),
+      invalidateResponseCache("res:public:test-series:"),
+      invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
+    ]).catch(() => {});
 
     res.json({
       success: true,
@@ -519,6 +539,8 @@ router.post("/questions/bulk-convert", async (req, res) => {
       `UPDATE questions SET is_practice = $${questionIds.length + 1} WHERE id IN (${placeholders})`,
       [...questionIds, isPractice],
     );
+
+    await invalidatePlacementCaches();
 
     res.json({
       success: true,

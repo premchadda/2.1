@@ -3,14 +3,21 @@ import { pool } from "../../infrastructure/database/postgres-helpers.js";
 /** Midrank percentile within observed scores for one paper revision, never a national estimate. */
 export function calculateCohortPercentile(score, scores) {
   const observation = Number(score);
-  const cohort = scores.filter(
-    (value) => value != null && Number.isFinite(Number(value)),
-  );
-  if (score == null || !Number.isFinite(observation) || cohort.length < 2)
-    return null;
-  const below = cohort.filter((value) => Number(value) < observation).length;
-  const tied = cohort.filter((value) => Number(value) === observation).length;
-  return Number((((below + tied / 2) / cohort.length) * 100).toFixed(2));
+  if (score == null || !Number.isFinite(observation)) return null;
+  let total = 0;
+  let below = 0;
+  let tied = 0;
+  for (let i = 0; i < scores.length; i += 1) {
+    const raw = scores[i];
+    if (raw == null) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    total += 1;
+    if (value < observation) below += 1;
+    else if (value === observation) tied += 1;
+  }
+  if (total < 2) return null;
+  return Number((((below + tied / 2) / total) * 100).toFixed(2));
 }
 
 export async function predictRankForScore({ testId, score }) {

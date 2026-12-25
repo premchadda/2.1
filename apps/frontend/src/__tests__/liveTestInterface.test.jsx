@@ -24,6 +24,9 @@ vi.mock("../shared/lib/dataService", () => ({
     get: (...args) => mocks.apiGet(...args),
     post: (...args) => mocks.apiPost(...args),
   },
+  dataService: {
+    clearCacheForEndpoint: vi.fn(),
+  },
 }));
 
 vi.mock("../shared/lib/telemetry", () => ({

@@ -10,6 +10,18 @@ const __dirname = path.dirname(__filename);
 // Fixed 64-bit key for the migration advisory lock. Any value works as long as
 // every instance uses the same one. Chosen arbitrarily but kept constant.
 const MIGRATION_ADVISORY_LOCK_KEY = 727274266; // "trstprep-migrations"
+const LOCK_TIMEOUT_RE = /^\d+(ms|s|min)$/;
+
+function resolveMigrationLockTimeout() {
+  const raw = process.env.PG_MIGRATION_LOCK_TIMEOUT;
+  const value = raw === undefined || raw === "" ? "5s" : String(raw).trim();
+  if (!LOCK_TIMEOUT_RE.test(value)) {
+    throw new Error(
+      `[Migrations] Invalid PG_MIGRATION_LOCK_TIMEOUT="${value}". Expected <digits>(ms|s|min), e.g. "5s".`,
+    );
+  }
+  return value;
+}
 
 /**
  * Canonical identity for a migration, used for the "already applied?" check.
@@ -23,7 +35,21 @@ function migrationIdentity(name) {
     .replace(/[^a-z0-9]/g, "");
 }
 
-export async function runMigrations(pool, { afterMigrations } = {}) {
+export async function runMigrations(
+  pool,
+  { afterMigrations, dryRun = false } = {},
+) {
+  if (dryRun) {
+    const preview = await previewMigrations(pool);
+    logger.info(
+      `[Migrations] Dry run: ${preview.pending.length} pending of ${preview.total} (${preview.applied} applied).`,
+    );
+    if (preview.pending.length > 0) {
+      logger.info(`[Migrations] Pending: ${preview.pending.join(", ")}`);
+    }
+    return preview;
+  }
+
   const migrationsDir = path.join(__dirname, "migrations");
   logger.info(`[Migrations] Scanning migrations from: ${migrationsDir}`);
 
@@ -86,6 +112,8 @@ async function runMigrationsLocked(
   migrationsDir,
   { afterMigrations } = {},
 ) {
+  const lockTimeout = resolveMigrationLockTimeout();
+
   // 1. Ensure schema_migrations table exists
   await client.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -168,6 +196,15 @@ async function runMigrationsLocked(
     const sql = fs.readFileSync(filePath, "utf8");
 
     const trimmedSql = sql.trim();
+    if (
+      /^--\s*STAGING ONLY:/i.test(trimmedSql) &&
+      process.env.ALLOW_STAGING_MIGRATIONS !== "true"
+    ) {
+      logger.warn(
+        `[Migrations] Skipping staging-only migration ${file} (set ALLOW_STAGING_MIGRATIONS=true to apply).`,
+      );
+      continue;
+    }
     const { hasTransaction, isConcurrent, statements } =
       inspectMigrationSql(trimmedSql);
     if (hasTransaction && isConcurrent) {
@@ -177,6 +214,7 @@ async function runMigrationsLocked(
     }
 
     let client;
+    let setSessionLockTimeout = false;
     try {
       client = await pool.connect();
       // Prefer DB_ENCRYPTION_KEY (canonical) then PGCRYPTO_KEY (legacy alias); never use JWT_SECRET
@@ -202,11 +240,16 @@ async function runMigrationsLocked(
       ]);
 
       if (hasTransaction) {
+        await client.query(`SET lock_timeout = '${lockTimeout}'`);
+        setSessionLockTimeout = true;
         await client.query(trimmedSql);
       } else if (isConcurrent) {
+        await client.query(`SET lock_timeout = '${lockTimeout}'`);
+        setSessionLockTimeout = true;
         for (const statement of statements) await client.query(statement);
       } else {
         await client.query("BEGIN");
+        await client.query(`SET LOCAL lock_timeout = '${lockTimeout}'`);
         await client.query(trimmedSql);
         await client.query("COMMIT");
       }
@@ -227,6 +270,12 @@ async function runMigrationsLocked(
       logger.error(error);
       throw error; // halt backend startup on migration failure
     } finally {
+      if (client) {
+        await client.query("RESET app.pgcrypto_key").catch(() => {});
+      }
+      if (client && setSessionLockTimeout) {
+        await client.query("RESET lock_timeout").catch(() => {});
+      }
       if (client && isConcurrent) {
         await client.query("RESET maintenance_work_mem").catch(() => {});
       }

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { validateJsonSchema } from '../apps/backend/src/services/import/fullTestImporter.js';
 
-const dir = 'Phase 14/uploadable-json';
+const dir = path.join('content-pipeline', 'output-json', 'phase-14-tests');
 const files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
 for (const f of files) {
   const arr = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));

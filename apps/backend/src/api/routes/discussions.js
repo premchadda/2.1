@@ -13,8 +13,11 @@ const router = express.Router();
 router.get("/question/:questionId", async (req, res) => {
   try {
     const { page = 1, limit = 20, sortBy = "newest" } = req.query;
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
+    const pageNum = Math.max(1, Number.parseInt(page, 10) || 1);
+    const limitNum = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
 
     const discussions = await dbHelpers.find("questionDiscussions", {
       questionId: parseInt(req.params.questionId),
@@ -383,12 +386,10 @@ router.put(
 
       // Check ownership or admin
       if (String(reply.userId) !== String(req.user.id) && !req.user.isAdmin) {
-        return res
-          .status(403)
-          .json({
-            success: false,
-            message: "not authorized to edit this reply",
-          });
+        return res.status(403).json({
+          success: false,
+          message: "not authorized to edit this reply",
+        });
       }
 
       const updated = await dbHelpers.updateById(

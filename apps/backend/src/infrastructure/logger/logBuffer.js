@@ -114,7 +114,9 @@ class LogBufferEngine extends EventEmitter {
   constructor(maxSize = MAX_BUFFER_SIZE) {
     super();
     this.maxSize = maxSize;
-    this.buffer = [];
+    this.buffer = new Array(maxSize);
+    this.head = 0;
+    this.count = 0;
     this.sequenceId = 0;
     this.isHooked = false;
     this.activeSSEClients = new Set();
@@ -135,9 +137,14 @@ class LogBufferEngine extends EventEmitter {
       meta: entry.meta ? sanitizeLogPayload(entry.meta) : undefined,
     };
 
-    this.buffer.push(logItem);
-    if (this.buffer.length > this.maxSize) {
-      this.buffer.shift();
+    if (this.maxSize > 0) {
+      if (this.count < this.maxSize) {
+        this.buffer[(this.head + this.count) % this.maxSize] = logItem;
+        this.count += 1;
+      } else {
+        this.buffer[this.head] = logItem;
+        this.head = (this.head + 1) % this.maxSize;
+      }
     }
 
     // Emit event to subscribers
@@ -149,48 +156,45 @@ class LogBufferEngine extends EventEmitter {
    * Query recent logs with filters
    */
   getLogs({ limit = 200, level, search, sinceId } = {}) {
-    let list = this.buffer;
-
-    if (sinceId != null) {
-      const numSince = Number(sinceId);
-      list = list.filter((item) => item.id > numSince);
-    }
-
-    if (level && level.toLowerCase() !== "all") {
-      const targetLevel = level.toLowerCase();
-      list = list.filter((item) => item.level === targetLevel);
-    }
-
-    if (search && search.trim()) {
-      const query = search.trim().toLowerCase();
-      list = list.filter((item) => {
-        if (item.message && item.message.toLowerCase().includes(query))
-          return true;
-        if (item.source && item.source.toLowerCase().includes(query))
-          return true;
-        if (
-          item.meta &&
-          JSON.stringify(item.meta).toLowerCase().includes(query)
-        )
-          return true;
-        if (
-          item.details &&
-          JSON.stringify(item.details).toLowerCase().includes(query)
-        )
-          return true;
-        return false;
-      });
-    }
-
     const maxItems = Math.min(Math.max(1, Number(limit) || 200), this.maxSize);
-    return list.slice(-maxItems);
+    const hasSince = sinceId != null;
+    const numSince = hasSince ? Number(sinceId) : null;
+    if (hasSince && Number.isNaN(numSince)) return [];
+
+    const targetLevel =
+      level && level.toLowerCase() !== "all" ? level.toLowerCase() : null;
+    const query = search && search.trim() ? search.trim().toLowerCase() : null;
+
+    const results = [];
+    for (let i = this.count - 1; i >= 0; i -= 1) {
+      const item = this.buffer[(this.head + i) % this.maxSize];
+      if (!item) continue;
+      if (hasSince && item.id <= numSince) break;
+      if (targetLevel && item.level !== targetLevel) continue;
+      if (query) {
+        const matched =
+          (item.message && item.message.toLowerCase().includes(query)) ||
+          (item.source && item.source.toLowerCase().includes(query)) ||
+          (item.meta &&
+            JSON.stringify(item.meta).toLowerCase().includes(query)) ||
+          (item.details &&
+            JSON.stringify(item.details).toLowerCase().includes(query));
+        if (!matched) continue;
+      }
+      results.push(item);
+      if (results.length >= maxItems) break;
+    }
+
+    return results.reverse();
   }
 
   /**
    * Clear in-memory log buffer
    */
   clear() {
-    this.buffer = [];
+    this.buffer = new Array(this.maxSize);
+    this.head = 0;
+    this.count = 0;
     this.push({
       level: "info",
       source: "system",
@@ -205,7 +209,7 @@ class LogBufferEngine extends EventEmitter {
   getStats() {
     const memory = process.memoryUsage();
     return {
-      totalBufferedLogs: this.buffer.length,
+      totalBufferedLogs: this.count,
       maxBufferSize: this.maxSize,
       activeSSEClients: this.activeSSEClients.size,
       uptimeSeconds: Math.floor(process.uptime()),

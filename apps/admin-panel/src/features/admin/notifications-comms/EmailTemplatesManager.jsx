@@ -20,6 +20,7 @@ import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
 export default function EmailTemplatesManager() {
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [showPreview, setShowPreview] = useState(null);
   const [formData, setFormData] = useState({
@@ -88,11 +89,13 @@ export default function EmailTemplatesManager() {
   };
 
   const handleSave = async () => {
+    if (saving) return;
     try {
       if (!formData.name || !formData.subject || !formData.content) {
         toast.error("Name, subject, and content are required");
         return;
       }
+      setSaving(true);
 
       // Map frontend field names to backend-expected field names.
       // Backend (admin-email-templates.js) requires: name, type, subject, body.
@@ -138,6 +141,8 @@ export default function EmailTemplatesManager() {
     } catch (error) {
       logger.error("Error saving template:", error);
       toast.error("Failed to save template");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -432,9 +437,11 @@ export default function EmailTemplatesManager() {
                           </button>
                           <button
                             onClick={handleSave}
-                            className="flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white rounded text-sm hover:bg-green-700"
+                            disabled={saving}
+                            className="flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white rounded text-sm hover:bg-green-700 disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            <Save className="w-4 h-4" /> Save
+                            <Save className="w-4 h-4" />{" "}
+                            {saving ? "Saving..." : "Save"}
                           </button>
                         </div>
                       </div>

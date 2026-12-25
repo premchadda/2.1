@@ -18,6 +18,8 @@ export default function EmailVerification() {
   const [message, setMessage] = useState("");
   const [email, setEmail] = useState("");
   const [resendTimer, setResendTimer] = useState(0);
+  const [resending, setResending] = useState(false);
+  const [resendError, setResendError] = useState("");
   const navigateTimerRef = useRef(null);
   const doneRef = useRef(false);
   const token = searchParams.get("token");
@@ -93,31 +95,31 @@ export default function EmailVerification() {
 
   const handleResend = async () => {
     if (!email) {
-      setMessage("Please enter your email address");
+      setResendError("Please enter your email address");
       return;
     }
 
     try {
-      setStatus("verifying");
+      setResending(true);
+      setResendError("");
       const response = await api.post("/api/auth/resend-verification", {
         email,
       });
 
       if (response.data.success) {
-        setStatus("pending");
         setMessage("Verification email sent! Please check your inbox.");
         setResendTimer(60);
       } else {
-        setStatus("error");
-        setMessage(
+        setResendError(
           response.data.message || "Failed to resend verification email.",
         );
       }
     } catch (error) {
-      setStatus("error");
-      setMessage(
+      setResendError(
         getErrorMessage(error) || "Failed to resend verification email.",
       );
+    } finally {
+      setResending(false);
     }
   };
 
@@ -204,12 +206,23 @@ export default function EmailVerification() {
                   placeholder="Enter your email"
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                 />
+                {resendError && (
+                  <p className="text-sm text-red-600" role="alert">
+                    {resendError}
+                  </p>
+                )}
                 <button
+                  type="button"
                   onClick={handleResend}
-                  disabled={resendTimer > 0}
+                  disabled={resendTimer > 0 || resending}
                   className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-lg font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  {resendTimer > 0 ? (
+                  {resending ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Sending...
+                    </>
+                  ) : resendTimer > 0 ? (
                     <>
                       <RefreshCw className="w-4 h-4" />
                       Resend in {resendTimer}s
@@ -255,12 +268,23 @@ export default function EmailVerification() {
                   placeholder="Enter your email"
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                 />
+                {resendError && (
+                  <p className="text-sm text-red-600" role="alert">
+                    {resendError}
+                  </p>
+                )}
                 <button
+                  type="button"
                   onClick={handleResend}
-                  disabled={resendTimer > 0}
+                  disabled={resendTimer > 0 || resending}
                   className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-lg font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  {resendTimer > 0 ? (
+                  {resending ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Sending...
+                    </>
+                  ) : resendTimer > 0 ? (
                     <>
                       <RefreshCw className="w-4 h-4" />
                       Resend in {resendTimer}s

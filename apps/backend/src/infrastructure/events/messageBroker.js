@@ -57,6 +57,20 @@ class MessageBroker {
         `[MessageBroker] Decoupled pub/sub initialized on channel "${this.channel}"`,
       );
     } catch (err) {
+      if (this.subscriberClient) {
+        const sub = this.subscriberClient;
+        this.subscriberClient = null;
+        try {
+          sub.removeAllListeners("message");
+          sub.removeAllListeners("error");
+          sub.on("error", () => {});
+          sub.disconnect();
+        } catch {
+          // Best-effort cleanup on failed init
+        }
+      }
+      this.publisherClient = null;
+      this.initialized = false;
       logger.error(
         "[MessageBroker] Initialization failed, falling back to local mode:",
         err.message,

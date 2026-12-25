@@ -8,11 +8,51 @@ import logger from "../logger/logger.js";
 let pollerTimeout = null;
 let consecutiveFailures = 0;
 const MAX_BACKOFF_MS = 60_000; // max 60 seconds between retries during outage
+const MAX_OUTBOX_RETRIES = 5;
+const STALE_CLAIM_MINUTES = 5;
+const MAX_FAILED_REASON_LENGTH = 1000;
 
 let isPolling = false;
 // Stopped flag: stopOutboxPoller sets this so an in-flight poll never
 // reschedules after shutdown (clearTimeout alone can't stop a running tick).
 let stopped = false;
+
+const getWorkerPool = () =>
+  typeof dbReplicas.getServicePool === "function"
+    ? dbReplicas.getServicePool()
+    : pool;
+
+const withServiceClient = async (fn) => {
+  const workerPool = getWorkerPool();
+  const client = await workerPool.connect();
+  try {
+    await client.query("BEGIN");
+    if (typeof dbReplicas.applyServiceGucs === "function") {
+      await dbReplicas.applyServiceGucs(client);
+    }
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      /* ignore rollback errors */
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+const truncateReason = (reason) =>
+  String(reason || "Unknown error").slice(0, MAX_FAILED_REASON_LENGTH);
+
+const scheduleNextPoll = (fn, delayMs) => {
+  if (stopped) return;
+  pollerTimeout = setTimeout(fn, delayMs);
+  pollerTimeout.unref?.();
+};
 
 export const startOutboxPoller = (intervalMs = 5000) => {
   if (pollerTimeout) return;
@@ -28,41 +68,75 @@ export const startOutboxPoller = (intervalMs = 5000) => {
     // early return without rescheduling would silently stop polling forever.
     if (stopped) return;
     if (isPolling) {
-      if (!stopped) pollerTimeout = setTimeout(poll, intervalMs);
+      scheduleNextPoll(poll, intervalMs);
       return;
     }
     isPolling = true;
-    let client = null;
     try {
-      const workerPool =
-        typeof dbReplicas.getServicePool === "function"
-          ? dbReplicas.getServicePool()
-          : pool;
-      client = await workerPool.connect();
-      await client.query("BEGIN");
-      if (typeof dbReplicas.applyServiceGucs === "function") {
-        await dbReplicas.applyServiceGucs(client);
-      }
+      // Phase 1 (short TX): reclaim any stale 'processing' leases whose owner
+      // crashed mid-flight, then atomically claim up to 100 pending rows with
+      // FOR UPDATE SKIP LOCKED and release the DB lock BEFORE any Redis/SMTP I/O.
+      const claimedRows = await withServiceClient(async (client) => {
+        await client.query(
+          `
+          UPDATE outbox_events
+          SET status = CASE WHEN retry_count + 1 >= $1 THEN 'dead_letter' ELSE 'pending' END,
+              retry_count = retry_count + 1,
+              processed_at = NULL,
+              failed_reason = 'stale processing claim reclaimed'
+          WHERE status = 'processing'
+            AND processed_at IS NOT NULL
+            AND processed_at < NOW() - ($2 || ' minutes')::interval
+          `,
+          [MAX_OUTBOX_RETRIES, String(STALE_CLAIM_MINUTES)],
+        );
 
-      // Select up to 100 pending events using SELECT FOR UPDATE SKIP LOCKED for high-concurrency safety
-      const res = await client.query(`
-        SELECT id, event_type, payload, retry_count, event_version
-        FROM outbox_events
-        WHERE status = 'pending' AND retry_count < 5
-        ORDER BY created_at ASC
-        LIMIT 100
-        FOR UPDATE SKIP LOCKED
-      `);
+        const res = await client.query(
+          `
+          WITH claimed AS (
+            SELECT id
+            FROM outbox_events
+            WHERE status = 'pending' AND retry_count < $1
+            ORDER BY created_at ASC
+            LIMIT 100
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE outbox_events o
+          SET status = 'processing',
+              processed_at = NOW()
+          FROM claimed c
+          WHERE o.id = c.id
+          RETURNING o.id, o.event_type, o.payload, o.retry_count, o.event_version
+          `,
+          [MAX_OUTBOX_RETRIES],
+        );
+
+        return res.rows;
+      });
 
       // Successful DB contact — reset backoff
       consecutiveFailures = 0;
 
-      if (res.rows.length === 0) {
-        await client.query("COMMIT");
+      if (claimedRows.length === 0) {
         return;
       }
 
-      for (const row of res.rows) {
+      // Phase 2 (no DB row lock held): validate & emit each claimed row to
+      // Redis/BullMQ, then record its terminal or retry state in a short TX.
+      for (const row of claimedRows) {
+        if (stopped) {
+          // Graceful shutdown mid-batch: return unclaimed work to 'pending'
+          // without burning a retry attempt.
+          await withServiceClient((client) =>
+            client.query(
+              `UPDATE outbox_events SET status = 'pending', processed_at = NULL WHERE id = $1 AND status = 'processing'`,
+              [row.id],
+            ),
+          ).catch(() => {});
+          continue;
+        }
+
+        let isPoisonPill = false;
         try {
           logger.info(
             `📬 [Outbox Poller] Dispatching event: ${row.event_type} (${row.id})`,
@@ -75,6 +149,7 @@ export const startOutboxPoller = (intervalMs = 5000) => {
                 ? JSON.parse(row.payload)
                 : (row.payload ?? {});
           } catch (parseErr) {
+            isPoisonPill = true;
             throw new Error(`unparseable payload: ${parseErr.message}`);
           }
           if (row.event_version) {
@@ -85,6 +160,7 @@ export const startOutboxPoller = (intervalMs = 5000) => {
           // legacy shape, non-object payload) fail fast to dead-letter
           // instead of fanning out malformed jobs to every queue.
           if (!validateDomainEvent(row.event_type, payload)) {
+            isPoisonPill = true;
             throw new Error(
               `invalid domain event shape: type=${JSON.stringify(row.event_type)}`,
             );
@@ -92,7 +168,12 @@ export const startOutboxPoller = (intervalMs = 5000) => {
 
           // Strict contract: zod schema validation (throws on unknown event
           // types or schema violations → dead_letter, no fan-out).
-          assertDomainEventContract(row.event_type, payload);
+          try {
+            assertDomainEventContract(row.event_type, payload);
+          } catch (contractErr) {
+            isPoisonPill = true;
+            throw contractErr;
+          }
 
           // Publish event to local bus and external queues safely.
           // Idempotent jobId lets BullMQ dedup redeliveries of this row.
@@ -100,14 +181,16 @@ export const startOutboxPoller = (intervalMs = 5000) => {
             jobId: `outbox-${row.id}`,
           });
 
-          // Mark event as processed successfully
-          await client.query(
-            `
-            UPDATE outbox_events 
-            SET status = 'processed', processed_at = NOW() 
-            WHERE id = $1
-          `,
-            [row.id],
+          // Mark event as processed successfully (short TX, no prior lock held).
+          await withServiceClient((client) =>
+            client.query(
+              `
+              UPDATE outbox_events
+              SET status = 'processed', processed_at = NOW(), failed_reason = NULL
+              WHERE id = $1
+              `,
+              [row.id],
+            ),
           );
 
           logger.info(
@@ -120,26 +203,31 @@ export const startOutboxPoller = (intervalMs = 5000) => {
           );
 
           const nextRetryCount = (row.retry_count || 0) + 1;
-          const status = nextRetryCount >= 5 ? "dead_letter" : "pending";
+          const status =
+            isPoisonPill || nextRetryCount >= MAX_OUTBOX_RETRIES
+              ? "dead_letter"
+              : "pending";
+          const reason = truncateReason(eventError.message);
 
-          // Mark event as failed and update metrics
-          await client.query(
-            `
-            UPDATE outbox_events
-            SET status = $1, retry_count = $2, failed_reason = $3
-            WHERE id = $4
-          `,
-            [status, nextRetryCount, eventError.message, row.id],
-          );
+          // Record failure state in a short TX (never hold row locks across I/O).
+          await withServiceClient((client) =>
+            client.query(
+              `
+              UPDATE outbox_events
+              SET status = $1, retry_count = $2, failed_reason = $3, processed_at = NULL
+              WHERE id = $4
+              `,
+              [status, nextRetryCount, reason, row.id],
+            ),
+          ).catch((updateErr) => {
+            logger.error(
+              `❌ [Outbox Poller] Failed to update failure status for ${row.id}:`,
+              updateErr.message,
+            );
+          });
         }
       }
-      await client.query("COMMIT");
     } catch (err) {
-      try {
-        if (client) await client.query("ROLLBACK");
-      } catch {
-        /* ignore rollback errors */
-      }
       consecutiveFailures++;
       // Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
       const backoff = Math.min(
@@ -151,21 +239,18 @@ export const startOutboxPoller = (intervalMs = 5000) => {
         err.message,
       );
       // Schedule next attempt after backoff instead of fixed interval
-      if (!stopped) pollerTimeout = setTimeout(poll, backoff);
+      scheduleNextPoll(poll, backoff);
       return;
     } finally {
       isPolling = false;
-      if (client) {
-        client.release();
-      }
     }
 
     // Schedule next normal poll (never after stop)
-    if (!stopped) pollerTimeout = setTimeout(poll, intervalMs);
+    scheduleNextPoll(poll, intervalMs);
   };
 
   // Kick off first poll
-  if (!stopped) pollerTimeout = setTimeout(poll, intervalMs);
+  scheduleNextPoll(poll, intervalMs);
 };
 
 export const stopOutboxPoller = () => {
@@ -174,7 +259,6 @@ export const stopOutboxPoller = () => {
     clearTimeout(pollerTimeout);
     pollerTimeout = null;
     consecutiveFailures = 0;
-    isPolling = false;
     logger.info("📬 [Outbox Poller] Outbox poller stopped.");
   }
 };
@@ -195,7 +279,14 @@ export const startAttemptCleaner = (intervalMs = 60000) => {
     isCleaning = true;
     let client = null;
     try {
-      client = await pool.connect();
+      const workerPool =
+        typeof dbReplicas.getServicePool === "function"
+          ? dbReplicas.getServicePool()
+          : pool;
+      client = await workerPool.connect();
+      if (typeof dbReplicas.applyServiceGucs === "function") {
+        await dbReplicas.applyServiceGucs(client);
+      }
 
       // Auto-abandon inactive attempts:
       // 1. IN_PROGRESS with no activity/heartbeat for 30 minutes
@@ -215,6 +306,7 @@ export const startAttemptCleaner = (intervalMs = 60000) => {
       }
     }
   }, intervalMs);
+  cleanerInterval.unref?.();
 };
 
 export const stopAttemptCleaner = () => {

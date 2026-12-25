@@ -52,7 +52,7 @@ export default function QuestionDetailList({
   return (
     <div>
       {/* Section Tabs */}
-      <div className="mb-4 bg-white border border-gray-200 rounded-xl p-3 flex gap-2 overflow-x-auto">
+      <div className="mb-4 bg-white dark:bg-gray-800 border border-gray-200 dark:border-slate-700 rounded-xl p-3 flex gap-2 overflow-x-auto">
         <button
           type="button"
           onClick={() => {
@@ -61,8 +61,8 @@ export default function QuestionDetailList({
           }}
           className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
             selectedSection === "all"
-              ? "bg-gray-900 text-white"
-              : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+              ? "bg-gray-900 dark:bg-indigo-600 text-white"
+              : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-slate-300 hover:bg-gray-200 dark:hover:bg-gray-600"
           }`}
         >
           All Sections ({testQuestions.length})
@@ -77,8 +77,8 @@ export default function QuestionDetailList({
             }}
             className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
               selectedSection === section
-                ? "bg-gray-900 text-white"
-                : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                ? "bg-gray-900 dark:bg-indigo-600 text-white"
+                : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-slate-300 hover:bg-gray-200 dark:hover:bg-gray-600"
             }`}
           >
             {section} ({count})
@@ -87,20 +87,9 @@ export default function QuestionDetailList({
       </div>
 
       {/* Summary Header & Add Question Action */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "16px",
-          padding: "12px 16px",
-          backgroundColor: "#f8fafc",
-          borderRadius: "12px",
-          border: "1px solid #e2e8f0",
-        }}
-      >
-        <span style={{ fontSize: "14px", color: "#64748b" }}>
-          <strong style={{ color: "#1e293b" }}>
+      <div className="flex items-center justify-between mb-4 px-4 py-3 bg-slate-50 dark:bg-gray-800/80 rounded-xl border border-slate-200 dark:border-slate-700">
+        <span className="text-sm text-slate-500 dark:text-slate-400">
+          <strong className="text-slate-900 dark:text-slate-100">
             {filteredTestQuestions.length}
           </strong>{" "}
           questions
@@ -111,29 +100,9 @@ export default function QuestionDetailList({
         <button
           type="button"
           onClick={onAddQuestion}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "6px",
-            padding: "8px 16px",
-            backgroundColor: "#6366f1",
-            color: "#fff",
-            border: "none",
-            borderRadius: "8px",
-            cursor: "pointer",
-            fontSize: "13px",
-            fontWeight: 600,
-            fontFamily: "inherit",
-            transition: "background-color 0.15s",
-          }}
-          onMouseEnter={(e) =>
-            (e.currentTarget.style.backgroundColor = "#4f46e5")
-          }
-          onMouseLeave={(e) =>
-            (e.currentTarget.style.backgroundColor = "#6366f1")
-          }
+          className="flex items-center gap-1.5 px-4 py-2 bg-indigo-500 hover:bg-indigo-600 text-white border-0 rounded-lg cursor-pointer text-[13px] font-semibold transition-colors"
         >
-          <Plus style={{ width: "16px", height: "16px" }} />
+          <Plus className="w-4 h-4" />
           Add Question
         </button>
       </div>
@@ -147,25 +116,9 @@ export default function QuestionDetailList({
           label="Loading questions for this test..."
         />
       ) : filteredTestQuestions.length > 0 ? (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "12px",
-          }}
-        >
+        <div className="flex flex-col gap-3">
           {/* Bulk Action Toolbar */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "12px",
-              padding: "8px 12px",
-              backgroundColor: "#f8fafc",
-              borderRadius: "10px",
-              border: "1px solid #e2e8f0",
-            }}
-          >
+          <div className="flex items-center gap-3 px-3 py-2 bg-slate-50 dark:bg-gray-800/80 rounded-[10px] border border-slate-200 dark:border-slate-700">
             <input
               type="checkbox"
               aria-label="Select all questions on this page"
@@ -180,92 +133,50 @@ export default function QuestionDetailList({
                     : [],
                 )
               }
-              style={{
-                width: "16px",
-                height: "16px",
-                accentColor: "#6366f1",
-                cursor: "pointer",
-              }}
+              className="w-4 h-4 accent-indigo-500 cursor-pointer"
             />
-            <span
-              style={{
-                fontSize: "13px",
-                color: "#64748b",
-                fontWeight: 500,
-              }}
-            >
+            <span className="text-[13px] text-slate-500 dark:text-slate-400 font-medium">
               {selectedIds.length > 0
                 ? `${selectedIds.length} selected`
                 : "Select all"}
             </span>
             {selectedIds.length > 0 && (
-              <div
-                style={{
-                  marginLeft: "auto",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  flexWrap: "wrap",
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: "12px",
-                    color: "#64748b",
-                    fontWeight: 600,
-                  }}
-                >
+              <div className="ml-auto flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
                   Bulk Actions:
                 </span>
                 <button
                   type="button"
                   onClick={() => onBulkDifficulty?.("easy")}
-                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
                 >
                   Set Easy
                 </button>
                 <button
                   type="button"
                   onClick={() => onBulkDifficulty?.("medium")}
-                  className="px-2.5 py-1 text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors"
+                  className="px-2.5 py-1 text-xs font-semibold bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-700/50 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
                 >
                   Set Medium
                 </button>
                 <button
                   type="button"
                   onClick={() => onBulkDifficulty?.("hard")}
-                  className="px-2.5 py-1 text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors"
+                  className="px-2.5 py-1 text-xs font-semibold bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-700/50 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
                 >
                   Set Hard
                 </button>
                 <button
                   type="button"
                   onClick={onBulkDelete}
-                  style={{
-                    padding: "5px 12px",
-                    backgroundColor: "#ef4444",
-                    color: "white",
-                    border: "none",
-                    borderRadius: "8px",
-                    cursor: "pointer",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    fontFamily: "inherit",
-                    transition: "background-color 0.15s",
-                  }}
-                  onMouseEnter={(e) =>
-                    (e.currentTarget.style.backgroundColor = "#dc2626")
-                  }
-                  onMouseLeave={(e) =>
-                    (e.currentTarget.style.backgroundColor = "#ef4444")
-                  }
+                  className="px-3 py-[5px] bg-red-500 hover:bg-red-600 text-white border-0 rounded-lg cursor-pointer text-xs font-semibold transition-colors"
                 >
                   Delete ({selectedIds.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedIds?.([])}
-                  className="px-2 py-1 text-xs text-gray-500 hover:text-gray-700 font-medium"
+                  className="px-2 py-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 font-medium"
                 >
                   Clear
                 </button>
@@ -289,37 +200,11 @@ export default function QuestionDetailList({
             return (
               <div
                 key={q._id || q.id || idx}
-                style={{
-                  padding: "20px",
-                  backgroundColor: "#ffffff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "14px",
-                  transition: "border-color 0.15s",
-                }}
-                onMouseEnter={(e) =>
-                  (e.currentTarget.style.borderColor = "#cbd5e1")
-                }
-                onMouseLeave={(e) =>
-                  (e.currentTarget.style.borderColor = "#e2e8f0")
-                }
+                className="p-5 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 rounded-[14px] transition-colors"
               >
                 {/* Question header */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    marginBottom: "12px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
-                      flexWrap: "wrap",
-                    }}
-                  >
+                <div className="flex items-start justify-between mb-3">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     <input
                       type="checkbox"
                       aria-label={`Select question ${q._id || q.id}`}
@@ -333,27 +218,9 @@ export default function QuestionDetailList({
                             selectedIds.filter((id) => id !== qId),
                           );
                       }}
-                      style={{
-                        width: "16px",
-                        height: "16px",
-                        accentColor: "#6366f1",
-                        cursor: "pointer",
-                      }}
+                      className="w-4 h-4 accent-indigo-500 cursor-pointer"
                     />
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        width: "28px",
-                        height: "28px",
-                        borderRadius: "8px",
-                        backgroundColor: "#eef2ff",
-                        color: "#6366f1",
-                        fontSize: "13px",
-                        fontWeight: 700,
-                      }}
-                    >
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 text-indigo-500 dark:text-indigo-300 text-[13px] font-bold">
                       {actualIdx + 1}
                     </span>
                     <Badge variant="info">{type.label}</Badge>
@@ -362,10 +229,12 @@ export default function QuestionDetailList({
                     </Badge>
                     <Badge className={status.color}>{status.label}</Badge>
                     {q.marks && (
-                      <span style={{ fontSize: "12px", color: "#64748b" }}>
-                        <strong style={{ color: "#059669" }}>+{q.marks}</strong>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          +{q.marks}
+                        </strong>
                         {q.negativeMarks > 0 && (
-                          <span style={{ color: "#dc2626" }}>
+                          <span className="text-red-600 dark:text-red-400">
                             {" "}
                             / -{q.negativeMarks}
                           </span>
@@ -373,133 +242,57 @@ export default function QuestionDetailList({
                       </span>
                     )}
                   </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px",
-                      flexShrink: 0,
-                    }}
-                  >
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => onQuestionPreview?.(q)}
-                      style={{
-                        padding: "6px",
-                        backgroundColor: "transparent",
-                        border: "none",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        color: "#94a3b8",
-                        transition: "all 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = "#ecfdf5";
-                        e.currentTarget.style.color = "#10b981";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = "transparent";
-                        e.currentTarget.style.color = "#94a3b8";
-                      }}
+                      className="p-1.5 bg-transparent border-0 rounded-md cursor-pointer text-slate-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 hover:text-emerald-500 dark:hover:text-emerald-400 transition-all"
                       title="Preview"
                       aria-label="Preview question"
                     >
-                      <Eye style={{ width: "16px", height: "16px" }} />
+                      <Eye className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onEditQuestion?.(q)}
-                      style={{
-                        padding: "6px",
-                        backgroundColor: "transparent",
-                        border: "none",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        color: "#94a3b8",
-                        transition: "all 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = "#eef2ff";
-                        e.currentTarget.style.color = "#6366f1";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = "transparent";
-                        e.currentTarget.style.color = "#94a3b8";
-                      }}
+                      className="p-1.5 bg-transparent border-0 rounded-md cursor-pointer text-slate-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:text-indigo-500 dark:hover:text-indigo-400 transition-all"
                       title="Edit"
                       aria-label="Edit question"
                     >
-                      <Edit2 style={{ width: "16px", height: "16px" }} />
+                      <Edit2 className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onToggleStatus?.(q)}
-                      style={{
-                        padding: "6px",
-                        backgroundColor: "transparent",
-                        border: "none",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        color: "#94a3b8",
-                        transition: "all 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = "#f0fdf4";
-                        e.currentTarget.style.color = "#16a34a";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = "transparent";
-                        e.currentTarget.style.color = "#94a3b8";
-                      }}
+                      className="p-1.5 bg-transparent border-0 rounded-md cursor-pointer text-slate-400 hover:bg-green-50 dark:hover:bg-green-900/30 hover:text-green-600 dark:hover:text-green-400 transition-all"
                       title={q.status === "active" ? "Deactivate" : "Activate"}
                       aria-label={
                         q.status === "active" ? "Deactivate" : "Activate"
                       }
                     >
                       {q.status === "active" ? (
-                        <X style={{ width: "16px", height: "16px" }} />
+                        <X className="w-4 h-4" />
                       ) : (
-                        <CheckCircle
-                          style={{ width: "16px", height: "16px" }}
-                        />
+                        <CheckCircle className="w-4 h-4" />
                       )}
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteQuestion?.(q._id || q.id)}
-                      style={{
-                        padding: "6px",
-                        backgroundColor: "transparent",
-                        border: "none",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        color: "#94a3b8",
-                        transition: "all 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = "#fef2f2";
-                        e.currentTarget.style.color = "#dc2626";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = "transparent";
-                        e.currentTarget.style.color = "#94a3b8";
-                      }}
+                      className="p-1.5 bg-transparent border-0 rounded-md cursor-pointer text-slate-400 hover:bg-red-50 dark:hover:bg-red-900/30 hover:text-red-600 dark:hover:text-red-400 transition-all"
                       title="Delete"
                       aria-label="Delete question"
                     >
-                      <Trash2 style={{ width: "16px", height: "16px" }} />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
 
                 {/* Question text with MathRenderer */}
                 <div
-                  style={{
-                    fontSize: "15px",
-                    color: "#1e293b",
-                    lineHeight: 1.6,
-                    marginBottom: q.options?.length > 0 ? "16px" : "0",
-                  }}
+                  className={`text-[15px] text-slate-900 dark:text-slate-100 leading-relaxed ${
+                    q.options?.length > 0 ? "mb-4" : "mb-0"
+                  }`}
                 >
                   <MathRenderer content={q.questionText} />
                 </div>
@@ -507,13 +300,9 @@ export default function QuestionDetailList({
                 {/* Options */}
                 {q.options?.length > 0 && (
                   <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "repeat(auto-fit, minmax(240px, 1fr))",
-                      gap: "8px",
-                      marginBottom: q.explanation ? "14px" : "0",
-                    }}
+                    className={`grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2 ${
+                      q.explanation ? "mb-3.5" : "mb-0"
+                    }`}
                   >
                     {q.options.map((opt, oi) => {
                       const isCorrect = Array.isArray(q.correctOption)
@@ -526,34 +315,18 @@ export default function QuestionDetailList({
                       return (
                         <div
                           key={oi}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "10px",
-                            padding: "10px 14px",
-                            borderRadius: "10px",
-                            border: `1px solid ${isCorrect ? "#86efac" : "#f1f5f9"}`,
-                            backgroundColor: isCorrect ? "#f0fdf4" : "#f8fafc",
-                            fontSize: "14px",
-                            color: isCorrect ? "#166534" : "#475569",
-                          }}
+                          className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-[10px] border text-sm ${
+                            isCorrect
+                              ? "border-green-300 dark:border-green-700/70 bg-green-50 dark:bg-green-900/25 text-green-800 dark:text-green-300"
+                              : "border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-gray-900/60 text-slate-600 dark:text-slate-300"
+                          }`}
                         >
                           <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: "24px",
-                              height: "24px",
-                              borderRadius: "50%",
-                              backgroundColor: isCorrect
-                                ? "#22c55e"
-                                : "#e2e8f0",
-                              color: isCorrect ? "#fff" : "#64748b",
-                              fontSize: "12px",
-                              fontWeight: 700,
-                              flexShrink: 0,
-                            }}
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold shrink-0 ${
+                              isCorrect
+                                ? "bg-green-500 text-white"
+                                : "bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300"
+                            }`}
                           >
                             {isCorrect ? "✓" : LETTERS[oi]}
                           </span>
@@ -566,27 +339,8 @@ export default function QuestionDetailList({
 
                 {/* Explanation */}
                 {q.explanation && (
-                  <div
-                    style={{
-                      padding: "12px 16px",
-                      backgroundColor: "#fffbeb",
-                      border: "1px solid #fde68a",
-                      borderRadius: "10px",
-                      fontSize: "13px",
-                      color: "#92400e",
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    <strong
-                      style={{
-                        display: "block",
-                        marginBottom: "4px",
-                        fontSize: "11px",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.5px",
-                        color: "#b45309",
-                      }}
-                    >
+                  <div className="px-4 py-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 rounded-[10px] text-[13px] text-amber-800 dark:text-amber-200 leading-normal">
+                    <strong className="block mb-1 text-[11px] uppercase tracking-[0.5px] text-amber-700 dark:text-amber-400">
                       Solution Explanation:
                     </strong>
                     <MathRenderer content={q.explanation} />
@@ -595,56 +349,21 @@ export default function QuestionDetailList({
 
                 {/* Tags & Metadata footer */}
                 {(q.subject || q.tags?.length > 0) && (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      marginTop: "14px",
-                      paddingTop: "12px",
-                      borderTop: "1px solid #f1f5f9",
-                      flexWrap: "wrap",
-                    }}
-                  >
+                  <div className="flex items-center gap-2 mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-700 flex-wrap">
                     {q.subject && (
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          padding: "3px 8px",
-                          backgroundColor: "#f5f3ff",
-                          color: "#7c3aed",
-                          borderRadius: "6px",
-                        }}
-                      >
+                      <span className="text-[11px] font-semibold px-2 py-[3px] bg-violet-50 dark:bg-violet-900/30 text-violet-600 dark:text-violet-300 rounded-md">
                         {q.subjectName || q.subject}
                       </span>
                     )}
                     {q.chapter && (
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: 500,
-                          padding: "3px 8px",
-                          backgroundColor: "#f1f5f9",
-                          color: "#64748b",
-                          borderRadius: "6px",
-                        }}
-                      >
+                      <span className="text-[11px] font-medium px-2 py-[3px] bg-slate-100 dark:bg-slate-700/70 text-slate-500 dark:text-slate-300 rounded-md">
                         {q.chapter}
                       </span>
                     )}
                     {q.tags?.map((tag, ti) => (
                       <span
                         key={ti}
-                        style={{
-                          fontSize: "11px",
-                          fontWeight: 500,
-                          padding: "3px 8px",
-                          backgroundColor: "#f1f5f9",
-                          color: "#64748b",
-                          borderRadius: "6px",
-                        }}
+                        className="text-[11px] font-medium px-2 py-[3px] bg-slate-100 dark:bg-slate-700/70 text-slate-500 dark:text-slate-300 rounded-md"
                       >
                         #{tag}
                       </span>
@@ -657,19 +376,8 @@ export default function QuestionDetailList({
 
           {/* Pagination */}
           {totalPages > 1 && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginTop: "20px",
-                padding: "16px",
-                backgroundColor: "#f8fafc",
-                borderRadius: "12px",
-                border: "1px solid #e2e8f0",
-              }}
-            >
-              <span style={{ fontSize: "13px", color: "#64748b" }}>
+            <div className="flex items-center justify-between mt-5 p-4 bg-slate-50 dark:bg-gray-800/80 rounded-xl border border-slate-200 dark:border-slate-700">
+              <span className="text-[13px] text-slate-500 dark:text-slate-400">
                 Showing {(currentPage - 1) * questionsPerPage + 1} -{" "}
                 {Math.min(
                   currentPage * questionsPerPage,
@@ -677,21 +385,12 @@ export default function QuestionDetailList({
                 )}{" "}
                 of {filteredTestQuestions.length} questions
               </span>
-              <div style={{ display: "flex", gap: "4px" }}>
+              <div className="flex gap-1">
                 <button
                   type="button"
                   onClick={() => setCurrentPage?.(1)}
                   disabled={currentPage === 1}
-                  style={{
-                    padding: "6px 12px",
-                    backgroundColor: "#fff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "6px",
-                    cursor: currentPage === 1 ? "not-allowed" : "pointer",
-                    opacity: currentPage === 1 ? 0.5 : 1,
-                    fontSize: "13px",
-                    color: "#374151",
-                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 rounded-md text-[13px] text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   First
                 </button>
@@ -699,16 +398,7 @@ export default function QuestionDetailList({
                   type="button"
                   onClick={() => setCurrentPage?.((p) => Math.max(1, p - 1))}
                   disabled={currentPage === 1}
-                  style={{
-                    padding: "6px 12px",
-                    backgroundColor: "#fff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "6px",
-                    cursor: currentPage === 1 ? "not-allowed" : "pointer",
-                    opacity: currentPage === 1 ? 0.5 : 1,
-                    fontSize: "13px",
-                    color: "#374151",
-                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 rounded-md text-[13px] text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   Previous
                 </button>
@@ -728,18 +418,11 @@ export default function QuestionDetailList({
                       key={pageNum}
                       type="button"
                       onClick={() => setCurrentPage?.(pageNum)}
-                      style={{
-                        width: "32px",
-                        height: "32px",
-                        backgroundColor:
-                          currentPage === pageNum ? "#6366f1" : "#fff",
-                        border: "1px solid #e2e8f0",
-                        borderRadius: "6px",
-                        cursor: "pointer",
-                        fontSize: "13px",
-                        fontWeight: currentPage === pageNum ? 700 : 500,
-                        color: currentPage === pageNum ? "#fff" : "#374151",
-                      }}
+                      className={`w-8 h-8 border rounded-md cursor-pointer text-[13px] transition-colors ${
+                        currentPage === pageNum
+                          ? "bg-indigo-500 border-indigo-500 font-bold text-white"
+                          : "bg-white dark:bg-gray-800 border-slate-200 dark:border-slate-700 font-medium text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700"
+                      }`}
                     >
                       {pageNum}
                     </button>
@@ -751,17 +434,7 @@ export default function QuestionDetailList({
                     setCurrentPage?.((p) => Math.min(totalPages, p + 1))
                   }
                   disabled={currentPage === totalPages}
-                  style={{
-                    padding: "6px 12px",
-                    backgroundColor: "#fff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "6px",
-                    cursor:
-                      currentPage === totalPages ? "not-allowed" : "pointer",
-                    opacity: currentPage === totalPages ? 0.5 : 1,
-                    fontSize: "13px",
-                    color: "#374151",
-                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 rounded-md text-[13px] text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   Next
                 </button>
@@ -769,17 +442,7 @@ export default function QuestionDetailList({
                   type="button"
                   onClick={() => setCurrentPage?.(totalPages)}
                   disabled={currentPage === totalPages}
-                  style={{
-                    padding: "6px 12px",
-                    backgroundColor: "#fff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "6px",
-                    cursor:
-                      currentPage === totalPages ? "not-allowed" : "pointer",
-                    opacity: currentPage === totalPages ? 0.5 : 1,
-                    fontSize: "13px",
-                    color: "#374151",
-                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 rounded-md text-[13px] text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer transition-colors"
                 >
                   Last
                 </button>

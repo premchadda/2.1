@@ -328,7 +328,7 @@ jobs:
     name: Build All
     runs-on: ubuntu-latest
     if: ${{ always() }}
-    needs: [build, lint, test, repository-checks, test-migrations, sast-codeql, sast-semgrep, data-guard, docker-scan, k6-smoke]
+    needs: [build, lint, test, tear-pbt, tear-mbt, repository-checks, test-migrations, sast-codeql, sast-semgrep, data-guard, docker-scan, k6-smoke]
     steps:
       - name: Require every verification result
         env:

@@ -25,8 +25,10 @@ function startSubjectsFetch() {
     inFlightPromise = adminAPI.apiClient
       .get("/admin/subjects")
       .then((res) => {
-        const data = res.data?.success ? res.data.data : [];
-        const mapped = toSubjectList(data);
+        if (res.data?.success !== true || !Array.isArray(res.data?.data)) {
+          throw new Error(res.data?.message || "Failed to load subjects");
+        }
+        const mapped = toSubjectList(res.data.data);
         cachedSubjects = mapped;
         lastFetchedAt = Date.now();
         return mapped;

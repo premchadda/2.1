@@ -1,6 +1,8 @@
 -- Migration 157: Add missing supporting B-Tree indexes on foreign keys (PERF-01)
 -- Eliminates sequential scans during parent deletions and updates.
 
+SET LOCAL lock_timeout = '5s';
+
 CREATE INDEX IF NOT EXISTS idx_backups_created_by ON public."backups" ("created_by");
 CREATE INDEX IF NOT EXISTS idx_blogs_author_id ON public."blogs" ("author_id");
 CREATE INDEX IF NOT EXISTS idx_coupons_deleted_by ON public."coupons" ("deleted_by");

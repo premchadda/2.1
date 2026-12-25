@@ -3,11 +3,19 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import {
   parsePagination,
   paginateResponse,
-  invalidateStudyCaches,
+  invalidateStudyCaches as invalidateBaseStudyCaches,
 } from "./admin-helpers.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
+
+const invalidateStudyCaches = async () => {
+  await Promise.allSettled([
+    invalidateBaseStudyCaches(),
+    invalidateResponseCache("public-search-v2"),
+  ]).catch(() => {});
+};
 
 const router = express.Router();
 

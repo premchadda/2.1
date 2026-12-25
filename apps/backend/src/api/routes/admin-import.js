@@ -28,6 +28,7 @@ import { sendError } from "../../shared/utils/sendResponse.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { invalidatePracticeCaches } from "../../utils/cache.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const invalidateImportCaches = async () => {
@@ -35,8 +36,9 @@ const invalidateImportCaches = async () => {
     invalidateResponseCache("admin-questions-stats"),
     invalidateResponseCache("admin-tests-list"),
     invalidateResponseCache("tests-list-v2"),
+    invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     invalidatePracticeCaches(),
-  ]);
+  ]).catch(() => {});
 };
 
 const router = express.Router();

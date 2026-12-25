@@ -32,6 +32,10 @@ import {
   isAttemptAnswerBlank,
   matchesTypedAnswer,
 } from "../../shared/utils/attemptAnswers.js";
+import {
+  readReviewNavigation,
+  withResultAttempt,
+} from "../../shared/utils/resultNavigation.js";
 
 function extractOptionText(option) {
   if (option === null || option === undefined) return "";
@@ -261,7 +265,11 @@ export default function TestReview() {
   const location = useLocation();
   const { testId, seriesSlug } = useParams();
   const seriesId = seriesSlug || location.state?.seriesId || "pyp";
-  const attemptId = location.state?.attemptId || null;
+  const reviewNav = useMemo(
+    () => readReviewNavigation(location.search, location.state),
+    [location.search, location.state],
+  );
+  const attemptId = reviewNav.attemptId;
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [showPalette, setShowPalette] = useState(false);
   const [testData, setTestData] = useState(null);
@@ -297,11 +305,17 @@ export default function TestReview() {
         return;
       }
 
+      if (reviewNav.invalid) {
+        setError("Invalid attempt reference.");
+        setLoading(false);
+        return;
+      }
+
       if (testId) {
         try {
           const endpoint = attemptId
-            ? `/api/tests/${testId}/result/${attemptId}`
-            : `/api/tests/${testId}/result`;
+            ? `/api/tests/${encodeURIComponent(testId)}/result/${encodeURIComponent(attemptId)}`
+            : `/api/tests/${encodeURIComponent(testId)}/result`;
           const response = await apiClient.get(endpoint, {
             signal: controller.signal,
           });
@@ -421,7 +435,7 @@ export default function TestReview() {
 
     fetchTestData();
     return () => controller.abort();
-  }, [location, navigate, testId, attemptId]);
+  }, [location, navigate, testId, attemptId, reviewNav.invalid]);
 
   const questions = useMemo(() => testData?.questions || [], [testData]);
   const userAnswers = useMemo(() => testData?.userAnswers || [], [testData]);
@@ -1007,9 +1021,15 @@ export default function TestReview() {
             <button
               onClick={() => {
                 if (seriesId && testId) {
-                  navigate(`/${seriesId}/tests/${testId}/result`, {
-                    state: { attemptId },
-                  });
+                  navigate(
+                    withResultAttempt(
+                      `/${encodeURIComponent(seriesId)}/tests/${encodeURIComponent(testId)}/result`,
+                      attemptId,
+                    ),
+                    {
+                      state: { attemptId },
+                    },
+                  );
                 } else {
                   navigate(-1);
                 }
@@ -1085,12 +1105,12 @@ export default function TestReview() {
           </div>
 
           <div className="flex items-center gap-2">
-            {userAnswers.some(
-              (a) =>
-                !a.isCorrect &&
-                a.selectedOption !== null &&
-                a.selectedOption !== undefined,
-            ) && (
+            {userAnswers.some((a) => {
+              const q = questions.find(
+                (item) => String(item.id || item._id) === String(a.questionId),
+              );
+              return !a.isCorrect && !isReviewEntrySkipped(a, q);
+            }) && (
               <button
                 onClick={() =>
                   navigate(`/practice?mode=mistakes&testId=${testId}`)
@@ -1451,9 +1471,23 @@ export default function TestReview() {
                       return (
                         <div
                           key={index}
+                          role={interactiveMode ? "radio" : undefined}
+                          aria-checked={
+                            interactiveMode ? isCurrentReSolve : undefined
+                          }
+                          tabIndex={interactiveMode ? 0 : undefined}
                           onClick={() =>
                             interactiveMode && handleReSolveOption(index)
                           }
+                          onKeyDown={(e) => {
+                            if (
+                              interactiveMode &&
+                              (e.key === "Enter" || e.key === " ")
+                            ) {
+                              e.preventDefault();
+                              handleReSolveOption(index);
+                            }
+                          }}
                           className={`p-4 rounded-2xl border-2 ${optionClass} transition-all relative ${
                             interactiveMode
                               ? "cursor-pointer active:scale-[0.99]"

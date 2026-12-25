@@ -23,7 +23,14 @@ import {
   recalculateDailyLeaderboard,
   recalculateWeeklyLeaderboard,
 } from "../../services/core/leaderboardService.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
+
+const invalidateLeaderboardCaches = () => {
+  Promise.allSettled([
+    invalidateResponseCache("intelligence-leaderboard"),
+  ]).catch(() => {});
+};
 
 const router = express.Router();
 const leaderboardResetLimiter = createRateLimiter("strict");
@@ -233,6 +240,7 @@ router.post("/", async (req, res) => {
       created_by: req.user.id,
     });
 
+    invalidateLeaderboardCaches();
     res.status(201).json({
       success: true,
       data: newLeaderboard,
@@ -314,6 +322,7 @@ router.put("/:id", async (req, res) => {
 
     const updated = await dbHelpers.updateById("leaderboards", id, updateData);
 
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       data: updated,
@@ -343,6 +352,7 @@ router.delete("/:id", async (req, res) => {
 
     await dbHelpers.softDelete("leaderboards", id, req.user.id);
 
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       message: "Leaderboard moved to trash",
@@ -362,6 +372,7 @@ router.post("/recalculate/daily", async (req, res) => {
     const result = await recalculateDailyLeaderboard(
       req.body?.date ? new Date(req.body.date) : new Date(),
     );
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       data: result,
@@ -382,6 +393,7 @@ router.post("/recalculate/weekly", async (req, res) => {
     const result = await recalculateWeeklyLeaderboard(
       req.body?.date ? new Date(req.body.date) : new Date(),
     );
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       data: result,
@@ -509,6 +521,7 @@ router.post("/:id/recalculate", async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
 
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       data: updated,
@@ -544,6 +557,7 @@ router.post("/:id/reset", leaderboardResetLimiter, async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
 
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       message: "Leaderboard reset successfully",
@@ -576,6 +590,7 @@ router.post("/:id/archive", async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
 
+    invalidateLeaderboardCaches();
     res.json({
       success: true,
       message:

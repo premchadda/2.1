@@ -1,14 +1,25 @@
 import { useState, useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Search,
   BookOpen,
   FileText,
-  Video,
+  GraduationCap,
   User,
   ArrowRight,
 } from "lucide-react";
 import { api } from "../../shared/lib/dataService.js";
+
+const buildResultPath = (categoryKey, item) => {
+  if (item?.path) return item.path;
+  const slugOrId = encodeURIComponent(String(item?.slug || item?.id || ""));
+  if (!slugOrId) return "#";
+  if (categoryKey === "series") return `/test-series/${slugOrId}`;
+  if (categoryKey === "tests") return `/test/${slugOrId}/instructions`;
+  if (categoryKey === "exams") return `/exams/${slugOrId}`;
+  if (categoryKey === "studyMaterials") return `/study-material/${slugOrId}`;
+  return "#";
+};
 
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -17,12 +28,14 @@ export default function SearchPage() {
   const [results, setResults] = useState({
     tests: [],
     series: [],
+    exams: [],
     studyMaterials: [],
-    videos: [],
   });
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState(null);
 
   useEffect(() => {
+    setSearchQuery(query);
     if (query) {
       const controller = new AbortController();
       performSearch(query, controller.signal);
@@ -33,38 +46,42 @@ export default function SearchPage() {
   const performSearch = async (q, signal) => {
     if (!q.trim()) return;
     setLoading(true);
+    setSearchError(null);
     try {
-      // Try API first
-      try {
-        const response = await api.get(
-          `/api/search?q=${encodeURIComponent(q)}`,
-          { signal },
+      const response = await api.get(`/api/search?q=${encodeURIComponent(q)}`, {
+        signal,
+      });
+      if (signal?.aborted) return;
+      if (response.data?.success) {
+        const d = response.data.data || {};
+        setResults({
+          tests: Array.isArray(d.tests) ? d.tests : [],
+          series: Array.isArray(d.series) ? d.series : [],
+          exams: Array.isArray(d.exams) ? d.exams : [],
+          studyMaterials: Array.isArray(d.studyMaterials)
+            ? d.studyMaterials
+            : [],
+        });
+      } else {
+        setSearchError(
+          response.data?.message || "Search failed. Please retry.",
         );
-        if (signal?.aborted) return;
-        if (response.data.success) {
-          setResults(
-            response.data.data || {
-              tests: [],
-              series: [],
-              studyMaterials: [],
-              videos: [],
-            },
-          );
-        }
-      } catch {
-        // Fallback to empty if no API
-        if (signal?.aborted) return;
-        setResults({ tests: [], series: [], studyMaterials: [], videos: [] });
+        setResults({ tests: [], series: [], exams: [], studyMaterials: [] });
       }
+    } catch (err) {
+      if (signal?.aborted) return;
+      setSearchError(err?.message || "Search failed. Please retry.");
+      setResults({ tests: [], series: [], exams: [], studyMaterials: [] });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
   const handleSearch = (e) => {
     e.preventDefault();
-    setSearchParams({ q: searchQuery });
-    performSearch(searchQuery);
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    setSearchParams({ q: trimmed });
   };
 
   const categories = [
@@ -81,16 +98,16 @@ export default function SearchPage() {
       color: "bg-green-100 text-green-600",
     },
     {
+      key: "exams",
+      label: "Exams",
+      icon: GraduationCap,
+      color: "bg-purple-100 text-purple-600",
+    },
+    {
       key: "studyMaterials",
       label: "Study Materials",
       icon: FileText,
       color: "bg-blue-100 text-blue-600",
-    },
-    {
-      key: "videos",
-      label: "Videos",
-      icon: Video,
-      color: "bg-red-100 text-red-600",
     },
   ];
 
@@ -215,10 +232,21 @@ export default function SearchPage() {
         {!loading && query && (
           <div>
             <p className="text-gray-600 mb-6">
-              {hasResults
-                ? `Results for "${query}"`
-                : `No results found for "${query}"`}
+              {searchError
+                ? `Could not load results for "${query}"`
+                : hasResults
+                  ? `Results for "${query}"`
+                  : `No results found for "${query}"`}
             </p>
+
+            {searchError && (
+              <div
+                role="alert"
+                className="bg-red-50 text-red-700 border border-red-200 p-4 rounded-lg text-sm mb-6"
+              >
+                {searchError}
+              </div>
+            )}
 
             {categories.map((cat) => {
               const items = results[cat.key] || [];
@@ -235,15 +263,15 @@ export default function SearchPage() {
 
                   <div className="space-y-3">
                     {items.map((item, idx) => (
-                      <a
-                        key={idx}
-                        href={item.path || `#`}
+                      <Link
+                        key={item.id || item.slug || idx}
+                        to={buildResultPath(cat.key, item)}
                         className="block bg-white p-4 rounded-lg shadow-sm hover:shadow-md transition-shadow border border-gray-100"
                       >
                         <div className="flex items-center justify-between">
                           <div>
                             <h3 className="font-medium text-gray-900">
-                              {item.title}
+                              {item.title || item.fullName || item.name}
                             </h3>
                             {item.description && (
                               <p className="text-sm text-gray-500 mt-1 line-clamp-2">
@@ -253,7 +281,7 @@ export default function SearchPage() {
                           </div>
                           <ArrowRight className="w-5 h-5 text-gray-400" />
                         </div>
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 </div>
@@ -261,7 +289,7 @@ export default function SearchPage() {
             })}
 
             {/* No Results */}
-            {!hasResults && (
+            {!hasResults && !searchError && (
               <div className="text-center py-8 bg-white rounded-xl">
                 <Search className="w-16 h-16 text-gray-300 mx-auto mb-4" />
                 <h3 className="text-lg font-medium text-gray-900 mb-2">

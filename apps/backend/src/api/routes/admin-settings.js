@@ -137,11 +137,12 @@ router.put(
 
     const { saveSettings } = await import("../../services/SettingsService.js");
     const updated = await saveSettings(allowedSettings);
-    await Promise.all([
+    await Promise.allSettled([
       invalidateResponseCache("public-settings"),
       invalidateResponseCache("site-settings"),
       invalidateResponseCache("admin-settings"),
-    ]);
+      invalidateResponseCache("public-stats-v2"),
+    ]).catch(() => {});
     if (updated && updated.smtpPassword) {
       updated.smtpPassword = "••••••••";
     }

@@ -141,42 +141,80 @@ export const monitoringMiddleware = (req, res, next) => {
 
   // Track by path (simplified - remove query params and IDs)
   const requestPath = req.originalUrl || req.url || req.path;
-  const path = requestPath
+  const normalizedPath = requestPath
     .split("?")[0]
     .replace(/\/[a-f0-9-]+/gi, "/:id")
     .replace(/\/\d+/g, "/:id");
-  trackBounded(memoryMetrics.requests.byPath, path, MAX_TRACKED_PATHS);
+  const pathBucketKey =
+    memoryMetrics.requests.byPath[normalizedPath] === undefined &&
+    Object.keys(memoryMetrics.requests.byPath).length >= MAX_TRACKED_PATHS
+      ? "__other__"
+      : normalizedPath;
+  trackBounded(
+    memoryMetrics.requests.byPath,
+    normalizedPath,
+    MAX_TRACKED_PATHS,
+  );
 
-  // Async Redis updates (fire and forget — incrementRedisCounter never rejects)
-  incrementRedisCounter(REDIS_KEYS.REQUESTS_TOTAL);
-  incrementRedisCounter(`${REDIS_KEYS.REQUESTS_BY_METHOD}${method}`);
-  incrementRedisCounter(`${REDIS_KEYS.REQUESTS_BY_PATH}${path}`);
-
-  // Hook into response finish
-  res.on("finish", async () => {
+  // Hook into response finish — batch all Redis metrics into 1 pipeline round-trip
+  res.on("finish", () => {
     const duration = Date.now() - startTime;
-    // Track response time
-    recordResponseTime(duration);
-
-    // Track by status code
     const status = res.statusCode;
+
+    // Update in-memory fallback metrics
+    memoryMetrics.responseTimes.push(duration);
+    if (memoryMetrics.responseTimes.length > MAX_RESPONSE_SAMPLES) {
+      memoryMetrics.responseTimes.shift();
+    }
     trackBounded(
       memoryMetrics.requests.byStatus,
       String(status),
       MAX_TRACKED_STATUSES,
     );
-
-    // Track errors
     if (status >= 400) {
       memoryMetrics.requests.errors++;
-      incrementRedisCounter(REDIS_KEYS.REQUESTS_ERRORS);
     }
-
-    // Track status in Redis
-    incrementRedisCounter(`${REDIS_KEYS.REQUESTS_BY_STATUS}${status}`);
-
-    // Decrease active connections
     memoryMetrics.activeConnections--;
+
+    // Batch all Redis updates into a single pipeline round-trip (vs 6-7 sequential commands)
+    const redis = getRedis();
+    if (redis) {
+      try {
+        if (typeof redis.pipeline === "function") {
+          const timestamp = Date.now();
+          const pipe = redis.pipeline();
+          pipe.incrby(REDIS_KEYS.REQUESTS_TOTAL, 1);
+          pipe.incrby(`${REDIS_KEYS.REQUESTS_BY_METHOD}${method}`, 1);
+          pipe.incrby(`${REDIS_KEYS.REQUESTS_BY_PATH}${pathBucketKey}`, 1);
+          pipe.incrby(`${REDIS_KEYS.REQUESTS_BY_STATUS}${status}`, 1);
+          if (status >= 400) {
+            pipe.incrby(REDIS_KEYS.REQUESTS_ERRORS, 1);
+          }
+          pipe.zadd(
+            REDIS_KEYS.RESPONSE_TIMES,
+            timestamp,
+            `${timestamp}:${duration}`,
+          );
+          pipe.zremrangebyrank(
+            REDIS_KEYS.RESPONSE_TIMES,
+            0,
+            -(MAX_RESPONSE_SAMPLES + 1),
+          );
+          Promise.resolve(pipe.exec()).catch(() => {});
+        } else {
+          incrementRedisCounter(REDIS_KEYS.REQUESTS_TOTAL);
+          incrementRedisCounter(`${REDIS_KEYS.REQUESTS_BY_METHOD}${method}`);
+          incrementRedisCounter(
+            `${REDIS_KEYS.REQUESTS_BY_PATH}${pathBucketKey}`,
+          );
+          incrementRedisCounter(`${REDIS_KEYS.REQUESTS_BY_STATUS}${status}`);
+          if (status >= 400) incrementRedisCounter(REDIS_KEYS.REQUESTS_ERRORS);
+          recordResponseTime(duration);
+        }
+      } catch {
+        // Silent fail for metrics - don't break the request
+      }
+    }
 
     // Development access logs already flag slow requests on the same line.
     if (

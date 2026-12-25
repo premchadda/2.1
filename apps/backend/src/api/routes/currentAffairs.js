@@ -165,6 +165,30 @@ router.post("/:id/quiz/attempt", protect, async (req, res) => {
     let correctCount = 0;
     const questionResults = [];
 
+    const normalizeChoice = (value, options) => {
+      if (value === null || value === undefined || value === "") return null;
+      const list = Array.isArray(options) ? options : [];
+      const raw = String(value).trim();
+      const upper = raw.toUpperCase();
+      if (/^[0-9]+$/.test(raw)) {
+        const idx = Number.parseInt(raw, 10);
+        if (idx >= 0 && idx < list.length) return idx;
+      }
+      if (/^[A-H]$/.test(upper)) {
+        const idx = upper.charCodeAt(0) - 65;
+        if (idx >= 0 && idx < list.length) return idx;
+      }
+      const lower = raw.toLowerCase();
+      const matchedIdx = list.findIndex((opt) => {
+        const text =
+          typeof opt === "object" && opt !== null
+            ? String(opt.text ?? opt.en ?? opt.label ?? opt.value ?? "")
+            : String(opt ?? "");
+        return text.trim().toLowerCase() === lower;
+      });
+      return matchedIdx >= 0 ? matchedIdx : lower;
+    };
+
     questions.forEach((question, index) => {
       const expected =
         question?.correctAnswer ??
@@ -174,7 +198,9 @@ router.post("/:id/quiz/attempt", protect, async (req, res) => {
       const given = Array.isArray(answers)
         ? answers[index]
         : (answers?.[index] ?? answers?.[question?.id]);
-      const isCorrect = expected !== undefined && given === expected;
+      const normExpected = normalizeChoice(expected, question?.options);
+      const normGiven = normalizeChoice(given, question?.options);
+      const isCorrect = normExpected !== null && normGiven === normExpected;
       if (isCorrect) correctCount++;
       questionResults.push({
         questionId: question?.id ?? index + 1,

@@ -16,7 +16,22 @@ import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+
+const invalidateTestSeriesCaches = async (extraTags = []) => {
+  await Promise.allSettled([
+    invalidateResponseCache("admin-test-series-list"),
+    invalidateResponseCache("series-list-v2"),
+    invalidateResponseCache("series-detail"),
+    invalidateResponseCache("res:public:test-series:"),
+    invalidateResponseCache("public-stats-v2"),
+    invalidateResponseCache("public-search-v2"),
+    invalidateResponseCache("admin-recent-activity"),
+    invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
+    ...extraTags.map((tag) => invalidateResponseCache(tag)),
+  ]).catch(() => {});
+};
 
 const attachTestBannerUrls = async (seriesList) => {
   return seriesList.map((s) => ({
@@ -514,11 +529,7 @@ router.post(
     }
 
     const newSeries = await dbHelpers.insertOne("testSeries", payload);
-    await Promise.allSettled([
-      invalidateResponseCache("admin-test-series-list"),
-      invalidateResponseCache("series-list-v2"),
-      invalidateResponseCache("series-detail"),
-    ]);
+    await invalidateTestSeriesCaches();
     res.status(201).json({ success: true, data: newSeries });
   }),
 );
@@ -653,11 +664,7 @@ router.put(
       series._id || series.id,
       payload,
     );
-    await Promise.allSettled([
-      invalidateResponseCache("admin-test-series-list"),
-      invalidateResponseCache("series-list-v2"),
-      invalidateResponseCache("series-detail"),
-    ]);
+    await invalidateTestSeriesCaches();
     res.json({ success: true, data: updated });
   }),
 );
@@ -699,13 +706,12 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Test series not found" });
     }
-    await Promise.allSettled([
-      invalidateResponseCache("admin-test-series-list"),
-      invalidateResponseCache("admin-tests-orphaned"),
-      invalidateResponseCache("admin-tests-list"),
-      invalidateResponseCache("tests-list-v2"),
-      invalidateResponseCache("tests-tag-v2"),
-      invalidateResponseCache("tests-series-v3"),
+    await invalidateTestSeriesCaches([
+      "admin-tests-orphaned",
+      "admin-tests-list",
+      "tests-list-v2",
+      "tests-tag-v2",
+      "tests-series-v3",
     ]);
     res.json({ success: true, message: "Test series deleted" });
   }),
@@ -776,8 +782,7 @@ router.post(
       }
     }
 
-    if (inserted.length > 0)
-      await invalidateResponseCache("admin-test-series-list");
+    if (inserted.length > 0) await invalidateTestSeriesCaches();
     res.status(201).json({
       success: true,
       data: inserted,

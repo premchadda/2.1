@@ -9,7 +9,10 @@ import {
   admin,
   invalidateUserCache,
 } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
@@ -550,6 +553,10 @@ router.post(
     } catch (auditError) {
       logger.error("Audit log insert failed:", auditError);
     }
+
+    Promise.allSettled([invalidateResponseCache("admin-payment-stats")]).catch(
+      () => {},
+    );
 
     res.json({ success: true, data: updated });
   }),

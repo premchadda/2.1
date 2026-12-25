@@ -14,6 +14,9 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const MAX_CONCURRENT_PDFS = 2;
+let activePdfJobs = 0;
+
 export const pdfProcessor = {
   /**
    * Process and extract text from a file buffer (gracefully handling plain text or PDF format)
@@ -30,7 +33,11 @@ export const pdfProcessor = {
       const isPdf = buffer.slice(0, 4).toString() === "%PDF";
 
       if (isPdf) {
-        // PDF text extraction using PyMuPDF4LLM
+        if (activePdfJobs >= MAX_CONCURRENT_PDFS) {
+          throw new Error("PDF processor busy; please retry shortly");
+        }
+        activePdfJobs += 1;
+        // PDF text extraction using Docling (MIT) when installed
         const tempId = crypto.randomUUID();
         const tempPdfPath = path.join(os.tmpdir(), `${tempId}.pdf`);
         await fs.writeFile(tempPdfPath, buffer);
@@ -55,11 +62,14 @@ export const pdfProcessor = {
               if (stdout) break;
             } catch (err) {
               lastErr = err;
+              // Only retry another interpreter binary when missing (ENOENT)
+              if (err?.code !== "ENOENT") break;
             }
           }
           if (!stdout && lastErr) throw lastErr;
           text = stdout;
         } finally {
+          activePdfJobs = Math.max(0, activePdfJobs - 1);
           // Cleanup
           await fs
             .unlink(tempPdfPath)

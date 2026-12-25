@@ -151,7 +151,7 @@ export default function NavbarSearch({ isOpen, onClose }) {
         signal: searchControllerRef.current.signal,
       });
       if (searchGenerationRef.current !== generation) return;
-      const data = response.data?.data || response.data || {};
+      const data = response?.data?.data || response?.data || response || {};
       const raw = [
         ...(data.tests || []).map((t) => ({
           title: t.title || t.name || "Untitled Test",
@@ -243,7 +243,7 @@ export default function NavbarSearch({ isOpen, onClose }) {
             value={searchQuery}
             onChange={handleSearchChange}
             placeholder="Search tests, topics, exams..."
-            className="flex-1 text-lg outline-none bg-transparent dark:text-white dark:placeholder-gray-400"
+            className="flex-1 text-lg outline-none bg-transparent rounded-md focus-visible:ring-2 focus-visible:ring-indigo-500/40 dark:text-white dark:placeholder-gray-400"
             autoFocus
             onKeyDown={(e) => {
               if (e.key === "Enter" && searchQuery.trim()) {

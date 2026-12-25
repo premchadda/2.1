@@ -244,6 +244,31 @@ export const initWebSocket = async (server) => {
     }
   });
 
+  // Server-wide 1 Hz dirty-room coalescer for live-test:participant_count
+  // (turns O(N^2) join bursts into O(N) bounded broadcasts).
+  const dirtyParticipantRooms = new Map();
+  let participantFlushTimer = null;
+  const flushParticipantCounts = () => {
+    participantFlushTimer = null;
+    for (const [room, meta] of dirtyParticipantRooms.entries()) {
+      const count = io.sockets.adapter.rooms.get(room)?.size || 0;
+      io.to(room).volatile.emit("live-test:participant_count", {
+        testId: meta.testId,
+        count,
+        isLive: meta.forceLive ? true : count > 0,
+      });
+    }
+    dirtyParticipantRooms.clear();
+  };
+  const scheduleParticipantCount = (room, testId, forceLive = false) => {
+    if (!room) return;
+    dirtyParticipantRooms.set(room, { testId, forceLive });
+    if (!participantFlushTimer) {
+      participantFlushTimer = setTimeout(flushParticipantCounts, 1000);
+      participantFlushTimer.unref?.();
+    }
+  };
+
   io.on("connection", async (socket) => {
     logger.info(`[WebSocket] Connected: ${socket.id} (User: ${socket.userId})`);
 
@@ -309,12 +334,7 @@ export const initWebSocket = async (server) => {
     const leaveLeaderboardView = async (view) => {
       if (!view?.room) return;
       await socket.leave(view.room);
-      const count = io.sockets.adapter.rooms.get(view.room)?.size || 0;
-      io.to(view.room).emit("live-test:participant_count", {
-        testId: view.testId,
-        count,
-        isLive: count > 0,
-      });
+      scheduleParticipantCount(view.room, view.testId, false);
     };
 
     // Join live test room - requires authentication
@@ -406,11 +426,7 @@ export const initWebSocket = async (server) => {
             testId: session.id,
             participantCount,
           });
-          io.to(view.room).emit("live-test:participant_count", {
-            testId: session.id,
-            count: participantCount,
-            isLive: participantCount > 0,
-          });
+          scheduleParticipantCount(view.room, session.id, false);
         } catch {
           if (leaderboardView === view) {
             acknowledge?.({ success: false, message: "Live test unavailable" });
@@ -528,14 +544,10 @@ export const initWebSocket = async (server) => {
       const resolvedRoom = normalizeTestRoom(roomTestId) || roomName;
       socket.join(resolvedRoom);
 
-      // Emit participant count update
+      // Emit coalesced participant count update (1 Hz dirty-room flush)
       const participantCount =
         io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
-      io.to(resolvedRoom).emit("live-test:participant_count", {
-        testId: roomTestId,
-        count: participantCount,
-        isLive: true,
-      });
+      scheduleParticipantCount(resolvedRoom, roomTestId, true);
 
       acknowledge?.({ success: true, room: resolvedRoom, participantCount });
     });
@@ -626,14 +638,10 @@ export const initWebSocket = async (server) => {
       const resolvedRoom = normalizeTestRoom(roomTestId) || roomName;
       socket.leave(resolvedRoom);
 
-      // Emit participant count update
+      // Emit coalesced participant count update (1 Hz dirty-room flush)
       const participantCount =
         io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
-      io.to(resolvedRoom).emit("live-test:participant_count", {
-        testId: roomTestId,
-        count: participantCount,
-        isLive: participantCount > 0,
-      });
+      scheduleParticipantCount(resolvedRoom, roomTestId, false);
 
       acknowledge?.({ success: true, room: resolvedRoom, participantCount });
     });

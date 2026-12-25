@@ -19,8 +19,18 @@ const EMA_ALPHA = 0.3; // weighting for new observations (0-1)
 const DEFAULT_DIFFICULTY = 50; // neutral starting point
 const MIN_ATTEMPTS_FOR_CONFIDENCE = 5;
 
-// In-memory fallback when Redis is unavailable
+// In-memory fallback when Redis is unavailable (bounded LRU)
+const MAX_LOCAL_CACHE = 10_000;
 const localCache = new Map();
+
+function localCacheSet(key, value) {
+  if (localCache.has(key)) {
+    localCache.delete(key);
+  } else if (localCache.size >= MAX_LOCAL_CACHE) {
+    localCache.delete(localCache.keys().next().value);
+  }
+  localCache.set(key, value);
+}
 
 function cacheKey(userId, topicId) {
   return `${userId}:${topicId}`;
@@ -103,7 +113,7 @@ const adaptiveDifficultyService = {
         const raw = await cacheRedis.get(`adiff:${memKey}`);
         if (raw) {
           const data = JSON.parse(raw);
-          localCache.set(memKey, { data, ts: Date.now() });
+          localCacheSet(memKey, { data, ts: Date.now() });
           return data;
         }
       } catch {
@@ -149,7 +159,7 @@ const adaptiveDifficultyService = {
     };
 
     // Populate caches
-    localCache.set(memKey, { data, ts: Date.now() });
+    localCacheSet(memKey, { data, ts: Date.now() });
     if (cacheRedis) {
       try {
         await cacheRedis.set(
@@ -278,7 +288,7 @@ const adaptiveDifficultyService = {
       latest * EMA_ALPHA;
     localCache.delete(memKey);
     localCache.delete(`reset:${memKey}`);
-    localCache.set(`ema:${memKey}`, { score: newEma, ts: Date.now() });
+    localCacheSet(`ema:${memKey}`, { score: newEma, ts: Date.now() });
     const cacheRedis = await getCacheRedis();
     if (cacheRedis) {
       try {
@@ -355,7 +365,7 @@ const adaptiveDifficultyService = {
       stats.rows.length > 0 ? parseInt(stats.rows[0].total_attempts) || 0 : 0;
     localCache.delete(memKey);
     localCache.delete(`ema:${memKey}`);
-    localCache.set(`reset:${memKey}`, { totalAttempts, ts: Date.now() });
+    localCacheSet(`reset:${memKey}`, { totalAttempts, ts: Date.now() });
     const cacheRedis = await getCacheRedis();
     if (cacheRedis) {
       try {

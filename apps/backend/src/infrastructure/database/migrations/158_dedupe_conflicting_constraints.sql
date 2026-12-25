@@ -1,6 +1,8 @@
 -- Migration 156: Deduplicate conflicting foreign key constraints (SCH-01)
 -- Resolves dual CASCADE vs SET NULL conflicts and cross-hierarchy category_id FK collision.
 
+SET LOCAL lock_timeout = '5s';
+
 -- 1. attempt_section_scores: remove conflicting ON DELETE SET NULL and duplicate attempt FK
 ALTER TABLE public.attempt_section_scores 
   DROP CONSTRAINT IF EXISTS attempt_section_scores_section_id_fkey;

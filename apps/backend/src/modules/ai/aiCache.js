@@ -19,7 +19,7 @@ class AICache {
       messages,
       model,
       templateVersion: templateVersion || "",
-    });
+    }).normalize("NFC");
     return (
       this.prefix + crypto.createHash("sha256").update(content).digest("hex")
     );

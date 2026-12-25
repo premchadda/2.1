@@ -63,7 +63,7 @@ const PYPTest = () => {
         const requestTestId = testData._id || testData.id || pypId;
         const { data } = await apiClient.post(
           `/api/tests/${requestTestId}/start`,
-          null,
+          { includeQuestions: true },
           { signal: controller.signal },
         );
         const attemptData = data?.data;
@@ -71,11 +71,19 @@ const PYPTest = () => {
           throw new Error("Could not start the test attempt");
         }
 
-        const { questions: frozenQuestions } = await getAttemptQuestions(
-          requestTestId,
-          attemptData.attemptId,
-          { signal: controller.signal },
-        );
+        const preloadedQuestions = Array.isArray(attemptData.questions)
+          ? attemptData.questions
+          : [];
+        const frozenQuestions =
+          preloadedQuestions.length > 0
+            ? preloadedQuestions
+            : (
+                await getAttemptQuestions(
+                  requestTestId,
+                  attemptData.attemptId,
+                  { signal: controller.signal },
+                )
+              ).questions;
         if (controller.signal.aborted) return;
         if (!frozenQuestions.length) {
           throw new Error("No questions found for this attempt");

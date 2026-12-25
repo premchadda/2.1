@@ -22,10 +22,15 @@ export const generateToken = (id, role = "user", options = {}) => {
 // cross-site deployments (different registrable domains) set
 // COOKIE_SAMESITE=none together with COOKIE_SECURE=true (or NODE_ENV=production).
 const isProduction = ["production", "staging"].includes(process.env.NODE_ENV);
-const cookieSameSite =
-  process.env.COOKIE_SAMESITE || (isProduction ? "none" : "lax");
-const cookieDomain = process.env.COOKIE_DOMAIN || undefined;
-const cookieSecure = process.env.COOKIE_SECURE === "true" || isProduction;
+const rawSameSite = (process.env.COOKIE_SAMESITE || "lax").trim().toLowerCase();
+const cookieSameSite = ["lax", "strict", "none"].includes(rawSameSite)
+  ? rawSameSite
+  : "lax";
+const cookieDomain = process.env.COOKIE_DOMAIN?.trim() || undefined;
+const cookieSecure =
+  cookieSameSite === "none"
+    ? true
+    : process.env.COOKIE_SECURE === "true" || isProduction;
 
 logger.info(
   `[Auth Service] Cookie policy: sameSite="${cookieSameSite}", secure=${cookieSecure}, domain=${cookieDomain || "(host)"}`,

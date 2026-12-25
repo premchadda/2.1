@@ -363,7 +363,7 @@ export default function BannerManager() {
                     aria-label={
                       banner.isActive ? "Deactivate banner" : "Activate banner"
                     }
-                    className={`p-1 rounded ${banner.isActive ? "bg-green-50 dark:bg-green-900/60" : "bg-gray-500"}`}
+                    className={`p-1 rounded ${banner.isActive ? "bg-green-600 dark:bg-green-700" : "bg-gray-500"}`}
                   >
                     {banner.isActive ? (
                       <Eye className="w-4 h-4 text-white" />
@@ -374,7 +374,7 @@ export default function BannerManager() {
                 </div>
                 <div className="absolute bottom-2 left-2">
                   <span
-                    className={`px-2 py-1 text-xs rounded ${banner.isActive ? "bg-green-50 dark:bg-green-900/60" : "bg-gray-500"} text-white`}
+                    className={`px-2 py-1 text-xs rounded ${banner.isActive ? "bg-green-600 dark:bg-green-700" : "bg-gray-500"} text-white`}
                   >
                     {banner.isActive ? "Active" : "Inactive"}
                   </span>
@@ -407,7 +407,7 @@ export default function BannerManager() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => handleEdit(banner)}
-                    className="flex-1 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
+                    className="flex-1 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
                   >
                     Edit
                   </button>

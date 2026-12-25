@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState, useRef, useCallback } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+  useCallback,
+  lazy,
+  Suspense,
+} from "react";
 import { logger } from "@trstprep/shared-config";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import { toast } from "react-hot-toast";
@@ -48,6 +56,9 @@ import { handleAvatarError } from "../../shared/utils/avatarFallback.js";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import PDFViewer from "../../shared/components/common/PDFViewer";
 import VideoPlayer from "../../shared/components/common/VideoPlayer";
+const BlockNotesReader = lazy(
+  () => import("../../shared/components/BlockNotesReader"),
+);
 import {
   getChapterPath,
   getChapterResources,
@@ -192,6 +203,8 @@ export default function StudyMaterialChapter() {
   const [shareSuccess, setShareSuccess] = useState(false);
   const resumeTimerRef = useRef(null);
   const _mainContentRef = useRef(null);
+  const [kbDocCache, setKbDocCache] = useState({});
+  const kbInFlightRef = useRef(new Set());
 
   const scope = `${subjectId}/${chapterId}`;
   const subject = loaded?.scope === scope ? loaded.subject : null;
@@ -290,6 +303,92 @@ export default function StudyMaterialChapter() {
     "video",
     Boolean(subject?.isLocked),
   );
+
+  const hasInlineKbBlocks =
+    Array.isArray(chapter?.kbBlocks) && chapter.kbBlocks.length > 0;
+  const rawChapterNumericId = chapter?.id ?? chapter?._id;
+  const numericChapterId =
+    rawChapterNumericId !== undefined &&
+    rawChapterNumericId !== null &&
+    rawChapterNumericId !== "" &&
+    Number.isInteger(Number(rawChapterNumericId)) &&
+    Number(rawChapterNumericId) > 0
+      ? Number(rawChapterNumericId)
+      : null;
+
+  useEffect(() => {
+    if (activeTab !== "notes" || hasInlineKbBlocks || !numericChapterId) return;
+    if (Object.prototype.hasOwnProperty.call(kbDocCache, numericChapterId)) {
+      return;
+    }
+    if (kbInFlightRef.current.has(numericChapterId)) return;
+    kbInFlightRef.current.add(numericChapterId);
+    const controller = new AbortController();
+
+    (async () => {
+      try {
+        const listRes = await apiClient.get("/api/kb/documents", {
+          params: { chapterId: numericChapterId },
+          signal: controller.signal,
+        });
+        const docs = Array.isArray(listRes?.data?.data)
+          ? listRes.data.data
+          : [];
+        const firstSlug = docs[0]?.slug;
+        if (!firstSlug) {
+          if (!controller.signal.aborted) {
+            setKbDocCache((prev) => ({ ...prev, [numericChapterId]: null }));
+          }
+          return;
+        }
+        const docRes = await apiClient.get(
+          `/api/kb/documents/${encodeURIComponent(firstSlug)}`,
+          { signal: controller.signal },
+        );
+        const doc = docRes?.data?.data;
+        const rawBlocks = Array.isArray(doc?.blocks) ? doc.blocks : [];
+        const blocks = rawBlocks.map((b) => ({
+          ...b,
+          contentHi: b.contentHi || b.content_hi,
+        }));
+        if (!controller.signal.aborted) {
+          setKbDocCache((prev) => ({
+            ...prev,
+            [numericChapterId]:
+              blocks.length > 0
+                ? {
+                    title: doc.title,
+                    titleHi: doc.title_hi || doc.titleHi,
+                    blocks,
+                  }
+                : null,
+          }));
+        }
+      } catch {
+        // Swallow 404/empty/network errors silently so legacy PDFs/notes stay untouched
+        if (!controller.signal.aborted) {
+          setKbDocCache((prev) => ({ ...prev, [numericChapterId]: null }));
+        }
+      } finally {
+        kbInFlightRef.current.delete(numericChapterId);
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      kbInFlightRef.current.delete(numericChapterId);
+    };
+  }, [activeTab, hasInlineKbBlocks, numericChapterId, kbDocCache]);
+
+  const resolvedKbDoc = hasInlineKbBlocks
+    ? {
+        title: chapterDisplayTitle,
+        titleHi: chapter?.titleHi || chapter?.title_hi,
+        blocks: chapter.kbBlocks,
+      }
+    : numericChapterId
+      ? kbDocCache[numericChapterId] || null
+      : null;
 
   useEffect(() => {
     if (!chapter) return;
@@ -2029,7 +2128,31 @@ export default function StudyMaterialChapter() {
                       </div>
                     </div>
 
-                    <div className="p-2">
+                    <div className="p-2 space-y-6">
+                      {resolvedKbDoc && resolvedKbDoc.blocks.length > 0 && (
+                        <Suspense
+                          fallback={
+                            <div className="p-6 text-sm text-gray-500 dark:text-gray-400">
+                              Loading interactive notes...
+                            </div>
+                          }
+                        >
+                          <BlockNotesReader
+                            title={resolvedKbDoc.title || chapterDisplayTitle}
+                            titleHi={
+                              resolvedKbDoc.titleHi ||
+                              chapter?.titleHi ||
+                              chapter?.title_hi
+                            }
+                            blocks={resolvedKbDoc.blocks}
+                            onPracticeQuestion={(qId) =>
+                              navigate(
+                                `/practice?questionId=${encodeURIComponent(qId)}`,
+                              )
+                            }
+                          />
+                        </Suspense>
+                      )}
                       {chapterPdfs.length > 0 ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {chapterPdfs.map((pdf, index) => {
@@ -2423,8 +2546,11 @@ export default function StudyMaterialChapter() {
                     <img
                       loading="lazy"
                       decoding="async"
+                      width={40}
+                      height={40}
                       src="https://ui-avatars.com/api/?name=You&background=4F46E5&color=fff"
                       alt="User"
+                      className="w-full h-full object-cover"
                       onError={handleAvatarError}
                     />
                   </div>
@@ -2460,8 +2586,11 @@ export default function StudyMaterialChapter() {
                           <img
                             loading="lazy"
                             decoding="async"
+                            width={40}
+                            height={40}
                             src={`https://ui-avatars.com/api/?name=${encodeURIComponent(item.userName || item.user?.name || "User")}&background=random`}
                             alt={item.userName || "User"}
+                            className="w-full h-full object-cover"
                             onError={handleAvatarError}
                           />
                         </div>
@@ -2843,6 +2972,8 @@ export default function StudyMaterialChapter() {
                   <img
                     loading="lazy"
                     decoding="async"
+                    width={56}
+                    height={56}
                     src={`https://ui-avatars.com/api/?name=${subject.instructor_name || "Instructor"}&background=4f46e5&color=fff`}
                     alt="Instructor"
                     className="w-full h-full rounded-xl object-cover"

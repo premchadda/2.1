@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { request, getSharedApiClient } from "./apiClientConfig.js";
 
 function warnMissingClient(caller) {
@@ -30,8 +30,12 @@ export function useTestCategories(options = {}) {
   const [roots, setRoots] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const abortRef = useRef(null);
+  const inFlightRef = useRef(0);
 
   const fetchCategories = useCallback(async () => {
+    const signal = abortRef.current?.signal;
+    inFlightRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -39,20 +43,31 @@ export function useTestCategories(options = {}) {
         warnMissingClient("useTestCategories.fetchCategories");
       const data = await request("GET", "/test-categories", null, {
         apiClient,
+        signal,
       });
+      if (signal?.aborted) return;
       if (data.success) {
         setCategories(data.data);
       } else {
         setError(data.message || "Failed to fetch categories");
       }
     } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      )
+        return;
       setError(toActionableError(err, "useTestCategories.fetchCategories"));
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!signal?.aborted && inFlightRef.current === 0) setLoading(false);
     }
   }, [apiClient]);
 
   const fetchTree = useCallback(async () => {
+    const signal = abortRef.current?.signal;
+    inFlightRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -60,20 +75,31 @@ export function useTestCategories(options = {}) {
         warnMissingClient("useTestCategories.fetchTree");
       const data = await request("GET", "/test-categories/tree", null, {
         apiClient,
+        signal,
       });
+      if (signal?.aborted) return;
       if (data.success) {
         setTree(data.data);
       } else {
         setError(data.message || "Failed to fetch category tree");
       }
     } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      )
+        return;
       setError(toActionableError(err, "useTestCategories.fetchTree"));
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!signal?.aborted && inFlightRef.current === 0) setLoading(false);
     }
   }, [apiClient]);
 
   const fetchRoots = useCallback(async () => {
+    const signal = abortRef.current?.signal;
+    inFlightRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -81,16 +107,25 @@ export function useTestCategories(options = {}) {
         warnMissingClient("useTestCategories.fetchRoots");
       const data = await request("GET", "/test-categories/roots", null, {
         apiClient,
+        signal,
       });
+      if (signal?.aborted) return;
       if (data.success) {
         setRoots(data.data);
       } else {
         setError(data.message || "Failed to fetch root categories");
       }
     } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      )
+        return;
       setError(toActionableError(err, "useTestCategories.fetchRoots"));
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!signal?.aborted && inFlightRef.current === 0) setLoading(false);
     }
   }, [apiClient]);
 
@@ -191,10 +226,17 @@ export function useTestCategories(options = {}) {
     return colors[categoryName?.toLowerCase()] || "from-gray-500 to-gray-600";
   }, []);
 
-  // Initial fetch
+  // Initial fetch with AbortController cleanup
   useEffect(() => {
+    if (abortRef.current) abortRef.current.abort();
+    abortRef.current = new AbortController();
+
     fetchCategories();
     fetchRoots();
+
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [fetchCategories, fetchRoots]);
 
   return {

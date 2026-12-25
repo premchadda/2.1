@@ -67,19 +67,35 @@ export default function RichQuestionField({
     const { selectionStart: start, selectionEnd: end } = field;
     let before = format.before || "";
     let after = format.after || "";
+    const sanitizePromptUrl = (raw) => {
+      const trimmed = String(raw || "").trim();
+      if (!trimmed) return null;
+      if (
+        !/^(?:https?:\/\/|\/)/i.test(trimmed) ||
+        /^\s*(?:javascript|vbscript|data|file):/i.test(trimmed)
+      ) {
+        return null;
+      }
+      return trimmed
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    };
     if (format.kind === "link") {
-      const url =
+      const rawUrl =
         typeof window !== "undefined"
           ? window.prompt("Link URL", "https://")
           : null;
+      const url = sanitizePromptUrl(rawUrl);
       if (!url) return;
       before = `<a href="${url}">`;
       after = "</a>";
     } else if (format.kind === "image") {
-      const url =
+      const rawUrl =
         typeof window !== "undefined"
           ? window.prompt("Image URL", "https://")
           : null;
+      const url = sanitizePromptUrl(rawUrl);
       if (!url) return;
       before = `<img src="${url}" alt="">`;
       after = "";

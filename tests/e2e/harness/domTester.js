@@ -63,6 +63,12 @@ export class DomEnvironment {
     globalThis.Node = this.window.Node;
     globalThis.Event = this.window.Event;
     globalThis.CustomEvent = this.window.CustomEvent;
+    try {
+      globalThis.localStorage = this.window.localStorage;
+      globalThis.sessionStorage = this.window.sessionStorage;
+    } catch {
+      /* opaque origin fallback */
+    }
 
     // SpeechSynthesis mock
     this.mockSpeech = {
@@ -184,7 +190,7 @@ export class DomEnvironment {
     let element = React.createElement(Component, props);
 
     if (options.router) {
-      const { MemoryRouter, Routes, Route } = await import(
+      const rrdMod = await import(
         pathToFileURL(
           path.resolve(
             process.cwd(),
@@ -192,6 +198,8 @@ export class DomEnvironment {
           ),
         ).href
       );
+      const rrd = rrdMod.MemoryRouter ? rrdMod : rrdMod.default || rrdMod;
+      const { MemoryRouter, Routes, Route } = rrd;
       const initialEntries = options.router.initialEntries || ["/"];
       const routePath = options.router.routePath || "*";
       element = React.createElement(

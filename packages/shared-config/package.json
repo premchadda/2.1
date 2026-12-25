@@ -8,11 +8,16 @@
   "exports": {
     ".": "./src/index.js",
     "./apiClient": "./src/apiClient.js",
+    "./apiTransport": "./src/apiTransport.js",
+    "./clozeBlanks": "./src/clozeBlanks.js",
+    "./coming-soon-config": "./src/coming-soon-config.js",
     "./csrf-token-store": "./src/csrf-token-store.js",
-    "./htmlSanitizer": "./src/htmlSanitizer.js",
-    "./logger": "./src/logger.js",
+    "./enrollment": "./src/enrollment.js",
+    "./ErrorBoundary": "./src/ErrorBoundary.jsx",
     "./errors": "./src/errors.js",
-    "./clozeBlanks": "./src/clozeBlanks.js"
+    "./htmlSanitizer": "./src/htmlSanitizer.js",
+    "./legacyAuthStorage": "./src/legacyAuthStorage.js",
+    "./logger": "./src/logger.js"
   },
   "files": [
     "src/"

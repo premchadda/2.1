@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   GitCompareArrows,
@@ -395,19 +401,35 @@ export default function TestRevisionsDrawer({ test, onClose }) {
   const [previewId, setPreviewId] = useState(null);
   const [snapshots, setSnapshots] = useState({});
   const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const activeTestIdRef = useRef(testId);
+  activeTestIdRef.current = testId;
+
+  useEffect(() => {
+    setRevisions([]);
+    setSelectedIds([]);
+    setPreviewId(null);
+    setSnapshots({});
+    setError("");
+    setSnapshotLoading(false);
+  }, [testId]);
 
   const loadRevisions = useCallback(async () => {
     if (!testId) return;
+    const requestedTestId = testId;
     setLoading(true);
     setError("");
     try {
-      const res = await testsAPI.getRevisions(testId);
+      const res = await testsAPI.getRevisions(requestedTestId);
+      if (activeTestIdRef.current !== requestedTestId) return;
       const data = unwrap(res);
       setRevisions(Array.isArray(data) ? data : []);
     } catch (e) {
+      if (activeTestIdRef.current !== requestedTestId) return;
       setError(e?.message || "Failed to load revision history.");
     } finally {
-      setLoading(false);
+      if (activeTestIdRef.current === requestedTestId) {
+        setLoading(false);
+      }
     }
   }, [testId]);
 
@@ -418,10 +440,16 @@ export default function TestRevisionsDrawer({ test, onClose }) {
   const fetchSnapshot = useCallback(
     async (revisionId) => {
       if (snapshots[revisionId]) return snapshots[revisionId];
-      const res = await testsAPI.getRevision(testId, revisionId);
+      const requestedTestId = testId;
+      const res = await testsAPI.getRevision(requestedTestId, revisionId);
+      if (activeTestIdRef.current !== requestedTestId) return null;
       const data = unwrap(res);
       const snap = data?.snapshot || data;
-      setSnapshots((prev) => ({ ...prev, [revisionId]: snap }));
+      setSnapshots((prev) =>
+        activeTestIdRef.current === requestedTestId
+          ? { ...prev, [revisionId]: snap }
+          : prev,
+      );
       return snap;
     },
     [snapshots, testId],
@@ -450,14 +478,17 @@ export default function TestRevisionsDrawer({ test, onClose }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedIds]);
+  }, [selectedIds, testId]);
 
   const handlePreview = async (id) => {
+    const requestedTestId = testId;
     setPreviewId((prev) => (prev === id ? null : id));
     try {
       await fetchSnapshot(id);
     } catch (e) {
-      setError(e?.message || "Failed to load revision preview.");
+      if (activeTestIdRef.current === requestedTestId) {
+        setError(e?.message || "Failed to load revision preview.");
+      }
     }
   };
 

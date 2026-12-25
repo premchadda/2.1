@@ -218,7 +218,7 @@ const createOrUpdateLiveSession = async (data = {}) => {
   });
 
   await Promise.allSettled([
-    invalidateResponseCache("res:public:live:"),
+    invalidateResponseCache("res:public:live:v2:"),
     invalidateResponseCache("admin-tests-list"),
     invalidateResponseCache("tests-list-v2"),
   ]);
@@ -474,7 +474,7 @@ router.put("/:id", async (req, res) => {
     }
 
     await Promise.allSettled([
-      invalidateResponseCache("res:public:live:"),
+      invalidateResponseCache("res:public:live:v2:"),
       invalidateResponseCache("admin-tests-list"),
       invalidateResponseCache("tests-list-v2"),
     ]);
@@ -524,7 +524,7 @@ router.delete("/:id", async (req, res) => {
       );
     }
     await Promise.allSettled([
-      invalidateResponseCache("res:public:live:"),
+      invalidateResponseCache("res:public:live:v2:"),
       invalidateResponseCache("admin-tests-list"),
       invalidateResponseCache("tests-list-v2"),
     ]);

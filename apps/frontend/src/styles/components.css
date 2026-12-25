@@ -4,10 +4,6 @@
  * Tailwind utilities remain in index.css; these are custom components.
  */
 
-@tailwind components;
-
-@tailwind utilities;
-
 /* Media elements never exceed their container */
 img, video {
     max-width: 100%;
@@ -243,7 +239,7 @@ img, video {
 }
 
 .p-ans-review::after {
-    content: 'Γ£ô';
+    content: '✓';
     position: absolute;
     bottom: -2px;
     right: -2px;
@@ -3515,4 +3511,42 @@ div[class*="z-[99990]"] {
 
 div[style*="z-index: 9999999"] {
   z-index: 9999999 !important;
+}
+
+/* Structured Phase-14 / Explanation HTML lists & spacing */
+.math-renderer-content .exp-steps ul,
+.explanation-content .exp-steps ul {
+  margin: 6px 0 6px 20px;
+  line-height: 1.6;
+  list-style-type: disc;
+}
+
+.math-renderer-content .exp-concept,
+.math-renderer-content .exp-steps,
+.math-renderer-content .exp-conclusion,
+.explanation-content .exp-concept,
+.explanation-content .exp-steps,
+.explanation-content .exp-conclusion {
+  margin-bottom: 0.35rem;
+}
+
+.math-renderer-content .exp-fig-box,
+.explanation-content .exp-fig-box {
+  margin-top: 10px;
+  text-align: center;
+}
+
+.math-renderer-content .exp-fig-box > span,
+.explanation-content .exp-fig-box > span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy, #1e293b);
+  display: block;
+  margin-bottom: 4px;
+}
+
+.math-renderer-content .exp-fig-box img.qimg,
+.explanation-content .exp-fig-box img.qimg {
+  max-height: 260px;
+  margin-inline: auto;
 }

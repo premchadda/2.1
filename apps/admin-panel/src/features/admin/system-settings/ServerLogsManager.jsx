@@ -85,14 +85,16 @@ export default function ServerLogsManager() {
       setDeferredPrompt(e);
       setIsInstallable(true);
     };
-    window.addEventListener("beforeinstallprompt", handler);
-    window.addEventListener("appinstalled", () => {
+    const handleAppInstalled = () => {
       setIsInstallable(false);
       setDeferredPrompt(null);
       toast.success("App installed — open from home screen");
-    });
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    window.addEventListener("appinstalled", handleAppInstalled);
     return () => {
       window.removeEventListener("beforeinstallprompt", handler);
+      window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
 

@@ -516,11 +516,17 @@ export function createApiClient(options = {}) {
             navigator?.locks &&
             typeof navigator.locks.request === "function"
           ) {
-            return navigator.locks.request(
-              REFRESH_LOCK_NAME,
-              { mode: "exclusive" },
-              () => executeRefresh(),
-            );
+            return navigator.locks
+              .request(REFRESH_LOCK_NAME, { mode: "exclusive" }, () =>
+                executeRefresh(),
+              )
+              .catch((lockError) => {
+                if (isRefreshing) {
+                  isRefreshing = false;
+                  refreshQueue.finish(lockError);
+                }
+                return Promise.reject(lockError);
+              });
           }
 
           return executeRefresh();

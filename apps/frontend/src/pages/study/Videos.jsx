@@ -81,6 +81,8 @@ const VideoCard = ({ video, index = 0, progress = null }) => {
           <img
             src={thumbnailUrl}
             alt={video.title}
+            width={320}
+            height={180}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             loading="lazy"
             decoding="async"
@@ -195,6 +197,8 @@ const TrendingCard = ({ video, progress = null }) => {
         <img
           src={thumbnailUrl || "/placeholder-video.jpg"}
           alt={video.title}
+          width={320}
+          height={180}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           loading="lazy"
           decoding="async"
@@ -987,6 +991,8 @@ function Videos() {
                               <div className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-slate-950 shrink-0">
                                 <img
                                   alt={video.title || "Video thumbnail"}
+                                  width={320}
+                                  height={180}
                                   loading="lazy"
                                   decoding="async"
                                   src={

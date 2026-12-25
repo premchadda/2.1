@@ -1,6 +1,8 @@
 -- Migration 155: Remove active RLS IS NULL bypass from all 43 tables (SEC-02)
 -- Hardens tenant isolation so unset user identity fails closed rather than failing open.
 
+SET LOCAL lock_timeout = '5s';
+
 -- Table: achievements, Policy: achievements_admin_write
 ALTER POLICY "achievements_admin_write" ON public."achievements" USING (((current_setting('role'::text, true) = 'service_role'::text) OR (current_setting('request.jwt.claim.role'::text, true) = 'service_role'::text) OR (current_is_admin() = true))) WITH CHECK (((current_setting('role'::text, true) = 'service_role'::text) OR (current_setting('request.jwt.claim.role'::text, true) = 'service_role'::text) OR (current_is_admin() = true)));
 

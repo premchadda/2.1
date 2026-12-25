@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect } from "react";
 
 /**
  * A hook that enables mouse-drag-to-scroll functionality for a horizontal scroll container.
@@ -18,13 +18,27 @@ export function useDraggableScroll() {
 
     let velX = 0;
     let momentumID;
+    let pendingPreventClick = null;
+    let preventClickTimer = null;
+
+    const clearPendingPreventClick = () => {
+      if (preventClickTimer !== null) {
+        clearTimeout(preventClickTimer);
+        preventClickTimer = null;
+      }
+      if (pendingPreventClick) {
+        element.removeEventListener("click", pendingPreventClick, true);
+        pendingPreventClick = null;
+      }
+    };
 
     const onMouseDown = (e) => {
+      clearPendingPreventClick();
       isDown = true;
       moved = false;
-      element.classList.add('cursor-grabbing');
+      element.classList.add("cursor-grabbing");
       cancelAnimationFrame(momentumID);
-      element.style.scrollBehavior = 'auto'; 
+      element.style.scrollBehavior = "auto";
       startX = e.pageX - element.offsetLeft;
       scrollLeft = element.scrollLeft;
       // Debug logging
@@ -39,7 +53,7 @@ export function useDraggableScroll() {
         if (Math.abs(velX) > 0.5) {
           momentumID = requestAnimationFrame(loop);
         } else {
-          element.style.scrollBehavior = ''; // Restore smooth scroll
+          element.style.scrollBehavior = ""; // Restore smooth scroll
         }
       };
       momentumID = requestAnimationFrame(loop);
@@ -48,7 +62,7 @@ export function useDraggableScroll() {
     const onMouseLeave = () => {
       if (isDown) {
         isDown = false;
-        element.classList.remove('cursor-grabbing');
+        element.classList.remove("cursor-grabbing");
         beginMomentum();
       }
     };
@@ -56,27 +70,31 @@ export function useDraggableScroll() {
     const onMouseUp = (e) => {
       if (!isDown) return;
       isDown = false;
-      element.classList.remove('cursor-grabbing');
-      
+      element.classList.remove("cursor-grabbing");
+
       if (moved) {
         beginMomentum();
-        const preventClick = (e) => {
-          e.stopImmediatePropagation();
-          e.preventDefault();
-          element.removeEventListener('click', preventClick, true);
+        clearPendingPreventClick();
+        const preventClick = (clickEvent) => {
+          clickEvent.stopImmediatePropagation();
+          clickEvent.preventDefault();
+          clearPendingPreventClick();
         };
-        element.addEventListener('click', preventClick, true);
+        pendingPreventClick = preventClick;
+        element.addEventListener("click", preventClick, true);
+        // Clear listener if no click fires after mouseup (prevents swallowing next click)
+        preventClickTimer = setTimeout(clearPendingPreventClick, 0);
       } else {
-        element.style.scrollBehavior = ''; 
+        element.style.scrollBehavior = "";
       }
     };
 
     const onMouseMove = (e) => {
       if (!isDown) return;
-      
+
       const x = e.pageX - element.offsetLeft;
       const walk = (x - startX) * 1.5;
-      
+
       if (Math.abs(walk) > 5) {
         moved = true;
       }
@@ -89,16 +107,20 @@ export function useDraggableScroll() {
       }
     };
 
-    element.addEventListener('mousedown', onMouseDown);
-    element.addEventListener('mouseleave', onMouseLeave);
-    element.addEventListener('mouseup', onMouseUp);
-    element.addEventListener('mousemove', onMouseMove);
+    element.addEventListener("mousedown", onMouseDown);
+    element.addEventListener("mouseleave", onMouseLeave);
+    element.addEventListener("mouseup", onMouseUp);
+    element.addEventListener("mousemove", onMouseMove);
 
     return () => {
-      element.removeEventListener('mousedown', onMouseDown);
-      element.removeEventListener('mouseleave', onMouseLeave);
-      element.removeEventListener('mouseup', onMouseUp);
-      element.removeEventListener('mousemove', onMouseMove);
+      cancelAnimationFrame(momentumID);
+      clearPendingPreventClick();
+      element.classList.remove("cursor-grabbing");
+      element.style.scrollBehavior = "";
+      element.removeEventListener("mousedown", onMouseDown);
+      element.removeEventListener("mouseleave", onMouseLeave);
+      element.removeEventListener("mouseup", onMouseUp);
+      element.removeEventListener("mousemove", onMouseMove);
     };
   }, []);
 

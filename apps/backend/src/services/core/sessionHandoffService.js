@@ -10,8 +10,10 @@ import { getIO } from "../../infrastructure/websocket/websocketManager.js";
 // In-memory registry with TTL for fast, reliable lookup
 const handoffStore = new Map();
 const pinIndex = new Map(); // `${userId}:${pin}` -> token
-// Attempt -> Set<evictedSourceSessionId> for server-side device fencing
+// Attempt -> { set: Set<evictedSourceSessionId>, expiresAt: number }
 const evictedSourceSessions = new Map();
+const EVICTION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MAX_EVICTED_ATTEMPTS = 10_000;
 
 function pinKey(userId, pin) {
   return `${String(userId)}:${String(pin).trim()}`;
@@ -19,8 +21,13 @@ function pinKey(userId, pin) {
 
 export function isSourceSessionEvicted(attemptId, sessionId) {
   if (!attemptId || !sessionId) return false;
-  const set = evictedSourceSessions.get(String(attemptId));
-  return Boolean(set && set.has(String(sessionId)));
+  const entry = evictedSourceSessions.get(String(attemptId));
+  if (!entry) return false;
+  if (Date.now() > entry.expiresAt) {
+    evictedSourceSessions.delete(String(attemptId));
+    return false;
+  }
+  return Boolean(entry.set && entry.set.has(String(sessionId)));
 }
 
 // Periodic sweep of expired sessions (every 60s)
@@ -30,6 +37,11 @@ const sweepTimer = setInterval(() => {
     if (now > record.expiresAt) {
       pinIndex.delete(pinKey(record.userId, record.pin));
       handoffStore.delete(token);
+    }
+  }
+  for (const [attemptKey, entry] of evictedSourceSessions.entries()) {
+    if (now > entry.expiresAt) {
+      evictedSourceSessions.delete(attemptKey);
     }
   }
 }, 60_000);
@@ -151,10 +163,19 @@ export async function claimHandoffSession(userId, claimData = {}) {
     (!targetSessionId || String(targetSessionId) !== record.sourceSessionId)
   ) {
     const key = String(record.attemptId);
-    if (!evictedSourceSessions.has(key)) {
-      evictedSourceSessions.set(key, new Set());
+    let entry = evictedSourceSessions.get(key);
+    if (!entry || Date.now() > entry.expiresAt) {
+      entry = { set: new Set(), expiresAt: Date.now() + EVICTION_TTL_MS };
+    } else {
+      entry.expiresAt = Date.now() + EVICTION_TTL_MS;
     }
-    evictedSourceSessions.get(key).add(record.sourceSessionId);
+    entry.set.add(record.sourceSessionId);
+    if (evictedSourceSessions.has(key)) evictedSourceSessions.delete(key);
+    evictedSourceSessions.set(key, entry);
+    if (evictedSourceSessions.size > MAX_EVICTED_ATTEMPTS) {
+      const oldest = evictedSourceSessions.keys().next().value;
+      if (oldest !== undefined) evictedSourceSessions.delete(oldest);
+    }
   }
 
   // Evict the source device session to prevent dual-device concurrent testing

@@ -22,6 +22,26 @@ if (fs.existsSync(loaderPath) && !globalThis.__JSX_LOADER_REGISTERED__) {
   } catch {}
 }
 
+// Track BroadcastChannel instances created by frontend modules in Node (e.g.
+// csrf-token-store.js opens a module-scoped channel whose MessagePort keeps
+// the event loop alive) so teardown can close them cleanly.
+const openBroadcastChannels = new Set();
+if (typeof globalThis.BroadcastChannel === "function") {
+  const NativeBroadcastChannel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class TrackedBroadcastChannel extends (
+    NativeBroadcastChannel
+  ) {
+    constructor(...args) {
+      super(...args);
+      openBroadcastChannels.add(this);
+    }
+    close() {
+      openBroadcastChannels.delete(this);
+      return super.close();
+    }
+  };
+}
+
 import { resetRegistry, runSuites } from "./harness/testContext.js";
 import {
   ensureLiveTestServer,
@@ -55,7 +75,8 @@ function parseArgs() {
     help: false,
   };
 
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === "--help" || arg === "-h") {
       options.help = true;
     } else if (arg === "--all") {
@@ -64,10 +85,18 @@ function parseArgs() {
       options.bail = true;
     } else if (arg === "--json") {
       options.json = true;
+    } else if (arg === "--tier" && args[i + 1]) {
+      options.tier = args[++i].trim();
     } else if (arg.startsWith("--tier=")) {
-      options.tier = arg.split("=")[1].trim();
+      options.tier = arg.slice("--tier=".length).trim();
+    } else if (arg === "--feature" && args[i + 1]) {
+      let rawFeat = args[++i].trim().toUpperCase();
+      if (/^\d+$/.test(rawFeat)) {
+        rawFeat = `F${rawFeat}`;
+      }
+      options.feature = rawFeat;
     } else if (arg.startsWith("--feature=")) {
-      let rawFeat = arg.split("=")[1].trim().toUpperCase();
+      let rawFeat = arg.slice("--feature=".length).trim().toUpperCase();
       if (/^\d+$/.test(rawFeat)) {
         rawFeat = `F${rawFeat}`;
       }
@@ -131,12 +160,7 @@ function findTestFiles(tiersDir, options) {
       if (options.feature) {
         // e.g. feature=F1 matches tier1_f1_...
         const featLower = options.feature.toLowerCase();
-        const featPattern = new RegExp(
-          `_${featLower}_|_pair\\d+_|journey`,
-          "i",
-        );
         if (!file.toLowerCase().includes(`_${featLower}_`)) {
-          // Check if it's tier3 or tier4 that might cover the feature
           continue;
         }
       }
@@ -195,13 +219,15 @@ async function main() {
   });
   console.log();
 
-  const liveUrl = await ensureLiveTestServer();
-  apiClient.setBaseUrl(liveUrl);
-  console.log(
-    `${ANSI.cyan}⚡ Live backend API active at: ${liveUrl}${ANSI.reset}\n`,
-  );
-
+  let exitCode = 1;
+  let loadFailed = false;
   try {
+    const liveUrl = await ensureLiveTestServer();
+    apiClient.setBaseUrl(liveUrl);
+    console.log(
+      `${ANSI.cyan}⚡ Live backend API active at: ${liveUrl}${ANSI.reset}\n`,
+    );
+
     resetRegistry();
 
     // Dynamically load each test suite file
@@ -213,113 +239,142 @@ async function main() {
           `${ANSI.red}❌ Failed to load test suite ${file.fileName}:${ANSI.reset}`,
           importErr,
         );
-        process.exit(1);
+        loadFailed = true;
+        break;
       }
     }
 
-    let lastSuiteName = "";
-    const results = await runSuites({
-      bail: options.bail,
-      onTestResult: (tResult) => {
-        if (tResult.suiteName !== lastSuiteName) {
-          lastSuiteName = tResult.suiteName;
-          console.log(
-            `\n${ANSI.bold}${ANSI.blue}▶ ${lastSuiteName}${ANSI.reset}`,
-          );
-        }
-        if (tResult.passed) {
-          console.log(
-            `  ${ANSI.green}✓${ANSI.reset} ${tResult.name} ${ANSI.dim}(${tResult.durationMs}ms)${ANSI.reset}`,
-          );
-        } else {
-          console.log(
-            `  ${ANSI.red}✗ ${tResult.name}${ANSI.reset} ${ANSI.dim}(${tResult.durationMs}ms)${ANSI.reset}`,
-          );
-          if (tResult.error) {
-            console.log(`    ${ANSI.red}${tResult.error.message}${ANSI.reset}`);
+    if (!loadFailed) {
+      let lastSuiteName = "";
+      const results = await runSuites({
+        bail: options.bail,
+        onTestResult: (tResult) => {
+          if (tResult.suiteName !== lastSuiteName) {
+            lastSuiteName = tResult.suiteName;
+            console.log(
+              `\n${ANSI.bold}${ANSI.blue}▶ ${lastSuiteName}${ANSI.reset}`,
+            );
           }
-        }
-      },
-    });
-
-    console.log(
-      `\n${ANSI.bold}------------------------------------------------------${ANSI.reset}`,
-    );
-    console.log(`${ANSI.bold}TEST EXECUTION SUMMARY:${ANSI.reset}`);
-    console.log(
-      `  Total Tests Run:  ${ANSI.bold}${results.total}${ANSI.reset}`,
-    );
-    console.log(
-      `  Passed:           ${ANSI.green}${results.passed}${ANSI.reset}`,
-    );
-    console.log(
-      `  Failed:           ${results.failed > 0 ? ANSI.red + results.failed : ANSI.green + "0"}${ANSI.reset}`,
-    );
-    console.log(
-      `  Total Duration:   ${(results.durationMs / 1000).toFixed(2)}s`,
-    );
-    console.log(
-      `${ANSI.bold}------------------------------------------------------${ANSI.reset}`,
-    );
-
-    if (results.failures.length > 0) {
-      console.log(
-        `\n${ANSI.bold}${ANSI.red}FAILURES DETAILS (${results.failures.length}):${ANSI.reset}`,
-      );
-      results.failures.forEach((f, i) => {
-        console.log(`\n${i + 1}) [${f.suite}] ${f.test}`);
-        console.log(
-          `${ANSI.red}${f.error?.stack || f.error?.message || f.error}${ANSI.reset}`,
-        );
-      });
-    }
-
-    if (options.json) {
-      const reportPath = devOutputPath("audits", "e2e-report.json");
-      const reportData = {
-        timestamp: new Date().toISOString(),
-        options,
-        summary: {
-          total: results.total,
-          passed: results.passed,
-          failed: results.failed,
-          durationMs: results.durationMs,
+          if (tResult.passed) {
+            console.log(
+              `  ${ANSI.green}✓${ANSI.reset} ${tResult.name} ${ANSI.dim}(${tResult.durationMs}ms)${ANSI.reset}`,
+            );
+          } else {
+            console.log(
+              `  ${ANSI.red}✗ ${tResult.name}${ANSI.reset} ${ANSI.dim}(${tResult.durationMs}ms)${ANSI.reset}`,
+            );
+            if (tResult.error) {
+              console.log(
+                `    ${ANSI.red}${tResult.error.message}${ANSI.reset}`,
+              );
+            }
+          }
         },
-        failures: results.failures.map((f) => ({
-          suite: f.suite,
-          test: f.test,
-          message: f.error?.message,
-          stack: f.error?.stack,
-        })),
-        suites: results.suites,
-      };
-      fs.writeFileSync(
-        reportPath,
-        JSON.stringify(reportData, null, 2),
-        "utf-8",
-      );
-      console.log(
-        `\n${ANSI.cyan}📄 JSON execution report saved to: ${reportPath}${ANSI.reset}`,
-      );
-    }
+      });
 
-    if (results.failed === 0 && results.total > 0) {
       console.log(
-        `\n${ANSI.bgGreen}${ANSI.bold}  VERDICT: PASS  ${ANSI.reset} All ${results.total} tests executed cleanly.\n`,
+        `\n${ANSI.bold}------------------------------------------------------${ANSI.reset}`,
       );
-      process.exit(0);
-    } else {
+      console.log(`${ANSI.bold}TEST EXECUTION SUMMARY:${ANSI.reset}`);
       console.log(
-        `\n${ANSI.bgRed}${ANSI.bold}  VERDICT: FAIL  ${ANSI.reset} ${results.failed} failed tests.\n`,
+        `  Total Tests Run:  ${ANSI.bold}${results.total}${ANSI.reset}`,
       );
-      process.exit(1);
+      console.log(
+        `  Passed:           ${ANSI.green}${results.passed}${ANSI.reset}`,
+      );
+      console.log(
+        `  Failed:           ${results.failed > 0 ? ANSI.red + results.failed : ANSI.green + "0"}${ANSI.reset}`,
+      );
+      console.log(
+        `  Total Duration:   ${(results.durationMs / 1000).toFixed(2)}s`,
+      );
+      console.log(
+        `${ANSI.bold}------------------------------------------------------${ANSI.reset}`,
+      );
+
+      if (results.failures.length > 0) {
+        console.log(
+          `\n${ANSI.bold}${ANSI.red}FAILURES DETAILS (${results.failures.length}):${ANSI.reset}`,
+        );
+        results.failures.forEach((f, i) => {
+          console.log(`\n${i + 1}) [${f.suite}] ${f.test}`);
+          console.log(
+            `${ANSI.red}${f.error?.stack || f.error?.message || f.error}${ANSI.reset}`,
+          );
+        });
+      }
+
+      if (options.json) {
+        const reportPath = devOutputPath("audits", "e2e-report.json");
+        const reportData = {
+          timestamp: new Date().toISOString(),
+          options,
+          summary: {
+            total: results.total,
+            passed: results.passed,
+            failed: results.failed,
+            durationMs: results.durationMs,
+          },
+          failures: results.failures.map((f) => ({
+            suite: f.suite,
+            test: f.test,
+            message: f.error?.message,
+            stack: f.error?.stack,
+          })),
+          suites: results.suites,
+        };
+        fs.writeFileSync(
+          reportPath,
+          JSON.stringify(reportData, null, 2),
+          "utf-8",
+        );
+        console.log(
+          `\n${ANSI.cyan}📄 JSON execution report saved to: ${reportPath}${ANSI.reset}`,
+        );
+      }
+
+      if (results.failed === 0 && results.total > 0) {
+        console.log(
+          `\n${ANSI.bgGreen}${ANSI.bold}  VERDICT: PASS  ${ANSI.reset} All ${results.total} tests executed cleanly.\n`,
+        );
+        exitCode = 0;
+      } else {
+        console.log(
+          `\n${ANSI.bgRed}${ANSI.bold}  VERDICT: FAIL  ${ANSI.reset} ${results.failed} failed tests.\n`,
+        );
+        exitCode = 1;
+      }
     }
   } finally {
     await stopLiveTestServer();
+    for (const ch of openBroadcastChannels) {
+      try {
+        ch.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    openBroadcastChannels.clear();
   }
+  process.exitCode = exitCode;
+  // Bounded .unref()'d safety net only if a third-party handle keeps the loop alive.
+  const safetyTimer = setTimeout(() => {
+    const handles =
+      typeof process._getActiveHandles === "function"
+        ? process
+            ._getActiveHandles()
+            .map((h) => h?.constructor?.name || typeof h)
+        : [];
+    console.warn(
+      `[runner] Safety exit after teardown grace window; active handles: ${JSON.stringify(handles)}`,
+    );
+    process.exit(exitCode);
+  }, 5000);
+  safetyTimer.unref?.();
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error(`${ANSI.red}FATAL ERROR IN TEST RUNNER:${ANSI.reset}`, err);
-  process.exit(1);
+  await stopLiveTestServer().catch(() => {});
+  process.exitCode = 1;
 });

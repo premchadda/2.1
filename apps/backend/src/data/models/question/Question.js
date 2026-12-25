@@ -77,13 +77,18 @@ class Question {
   }
 
   static async findByIdentifier(identifier) {
-    if (!identifier) return null;
-    if (!isNaN(identifier)) {
-      const byId = await this.findById(identifier);
-      if (byId) return byId;
+    if (identifier === null || identifier === undefined) return null;
+    const trimmed = String(identifier).trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const numericId = Number(trimmed);
+      if (Number.isSafeInteger(numericId) && numericId > 0) {
+        const byId = await this.findById(numericId);
+        if (byId) return byId;
+      }
     }
-    if (String(identifier).startsWith("qst_")) {
-      const byPublicId = await this.findByPublicId(identifier);
+    if (trimmed.startsWith("qst_")) {
+      const byPublicId = await this.findByPublicId(trimmed);
       if (byPublicId) return byPublicId;
     }
     return null;

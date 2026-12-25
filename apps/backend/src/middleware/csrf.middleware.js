@@ -51,13 +51,19 @@ function cleanupCsrfTokens() {
 // Instance fallback pepper generated at boot if env var not configured (cryptographic isolation from JWT_SECRET)
 const DEFAULT_INSTANCE_PEPPER = crypto.randomBytes(32).toString("hex");
 
-// HMAC pepper for auth token hashing — never reuse JWT_SECRET
+// HMAC pepper for auth token hashing — prefer dedicated CSRF_HMAC_PEPPER / CSRF_PEPPER,
+// then shared CSRF_SECRET (with domain separation) so multi-replica pods agree;
+// never reuse JWT_SECRET and only use randomBytes as last-resort single-process fallback.
 const getCsrfPepper = () => {
-  return (
-    process.env.CSRF_HMAC_PEPPER ||
-    process.env.CSRF_PEPPER ||
-    DEFAULT_INSTANCE_PEPPER
-  );
+  if (process.env.CSRF_HMAC_PEPPER) return process.env.CSRF_HMAC_PEPPER;
+  if (process.env.CSRF_PEPPER) return process.env.CSRF_PEPPER;
+  if (process.env.CSRF_SECRET) {
+    return crypto
+      .createHmac("sha256", process.env.CSRF_SECRET)
+      .update("trstprep:csrf-auth-hash-pepper:v1")
+      .digest("hex");
+  }
+  return DEFAULT_INSTANCE_PEPPER;
 };
 
 const hashAuthToken = (authToken) => {
@@ -410,12 +416,18 @@ async function isRecentCsrfToken(authTokenHash, csrfToken) {
 export const setCsrfCookie = (res, token) => {
   if (!res || !res.cookie) return;
   try {
+    const cookieDomain = process.env.COOKIE_DOMAIN?.trim();
+    const isProduction = ["production", "staging"].includes(
+      process.env.NODE_ENV,
+    );
+    const cookieSecure = isProduction || process.env.COOKIE_SECURE === "true";
     res.cookie("_csrf_token", token, {
       path: "/",
       sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
+      secure: cookieSecure,
       httpOnly: false, // Accessible by JavaScript so getCsrfToken() can read it
       maxAge: CSRF_TOKEN_EXPIRY_MS,
+      ...(cookieDomain ? { domain: cookieDomain } : {}),
     });
   } catch {
     // ignore cookie serialization errors

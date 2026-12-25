@@ -134,6 +134,7 @@ describe("Origin Validation Middleware", () => {
       mockReq.headers.host = "api.trstprep.com";
       mockReq.headers["x-forwarded-host"] = "trstprep-admin.vercel.app";
       mockReq.headers["x-forwarded-proto"] = "https";
+      mockReq.headers.cookie = "token=mock-session";
       validateAdminApiKey(mockReq, mockRes, nextFunction);
       expect(nextFunction).toHaveBeenCalled();
     });
@@ -142,8 +143,21 @@ describe("Origin Validation Middleware", () => {
       mockReq.headers.origin = "https://api.trstprep.com";
       mockReq.headers.host = "api.trstprep.com";
       mockReq.headers["x-forwarded-proto"] = "https";
+      mockReq.headers.authorization = "Bearer mock-session";
       validateAdminApiKey(mockReq, mockRes, nextFunction);
       expect(nextFunction).toHaveBeenCalled();
+    });
+
+    test("rejects spoofed allowlisted origin without session credentials in production", () => {
+      mockReq.headers.origin = "https://trstprep-admin.vercel.app";
+      mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers["x-forwarded-proto"] = "https";
+      validateAdminApiKey(mockReq, mockRes, nextFunction);
+      expect(nextFunction).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "ADMIN_API_KEY" }),
+      );
     });
 
     test("rejects same-origin host match with scheme downgrade in production", () => {
@@ -158,6 +172,7 @@ describe("Origin Validation Middleware", () => {
     test("normalizes Referer with path before checking ADMIN_VERCEL_ALLOWLIST", () => {
       mockReq.headers.referer = "https://trstprep-admin.vercel.app/users/123";
       mockReq.headers.host = "api.trstprep.com";
+      mockReq.headers.cookie = "token=mock-session";
       validateAdminApiKey(mockReq, mockRes, nextFunction);
       expect(nextFunction).toHaveBeenCalled();
     });

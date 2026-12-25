@@ -60,6 +60,7 @@ export default function SocraticHintModal({
   const [hintData, setHintData] = useState({});
   const [error, setError] = useState(null);
   const dialogRef = useRef(null);
+  const inFlightHintKeyRef = useRef(null);
 
   const questionId = question?.id || question?._id;
 
@@ -104,20 +105,29 @@ export default function SocraticHintModal({
     }
 
     let isMounted = true;
+    // Guard against React 18 StrictMode double-invocation firing duplicate POSTs
+    // while the same hint request is already in flight.
+    if (inFlightHintKeyRef.current === cacheKey) return;
+    inFlightHintKeyRef.current = cacheKey;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
 
     api
-      .post(`/api/intelligence/questions/${questionId}/socratic-hint`, {
-        tier: activeTier,
-        language,
-        telemetry: {
-          timeSpentSeconds: telemetry.timeSpentSeconds || 60,
-          benchmarkTimeSeconds: telemetry.benchmarkTimeSeconds || 60,
-          selectionChanges: telemetry.selectionChanges || 0,
-          idleTimeSeconds: telemetry.idleTimeSeconds || 0,
+      .post(
+        `/api/intelligence/questions/${questionId}/socratic-hint`,
+        {
+          tier: activeTier,
+          language,
+          telemetry: {
+            timeSpentSeconds: telemetry.timeSpentSeconds || 60,
+            benchmarkTimeSeconds: telemetry.benchmarkTimeSeconds || 60,
+            selectionChanges: telemetry.selectionChanges || 0,
+            idleTimeSeconds: telemetry.idleTimeSeconds || 0,
+          },
         },
-      })
+        { signal: controller.signal },
+      )
       .then((res) => {
         if (!isMounted) return;
         const data = res.data?.data || res.data || {};
@@ -133,8 +143,14 @@ export default function SocraticHintModal({
           });
         }
       })
-      .catch((_err) => {
-        if (!isMounted) return;
+      .catch((err) => {
+        if (
+          !isMounted ||
+          err?.code === "ERR_CANCELED" ||
+          err?.name === "CanceledError" ||
+          err?.name === "AbortError"
+        )
+          return;
         // No fabricated fallback hint — surface the failure honestly.
         setError(
           language === "hi"
@@ -143,11 +159,18 @@ export default function SocraticHintModal({
         );
       })
       .finally(() => {
+        if (inFlightHintKeyRef.current === cacheKey) {
+          inFlightHintKeyRef.current = null;
+        }
         if (isMounted) setLoading(false);
       });
 
     return () => {
       isMounted = false;
+      if (inFlightHintKeyRef.current === cacheKey) {
+        inFlightHintKeyRef.current = null;
+      }
+      controller.abort();
     };
   }, [isOpen, questionId, activeTier, language]);
 

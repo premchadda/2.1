@@ -64,7 +64,7 @@ const adaptiveTestService = {
     try {
       client = await pool.connect();
       const sessionResult = await client.query(
-        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE id = $1 AND user_id = $2`,
+        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, metadata, created_at, updated_at FROM attempts WHERE id = $1 AND user_id = $2`,
         [sessionId, userId],
       );
 
@@ -183,9 +183,9 @@ const adaptiveTestService = {
     try {
       client = await pool.connect();
       await client.query("BEGIN");
-      // Get session
+      // Get session (locked + active check prevents concurrent races & post-completion replay)
       const sessionResult = await client.query(
-        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE id = $1 AND user_id = $2`,
+        `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, metadata, created_at, updated_at FROM attempts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
         [sessionId, userId],
       );
 
@@ -194,6 +194,12 @@ const adaptiveTestService = {
       }
 
       const session = sessionResult.rows[0];
+      if (
+        session.is_completed ||
+        String(session.status).toLowerCase() !== "in_progress"
+      ) {
+        throw new Error("Session is no longer in progress");
+      }
       const metadata = session.metadata || {};
 
       // Get correct answer
@@ -207,10 +213,13 @@ const adaptiveTestService = {
       }
 
       const correctOption = question.rows[0].correct_option;
+      const isSkipped =
+        selectedOption === null ||
+        selectedOption === undefined ||
+        selectedOption === "" ||
+        Number.isNaN(Number(selectedOption));
       const isCorrect =
-        selectedOption !== null &&
-        selectedOption !== undefined &&
-        Number(selectedOption) === Number(correctOption);
+        !isSkipped && Number(selectedOption) === Number(correctOption);
       const marks = Number(question.rows[0].marks ?? 2);
       const negRaw = Number(question.rows[0].negative_marks ?? 0);
       const negativeMarks =
@@ -227,7 +236,9 @@ const adaptiveTestService = {
         metadata.currentDifficulty,
       ];
 
-      if (isCorrect) {
+      if (isSkipped) {
+        metadata.skippedCount = (metadata.skippedCount || 0) + 1;
+      } else if (isCorrect) {
         metadata.correctCount = (metadata.correctCount || 0) + 1;
         metadata.score = (metadata.score || 0) + marks;
       } else {

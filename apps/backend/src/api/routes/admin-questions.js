@@ -65,8 +65,9 @@ const invalidateQuestionCaches = async () => {
     invalidateResponseCache("admin-questions-stats"),
     invalidateResponseCache("admin-tests-list"),
     invalidateResponseCache("tests-list-v2"),
+    invalidateResponseCache("public-stats-v2"),
     invalidatePracticeCaches(),
-  ]);
+  ]).catch(() => {});
 };
 
 const checkQuestionVersionConflict = (question, rawExpectedVersion) => {

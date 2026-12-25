@@ -1,4 +1,5 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
 import {
   dbHelpers,
   pool,
@@ -7,6 +8,7 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
+import { getClientIp } from "../../shared/utils/clientIp.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
@@ -332,8 +334,20 @@ const recordActivity = async (
   }
 };
 
+const videoViewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: process.env.NODE_ENV === "development" ? 300 : 30,
+  message: {
+    success: false,
+    message: "Too many requests, please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `video-view-${req.user?.id || getClientIp(req)}`,
+});
+
 // @route   POST /api/videos/:id/view
-router.post("/:id/view", async (req, res) => {
+router.post("/:id/view", videoViewLimiter, async (req, res) => {
   try {
     const { id } = req.params;
     await pool

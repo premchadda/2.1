@@ -460,7 +460,7 @@ const embeddingService = {
         await AiGenerationLog.logFailure({
           entityType: "embedding_index_batch",
           prompt: `indexAllUnindexed(${contentType}): ${aggregate.failed}/${aggregate.total} failed`,
-          error: aggregate.errors
+          errorMessage: aggregate.errors
             .slice(0, 3)
             .map((e) => e.message)
             .join(" | "),

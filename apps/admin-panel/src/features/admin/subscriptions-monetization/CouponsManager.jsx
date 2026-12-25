@@ -398,7 +398,7 @@ export default function CouponsManager() {
             placeholder="Search coupons by code or description..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
           />
         </div>
       </div>
@@ -476,18 +476,18 @@ export default function CouponsManager() {
                     <span className="text-gray-600 dark:text-gray-400">
                       Usage
                     </span>
-                    <span className="font-medium">
+                    <span className="font-medium text-gray-900 dark:text-gray-100">
                       {usedCount} / {maxUses || "∞"}
                     </span>
                   </div>
-                  <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                  <div className="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
                         usagePercentage > 80
                           ? "bg-red-500"
                           : usagePercentage > 50
                             ? "bg-yellow-500"
-                            : "bg-green-50 dark:bg-green-900/80"
+                            : "bg-green-500"
                       }`}
                       style={{ width: `${Math.min(usagePercentage, 100)}%` }}
                     />
@@ -529,7 +529,7 @@ export default function CouponsManager() {
                       </span>
                     )}
                     {!coupon.isActive && (
-                      <span className="px-2 py-1 bg-yellow-100 dark:bg-yellow-900/20 text-yellow-600 text-xs rounded-full">
+                      <span className="px-2 py-1 bg-yellow-100 dark:bg-yellow-900/20 text-yellow-600 dark:text-yellow-400 text-xs rounded-full">
                         Inactive
                       </span>
                     )}
@@ -580,7 +580,7 @@ export default function CouponsManager() {
                   </h2>
                   <button
                     onClick={resetForm}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 rounded"
+                    className="p-2 text-gray-500 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 rounded"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -606,7 +606,7 @@ export default function CouponsManager() {
                             code: e.target.value.toUpperCase(),
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 font-mono"
                         placeholder="e.g., SSC50"
                       />
                     </div>
@@ -614,7 +614,7 @@ export default function CouponsManager() {
                       <button
                         type="button"
                         onClick={generateRandomCode}
-                        className="px-3 py-2 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 rounded-lg transition"
+                        className="px-3 py-2 text-sm text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg transition"
                       >
                         Generate
                       </button>
@@ -661,7 +661,7 @@ export default function CouponsManager() {
                             discountType: e.target.value,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       >
                         {DISCOUNT_TYPES.map((type) => (
                           <option key={type.value} value={type.value}>
@@ -689,7 +689,7 @@ export default function CouponsManager() {
                             discountValue: parseFloat(e.target.value) || 0,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
@@ -715,7 +715,7 @@ export default function CouponsManager() {
                               : null,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                         placeholder="No limit"
                       />
                     </div>
@@ -737,7 +737,7 @@ export default function CouponsManager() {
                             minOrderValue: parseFloat(e.target.value) || 0,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
@@ -761,7 +761,7 @@ export default function CouponsManager() {
                             validFrom: e.target.value,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                     <div>
@@ -782,7 +782,7 @@ export default function CouponsManager() {
                             validUntil: e.target.value,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
@@ -808,7 +808,7 @@ export default function CouponsManager() {
                               : null,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                         placeholder="Unlimited"
                       />
                     </div>
@@ -830,7 +830,7 @@ export default function CouponsManager() {
                             userUsageLimit: parseInt(e.target.value) || 0,
                           })
                         }
-                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
@@ -843,7 +843,7 @@ export default function CouponsManager() {
                       {[...formPlanOptions].map(([value, label]) => (
                         <label
                           key={value}
-                          className="flex items-center gap-2 px-3 py-2 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
+                          className="flex items-center gap-2 px-3 py-2 border border-gray-200 dark:border-gray-600 rounded-lg cursor-pointer text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
                         >
                           <input
                             type="checkbox"
@@ -886,7 +886,7 @@ export default function CouponsManager() {
                       Applicable Categories
                     </label>
                     <div className="flex flex-wrap gap-2">
-                      <label className="flex items-center gap-2 px-3 py-2 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900">
+                      <label className="flex items-center gap-2 px-3 py-2 border border-gray-200 dark:border-gray-600 rounded-lg cursor-pointer text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900">
                         <input
                           type="checkbox"
                           checked={formData.applicableCategories.includes(
@@ -912,7 +912,7 @@ export default function CouponsManager() {
                       {getRootCategoryNames().map((cat) => (
                         <label
                           key={cat}
-                          className="flex items-center gap-2 px-3 py-2 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
+                          className="flex items-center gap-2 px-3 py-2 border border-gray-200 dark:border-gray-600 rounded-lg cursor-pointer text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
                         >
                           <input
                             type="checkbox"
@@ -966,7 +966,7 @@ export default function CouponsManager() {
                     <button
                       type="button"
                       onClick={resetForm}
-                      className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
+                      className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
                     >
                       Cancel
                     </button>

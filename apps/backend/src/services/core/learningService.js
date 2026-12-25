@@ -4,7 +4,6 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import analyticsService from "./analyticsService.js";
 import { idsMatch, safeNumber } from "./common.js";
-import { fisherYatesShuffle } from "../../shared/utils/array.js";
 
 const normalizeOption = (value) => {
   if (value === undefined || value === null || value === "") return null;
@@ -22,14 +21,47 @@ const getCorrectOption = (question) =>
       question?.correct,
   );
 
-const buildQuestionMap = async (cachedMap = null) => {
+const buildQuestionMap = async (
+  cachedMap = null,
+  questionIds = null,
+  columns = null,
+) => {
   if (cachedMap instanceof Map) return cachedMap;
-  const questions = await dbHelpers.find("questions", { isActive: true });
   const map = new Map();
-  questions.forEach((question) => {
+  let questions;
+  if (Array.isArray(questionIds)) {
+    const uniqueIds = [
+      ...new Set(
+        questionIds
+          .filter((id) => id !== undefined && id !== null && id !== "")
+          .map((id) =>
+            typeof id === "string" && /^[0-9]+$/.test(id.trim())
+              ? parseInt(id.trim(), 10)
+              : id,
+          ),
+      ),
+    ];
+    if (uniqueIds.length === 0) return map;
+    questions = await dbHelpers.find(
+      "questions",
+      { id: { $in: uniqueIds }, isActive: true },
+      uniqueIds.length,
+      null,
+      columns,
+    );
+  } else {
+    questions = await dbHelpers.find(
+      "questions",
+      { isActive: true },
+      null,
+      null,
+      columns,
+    );
+  }
+  for (const question of questions) {
     const id = question.id || question._id;
     if (id !== undefined && id !== null) map.set(String(id), question);
-  });
+  }
   return map;
 };
 
@@ -52,7 +84,10 @@ export const getWrongQuestionBank = async (
     )
     .slice(0, limit);
 
-  const questionMap = await buildQuestionMap();
+  const questionMap = await buildQuestionMap(
+    null,
+    filtered.map((row) => row.questionId || row.question_id),
+  );
   return filtered.map((row) => {
     const question = questionMap.get(String(row.questionId || row.question_id));
     return {
@@ -93,8 +128,12 @@ export const getRevisionQueue = async (
     deduped.push(row);
   }
 
-  const questionMap = await buildQuestionMap();
-  return deduped.slice(0, limit).map((row) => ({
+  const page = deduped.slice(0, limit);
+  const questionMap = await buildQuestionMap(
+    null,
+    page.map((row) => row.questionId || row.question_id),
+  );
+  return page.map((row) => ({
     id: row.id || row._id,
     dueAt: row.dueAt || row.due_at,
     scheduleDay: safeNumber(row.scheduleDay || row.schedule_day),
@@ -180,10 +219,10 @@ const getOrCreateDailyQuiz = async (date = new Date()) => {
     return existing.rows[0];
   }
 
-  const allQuestions = await dbHelpers.find("questions", { isActive: true });
-  // Cryptographically unbiased shuffle (previously a biased Math.random sort).
-  const shuffled = fisherYatesShuffle(allQuestions);
-  const selected = shuffled.slice(0, 10);
+  const selectedResult = await pool.query(
+    `SELECT id FROM questions WHERE is_active = true ORDER BY random() LIMIT 10`,
+  );
+  const selected = selectedResult.rows;
 
   // Atomic insert — ON CONFLICT DO NOTHING prevents two concurrent requests
   // from both creating a quiz for the same date (unique constraint violation).
@@ -239,7 +278,11 @@ export const getDailyQuizForUser = async (userId, date = new Date()) => {
     [quiz.id],
   );
 
-  const questionMap = await buildQuestionMap();
+  const questionMap = await buildQuestionMap(
+    null,
+    questionsResult.rows.map((row) => row.question_id),
+    ["id", "question_text", "options", "section", "subject"],
+  );
   const questions = questionsResult.rows
     .map((row) => questionMap.get(String(row.question_id)))
     .filter(Boolean)
@@ -280,7 +323,11 @@ export const submitDailyQuiz = async (userId, quizId, answers = []) => {
     return { success: false, reason: "quiz_not_found" };
   }
 
-  const questionMap = await buildQuestionMap();
+  const questionMap = await buildQuestionMap(null, questionIds, [
+    "id",
+    "correct_answer",
+    "correct_option",
+  ]);
   let correct = 0;
   let attempted = 0;
 

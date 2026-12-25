@@ -309,41 +309,49 @@ router.post(
 // @route   PUT /api/questions/:questionId/comments/:commentId
 // @desc    Edit a question comment
 // @access  Private
-router.put("/:questionId/comments/:commentId", protect, async (req, res) => {
-  try {
-    const { commentId } = req.params;
-    const text = String(req.body?.text || req.body?.content || "").trim();
-    if (!text) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Comment text is required" });
-    }
+router.put(
+  "/:questionId/comments/:commentId",
+  protect,
+  sanitizeUserContent(),
+  async (req, res) => {
+    try {
+      const { commentId } = req.params;
+      const text = String(req.body?.text || req.body?.content || "").trim();
+      if (!text) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Comment text is required" });
+      }
 
-    const result = await dbHelpers.pool.query(
-      `UPDATE discussions 
+      const result = await dbHelpers.pool.query(
+        `UPDATE discussions 
        SET content = $1, is_edited = true, updated_at = NOW() 
        WHERE id = $2 AND (user_id = $3 OR $4 = true) AND is_active = true
        RETURNING id, content, content as text, user_id, user_name, user_avatar, updated_at`,
-      [text, parseInt(commentId, 10), req.user.id, req.user.isAdmin || false],
-    );
+        [text, parseInt(commentId, 10), req.user.id, req.user.isAdmin || false],
+      );
 
-    if (result.rowCount === 0) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Comment not found or unauthorized" });
+      if (result.rowCount === 0) {
+        return res
+          .status(404)
+          .json({
+            success: false,
+            message: "Comment not found or unauthorized",
+          });
+      }
+
+      res.json({
+        success: true,
+        message: "Comment updated",
+        data: result.rows[0],
+      });
+    } catch (error) {
+      res
+        .status(500)
+        .json({ success: false, message: sanitizeErrorMessage(error) });
     }
-
-    res.json({
-      success: true,
-      message: "Comment updated",
-      data: result.rows[0],
-    });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
+  },
+);
 
 // @route   DELETE /api/questions/:questionId/comments/:commentId
 // @desc    Delete a question comment

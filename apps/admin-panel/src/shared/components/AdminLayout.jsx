@@ -518,7 +518,7 @@ export default function AdminLayout() {
       {/* Skip to main content */}
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[9999] focus:px-4 focus:py-2 focus:bg-indigo-600 focus:text-white focus:rounded-lg focus:shadow-lg focus:outline-none"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[9999] focus:px-4 focus:py-2 focus:bg-indigo-600 focus:text-white focus:rounded-lg focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-white/60"
       >
         Skip to main content
       </a>
@@ -755,7 +755,7 @@ export default function AdminLayout() {
                     setSearchQuery("");
                     setSearchOpen(false);
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus:outline-none tap-feedback"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded tap-feedback"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -902,7 +902,7 @@ export default function AdminLayout() {
             <div className="relative admin-profile-dropdown shrink-0">
               <button
                 onClick={() => setIsProfileOpen(!isProfileOpen)}
-                className="flex items-center gap-1.5 hover:opacity-80 transition-opacity focus:outline-none tap-feedback"
+                className="flex items-center gap-1.5 hover:opacity-80 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded-lg tap-feedback"
                 aria-label="User profile menu"
                 aria-expanded={isProfileOpen}
                 aria-haspopup="true"

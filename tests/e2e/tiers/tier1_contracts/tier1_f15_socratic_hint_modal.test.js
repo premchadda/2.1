@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, screen, fireEvent } from "../../harness/domTester.js";
-import SocraticHintModal from "../../../apps/frontend/src/pages/tests/components/SocraticHintModal.jsx";
+import SocraticHintModal from "../../../../apps/frontend/src/pages/tests/components/SocraticHintModal.jsx";
 
 describe("Tier 1 - Feature F15: Frontend SocraticHintModal Activation", () => {
   test("T1.F15.01: SocraticHintModal component exists and is fully implemented", () => {
@@ -66,11 +66,16 @@ describe("Tier 1 - Feature F15: Frontend SocraticHintModal Activation", () => {
       question: { id: 101, text: "Sample Question", options: ["A", "B"] },
     });
 
-    // Language toggle button exists
+    // Language toggle button renders "हिन्दी" (half-n Devanagari spelling) in English mode
     const langBtn = screen.getByRole("button", {
-      name: /हिंदी|english|language/i,
+      name: /हिन्दी|हिंदी|english|language/i,
     });
     expect(langBtn).toBeDefined();
+    expect(langBtn.textContent).toContain("हिन्दी");
+
+    fireEvent.click(langBtn);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("button", { name: /^english$/i })).toBeDefined();
 
     env.cleanup();
   });

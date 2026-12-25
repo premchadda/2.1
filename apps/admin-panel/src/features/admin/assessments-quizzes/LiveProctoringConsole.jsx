@@ -263,7 +263,7 @@ export default function LiveProctoringConsole({
                   setInterventionAction(null);
                   setLiveTestId(e.target.value.trim());
                 }}
-                className="w-16 font-bold text-gray-900 dark:text-white bg-transparent outline-none"
+                className="w-16 font-bold text-gray-900 dark:text-white bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded"
               />
             </div>
           )}

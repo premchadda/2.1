@@ -29,6 +29,7 @@ import {
   getErrorStatus,
 } from "../lib/apiClient";
 import { clearDashboardCache } from "../lib/dashboardCache";
+import { clearCache as clearDataServiceCache } from "../lib/dataService";
 import { mapUserToFrontend } from "../types";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { PUBLIC_SETTINGS_QUERY_KEY } from "../hooks/usePublicSettings";
@@ -124,7 +125,12 @@ export function AuthProvider({ children }) {
    */
   const purgeUserCaches = useCallback(
     async (keepGuestPublicSettings = false) => {
-      // 1) React Query cache — the primary leak.
+      // 1) React Query cache + module-level DataService cache — prevent cross-account leaks.
+      try {
+        clearDataServiceCache();
+      } catch {
+        // never block logout on a cache failure
+      }
       try {
         if (keepGuestPublicSettings) {
           // This route returns identical site-wide data for every caller. Only a
@@ -698,7 +704,7 @@ export function AuthProvider({ children }) {
       const response = await api.put("/api/users/profile", updates);
       const updatedUser = mapUserToFrontend(response.data?.data);
       setUser(updatedUser);
-      saveUserCache(updatedUser);
+      saveUserCache(updatedUser, prefersPersistentStorage());
       return { success: true, user: updatedUser };
     } catch (err) {
       const status = getErrorStatus(err) ?? err?.status;

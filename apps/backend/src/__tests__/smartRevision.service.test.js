@@ -44,15 +44,16 @@ describe("Smart Revision & Spaced Repetition Service", () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockPool.connect.mockResolvedValue(mockPoolClient);
+    mockPool.query.mockResolvedValue({ rows: [] });
     mockPoolClient.query.mockResolvedValue({ rows: [] });
   });
 
   describe("addToRevisionQueue", () => {
     it("inserts a new question into the revision queue with priority-based review interval", async () => {
       // 1. SELECT id FROM revision_queue (empty)
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
       // 2. INSERT INTO revision_queue
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
 
       const result = await smartRevisionService.addToRevisionQueue(
         1,
@@ -65,18 +66,17 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       expect(result.nextReview).toBeInstanceOf(Date);
 
       // Priority high = 2, interval = 1 day
-      expect(mockPoolClient.query).toHaveBeenCalledWith(
+      expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO revision_queue"),
         [1, 101, 2, expect.any(Date), 1],
       );
-      expect(mockPoolClient.release).toHaveBeenCalled();
     });
 
     it("updates existing revision item priority if already queued", async () => {
       // 1. SELECT id (existing found)
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [{ id: 5 }] });
+      mockPool.query.mockResolvedValueOnce({ rows: [{ id: 5 }] });
       // 2. UPDATE revision_queue
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
 
       const result = await smartRevisionService.addToRevisionQueue(
         1,
@@ -86,7 +86,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
       expect(result.action).toBe("updated");
       expect(result.priority).toBe("medium");
-      expect(mockPoolClient.query).toHaveBeenCalledWith(
+      expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("UPDATE revision_queue SET priority = $1"),
         [1, 1, 101], // medium = 1
       );
@@ -95,7 +95,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
   describe("getDueRevisions", () => {
     it("returns questions due for review mapped with human-readable priority", async () => {
-      mockPoolClient.query.mockResolvedValueOnce({
+      mockPool.query.mockResolvedValueOnce({
         rows: [
           {
             id: 1,
@@ -119,7 +119,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       expect(due).toHaveLength(2);
       expect(due[0].priority).toBe("high");
       expect(due[1].priority).toBe("low");
-      expect(mockPoolClient.query).toHaveBeenCalledWith(
+      expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("WHERE rq.user_id = $1"),
         [1],
       );
@@ -128,7 +128,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
 
   describe("completeRevision", () => {
     it("returns null if no pending revision is found for user and question", async () => {
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
 
       const result = await smartRevisionService.completeRevision(1, 999, true);
       expect(result).toBeNull();
@@ -144,11 +144,11 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       };
 
       // 1. SELECT current revision
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [currentRevision] });
+      mockPool.query.mockResolvedValueOnce({ rows: [currentRevision] });
       // 2. UPDATE other pre-inserted rows
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
       // 3. UPDATE revision_queue with next due_at
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
 
       const result = await smartRevisionService.completeRevision(1, 301, true);
 
@@ -167,9 +167,9 @@ describe("Smart Revision & Spaced Repetition Service", () => {
         metadata: JSON.stringify({ reviewCount: 3 }),
       };
 
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [currentRevision] });
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
-      mockPoolClient.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [currentRevision] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
+      mockPool.query.mockResolvedValueOnce({ rows: [] });
 
       const result = await smartRevisionService.completeRevision(1, 302, false);
 

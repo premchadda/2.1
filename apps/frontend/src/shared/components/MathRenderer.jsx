@@ -72,6 +72,8 @@ function loadKatex() {
   if (!katexModulePromise) {
     katexModulePromise = Promise.all([
       import("katex"),
+      import("katex/contrib/mhchem").catch(() => null),
+      import("katex/contrib/copy-tex").catch(() => null),
       ensureKatexStylesheet(),
     ]).then(([mod]) => {
       katexInstance = mod.default ?? mod;
@@ -93,7 +95,7 @@ const UNICODE_MATH_MAP = [
   [/≥/g, "\\ge "],
   [/≈/g, "\\approx "],
   [/∞/g, "\\infty "],
-  [/°/g, "^\\circ "],
+  [/°(?![CFK]\b)/g, "^\\circ "],
 
   // Greek letters
   [/θ/g, "\\theta "],
@@ -155,9 +157,10 @@ function normalizeMathString(input) {
   str = str.replace(/√([0-9a-zA-Z]+)/g, "\\sqrt{$1}");
 
   // Convert trig & algebraic functions without backslashes to LaTeX macros
-  // e.g. sin, cos, tan, sec, cosec, csc, cot, log, ln, lim
+  // ONLY when followed by math syntax ((, ^, _, digit, θ/α/β/°, or short var),
+  // avoiding English prose corruption like "2 sec later" -> "2 \sec later".
   str = str.replace(
-    /(?<!\\)\b(sin|cos|tan|sec|cosec|csc|cot|log|ln|lim)\b(?!\s*\{)/gi,
+    /(?<!\\)\b(sin|cos|tan|sec|cosec|csc|cot|log|ln|lim)\b(?=\s*(?:\(|\[|\^|_|[0-9]|°|\\|[θφθαβγxyAB]\b))/gi,
     "\\$1",
   );
 
@@ -246,27 +249,38 @@ function isLikelyMathExpression(text) {
 }
 
 const MAX_FORMULA_LENGTH = 2000;
+const RENDER_CACHE_MAX = 500;
+const renderCache = new Map();
+const ESCAPED_DOLLAR_SENTINEL = "\uE000";
+
+function replaceEscapedDollars(str, replacement) {
+  if (!str || typeof str !== "string") return "";
+  return str.replace(/(\\*)\\\$/g, (match, slashes) =>
+    slashes.length % 2 === 0 ? `${slashes}${replacement}` : match,
+  );
+}
 
 /**
- * Safely renders a LaTeX formula to KaTeX HTML string
+ * Safely renders a LaTeX formula to KaTeX HTML+MathML string
  */
 function renderKatexFormula(katex, formula, isDisplay) {
   if (!formula || typeof formula !== "string") return "";
-  const trimmed = formula.trim();
+  const restored = formula.replace(/\uE000/g, () => "\\$");
+  const trimmed = restored.trim();
   // Formula length guard to prevent client thread exhaustion
   if (trimmed.length > MAX_FORMULA_LENGTH) {
-    return formula;
+    return restored;
   }
   try {
     return katex.renderToString(trimmed, {
       displayMode: isDisplay,
       throwOnError: false,
-      output: "html",
+      output: "htmlAndMathml",
       maxSize: 25,
       maxExpand: 100,
     });
   } catch {
-    return formula;
+    return restored;
   }
 }
 
@@ -275,7 +289,9 @@ function renderKatexFormula(katex, formula, isDisplay) {
  */
 function processAndRenderMath(str, katex, defaultDisplay = false) {
   if (!str || typeof str !== "string") return "";
-  const normalized = normalizeMathString(str);
+  // Protect escaped literal \$ (even-backslash parity) before normalization and Steps 1–3
+  const protectedStr = replaceEscapedDollars(str, ESCAPED_DOLLAR_SENTINEL);
+  const normalized = normalizeMathString(protectedStr);
 
   // 1. Process explicit math delimiters: $$, \[\], \(\), $
   let result = normalized.replace(
@@ -283,6 +299,16 @@ function processAndRenderMath(str, katex, defaultDisplay = false) {
     (match, block1, block2, inline1, inline2) => {
       const eq = block1 || block2 || inline1 || inline2;
       if (!eq) return match;
+      // Guard currency prose like "$5 and $10" or "$100"
+      if (
+        !block1 &&
+        !block2 &&
+        !inline1 &&
+        (/^[\d\s.,₹$+\-*/()]+$/.test(eq) ||
+          /\b(?:and|or|to|per|for|is|was|are)\b/i.test(eq))
+      ) {
+        return match;
+      }
       const isDisplay =
         defaultDisplay ||
         !!block1 ||
@@ -319,7 +345,8 @@ function processAndRenderMath(str, katex, defaultDisplay = false) {
     }
   }
 
-  return result;
+  // Restore any remaining prose sentinel tokens back to literal $
+  return result.replace(/\uE000/g, "$");
 }
 
 function formatExplanationTables(htmlString) {
@@ -445,17 +472,33 @@ function formatExplanationTables(htmlString) {
 
 function hasMathMarkup(str) {
   if (!str) return false;
+  const withoutEscapedDollars = replaceEscapedDollars(str, "");
   return /[$|\\]|\u2212|[×÷±≠≤≥≈∞°]|[²³⁴⁵⁶⁷⁸⁹⁰⁺⁻ⁿ]|[₀₁₂₃₄₅₆₇₈₉ₙ]|√|<table/i.test(
-    str,
+    withoutEscapedDollars,
   );
 }
 
 function formatAndSanitize(decodedInput, katex, display) {
+  const nfcInput =
+    typeof decodedInput === "string" ? decodedInput.normalize("NFC") : "";
+  const cacheKey = `${katex ? 1 : 0}:${display ? 1 : 0}:${nfcInput}`;
+  const cached = renderCache.get(cacheKey);
+  if (cached !== undefined) {
+    // Refresh LRU recency
+    renderCache.delete(cacheKey);
+    renderCache.set(cacheKey, cached);
+    return cached;
+  }
   const renderedMath = katex
-    ? processAndRenderMath(decodedInput, katex, display)
-    : decodedInput;
+    ? processAndRenderMath(nfcInput, katex, display)
+    : replaceEscapedDollars(nfcInput, "$");
   const formattedTables = formatExplanationTables(renderedMath);
-  return sanitizeHtml(formattedTables);
+  const sanitized = sanitizeHtml(formattedTables);
+  if (renderCache.size >= RENDER_CACHE_MAX) {
+    renderCache.delete(renderCache.keys().next().value);
+  }
+  renderCache.set(cacheKey, sanitized);
+  return sanitized;
 }
 
 export default function MathRenderer({
@@ -472,7 +515,7 @@ export default function MathRenderer({
   const [html, setHtml] = useState(() => {
     if (!rawInput) return "";
     const decodedInput = decodeHtmlEntities(String(rawInput));
-    if (katexInstance || !hasMathMarkup(decodedInput)) {
+    if (katexInstance && hasMathMarkup(decodedInput)) {
       return formatAndSanitize(decodedInput, katexInstance, display);
     }
     return formatAndSanitize(decodedInput, null, display);
@@ -520,12 +563,14 @@ export default function MathRenderer({
   const hasBlockTags =
     /<(?:p|div|table|ul|ol|li|h[1-6]|blockquote)/i.test(html) ||
     html.includes('class="katex-display"');
+  const hasDevanagari = /[\u0900-\u097F]/.test(String(rawInput || ""));
 
   if (display || hasBlockTags) {
     return (
       <div
         ref={ref}
-        className={`math-renderer-content ${className}`}
+        lang={hasDevanagari ? "hi" : undefined}
+        className={`math-renderer-content ${hasDevanagari ? "font-devanagari" : ""} ${className}`}
         dangerouslySetInnerHTML={{ __html: html }}
       />
     );
@@ -534,7 +579,8 @@ export default function MathRenderer({
   return (
     <span
       ref={ref}
-      className={`math-renderer-content inline ${className}`}
+      lang={hasDevanagari ? "hi" : undefined}
+      className={`math-renderer-content inline ${hasDevanagari ? "font-devanagari" : ""} ${className}`}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

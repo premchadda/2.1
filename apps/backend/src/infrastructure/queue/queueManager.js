@@ -218,6 +218,7 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
         const dlqConnection = connection.duplicate
           ? connection.duplicate()
           : getRedisClient().duplicate();
+        let dlq = null;
         try {
           // Log to PostgreSQL dead_letter_jobs table
           const { pool } = await import("../database/postgres-helpers.js");
@@ -238,7 +239,7 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
           // "dead-letter" queue (QUEUE_NAMES.DEAD_LETTER). No per-queue
           // "<queue>:dead-letter" throwaway queues — they fragment ops and
           // the retry tooling only watches the canonical queue.
-          const dlq = new Queue(QUEUE_NAMES.DEAD_LETTER, {
+          dlq = new Queue(QUEUE_NAMES.DEAD_LETTER, {
             connection: dlqConnection,
           });
           await dlq.add("failed-job", {
@@ -250,12 +251,14 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
             attemptsMade,
             failedAt: new Date().toISOString(),
           });
-          await dlq.close();
         } catch (dlqError) {
           logger.error(
             `[Worker][${queueName}] Failed to write to DLQ:`,
             dlqError.message,
           );
+        } finally {
+          if (dlq) await dlq.close().catch(() => {});
+          await dlqConnection?.quit?.().catch(() => {});
         }
       }
     });
@@ -317,7 +320,8 @@ export const getDeadLetterJobs = async (queueName) => {
       failedReason: job.failedReason,
     }));
   } finally {
-    await dlq.close();
+    await dlq.close().catch(() => {});
+    await connection.quit().catch(() => {});
   }
 };
 
@@ -350,6 +354,7 @@ export const retryDeadLetterJob = async (queueName, jobId) => {
     await job.remove();
     return true;
   } finally {
-    await dlq.close();
+    await dlq.close().catch(() => {});
+    await connection.quit().catch(() => {});
   }
 };

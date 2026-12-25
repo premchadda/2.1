@@ -84,14 +84,14 @@ describe("Tier 3 - Pairwise 6: Admin Deep Analytics (F8/F26) ↔ Sessions Teleme
   test("T3.P6.05: Admin analytics diagnostics endpoint authorization", async () => {
     const studentRes = await apiClient
       .asStudent()
-      .get("/admin/analytics/deep/diagnostics");
+      .get("/api/admin/analytics/deep/diagnostics");
     if (studentRes.status !== 0) {
       expect([401, 403, 404]).toContain(studentRes.status);
     }
 
     const adminRes = await apiClient
       .asAdmin()
-      .get("/admin/analytics/deep/diagnostics");
+      .get("/api/admin/analytics/deep/diagnostics");
     if (adminRes.status !== 0) {
       expect([200, 404]).toContain(adminRes.status);
     }

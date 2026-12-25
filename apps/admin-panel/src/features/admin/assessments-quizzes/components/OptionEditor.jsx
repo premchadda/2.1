@@ -33,7 +33,7 @@ export const OptionEditor = ({
           inputMode="decimal"
           value={correctOption ?? ""}
           onChange={(e) => onCorrectChange(e.target.value)}
-          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+          className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
           placeholder="Enter numerical value, decimal, or range (e.g. 42, 3.14, 1.5-2.0)"
         />
       </div>
@@ -54,7 +54,7 @@ export const OptionEditor = ({
           value={correctOption || ""}
           onChange={(e) => onCorrectChange(e.target.value)}
           rows={4}
-          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
+          className="w-full px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500"
           placeholder="Enter the model answer for reference"
         />
       </div>
@@ -103,7 +103,7 @@ export const OptionEditor = ({
                 }
                 className={`h-10 w-10 rounded-full border-2 sm:h-6 sm:w-6 flex items-center justify-center flex-shrink-0 transition-colors ${
                   isCorrect
-                    ? "bg-green-100 dark:bg-green-900/60 border-green-500 text-white"
+                    ? "bg-green-600 border-green-600 text-white"
                     : "border-gray-300 dark:border-gray-600 hover:border-indigo-400"
                 }`}
               >
@@ -128,7 +128,7 @@ export const OptionEditor = ({
                 />
               </div>
               {canReorder && (
-                <div className="col-start-3 row-start-1 flex shrink-0 flex-wrap gap-1 text-gray-500 [&>button]:grid [&>button]:h-10 [&>button]:w-10 [&>button]:place-items-center sm:[&>button]:h-7 sm:[&>button]:w-7">
+                <div className="col-start-3 row-start-1 flex shrink-0 flex-wrap gap-1 text-gray-500 dark:text-gray-400 [&>button]:grid [&>button]:h-10 [&>button]:w-10 [&>button]:place-items-center sm:[&>button]:h-7 sm:[&>button]:w-7">
                   <button
                     type="button"
                     aria-label={`Move Option ${labels[index]} up`}

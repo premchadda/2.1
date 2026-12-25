@@ -17,6 +17,8 @@
  *    audit logs (preserving non-PII operational integrity), and deletes the user record.
  */
 
+import { fileURLToPath } from "node:url";
+import path from "node:path";
 import {
   execSavepoint,
   pool,
@@ -79,6 +81,19 @@ export async function purgeSingleUser(client, user) {
     { table: "ai_api_usage", column: "user_id" },
     { table: "referrals", column: "referee_id" },
     { table: "app_settings", column: "updated_by" },
+    // Soft-delete audit references (ON DELETE NO ACTION in 04_constraints_01.sql)
+    { table: "coupons", column: "deleted_by" },
+    { table: "current_affairs", column: "deleted_by" },
+    { table: "exam_categories", column: "deleted_by" },
+    { table: "exams", column: "deleted_by" },
+    { table: "leaderboards", column: "deleted_by" },
+    { table: "live_tests", column: "deleted_by" },
+    { table: "media", column: "deleted_by" },
+    { table: "notifications", column: "deleted_by" },
+    { table: "study_materials", column: "deleted_by" },
+    { table: "subscription_plans", column: "deleted_by" },
+    { table: "test_sections", column: "deleted_by" },
+    { table: "ui_tag_configs", column: "deleted_by" },
   ];
 
   for (const { table, column } of noActionTables) {
@@ -145,10 +160,14 @@ export async function purgeSingleUser(client, user) {
  */
 export async function purgeExpiredAccounts(options = {}) {
   const batchSize = Math.max(1, Math.min(500, Number(options.batchSize) || 50));
+  const maxBatches = Math.max(
+    1,
+    Math.min(100, Number(options.maxBatches) || 20),
+  );
   const dryRun = Boolean(options.dryRun);
 
   logger.info(
-    `[DPDP Purge] Starting account purge run (batchSize: ${batchSize}, dryRun: ${dryRun})...`,
+    `[DPDP Purge] Starting account purge run (batchSize: ${batchSize}, maxBatches: ${maxBatches}, dryRun: ${dryRun})...`,
   );
 
   const workerPool =
@@ -173,99 +192,131 @@ export async function purgeExpiredAccounts(options = {}) {
   }
 
   try {
-    // Query users where deletion has been requested and grace period has elapsed.
-    // Run inside a short read transaction with service-role GUCs so RLS on
-    // users does not hide scheduled erasures.
-    await client.query("BEGIN");
-    if (typeof dbReplicas.applyServiceGucs === "function") {
-      await dbReplicas.applyServiceGucs(client);
-    }
-    const query = `
-      SELECT id, deletion_date
-      FROM users
-      WHERE deletion_requested IS TRUE
-        AND deletion_date IS NOT NULL
-        AND deletion_date <= NOW()
-      ORDER BY deletion_date ASC
-      LIMIT $1
-    `;
-    const { rows: expiredUsers } = await client.query(query, [batchSize]);
-    await client.query("COMMIT");
-
-    logger.info(
-      `[DPDP Purge] Found ${expiredUsers.length} user account(s) due for permanent erasure.`,
-    );
-
-    if (dryRun) {
-      return {
-        success: true,
-        totalFound: expiredUsers.length,
-        purgedCount: 0,
-        failedCount: 0,
-        dryRunUsers: expiredUsers.map((u) => ({
-          id: u.id,
-          deletionDate: u.deletion_date,
-        })),
-        errors: [],
-      };
-    }
-
+    let totalFound = 0;
     let purgedCount = 0;
     let failedCount = 0;
+    let batchesProcessed = 0;
     const errors = [];
+    const attemptedIds = [];
 
-    for (const user of expiredUsers) {
-      try {
-        await client.query("BEGIN");
-        if (typeof dbReplicas.applyServiceGucs === "function") {
-          await dbReplicas.applyServiceGucs(client);
-        }
-        const { rows } = await client.query(
-          `SELECT id FROM users WHERE id = $1 AND deletion_requested IS TRUE
-             AND deletion_date <= NOW() FOR UPDATE`,
-          [user.id],
-        );
-        if (rows.length === 0) {
-          await client.query("ROLLBACK");
-          continue;
-        }
-        const sessionIds = await purgeSingleUser(client, user);
-        await client.query("COMMIT");
-        purgedCount++;
+    for (let batch = 0; batch < maxBatches; batch++) {
+      // Query users where deletion has been requested and grace period has elapsed.
+      // Exclude IDs already attempted in this run so failing rows never starve newer
+      // accounts behind the batch limit. Run inside a short read transaction with
+      // service-role GUCs so RLS on users does not hide scheduled erasures.
+      await client.query("BEGIN");
+      if (typeof dbReplicas.applyServiceGucs === "function") {
+        await dbReplicas.applyServiceGucs(client);
+      }
+      const query =
+        attemptedIds.length > 0
+          ? `
+        SELECT id, deletion_date
+        FROM users
+        WHERE deletion_requested IS TRUE
+          AND deletion_date IS NOT NULL
+          AND deletion_date <= NOW()
+          AND NOT (id = ANY($2::int[]))
+        ORDER BY deletion_date ASC, id ASC
+        LIMIT $1
+      `
+          : `
+        SELECT id, deletion_date
+        FROM users
+        WHERE deletion_requested IS TRUE
+          AND deletion_date IS NOT NULL
+          AND deletion_date <= NOW()
+        ORDER BY deletion_date ASC, id ASC
+        LIMIT $1
+      `;
+      const params =
+        attemptedIds.length > 0 ? [batchSize, attemptedIds] : [batchSize];
+      const { rows: expiredUsers } = await client.query(query, params);
+      await client.query("COMMIT");
+
+      if (expiredUsers.length === 0) break;
+      batchesProcessed++;
+      totalFound += expiredUsers.length;
+
+      logger.info(
+        `[DPDP Purge] Batch ${batchesProcessed}: found ${expiredUsers.length} user account(s) due for permanent erasure.`,
+      );
+
+      if (dryRun) {
+        return {
+          success: true,
+          totalFound: expiredUsers.length,
+          purgedCount: 0,
+          failedCount: 0,
+          batchesProcessed,
+          dryRunUsers: expiredUsers.map((u) => ({
+            id: u.id,
+            deletionDate: u.deletion_date,
+          })),
+          errors: [],
+        };
+      }
+
+      for (const user of expiredUsers) {
+        attemptedIds.push(user.id);
         try {
-          const redis = getRedisClient();
-          if (redis?.status === "ready") {
-            await redis.del(
-              `user:cache:${user.id}`,
-              ...sessionIds.map((id) => `session:${id}`),
+          await client.query("BEGIN");
+          if (typeof dbReplicas.applyServiceGucs === "function") {
+            await dbReplicas.applyServiceGucs(client);
+          }
+          const { rows } = await client.query(
+            `SELECT id FROM users WHERE id = $1 AND deletion_requested IS TRUE
+               AND deletion_date <= NOW() FOR UPDATE`,
+            [user.id],
+          );
+          if (rows.length === 0) {
+            await client.query("ROLLBACK");
+            continue;
+          }
+          const sessionIds = await purgeSingleUser(client, user);
+          await client.query("COMMIT");
+          purgedCount++;
+          try {
+            const redis = getRedisClient();
+            if (redis?.status === "ready") {
+              await redis.del(
+                `user:cache:${user.id}`,
+                ...sessionIds.map((id) => `session:${id}`),
+              );
+            }
+          } catch (err) {
+            logger.warn(
+              { err },
+              "[DPDP Purge] Post-commit cache cleanup failed",
             );
           }
-        } catch (err) {
-          logger.warn({ err }, "[DPDP Purge] Post-commit cache cleanup failed");
+          logger.info(
+            `[DPDP Purge] Successfully purged user ID ${user.id} in compliance with DPDP Act 2023.`,
+          );
+        } catch (userErr) {
+          await client.query("ROLLBACK");
+          failedCount++;
+          errors.push({ userId: user.id, error: userErr.message });
+          logger.error(
+            `[DPDP Purge] Failed to purge user ID ${user.id}:`,
+            userErr.message,
+          );
         }
-        logger.info(
-          `[DPDP Purge] Successfully purged user ID ${user.id} in compliance with DPDP Act 2023.`,
-        );
-      } catch (userErr) {
-        await client.query("ROLLBACK");
-        failedCount++;
-        errors.push({ userId: user.id, error: userErr.message });
-        logger.error(
-          `[DPDP Purge] Failed to purge user ID ${user.id}:`,
-          userErr.message,
-        );
       }
+
+      if (expiredUsers.length < batchSize) break;
     }
 
     logger.info(
-      `[DPDP Purge] Account purge completed. Purged: ${purgedCount}, Failed: ${failedCount}.`,
+      `[DPDP Purge] Account purge completed. Batches: ${batchesProcessed}, Purged: ${purgedCount}, Failed: ${failedCount}.`,
     );
 
     return {
       success: true,
-      totalFound: expiredUsers.length,
+      totalFound,
       purgedCount,
       failedCount,
+      batchesProcessed,
       errors,
     };
   } catch (error) {
@@ -327,8 +378,7 @@ export function stopAccountPurgeCron() {
 // Allow direct CLI invocation: `node src/workers/accountPurgeWorker.js`
 if (
   process.argv[1] &&
-  (process.argv[1].endsWith("accountPurgeWorker.js") ||
-    process.argv[1].includes("accountPurgeWorker"))
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   logger.info("[DPDP Purge] Running direct CLI execution...");
   purgeExpiredAccounts()

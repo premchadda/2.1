@@ -13,6 +13,8 @@ import {
   RateLimitError as SharedRateLimitError,
 } from "../shared-config/src/errors.js";
 
+const CRUD_NOTIFIED = Symbol("crudNotified");
+
 function toCrudError(status, message, details, retryAfter = null) {
   const msg =
     message || `Request failed${status ? ` with status ${status}` : ""}`;
@@ -136,7 +138,8 @@ export const useGenericCRUD = ({
     `${itemName} ${action}d successfully!`,
   getErrorMessage = (action, itemName) => `Failed to ${action} ${itemName}`,
   useAdminAPI = false,
-  confirmFn = typeof window !== "undefined"
+  confirmFn = typeof window !== "undefined" &&
+  typeof window.confirm === "function"
     ? window.confirm.bind(window)
     : () => true,
   notifyFn = (type, message) => {
@@ -191,9 +194,10 @@ export const useGenericCRUD = ({
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
+        err[CRUD_NOTIFIED] = true;
         throw err;
       } catch (error) {
-        if (error?.code || error?.status) throw error;
+        if (error?.[CRUD_NOTIFIED]) throw error;
         console.error(`Failed to fetch ${endpoint}:`, error);
         const status = getErrorStatus(error);
         const err = toCrudError(
@@ -243,11 +247,11 @@ export const useGenericCRUD = ({
           response = await api.post(endpoint, dataToSave, requestConfig);
         }
 
+        const action = isEditing ? "update" : "create";
+        const itemName = endpoint.replace(/^\//, "").replace(/s$/, ""); // Remove leading slash and plural 's'
         if (response.data.success) {
           await fetchItems();
           resetForm();
-          const action = isEditing ? "update" : "create";
-          const itemName = endpoint.replace(/^\//, "").replace(/s$/, ""); // Remove leading slash and plural 's'
           notifyFn("success", getSuccessMessage(action, itemName));
           return true;
         }
@@ -258,9 +262,10 @@ export const useGenericCRUD = ({
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
+        err[CRUD_NOTIFIED] = true;
         throw err;
       } catch (error) {
-        if (error?.code || error?.status) throw error;
+        if (error?.[CRUD_NOTIFIED]) throw error;
         console.error(`Failed to save ${endpoint}:`, error);
         const action = isEditing ? "update" : "create";
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, "");
@@ -322,9 +327,10 @@ export const useGenericCRUD = ({
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
+        err[CRUD_NOTIFIED] = true;
         throw err;
       } catch (error) {
-        if (error?.code || error?.status) throw error;
+        if (error?.[CRUD_NOTIFIED]) throw error;
         console.error(`Failed to delete ${endpoint}:`, error);
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, "");
         const status = getErrorStatus(error);
@@ -399,9 +405,10 @@ export const useGenericCRUD = ({
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
+        err[CRUD_NOTIFIED] = true;
         throw err;
       } catch (error) {
-        if (error?.code || error?.status) throw error;
+        if (error?.[CRUD_NOTIFIED]) throw error;
         console.error(`Failed to toggle ${endpoint}:`, error);
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, "");
         const status = getErrorStatus(error);

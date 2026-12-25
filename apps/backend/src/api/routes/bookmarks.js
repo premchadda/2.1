@@ -13,7 +13,10 @@ import {
   getInternalId,
 } from "../../shared/utils/identifier-utils.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { deleteCacheByPrefix } from "../../infrastructure/cache/cacheService.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -625,6 +628,9 @@ router.post("/", bookmarkLimiter, async (req, res) => {
     // the key responseCache.middleware actually stores
     // (`bookmarks-list:u:<id>:/api/bookmarks?...`).
     await deleteCacheByPrefix("bookmarks-list", `u:${req.user.id}`);
+    Promise.allSettled([invalidateResponseCache("bookmarks-list")]).catch(
+      () => {},
+    );
 
     res.status(201).json({
       success: true,
@@ -685,6 +691,9 @@ router.put("/:id", bookmarkLimiter, async (req, res) => {
     // the key responseCache.middleware actually stores
     // (`bookmarks-list:u:<id>:/api/bookmarks?...`).
     await deleteCacheByPrefix("bookmarks-list", `u:${req.user.id}`);
+    Promise.allSettled([invalidateResponseCache("bookmarks-list")]).catch(
+      () => {},
+    );
 
     res.json({
       success: true,
@@ -729,6 +738,9 @@ router.delete("/:id", bookmarkLimiter, async (req, res) => {
     // the key responseCache.middleware actually stores
     // (`bookmarks-list:u:<id>:/api/bookmarks?...`).
     await deleteCacheByPrefix("bookmarks-list", `u:${req.user.id}`);
+    Promise.allSettled([invalidateResponseCache("bookmarks-list")]).catch(
+      () => {},
+    );
 
     res.json({
       success: true,
@@ -860,6 +872,9 @@ router.post("/toggle", bookmarkLimiter, async (req, res) => {
       });
 
       await deleteCacheByPrefix("bookmarks-list", `u:${req.user.id}`);
+      Promise.allSettled([invalidateResponseCache("bookmarks-list")]).catch(
+        () => {},
+      );
 
       res.json({
         success: true,
@@ -884,6 +899,9 @@ router.post("/toggle", bookmarkLimiter, async (req, res) => {
       });
 
       await deleteCacheByPrefix("bookmarks-list", `u:${req.user.id}`);
+      Promise.allSettled([invalidateResponseCache("bookmarks-list")]).catch(
+        () => {},
+      );
 
       res.status(201).json({
         success: true,

@@ -43,9 +43,10 @@ class CertificateService {
           statusCode: 404,
           message: "Attempt not found or access denied",
         };
-      const score = Number(a.score),
-        total = Number(a.total_marks),
-        pass = Number(a.passing_marks);
+      const hasNumericValue = (v) => v != null && String(v).trim() !== "";
+      const score = hasNumericValue(a.score) ? Number(a.score) : NaN,
+        total = hasNumericValue(a.total_marks) ? Number(a.total_marks) : NaN,
+        pass = hasNumericValue(a.passing_marks) ? Number(a.passing_marks) : NaN;
       if (
         a.is_completed !== true ||
         a.status !== "completed" ||
@@ -53,7 +54,6 @@ class CertificateService {
         !Number.isFinite(score) ||
         !Number.isFinite(total) ||
         total <= 0 ||
-        a.passing_marks == null ||
         !Number.isFinite(pass) ||
         pass < 0 ||
         score < pass
@@ -173,6 +173,9 @@ class CertificateService {
    * Revoke a certificate (admin only).
    */
   async revokeCertificate(hash) {
+    if (!hash || typeof hash !== "string") {
+      return false;
+    }
     try {
       await this.ensureTable();
       const { rows } = await pool.query(

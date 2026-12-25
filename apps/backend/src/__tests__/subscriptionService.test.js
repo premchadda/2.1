@@ -22,6 +22,7 @@ jest.unstable_mockModule(
 
 jest.unstable_mockModule("../../config/database-replicas.js", () => ({
   getReadPool: () => null,
+  getServicePool: () => null,
 }));
 
 const { default: subscriptionService, FEATURES } =

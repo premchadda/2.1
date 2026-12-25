@@ -35,7 +35,7 @@ const CustomCheckbox = ({ state, onChange }) => {
         e.stopPropagation();
         onChange();
       }}
-      className={`w-4 h-4 rounded border flex items-center justify-center transition-all focus:outline-none shrink-0 ${
+      className={`w-4 h-4 rounded border flex items-center justify-center transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 shrink-0 ${
         state === "checked"
           ? "bg-indigo-600 border-indigo-600 text-white"
           : state === "partial"
@@ -209,7 +209,9 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         loadTest: file.name.toLowerCase().endsWith(".trst")
           ? async (index) => {
               const response = await adminAPI.previewSingleTest(
-                index, { uploadSessionId }, { signal: controller.signal },
+                index,
+                { uploadSessionId },
+                { signal: controller.signal },
               );
               return response.data.data;
             }
@@ -325,7 +327,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       const titles = new Map(tests.map((test) => [test.index, test.title]));
       for (let start = 0; start < total; start += batchSize) {
         const indices = selectedIndices.slice(start, start + batchSize);
-        setImportProgress({ current: start, total, currentTitle: titles.get(indices[0]) });
+        setImportProgress({
+          current: start,
+          total,
+          currentTitle: titles.get(indices[0]),
+        });
         try {
           const response = await adminAPI.importSelectedTests(
             { indices, strict, storageMode, uploadSessionId },
@@ -337,7 +343,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           }
           accumulatedResults.imported.push(...imported);
           accumulatedResults.failed.push(...failed);
-          setImportProgress({ current: start + indices.length, total, currentTitle: "" });
+          setImportProgress({
+            current: start + indices.length,
+            total,
+            currentTitle: "",
+          });
         } catch (error) {
           // The shared client already retries CSRF once. A lost response
           // may follow a commit, so never blindly replay an entire batch.
@@ -356,7 +366,9 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       }
       if (!accumulatedResults.failed.length && uploadSessionId) {
         await adminAPI.finishFullTestUpload(uploadSessionId).catch(() => {
-          logger.warn("Import finished. Temporary upload will expire automatically.");
+          logger.warn(
+            "Import finished. Temporary upload will expire automatically.",
+          );
         });
       }
       setImportResult(accumulatedResults);
@@ -991,7 +1003,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             <button
               type="button"
               onClick={() => setActivePreviewTab("details")}
-              className={`pb-2 pt-1 text-xs font-bold border-b-2 transition-all focus:outline-none whitespace-nowrap ${
+              className={`pb-2 pt-1 text-xs font-bold border-b-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded-t whitespace-nowrap ${
                 activePreviewTab === "details"
                   ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 dark:border-indigo-400"
                   : "border-transparent text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
@@ -1002,7 +1014,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             <button
               type="button"
               onClick={() => setActivePreviewTab("questions")}
-              className={`pb-2 pt-1 text-xs font-bold border-b-2 transition-all focus:outline-none whitespace-nowrap ${
+              className={`pb-2 pt-1 text-xs font-bold border-b-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded-t whitespace-nowrap ${
                 activePreviewTab === "questions"
                   ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 dark:border-indigo-400"
                   : "border-transparent text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
@@ -1070,7 +1082,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                           Click or drag to select a JSON or TRST file
                         </p>
                         <p className="text-xs text-gray-500 mt-1">
-                          Full-test JSON or TRST v1 package, up to 50 MB expanded
+                          Full-test JSON or TRST v1 package, up to 50 MB
+                          expanded
                         </p>
                       </>
                     )}

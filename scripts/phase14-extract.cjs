@@ -8,8 +8,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const PHASE_DIR = path.join(__dirname, '..', 'Phase 14');
-const OUT_DIR = path.join(PHASE_DIR, 'uploadable-json');
+const PHASE_DIR = path.join(__dirname, '..', 'content-pipeline', 'raw-inputs', 'phase-14');
+const OUT_DIR = path.join(__dirname, '..', 'content-pipeline', 'output-json', 'phase-14-tests');
 
 // Stage model: stages are EXAM PHASES (Tier 1 / Tier 2 / CBT-1 / CBT-2), not
 // qualification levels. There is no level concept anywhere in the schema or

@@ -175,7 +175,9 @@ function getIncidentDescription(event) {
   }
 }
 
-// In-memory telemetry cache for active sessions
+// Bounded in-memory telemetry cache for active sessions (LRU eviction)
+const MAX_CACHED_SESSIONS = 1000;
+const MAX_EVENTS_PER_SESSION = 500;
 const sessionTelemetryCache = new Map();
 
 /**
@@ -192,11 +194,17 @@ export async function ingestProctoringTelemetry(
   }
 
   const validEvents = events.map(normalizeProctoringEvent);
+  const cacheKey = String(attemptId);
 
-  // Buffer in session cache
-  const existing = sessionTelemetryCache.get(String(attemptId)) || [];
-  const merged = [...existing, ...validEvents];
-  sessionTelemetryCache.set(String(attemptId), merged);
+  // Buffer in bounded session cache (LRU refresh + per-session event cap)
+  const existing = sessionTelemetryCache.get(cacheKey) || [];
+  const merged = [...existing, ...validEvents].slice(-MAX_EVENTS_PER_SESSION);
+  sessionTelemetryCache.delete(cacheKey);
+  sessionTelemetryCache.set(cacheKey, merged);
+  while (sessionTelemetryCache.size > MAX_CACHED_SESSIONS) {
+    const oldestKey = sessionTelemetryCache.keys().next().value;
+    sessionTelemetryCache.delete(oldestKey);
+  }
 
   // If dbHelpers is provided, persist events into attemptEvents
   if (dbHelpers && typeof dbHelpers.insertOne === "function") {

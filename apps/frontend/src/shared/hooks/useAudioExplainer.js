@@ -21,14 +21,28 @@ export function useAudioExplainer() {
       setVoices(available);
     };
 
+    const synth = window.speechSynthesis;
     updateVoices();
-    if (window.speechSynthesis.onvoiceschanged !== undefined) {
-      window.speechSynthesis.onvoiceschanged = updateVoices;
+    if (typeof synth.addEventListener === "function") {
+      synth.addEventListener("voiceschanged", updateVoices);
+    } else if (synth.onvoiceschanged !== undefined) {
+      synth.onvoiceschanged = updateVoices;
     }
 
     return () => {
-      if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
+      if (synth) {
+        if (typeof synth.removeEventListener === "function") {
+          synth.removeEventListener("voiceschanged", updateVoices);
+        } else if (synth.onvoiceschanged === updateVoices) {
+          synth.onvoiceschanged = null;
+        }
+        synth.cancel();
+      }
+      if (utteranceRef.current) {
+        utteranceRef.current.onstart = null;
+        utteranceRef.current.onend = null;
+        utteranceRef.current.onerror = null;
+        utteranceRef.current = null;
       }
     };
   }, [isSupported]);

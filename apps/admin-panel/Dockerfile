@@ -2,7 +2,13 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 ARG VITE_API_URL
+ARG VITE_MAIN_SITE_URL
+ARG VITE_SOCKET_URL
+ARG VITE_FRONTEND_URL
 ENV VITE_API_URL=${VITE_API_URL}
+ENV VITE_MAIN_SITE_URL=${VITE_MAIN_SITE_URL}
+ENV VITE_SOCKET_URL=${VITE_SOCKET_URL}
+ENV VITE_FRONTEND_URL=${VITE_FRONTEND_URL}
 
 RUN npm install -g pnpm@11.29.1
 
@@ -34,4 +40,8 @@ RUN chown -R nginx:nginx /usr/share/nginx/html && \
 USER nginx
 
 EXPOSE 80
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -q --spider http://localhost/ || exit 1
+
 CMD ["nginx", "-g", "daemon off;"]

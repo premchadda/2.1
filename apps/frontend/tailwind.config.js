@@ -63,8 +63,19 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ["Segoe UI", "Inter", "sans-serif"],
+        sans: [
+          "Segoe UI",
+          "Inter",
+          "Noto Sans Devanagari Variable",
+          "sans-serif",
+        ],
         display: ["Inter", "Segoe UI", "sans-serif"],
+        devanagari: [
+          "Noto Sans Devanagari Variable",
+          "Segoe UI",
+          "Inter",
+          "sans-serif",
+        ],
       },
       colors: {
         // Brand palette — single source of truth (tokens.css aliases these via CSS vars; do not duplicate)

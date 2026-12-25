@@ -158,14 +158,21 @@ export async function request(method, url, data = null, options = {}) {
     if (typeof fn === "function") {
       // Axios-style clients accept (url, config) for GET/DELETE and
       // (url, data, config) for POST/PUT/PATCH. Only attach config when a
-      // signal is present so custom clients with fixed arity keep working.
+      // signal is present so custom clients with fixed arity keep working,
+      // and never pass `{ signal }` as the request body on body methods.
+      const upperMethod = String(method).toUpperCase();
+      const hasBodyArg = ["POST", "PUT", "PATCH"].includes(upperMethod);
       const res = signal
-        ? data
-          ? await fn(url, data, { signal })
+        ? hasBodyArg
+          ? await fn(url, data ?? undefined, { signal })
           : await fn(url, { signal })
-        : data
-          ? await fn(url, data)
-          : await fn(url);
+        : hasBodyArg
+          ? data != null
+            ? await fn(url, data)
+            : await fn(url)
+          : data != null
+            ? await fn(url, data)
+            : await fn(url);
       return res.data;
     }
   }
@@ -215,7 +222,15 @@ export async function request(method, url, data = null, options = {}) {
     ...(signal ? { signal } : {}),
   };
   if (data) fetchOptions.body = JSON.stringify(data);
-  const response = await fetch(`${API_URL}/api${url}`, fetchOptions);
+  const normalizedBase = API_URL.replace(/\/+$/, "");
+  const normalizedUrl = url.startsWith("/") ? url : `/${url}`;
+  const fullUrl =
+    normalizedUrl === "/api" || normalizedUrl.startsWith("/api/")
+      ? `${normalizedBase.replace(/\/api$/, "")}${normalizedUrl}`
+      : normalizedBase.endsWith("/api")
+        ? `${normalizedBase}${normalizedUrl}`
+        : `${normalizedBase}/api${normalizedUrl}`;
+  const response = await fetch(fullUrl, fetchOptions);
   let body = null;
   try {
     body = await response.json();
@@ -223,8 +238,12 @@ export async function request(method, url, data = null, options = {}) {
     body = null;
   }
   if (!response.ok) {
+    const errorField =
+      typeof body?.error === "string" ? body.error : body?.error?.message;
     const message =
-      body?.message || `Request failed with status ${response.status}`;
+      body?.message ||
+      errorField ||
+      `Request failed with status ${response.status}`;
     throw toTypedError(
       response.status,
       message,

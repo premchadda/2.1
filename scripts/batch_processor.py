@@ -16,7 +16,10 @@ TESSDATA_DIR = os.path.abspath('tessdata')
 pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 os.environ["TESSDATA_PREFIX"] = TESSDATA_DIR
 
-PDF_PATH = r"E:\Telegram Desktop\SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf"
+PDF_BASE_DIR = os.environ.get("TRSTPREP_PDF_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "Dev Files", "pdf-inputs"
+)
+PDF_PATH = os.path.join(PDF_BASE_DIR, "SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf")
 
 Q_HEADER_RE = re.compile(r"(\d{1,3})\s*(?:\n|\s+)\s*QUESTION\s*(?:\n|\s+)\s*KEY\s*([A-D])", re.IGNORECASE)
 SECTION_RE = re.compile(r"ANSWER KEY PART-([A-D])\s*\((.*?)\)", re.IGNORECASE)
@@ -209,14 +212,14 @@ def run_batch(start_shift_idx, end_shift_idx, output_dir):
     print(f"=== Starting Batch: Shifts {start_shift_idx} to {end_shift_idx} ({len(shifts_to_process)} shifts, {len(shifts_to_process)*100} questions) ===")
     print(f"Target Output Directory: {output_dir}")
     
-    doc = pymupdf.open(PDF_PATH)
     t_start = time.time()
     
     completed = 0
-    for s in shifts_to_process:
-        s["total_shifts_in_batch"] = len(shifts_to_process)
-        process_single_shift(s, doc, output_dir)
-        completed += 1
+    with pymupdf.open(PDF_PATH) as doc:
+        for s in shifts_to_process:
+            s["total_shifts_in_batch"] = len(shifts_to_process)
+            process_single_shift(s, doc, output_dir)
+            completed += 1
         
     t_total = time.time() - t_start
     print(f"=== Batch Complete! Processed {completed} shifts ({completed*100} questions) in {t_total/60:.2f} mins ===")

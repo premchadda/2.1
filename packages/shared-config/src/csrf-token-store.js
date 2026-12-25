@@ -16,6 +16,7 @@ let bc = null;
 try {
   if (typeof BroadcastChannel !== "undefined") {
     bc = new BroadcastChannel("trstprep-csrf");
+    bc.unref?.();
     bc.onmessage = (event) => {
       const data = event?.data;
       if (data && typeof data === "object" && "csrfToken" in data) {

@@ -4,14 +4,24 @@
  */
 
 import {
-  studentToken,
-  proUserToken,
-  adminToken,
-  superAdminToken,
-  mintStudentToken,
-  mintAdminToken,
-  mintSuperAdminToken,
+  TEST_JWT_SECRET,
+  TEST_STUDENT_USER,
+  TEST_PRO_USER,
+  TEST_ADMIN_USER,
+  TEST_SUPER_ADMIN_USER,
+  signJwt,
 } from "../fixtures/authTokens.js";
+import { sessionIdForUser } from "./authFixture.js";
+
+function mintFixtureToken(baseUser, overrides = null) {
+  const merged = overrides ? { ...baseUser, ...overrides } : { ...baseUser };
+  if (!merged.sessionId && merged.id !== undefined && merged.id !== null) {
+    merged.sessionId = sessionIdForUser(merged.id);
+  }
+  // Always read JWT_SECRET dynamically so tokens match env loaded after import
+  const secret = process.env.JWT_SECRET || TEST_JWT_SECRET;
+  return signJwt(merged, secret);
+}
 
 export let DEFAULT_API_BASE =
   process.env.API_BASE_URL || "http://127.0.0.1:5001";
@@ -57,25 +67,21 @@ export class ApiClient {
   }
 
   asStudent(overrides = null) {
-    const t = overrides ? mintStudentToken(overrides) : studentToken;
-    return this.withToken(t);
+    return this.withToken(mintFixtureToken(TEST_STUDENT_USER, overrides));
   }
 
   asProUser(overrides = null) {
-    const t = overrides
-      ? mintStudentToken({ is_pro: true, ...overrides })
-      : proUserToken;
-    return this.withToken(t);
+    return this.withToken(
+      mintFixtureToken(TEST_PRO_USER, { is_pro: true, ...overrides }),
+    );
   }
 
   asAdmin(overrides = null) {
-    const t = overrides ? mintAdminToken(overrides) : adminToken;
-    return this.withToken(t);
+    return this.withToken(mintFixtureToken(TEST_ADMIN_USER, overrides));
   }
 
   asSuperAdmin(overrides = null) {
-    const t = overrides ? mintSuperAdminToken(overrides) : superAdminToken;
-    return this.withToken(t);
+    return this.withToken(mintFixtureToken(TEST_SUPER_ADMIN_USER, overrides));
   }
 
   async request(method, path, options = {}) {
@@ -100,7 +106,11 @@ export class ApiClient {
     if (this.token) {
       headers["Authorization"] = `Bearer ${this.token}`;
     }
+    const hasExplicitCsrf = Object.keys(headers).some(
+      (k) => k.toLowerCase() === "x-csrf-token",
+    );
     if (
+      !hasExplicitCsrf &&
       this.csrfToken &&
       ["POST", "PUT", "DELETE", "PATCH"].includes(method.toUpperCase())
     ) {

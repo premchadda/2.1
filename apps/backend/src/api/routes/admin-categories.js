@@ -39,8 +39,9 @@ const invalidateCategoryCaches = async () => {
     invalidateResponseCache("test-categories-roots"),
     invalidateResponseCache("exam-categories"),
     invalidateResponseCache("admin-test-series-list"),
+    invalidateResponseCache("curriculum"),
     invalidateCurriculumCaches(),
-  ]);
+  ]).catch(() => {});
 };
 
 // Serialize hierarchy writers so concurrent A→B and B→A moves cannot

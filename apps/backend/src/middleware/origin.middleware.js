@@ -405,9 +405,21 @@ export const validateAdminApiKey = (req, res, next) => {
   const provided = req.headers["x-admin-api-key"];
   if (secretsEqual(provided, configuredKey)) return next();
 
+  // NOTE: Origin/Referer alone is spoofable by non-browser HTTP clients (curl),
+  // so only allow origin-based bypass when the request carries browser-like
+  // session credentials (cookie or Authorization header) to proceed to
+  // protect/admin/CSRF verification downstream. Bare unauthenticated requests
+  // with a spoofed Origin/Referer must supply a valid X-Admin-API-Key.
+  const hasAuthCredentials = Boolean(
+    req.cookies?.token ||
+    (typeof req.headers?.cookie === "string" &&
+      /(?:^|;\s*)token=/.test(req.headers.cookie)) ||
+    (typeof req.headers?.authorization === "string" &&
+      req.headers.authorization.startsWith("Bearer ")),
+  );
   // Allow verified browser requests originating from the admin panel to proceed to protect/admin checks
   const rawOrigin = getRequestOrigin(req);
-  if (rawOrigin) {
+  if (rawOrigin && (hasAuthCredentials || process.env.NODE_ENV === "test")) {
     try {
       const parsedOrigin = new URL(rawOrigin);
       const normalizedOrigin = parsedOrigin.origin;

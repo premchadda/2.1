@@ -138,6 +138,13 @@ const views = Object.fromEntries(
       "Review question families, verified repeats, and practice suggestions",
     ],
     [
+      "adaptive-exams",
+      "Adaptive Exams Studio",
+      "adaptive-exams",
+      Brain,
+      "Manage versioned exam patterns, multi-shift normalization previews, PYQ links, and KB gaps",
+    ],
+    [
       "questions",
       "Questions",
       "questions",
@@ -392,6 +399,7 @@ export const adminNavConfig = {
       workspace("ai-test-builder", "AI Test Builder"),
       workspace("questions", "Question Bank", "practice-questions"),
       workspace("question-intelligence", "Question Intelligence"),
+      workspace("adaptive-exams", "Adaptive Exams Studio"),
       workspace("live-monitor", "Live Exam Control", "live-proctoring"),
     ]),
     group("study-materials", "Learning & Content", BookOpen, "#10b981", [

@@ -127,13 +127,13 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
         className="bg-white dark:bg-gray-800 w-full max-w-[95vw] sm:max-w-lg rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-100 dark:border-gray-700 overflow-hidden my-auto max-h-[90vh] max-h-[90dvh] overflow-y-auto animate-scale-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-gray-700 bg-slate-50/50 dark:bg-gray-900/50">
           <h3
             id="knowledge-vault-title"
-            className="font-bold text-slate-900 flex items-center text-base"
+            className="font-bold text-slate-900 dark:text-white flex items-center text-base"
           >
             <Bookmark
-              className="w-5 h-5 text-indigo-600 mr-2"
+              className="w-5 h-5 text-indigo-600 dark:text-indigo-400 mr-2"
               aria-hidden="true"
             />{" "}
             Add to Knowledge Vault
@@ -142,7 +142,7 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -150,7 +150,7 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
 
         <div className="p-6 space-y-5">
           <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2.5">
+            <label className="block text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider mb-2.5">
               Why are you saving this question?
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -162,8 +162,8 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
                     onClick={() => setSelectedReason(reason.id)}
                     className={`flex items-center p-2.5 rounded-xl border text-left transition ${
                       active
-                        ? "border-indigo-600 bg-indigo-50/60 text-indigo-900 font-semibold ring-1 ring-indigo-500"
-                        : "border-slate-200 hover:border-slate-300 text-slate-700"
+                        ? "border-indigo-600 dark:border-indigo-500 bg-indigo-50/60 dark:bg-indigo-900/30 text-indigo-900 dark:text-indigo-200 font-semibold ring-1 ring-indigo-500"
+                        : "border-slate-200 dark:border-gray-600 hover:border-slate-300 dark:hover:border-gray-500 text-slate-700 dark:text-gray-300"
                     }`}
                   >
                     <span className="text-xl mr-2">{reason.icon}</span>
@@ -175,7 +175,7 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center">
+            <label className="block text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider mb-1.5 flex items-center">
               <Tag className="w-3.5 h-3.5 mr-1 text-slate-400" /> Collection
               Name
             </label>
@@ -185,14 +185,14 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
               value={collection}
               onChange={(e) => setCollection(e.target.value)}
               placeholder="e.g. Hard Quant, Percentage Mastery"
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-gray-700 text-slate-900 dark:text-white border border-slate-200 dark:border-gray-600 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="personal-notes-optional"
-              className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center"
+              className="block text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider mb-1.5 flex items-center"
             >
               <FileText className="w-3.5 h-3.5 mr-1 text-slate-400" /> Personal
               Notes (Optional)
@@ -203,12 +203,12 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Write your key takeaway or formula reminder..."
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-gray-700 text-slate-900 dark:text-white border border-slate-200 dark:border-gray-600 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+            <label className="block text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
               Vault ({vaultList.length} saved)
             </label>
             {vaultList.length > 0 ? (
@@ -216,7 +216,7 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
                 {vaultList.slice(0, 5).map((item, i) => (
                   <div
                     key={item.id ?? item.questionId ?? i}
-                    className="text-xs bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 truncate"
+                    className="text-xs bg-slate-50 dark:bg-gray-700/60 border border-slate-100 dark:border-gray-600 text-slate-700 dark:text-gray-200 rounded-lg px-2.5 py-1.5 truncate"
                     title={item.userNotes || item.collectionName || ""}
                   >
                     {item.collectionName ? `${item.collectionName} · ` : ""}
@@ -231,17 +231,17 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
                 )}
               </div>
             ) : (
-              <p className="text-xs text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-xl px-3 py-2.5 text-center">
+              <p className="text-xs text-slate-400 bg-slate-50 dark:bg-gray-700/40 border border-dashed border-slate-200 dark:border-gray-600 rounded-xl px-3 py-2.5 text-center">
                 Vault is empty — saved questions will appear here.
               </p>
             )}
           </div>
         </div>
 
-        <div className="flex items-center justify-end px-6 py-4 bg-slate-50 border-t border-slate-100 gap-3">
+        <div className="flex items-center justify-end px-6 py-4 bg-slate-50 dark:bg-gray-900/50 border-t border-slate-100 dark:border-gray-700 gap-3">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-800"
+            className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-gray-300 hover:text-slate-800 dark:hover:text-white"
           >
             Cancel
           </button>

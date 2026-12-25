@@ -99,7 +99,7 @@ export default function RolePermissionsManager({
         adminAPI.apiClient.get("/admin/roles", { signal }),
         adminAPI.apiClient.get("/admin/permissions", { signal }),
       ]);
-      if (signal.aborted) return;
+      if (signal?.aborted) return;
       if (rolesRes.status === "fulfilled") {
         const rData = rolesRes.value.data?.data;
         setRoles(Array.isArray(rData) ? rData : rData?.roles || []);
@@ -111,11 +111,11 @@ export default function RolePermissionsManager({
         );
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal?.aborted) return;
       logger.error("Error fetching roles/permissions:", error);
       toast.error("Failed to load data");
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 

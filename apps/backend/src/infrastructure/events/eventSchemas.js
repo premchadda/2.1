@@ -1,55 +1,66 @@
-import { z } from 'zod';
+import { z } from "zod";
 
 export const EVENT_VERSION = 1;
 
 export const TestStartedSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   userId: z.union([z.number(), z.string()]),
   testId: z.union([z.number(), z.string()]),
   attemptId: z.union([z.number(), z.string()]),
 });
 
 export const TestSubmittedSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   userId: z.union([z.number(), z.string()]),
   testId: z.union([z.number(), z.string()]),
   attemptId: z.union([z.number(), z.string()]),
-  score: z.number().nonnegative(),
+  score: z.number().finite(),
   totalMarks: z.number().positive(),
 });
 
 export const QuestionAnsweredSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   userId: z.union([z.number(), z.string()]),
   testId: z.union([z.number(), z.string()]),
   attemptId: z.union([z.number(), z.string()]),
   questionId: z.union([z.number(), z.string()]),
-  selectedOption: z.number().int().nonnegative(),
+  selectedOption: z
+    .union([
+      z.number().finite(),
+      z.string(),
+      z.array(z.union([z.number(), z.string()])),
+      z.null(),
+    ])
+    .optional(),
   isCorrect: z.boolean(),
 });
 
 export const SubscriptionPurchasedSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   userId: z.union([z.number(), z.string()]),
   planId: z.union([z.number(), z.string()]),
   amount: z.number().nonnegative(),
-  currency: z.string().default('INR'),
+  currency: z.string().default("INR"),
 });
 
 export const LeaderboardUpdatedSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   leaderboardId: z.union([z.number(), z.string()]),
-  entries: z.array(z.object({
-    userId: z.union([z.number(), z.string()]),
-    score: z.number(),
-    rank: z.number().int().positive(),
-  })).optional(),
+  entries: z
+    .array(
+      z.object({
+        userId: z.union([z.number(), z.string()]),
+        score: z.number(),
+        rank: z.number().int().positive(),
+      }),
+    )
+    .optional(),
 });
 
 export const NotificationSentSchema = z.object({
-  source: z.string(),
+  source: z.string().optional().default("api"),
   userId: z.union([z.number(), z.string()]),
-  channel: z.enum(['in_app', 'email', 'push']),
+  channel: z.enum(["in_app", "email", "push"]),
   title: z.string(),
   message: z.string(),
 });
@@ -75,7 +86,9 @@ export const validateDomainEvent = (eventType, payload) => {
 
   const result = schema.safeParse(payload);
   if (!result.success) {
-    throw new Error(`[Event Taxonomy] Invalid payload for event "${eventType}": ${result.error.message}`);
+    throw new Error(
+      `[Event Taxonomy] Invalid payload for event "${eventType}": ${result.error.message}`,
+    );
   }
 
   return {

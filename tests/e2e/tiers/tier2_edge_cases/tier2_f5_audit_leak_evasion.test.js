@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
-import { redactSensitiveValues } from "../../../apps/backend/src/middleware/audit.middleware.js";
+import { redactSensitiveValues } from "../../../../apps/backend/src/middleware/audit.middleware.js";
 
 describe("Tier 2 - Feature F5: Audit Leak Evasion & Boundary Protection", () => {
   const auditPath = path.resolve(

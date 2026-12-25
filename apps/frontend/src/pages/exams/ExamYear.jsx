@@ -443,8 +443,15 @@ export default function ExamYear() {
                         {paper.questions} Questions
                       </p>
                     </div>
-                    <button className="p-2 text-brand-start hover:bg-brand-start/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                      <Download className="w-5 h-5" />
+                    <button
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      title="PDF download coming soon"
+                      aria-label={`PDF download coming soon for ${paper.title}`}
+                      className="p-2 text-gray-400 dark:text-gray-500 cursor-not-allowed rounded-lg opacity-60"
+                    >
+                      <Download className="w-5 h-5" aria-hidden="true" />
                     </button>
                   </div>
                 ))}

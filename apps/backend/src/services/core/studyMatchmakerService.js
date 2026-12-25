@@ -94,7 +94,8 @@ export function findPeerMatches(targetUser = {}, pool = [], limit = 5) {
     .slice(0, limit);
 }
 
-// In-memory active duel sessions store
+// In-memory active duel sessions store (bounded LRU to prevent unbounded growth)
+const MAX_ACTIVE_DUELS = 2000;
 const activeDuels = new Map();
 
 /**
@@ -140,6 +141,10 @@ export function createQuizDuel(initiator, opponent, options = {}) {
     isTie: false,
   };
 
+  if (activeDuels.size >= MAX_ACTIVE_DUELS) {
+    const oldest = activeDuels.keys().next().value;
+    activeDuels.delete(oldest);
+  }
   activeDuels.set(duelId, duel);
   return duel;
 }

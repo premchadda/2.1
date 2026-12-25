@@ -2,17 +2,23 @@ import json, pymupdf, re, os, sys, subprocess, html
 
 sys.stdout.reconfigure(encoding='utf-8')
 
-dataset_dir = r"E:\Telegram Desktop\dataset_assets"
+PDF_BASE_DIR = os.environ.get("TRSTPREP_PDF_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "Dev Files", "pdf-inputs"
+)
+dataset_dir = os.path.join(PDF_BASE_DIR, "dataset_assets")
 gk_path = os.path.join(dataset_dir, "ssc_steno_2026_gk_550.json")
 reas_path = os.path.join(dataset_dir, "ssc_steno_2026_reasoning_550.json")
 eng_path = os.path.join(dataset_dir, "ssc_steno_2026_english_1100.json")
 
-scratch_dir = r"E:\Telegram Desktop\scratch_temp\book_build"
+scratch_dir = os.path.join(PDF_BASE_DIR, "scratch_temp", "book_build")
 os.makedirs(scratch_dir, exist_ok=True)
 
 edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-final_book_pdf = r"E:\Telegram Desktop\SSC_Steno_2026_Complete_Question_Bank_2200_Questions.pdf"
-orig_pdf_gk = r"E:\Telegram Desktop\steno_2026_exam_gk_gs_topic_wise_PDF_by_Borderland_ssc_xssc_journey_nowatermark.pdf"
+final_book_pdf = os.path.join(PDF_BASE_DIR, "SSC_Steno_2026_Complete_Question_Bank_2200_Questions.pdf")
+orig_pdf_gk = os.path.join(
+    PDF_BASE_DIR,
+    "steno_2026_exam_gk_gs_topic_wise_PDF_by_Borderland_ssc_xssc_journey_nowatermark.pdf",
+)
 
 def clean_text_for_html(text):
     if not text:
@@ -295,7 +301,7 @@ def build_section_html(section_title, section_header, questions_list, is_english
     <div class="q-text">{q_display}</div>
 ''')
             if q_img:
-                img_full_path = os.path.join(r"E:\Telegram Desktop\dataset_assets", q_img).replace('\\', '/')
+                img_full_path = os.path.join(dataset_dir, q_img).replace('\\', '/')
                 html_parts.append(f'''
     <div class="q-image-container"><img class="q-image" src="file:///{img_full_path}"></div>
 ''')
@@ -314,7 +320,7 @@ def build_section_html(section_title, section_header, questions_list, is_english
         <span class="opt-text">{opt_text}</span>
 ''')
                 if opt_img:
-                    opt_img_path = os.path.join(r"E:\Telegram Desktop\dataset_assets", opt_img).replace('\\', '/')
+                    opt_img_path = os.path.join(dataset_dir, opt_img).replace('\\', '/')
                     html_parts.append(f'<img class="opt-image" src="file:///{opt_img_path}">')
                 html_parts.append('      </div>')
                 

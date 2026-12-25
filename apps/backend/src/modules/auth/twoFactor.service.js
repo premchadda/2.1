@@ -107,15 +107,15 @@ export const generateBackupCodes = (count = DEFAULT_BACKUP_CODE_COUNT) => {
   // Use rejection sampling to avoid modulo bias (256 % 32 = 0, but charset has 32 chars)
   const maxValid = Math.floor(256 / charset.length) * charset.length; // 256 for 32-char charset
   const bytesNeeded = count * 8 * 2; // over-allocate for rejection
-  const bytes = crypto.randomBytes(bytesNeeded);
+  let bytes = crypto.randomBytes(bytesNeeded);
   let byteIdx = 0;
   for (let i = 0; i < count; i += 1) {
     let code = "";
     while (code.length < 8) {
       if (byteIdx >= bytes.length) {
-        // Re-fetch if we run out
-        const extra = crypto.randomBytes(16);
-        for (let k = 0; k < extra.length; k++) bytes[byteIdx++] = extra[k];
+        // Re-fetch a fresh buffer rather than writing past fixed Buffer length
+        bytes = crypto.randomBytes(16);
+        byteIdx = 0;
       }
       const b = bytes[byteIdx++];
       if (b < maxValid) {
@@ -142,18 +142,22 @@ export const verifyBackupCode = async (providedCode, storedHashedCodes) => {
   const normalized = String(providedCode)
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, "");
+  if (!normalized) return -1;
+  // Iterate all entries without early return to avoid leaking matching slot index via timing
+  let matchedIndex = -1;
   for (let i = 0; i < storedHashedCodes.length; i += 1) {
     const stored = storedHashedCodes[i];
     if (!stored) continue;
     try {
-      if (await bcrypt.compare(normalized, stored)) {
-        return i;
+      const ok = await bcrypt.compare(normalized, stored);
+      if (ok && matchedIndex === -1) {
+        matchedIndex = i;
       }
     } catch {
       // Skip malformed entries
     }
   }
-  return -1;
+  return matchedIndex;
 };
 
 export const buildOtpauthUri = (secret, email, issuer = "TestPrep") => {

@@ -273,6 +273,7 @@ export default function () {
     console.warn(
       "TEST_PASSWORD environment variable is not set for load test. Skipping VU iteration.",
     );
+    sleep(1);
     return;
   }
 

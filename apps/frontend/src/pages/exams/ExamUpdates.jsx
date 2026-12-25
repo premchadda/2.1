@@ -7,7 +7,6 @@ import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
 import { getExamCategories } from "../../shared/lib/dataService";
 import api from "../../shared/lib/api";
-import { toast } from "react-hot-toast";
 import {
   Bell,
   Calendar,
@@ -30,7 +29,6 @@ function ExamUpdates() {
   const [latestSeasonYear, setLatestSeasonYear] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
-  const [subscribed, setSubscribed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -208,20 +206,6 @@ function ExamUpdates() {
       day: "numeric",
       month: "short",
       year: "numeric",
-    });
-  };
-
-  const handleSubscribe = () => {
-    setSubscribed((prev) => {
-      const next = !prev;
-      if (next) {
-        toast.success(
-          `Subscribed to live notifications for ${exam?.title || "this exam"}!`,
-        );
-      } else {
-        toast.success("Unsubscribed from alerts.");
-      }
-      return next;
     });
   };
 
@@ -576,18 +560,17 @@ function ExamUpdates() {
                 Stay Updated
               </h3>
               <p className="text-sm text-indigo-700 dark:text-indigo-400 mb-4">
-                Get notified about official notifications, dates, and syllabus
-                updates.
+                Email and push alerts for official notifications, dates, and
+                syllabus updates are coming soon. Bookmark this page to check
+                for updates.
               </p>
               <button
-                onClick={handleSubscribe}
-                className={`w-full py-2.5 rounded-xl font-bold transition focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm ${
-                  subscribed
-                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                    : "bg-indigo-600 hover:bg-indigo-700 text-white"
-                }`}
+                type="button"
+                disabled
+                aria-disabled="true"
+                className="w-full py-2.5 rounded-xl font-bold shadow-sm bg-indigo-200 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 cursor-not-allowed"
               >
-                {subscribed ? "✓ Subscribed to Alerts" : "Subscribe to Updates"}
+                Alerts Coming Soon
               </button>
             </div>
 

@@ -477,12 +477,27 @@ export function getCategoryLabel(category) {
 
 export function exportToCSV(filename, rows) {
   if (!rows || rows.length === 0) return;
+  const escapeCell = (cell) => {
+    let s = cell === null || cell === undefined ? "" : String(cell);
+    // Neutralize spreadsheet formula injection (CWE-1236)
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    if (/[",\n\r]/.test(s)) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  // Prepend UTF-8 BOM so Excel renders Devanagari/Hindi correctly
   const csvContent =
-    "data:text/csv;charset=utf-8," +
-    rows.map((e) => (Array.isArray(e) ? e.join(",") : e)).join("\n");
-  const encodedUri = encodeURI(csvContent);
+    "\uFEFF" +
+    rows
+      .map((row) =>
+        Array.isArray(row) ? row.map(escapeCell).join(",") : escapeCell(row),
+      )
+      .join("\r\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.setAttribute("href", encodedUri);
+  link.setAttribute("href", url);
   link.setAttribute(
     "download",
     filename.endsWith(".csv") ? filename : `${filename}.csv`,
@@ -490,6 +505,7 @@ export function exportToCSV(filename, rows) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function idsEqual(a, b) {

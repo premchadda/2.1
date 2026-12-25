@@ -18,6 +18,7 @@ DRAIN_WAIT="${DRAIN_WAIT:-15}"   # seconds to let in-flight requests finish
 # L32: rollback support. Set PREV_IMAGE to the last-known-good backend image
 # tag (e.g. trstprep-backend:2024.07.01) before running; `rollback` reverts all
 # instances to it. Defaults to the previous docker tag if not provided.
+BACKEND_IMAGE="${BACKEND_IMAGE:-trstprep-backend:latest}"
 PREV_IMAGE="${PREV_IMAGE:-trstprep-backend:previous}"
 
 # Prefer the Docker Compose v2 plugin; fall back to legacy docker-compose.
@@ -35,7 +36,7 @@ rollback() {
   for svc in "${INSTANCES[@]}"; do
     drain_instance "$svc"
     echo "  rolling back $svc to ${PREV_IMAGE} ..."
-    docker image tag "$PREV_IMAGE" "trstprep-backend:latest"
+    docker image tag "$PREV_IMAGE" "$BACKEND_IMAGE"
     ${COMPOSE} up -d --no-deps --force-recreate "$svc"
     if ! wait_for_health "$svc"; then
       echo "ERROR: $svc failed health after rollback. Manual intervention required."

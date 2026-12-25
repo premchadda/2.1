@@ -301,14 +301,14 @@ router.get("/analytics/:testId?", protect, async (req, res) => {
       SELECT 
         COUNT(DISTINCT test_id) as tests_taken,
         COUNT(*) as total_attempts,
-        SUM(correct_count) as total_correct,
-        SUM(wrong_count) as total_wrong,
-        SUM(unattempted_count) as total_unattempted,
-        AVG(percentage) as avg_score,
-        AVG(accuracy) as avg_accuracy,
-        SUM(total_time_spent) as total_time
+        SUM(COALESCE(correct, 0)) as total_correct,
+        SUM(COALESCE(wrong, 0)) as total_wrong,
+        SUM(COALESCE(unattempted, 0)) as total_unattempted,
+        AVG(CASE WHEN COALESCE(total_marks, 0) > 0 THEN (COALESCE(score, 0)::numeric / total_marks) * 100 ELSE 0 END) as avg_score,
+        AVG(COALESCE(accuracy, 0)) as avg_accuracy,
+        SUM(COALESCE(time_taken, 0)) as total_time
       FROM attempts 
-      WHERE user_id = $1
+      WHERE user_id = $1 AND is_deleted IS NOT TRUE
     `;
     const params = [userId];
 

@@ -127,10 +127,16 @@ class QuestionSearchIndex {
       const filterSql = filters.join("");
 
       // Try dictionaries in order; return the first non-empty hit set.
+      // Skip 'english' stemming for Devanagari queries (guaranteed dead round-trip).
       // Unknown-dictionary errors (e.g. no 'hindi' stemmer installed) are
       // swallowed per-dict so search degrades instead of 500ing.
+      const dictionaries = /\p{Script=Devanagari}/u.test(
+        String(queryText || ""),
+      )
+        ? QuestionSearchIndex.ftsDictionaries.filter((d) => d !== "english")
+        : QuestionSearchIndex.ftsDictionaries;
       let lastError = null;
-      for (const dict of QuestionSearchIndex.ftsDictionaries) {
+      for (const dict of dictionaries) {
         // Project only the columns the search API needs: never ship the
         // stored embedding or search_text (which is built from the question
         // explanation) to authenticated callers.

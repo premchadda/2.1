@@ -7,7 +7,10 @@ import { asyncHandler } from "../../middleware/asyncHandler.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { clearCache } from "../../infrastructure/cache/cacheService.js";
 import {
   invalidateStudyCaches,
@@ -26,7 +29,8 @@ async function invalidateAllCurriculumRelatedCaches() {
     invalidateStudyCaches(),
     invalidatePracticeCaches(),
     invalidateCurriculumCaches(),
-  ]);
+    invalidateResponseCache("public-search-v2"),
+  ]).catch(() => {});
 }
 
 // FIELD-WHITELIST: Prevent mass-assignment / prototype pollution

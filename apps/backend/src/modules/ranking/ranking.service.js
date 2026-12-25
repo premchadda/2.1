@@ -16,21 +16,17 @@ const rankingService = {
   async getOverallRanking(options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(options.limit, 10) || 50),
+    );
+    const offset = Math.min(
+      10000,
+      Math.max(0, Number.parseInt(options.offset, 10) || 0),
+    );
 
-    try {
-      client = await pool.connect();
-      const limit = Math.min(
-        100,
-        Math.max(1, Number.parseInt(options.limit, 10) || 50),
-      );
-      const offset = Math.min(
-        10000,
-        Math.max(0, Number.parseInt(options.offset, 10) || 0),
-      );
-
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           u.id as user_id,
           u.name,
@@ -55,18 +51,15 @@ const rankingService = {
         ORDER BY avg_percentage DESC, total_tests DESC
         LIMIT $1 OFFSET $2
       `,
-        [limit, offset],
-      );
+      [limit, offset],
+    );
 
-      return result.rows.map(
-        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
-          ...row,
-          name: `Learner ${row.rank}`,
-        }),
-      );
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows.map(
+      ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+        ...row,
+        name: `Learner ${row.rank}`,
+      }),
+    );
   },
 
   /**
@@ -75,12 +68,8 @@ const rankingService = {
   async getUserRank(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         WITH user_scores AS (
           SELECT
             u.id as user_id,
@@ -109,13 +98,10 @@ const rankingService = {
         SELECT user_id, total_score, total_tests, avg_percentage, rank, total_users
         FROM ranked_users WHERE user_id = $1
       `,
-        [userId],
-      );
+      [userId],
+    );
 
-      return result.rows[0] || null;
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows[0] || null;
   },
 
   /**
@@ -124,17 +110,13 @@ const rankingService = {
   async getSubjectRanking(subjectId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(options.limit, 10) || 50),
+    );
 
-    try {
-      client = await pool.connect();
-      const limit = Math.min(
-        100,
-        Math.max(1, Number.parseInt(options.limit, 10) || 50),
-      );
-
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           u.id as user_id,
           u.name,
@@ -167,18 +149,15 @@ const rankingService = {
         ORDER BY accuracy DESC, correct_answers DESC, total_questions DESC
         LIMIT $2
       `,
-        [subjectId, limit],
-      );
+      [subjectId, limit],
+    );
 
-      return result.rows.map(
-        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
-          ...row,
-          name: `Learner ${row.rank}`,
-        }),
-      );
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows.map(
+      ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+        ...row,
+        name: `Learner ${row.rank}`,
+      }),
+    );
   },
 
   /**
@@ -187,17 +166,13 @@ const rankingService = {
   async getExamRanking(examId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(options.limit, 10) || 50),
+    );
 
-    try {
-      client = await pool.connect();
-      const limit = Math.min(
-        100,
-        Math.max(1, Number.parseInt(options.limit, 10) || 50),
-      );
-
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           u.id as user_id,
           u.name,
@@ -221,18 +196,15 @@ const rankingService = {
         ORDER BY avg_percentage DESC, total_tests DESC
         LIMIT $2
       `,
-        [examId, limit],
-      );
+      [examId, limit],
+    );
 
-      return result.rows.map(
-        ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
-          ...row,
-          name: `Learner ${row.rank}`,
-        }),
-      );
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows.map(
+      ({ user_id: _id, name: _name, avatar_url: _avatar, ...row }) => ({
+        ...row,
+        name: `Learner ${row.rank}`,
+      }),
+    );
   },
 
   /**
@@ -241,14 +213,13 @@ const rankingService = {
   async getRankHistory(userId, options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const days = Math.min(
+      365,
+      Math.max(1, Number.parseInt(options.days, 10) || 30),
+    );
 
-    try {
-      client = await pool.connect();
-      const days = options.days || 30;
-
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           DATE(a.completed_at) as date,
           a.test_id,
@@ -266,13 +237,10 @@ const rankingService = {
           AND a.completed_at >= NOW() - ($2 * INTERVAL '1 day')
         ORDER BY a.completed_at DESC
       `,
-        [userId, days],
-      );
+      [userId, days],
+    );
 
-      return result.rows;
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows;
   },
 
   /**
@@ -281,13 +249,9 @@ const rankingService = {
   async calculatePercentile(userId, testId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      // Get user's best completed non-deleted attempt
-      const userScore = await client.query(
-        `SELECT score, total_marks, test_revision_id
+    // Get user's best completed non-deleted attempt
+    const userScore = await pool.query(
+      `SELECT score, total_marks, test_revision_id
          FROM attempts
          WHERE user_id = $1
            AND test_id = $2
@@ -298,24 +262,24 @@ const rankingService = {
            AND score IS NOT NULL
          ORDER BY score DESC, COALESCE(time_spent, 1e18) ASC, completed_at DESC NULLS LAST, id ASC
          LIMIT 1`,
-        [userId, testId],
-      );
+      [userId, testId],
+    );
 
-      if (userScore.rows.length === 0) return null;
+    if (userScore.rows.length === 0) return null;
 
-      const { score, test_revision_id: testRevisionId = null } =
-        userScore.rows[0];
-      if (
-        score === null ||
-        score === undefined ||
-        !Number.isFinite(Number(score))
-      ) {
-        return null;
-      }
+    const { score, test_revision_id: testRevisionId = null } =
+      userScore.rows[0];
+    if (
+      score === null ||
+      score === undefined ||
+      !Number.isFinite(Number(score))
+    ) {
+      return null;
+    }
 
-      // Dedupe best completed non-deleted attempt per user within the same revision cohort
-      const result = await client.query(
-        `
+    // Dedupe best completed non-deleted attempt per user within the same revision cohort
+    const result = await pool.query(
+      `
         WITH best_attempts AS (
           SELECT DISTINCT ON (user_id)
             user_id,
@@ -336,29 +300,26 @@ const rankingService = {
           COUNT(*) FILTER (WHERE score = $1)::int AS users_tied
         FROM best_attempts
       `,
-        [score, testId, testRevisionId],
-      );
+      [score, testId, testRevisionId],
+    );
 
-      const totalUsers = Number.parseInt(result.rows[0]?.total_users, 10) || 0;
-      const usersBelow = Number.parseInt(result.rows[0]?.users_below, 10) || 0;
-      const usersTied = Number.parseInt(result.rows[0]?.users_tied, 10) || 0;
-      const percentile =
-        totalUsers < 2
-          ? null
-          : Number(
-              (((usersBelow + usersTied / 2) / totalUsers) * 100).toFixed(2),
-            );
+    const totalUsers = Number.parseInt(result.rows[0]?.total_users, 10) || 0;
+    const usersBelow = Number.parseInt(result.rows[0]?.users_below, 10) || 0;
+    const usersTied = Number.parseInt(result.rows[0]?.users_tied, 10) || 0;
+    const percentile =
+      totalUsers < 2
+        ? null
+        : Number(
+            (((usersBelow + usersTied / 2) / totalUsers) * 100).toFixed(2),
+          );
 
-      return {
-        score,
-        percentile,
-        totalUsers,
-        usersBelow,
-        usersTied,
-      };
-    } finally {
-      if (client) client.release();
-    }
+    return {
+      score,
+      percentile,
+      totalUsers,
+      usersBelow,
+      usersTied,
+    };
   },
 
   /**
@@ -367,22 +328,21 @@ const rankingService = {
   async getTopPerformers(options = {}) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(options.limit, 10) || 10),
+    );
+    const period = options.period || "all";
 
-    try {
-      client = await pool.connect();
-      const limit = options.limit || 10;
-      const period = options.period || "all";
+    let dateFilter = "";
+    if (period === "week") {
+      dateFilter = `AND a.completed_at >= NOW() - INTERVAL '7 days'`;
+    } else if (period === "month") {
+      dateFilter = `AND a.completed_at >= NOW() - INTERVAL '30 days'`;
+    }
 
-      let dateFilter = "";
-      if (period === "week") {
-        dateFilter = `AND a.completed_at >= NOW() - INTERVAL '7 days'`;
-      } else if (period === "month") {
-        dateFilter = `AND a.completed_at >= NOW() - INTERVAL '30 days'`;
-      }
-
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           u.id as user_id,
           u.name,
@@ -402,33 +362,30 @@ const rankingService = {
         ORDER BY avg_percentage DESC, total_tests DESC
         LIMIT $1
       `,
-        [limit],
-      );
+      [limit],
+    );
 
-      const formatSafeName = (name) => {
-        const raw = (name || "Aspirant").trim();
-        const parts = raw.split(/\s+/);
-        if (parts.length > 1) {
-          return `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`;
-        }
-        if (raw.length > 3) {
-          return `${raw.slice(0, 3)}***`;
-        }
-        return raw || "Aspirant";
-      };
+    const formatSafeName = (name) => {
+      const raw = (name || "Aspirant").trim();
+      const parts = raw.split(/\s+/);
+      if (parts.length > 1) {
+        return `${parts[0]} ${parts[1].charAt(0).toUpperCase()}.`;
+      }
+      if (raw.length > 3) {
+        return `${raw.slice(0, 3)}***`;
+      }
+      return raw || "Aspirant";
+    };
 
-      // Public payload: keep the display name and aggregate stats only.
-      // Internal ids, emails and avatar URLs never leave the server.
-      return result.rows.map((row, idx) => ({
-        rank: idx + 1,
-        name: formatSafeName(row.name),
-        totalTests: parseInt(row.total_tests),
-        totalScore: Math.round(parseFloat(row.total_score || 0)),
-        avgPercentage: Math.round(parseFloat(row.avg_percentage || 0)),
-      }));
-    } finally {
-      if (client) client.release();
-    }
+    // Public payload: keep the display name and aggregate stats only.
+    // Internal ids, emails and avatar URLs never leave the server.
+    return result.rows.map((row, idx) => ({
+      rank: idx + 1,
+      name: formatSafeName(row.name),
+      totalTests: parseInt(row.total_tests),
+      totalScore: Math.round(parseFloat(row.total_score || 0)),
+      avgPercentage: Math.round(parseFloat(row.avg_percentage || 0)),
+    }));
   },
 };
 

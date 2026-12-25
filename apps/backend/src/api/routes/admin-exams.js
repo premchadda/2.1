@@ -7,6 +7,7 @@ import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { invalidateCurriculumCaches } from "../../utils/cache.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import {
   isRolloverDraft,
   materializeSeasonRollover,
@@ -39,8 +40,18 @@ const invalidateExamCaches = async () => {
     invalidateResponseCache("exam-info"),
     invalidateResponseCache("exam-categories"),
     invalidateResponseCache("admin-sections-batch"),
+    invalidateResponseCache("curriculum"),
+    invalidateResponseCache("public-search-v2"),
+    invalidateResponseCache("exams-list"),
+    invalidateResponseCache("exams-by-slug"),
+    invalidateResponseCache("exams-compare"),
+    invalidateResponseCache("exams-year"),
+    invalidateResponseCache("res:public:exams:year:"),
+    invalidateResponseCache("res:public:exams:years:"),
+    invalidateResponseCache("admin-recent-activity"),
+    invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     invalidateCurriculumCaches(),
-  ]);
+  ]).catch(() => {});
 };
 
 const parseSeriesId = async (raw) => {

@@ -15,25 +15,49 @@
 
 services:
   backend-1:
+    read_only: false
     volumes:
-      - ./apps/backend:/app
-      - /app/node_modules
-    command: pnpm run dev
+      - ./apps/backend/src:/app/src
+      - ./apps/backend/config:/app/config
+      - ./apps/backend/scripts:/app/scripts
+      - ./apps/backend/package.json:/app/package.json:ro
+      - ./packages:/packages:ro
+    command: node --no-deprecation --dns-result-order=ipv4first --watch --watch-path src/api --watch-path src/modules --watch-path src/infrastructure --watch-path src/services --watch-path src/shared --watch-path src/constants --watch-path src/middleware --watch-path src/utils --watch-path src/app-port5001.js src/app-port5001.js
 
   backend-2:
+    read_only: false
     volumes:
-      - ./apps/backend:/app
-      - /app/node_modules
-    command: pnpm run dev
+      - ./apps/backend/src:/app/src
+      - ./apps/backend/config:/app/config
+      - ./apps/backend/scripts:/app/scripts
+      - ./apps/backend/package.json:/app/package.json:ro
+      - ./packages:/packages:ro
+    command: node --no-deprecation --dns-result-order=ipv4first --watch --watch-path src/api --watch-path src/modules --watch-path src/infrastructure --watch-path src/services --watch-path src/shared --watch-path src/constants --watch-path src/middleware --watch-path src/utils --watch-path src/app-port5001.js src/app-port5001.js
 
   frontend:
+    build:
+      target: builder
+    working_dir: /app/apps/frontend
+    read_only: false
     volumes:
-      - ./apps/frontend:/app
-      - /app/node_modules
+      - ./apps/frontend:/app/apps/frontend
+      - /app/apps/frontend/node_modules
+      - ./packages:/app/packages
+      - /app/packages/shared-config/node_modules
+      - /app/packages/shared-hooks/node_modules
+      - ./scripts:/app/scripts:ro
     command: pnpm run dev
 
   admin-panel:
+    build:
+      target: builder
+    working_dir: /app/apps/admin-panel
+    read_only: false
     volumes:
-      - ./apps/admin-panel:/app
-      - /app/node_modules
+      - ./apps/admin-panel:/app/apps/admin-panel
+      - /app/apps/admin-panel/node_modules
+      - ./packages:/app/packages
+      - /app/packages/shared-config/node_modules
+      - /app/packages/shared-hooks/node_modules
+      - ./scripts:/app/scripts:ro
     command: pnpm run dev

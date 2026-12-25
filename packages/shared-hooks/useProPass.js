@@ -42,35 +42,18 @@ export function initProPassAuth(useAuthHook) {
  * @returns {Object} Pro Pass status information
  */
 export function useProPass() {
-  if (!_useAuth) {
+  const initialized = Boolean(_useAuth);
+  if (!initialized && typeof console !== "undefined" && console.warn) {
     // Gracefully degrade instead of throwing hard — allows usage without explicit init
     // for backwards compatibility and to avoid crashing the component tree.
     // Consumers should call initProPassAuth(useAuth) at app root for correct data.
     // initialized:false lets UI distinguish "unknown (not wired)" from "known free".
-    if (typeof console !== "undefined" && console.warn) {
-      console.warn(
-        "useProPass: AuthContext not initialized. Call initProPassAuth(useAuth) at app root. Returning degraded defaults.",
-      );
-    }
-    return {
-      initialized: false,
-      isProUser: false,
-      isActive: false,
-      isExpired: false,
-      isAdmin: false,
-      expiryDate: null,
-      formattedExpiry: null,
-      formattedStartDate: null,
-      remainingDays: null,
-      statusText: "Free Plan",
-      urgencyLevel: "active",
-      isExpiringWithin: () => false,
-      isExpiringSoon: false,
-      hasProPass: false,
-      user: null,
-    };
+    console.warn(
+      "useProPass: AuthContext not initialized. Call initProPassAuth(useAuth) at app root. Returning degraded defaults.",
+    );
   }
-  const { user } = _useAuth();
+  const auth = initialized ? _useAuth() : null;
+  const user = initialized ? (auth?.user ?? null) : null;
 
   // UI-gating only: client-side isAdmin grants pro UI affordances, but MUST NOT
   // be trusted for authorization — the server enforces entitlements. Do not use
@@ -95,6 +78,7 @@ export function useProPass() {
     if (!isProUser || !proPassExpiry) return null;
 
     const expiryDate = new Date(proPassExpiry);
+    if (Number.isNaN(expiryDate.getTime())) return null;
     const now = new Date();
     const diffTime = expiryDate - now;
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -109,6 +93,7 @@ export function useProPass() {
 
     if (proPassExpiry) {
       const expiryDate = new Date(proPassExpiry);
+      if (Number.isNaN(expiryDate.getTime())) return false;
       const now = new Date();
       return expiryDate > now;
     }
@@ -122,6 +107,7 @@ export function useProPass() {
     if (!proPassExpiry) return null;
 
     const date = new Date(proPassExpiry);
+    if (Number.isNaN(date.getTime())) return null;
     return date.toLocaleDateString("en-IN", {
       day: "numeric",
       month: "short",
@@ -183,6 +169,26 @@ export function useProPass() {
       return remainingDays <= days;
     };
   }, [isAdmin, isActive, remainingDays]);
+
+  if (!initialized) {
+    return {
+      initialized: false,
+      isProUser: false,
+      isActive: false,
+      isExpired: false,
+      isAdmin: false,
+      expiryDate: null,
+      formattedExpiry: null,
+      formattedStartDate: null,
+      remainingDays: null,
+      statusText: "Free Plan",
+      urgencyLevel: "active",
+      isExpiringWithin: () => false,
+      isExpiringSoon: false,
+      hasProPass: false,
+      user: null,
+    };
+  }
 
   return {
     // Wiring state — true when initProPassAuth() was called (vs degraded defaults).

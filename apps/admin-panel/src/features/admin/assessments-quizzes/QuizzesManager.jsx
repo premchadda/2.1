@@ -1105,7 +1105,7 @@ export default function QuizzesManager() {
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full pl-9 pr-8 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:border-indigo-500 transition"
+              className="w-full pl-9 pr-8 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 transition"
             />
 
             {searchQuery && (
@@ -1127,7 +1127,7 @@ export default function QuizzesManager() {
                 setSelectedDifficulty(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500"
+              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
             >
               <option value="all">Difficulty: All</option>
               {DIFFICULTY_LEVELS.map((lvl) => (
@@ -1147,7 +1147,7 @@ export default function QuizzesManager() {
                 setSelectedStatus(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500"
+              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
             >
               <option value="all">Status: All</option>
               <option value="active">Active</option>
@@ -1572,7 +1572,7 @@ export default function QuizzesManager() {
                   setPageSize(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="px-2 py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs outline-none"
+                className="px-2 py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
               >
                 <option value={10}>10 per page</option>
                 <option value={15}>15 per page</option>
@@ -1716,7 +1716,7 @@ export default function QuizzesManager() {
                             topicId: null,
                           }));
                         }}
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
+                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       >
                         <option value="">— Select Subject —</option>
                         {formData.subject && !quizTaxonomy.subject && (
@@ -1764,7 +1764,7 @@ export default function QuizzesManager() {
                             topicId: null,
                           }));
                         }}
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
+                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       >
                         <option value="">— Select Chapter —</option>
                         {formData.chapter && !quizTaxonomy.chapter && (
@@ -1810,7 +1810,7 @@ export default function QuizzesManager() {
                           }));
                         }}
                         placeholder="e.g. Syllogisms, Profit & Loss"
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500"
+                        className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       />
                       <datalist id="quiz-topic-suggestions">
                         {quizTaxonomy.topics.map((topic) => (
@@ -1857,7 +1857,7 @@ export default function QuizzesManager() {
                             setFormData((prev) => ({ ...prev, duration: 15 }));
                           }
                         }}
-                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       />
                     </div>
 
@@ -1890,7 +1890,7 @@ export default function QuizzesManager() {
                             }));
                           }
                         }}
-                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       />
                     </div>
 
@@ -1923,7 +1923,7 @@ export default function QuizzesManager() {
                             }));
                           }
                         }}
-                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       />
                     </div>
 
@@ -1957,7 +1957,7 @@ export default function QuizzesManager() {
                             }));
                           }
                         }}
-                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none"
+                        className="w-full px-3 py-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-xl text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                       />
                     </div>
 
@@ -2004,7 +2004,7 @@ export default function QuizzesManager() {
                         }))
                       }
                       placeholder="e.g. ssc-cgl, quant, rapid-fire"
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500"
+                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
                     />
                   </div>
 
@@ -2230,7 +2230,7 @@ export default function QuizzesManager() {
                         }))
                       }
                       placeholder="Instructions shown to student before beginning the quiz..."
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 leading-relaxed font-mono"
+                      className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 leading-relaxed font-mono"
                     />
                   </div>
 
@@ -2370,7 +2370,7 @@ export default function QuizzesManager() {
                   value={aiTopic}
                   onChange={(e) => setAiTopic(e.target.value)}
                   placeholder="e.g. Percentage & Profit/Loss, Vedic Period History, Current Affairs August 2026..."
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500 font-medium"
+                  className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/40 font-medium"
                 />
               </div>
 
@@ -2386,7 +2386,7 @@ export default function QuizzesManager() {
                     id="subject-2"
                     value={aiSubject}
                     onChange={(e) => setAiSubject(e.target.value)}
-                    className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/40"
                   >
                     <option value="">— Auto / Default —</option>
                     {subjects.map((s) => (
@@ -2408,7 +2408,7 @@ export default function QuizzesManager() {
                     id="number-of-questions"
                     value={aiCount}
                     onChange={(e) => setAiCount(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none"
+                    className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/40"
                   >
                     <option value={5}>5 Questions (10 mins)</option>
                     <option value={10}>10 Questions (20 mins)</option>

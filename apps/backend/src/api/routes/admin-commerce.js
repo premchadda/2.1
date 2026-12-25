@@ -2,6 +2,7 @@ import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 
 const router = express.Router();
@@ -21,7 +22,7 @@ router.get(
 );
 
 // Allowed fields for coupon create/update — prevents mass assignment of
-// internal fields like id, createdAt, createdBy, etc.
+// internal fields like id, createdAt, createdBy, usedCount, usedByUsers, etc.
 const COUPON_ALLOWED_FIELDS = new Set([
   "code",
   "description",
@@ -33,14 +34,11 @@ const COUPON_ALLOWED_FIELDS = new Set([
   "maxUses",
   "usageLimit",
   "userUsageLimit",
-  "usedCount",
-  "usageCount",
   "validFrom",
   "validUntil",
   "isActive",
   "applicablePlans",
   "applicableCategories",
-  "usedByUsers",
 ]);
 
 // Allowed fields for subscription plan create/update
@@ -94,9 +92,6 @@ const filterAllowed = (body, allowed) => {
   if ("usageLimit" in filtered && !("maxUses" in filtered)) {
     filtered.maxUses = filtered.usageLimit;
   }
-  if ("usageCount" in filtered && !("usedCount" in filtered)) {
-    filtered.usedCount = filtered.usageCount;
-  }
   // Normalize Plan aliases
   if ("isPopular" in filtered && !("popular" in filtered)) {
     filtered.popular = filtered.isPopular;
@@ -113,13 +108,59 @@ const filterAllowed = (body, allowed) => {
   return filtered;
 };
 
+const validateNonNegativeMoney = (payload, fields) => {
+  for (const field of fields) {
+    if (
+      payload[field] === undefined ||
+      payload[field] === null ||
+      payload[field] === ""
+    ) {
+      continue;
+    }
+    const num = Number(payload[field]);
+    if (!Number.isFinite(num) || num < 0) {
+      return `${field} must be a non-negative number`;
+    }
+  }
+  return null;
+};
+
+const validateCouponPayload = (filtered) => {
+  const moneyError = validateNonNegativeMoney(filtered, [
+    "discountValue",
+    "maxDiscount",
+    "minPurchase",
+    "minOrderValue",
+  ]);
+  if (moneyError) return moneyError;
+  if (
+    filtered.discountType === "percentage" &&
+    filtered.discountValue !== undefined &&
+    Number(filtered.discountValue) > 100
+  ) {
+    return "discountValue cannot exceed 100 for percentage coupons";
+  }
+  return null;
+};
+
+const validatePlanPayload = (filtered) =>
+  validateNonNegativeMoney(filtered, ["price", "originalPrice"]);
+
 router.post(
   "/coupons",
   asyncHandler(async (req, res) => {
+    const filtered = filterAllowed(req.body, COUPON_ALLOWED_FIELDS);
+    const validationError = validateCouponPayload(filtered);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
     const newCoupon = await dbHelpers.insertOne("coupons", {
-      ...filterAllowed(req.body, COUPON_ALLOWED_FIELDS),
+      ...filtered,
       createdAt: new Date().toISOString(),
     });
+    Promise.allSettled([invalidateResponseCache("admin-payment-stats")]).catch(
+      () => {},
+    );
     res.status(201).json({ success: true, data: newCoupon });
   }),
 );
@@ -127,8 +168,13 @@ router.post(
 router.put(
   "/coupons/:id",
   asyncHandler(async (req, res) => {
+    const filtered = filterAllowed(req.body, COUPON_ALLOWED_FIELDS);
+    const validationError = validateCouponPayload(filtered);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
     const updated = await dbHelpers.updateById("coupons", req.params.id, {
-      ...filterAllowed(req.body, COUPON_ALLOWED_FIELDS),
+      ...filtered,
       updatedAt: new Date().toISOString(),
     });
     if (!updated) {
@@ -136,6 +182,9 @@ router.put(
         .status(404)
         .json({ success: false, message: "Coupon not found" });
     }
+    Promise.allSettled([invalidateResponseCache("admin-payment-stats")]).catch(
+      () => {},
+    );
     res.json({ success: true, data: updated });
   }),
 );
@@ -153,6 +202,9 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Coupon not found" });
     }
+    Promise.allSettled([invalidateResponseCache("admin-payment-stats")]).catch(
+      () => {},
+    );
     res.json({ success: true, message: "Coupon moved to trash" });
   }),
 );
@@ -207,6 +259,19 @@ router.post(
   "/notifications",
   asyncHandler(async (req, res) => {
     const filtered = filterAllowed(req.body, NOTIFICATION_ALLOWED_FIELDS);
+    if (
+      typeof filtered.title !== "string" ||
+      !filtered.title.trim() ||
+      typeof filtered.message !== "string" ||
+      !filtered.message.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Notification title and message are required",
+      });
+    }
+    filtered.title = filtered.title.trim();
+    filtered.message = filtered.message.trim();
     // is_sent / action_text are NOT notifications columns — store them in the
     // metadata JSONB instead so insertOne never writes nonexistent columns.
     const actionText = req.body.actionText ?? req.body.action_text;
@@ -333,8 +398,27 @@ router.post(
 router.put(
   "/notifications/:id",
   asyncHandler(async (req, res) => {
+    const filtered = filterAllowed(req.body, NOTIFICATION_ALLOWED_FIELDS);
+    if ("title" in filtered) {
+      if (typeof filtered.title !== "string" || !filtered.title.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Notification title cannot be blank",
+        });
+      }
+      filtered.title = filtered.title.trim();
+    }
+    if ("message" in filtered) {
+      if (typeof filtered.message !== "string" || !filtered.message.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Notification message cannot be blank",
+        });
+      }
+      filtered.message = filtered.message.trim();
+    }
     const updated = await dbHelpers.updateById("notifications", req.params.id, {
-      ...filterAllowed(req.body, NOTIFICATION_ALLOWED_FIELDS),
+      ...filtered,
       updatedAt: new Date().toISOString(),
     });
     if (!updated) {
@@ -380,10 +464,21 @@ router.get(
 router.post(
   "/subscription-plans",
   asyncHandler(async (req, res) => {
+    const filtered = filterAllowed(req.body, PLAN_ALLOWED_FIELDS);
+    const validationError = validatePlanPayload(filtered);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
     const newPlan = await dbHelpers.insertOne("subscriptionPlans", {
-      ...filterAllowed(req.body, PLAN_ALLOWED_FIELDS),
+      ...filtered,
       createdAt: new Date().toISOString(),
     });
+    Promise.allSettled([
+      invalidateResponseCache("subscription-plans"),
+      invalidateResponseCache("admin-analytics-funnel"),
+      invalidateResponseCache("admin-payment-stats"),
+      invalidateResponseCache("admin-recent-activity"),
+    ]).catch(() => {});
     res.status(201).json({ success: true, data: newPlan });
   }),
 );
@@ -391,11 +486,16 @@ router.post(
 router.put(
   "/subscription-plans/:id",
   asyncHandler(async (req, res) => {
+    const filtered = filterAllowed(req.body, PLAN_ALLOWED_FIELDS);
+    const validationError = validatePlanPayload(filtered);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
     const updated = await dbHelpers.updateById(
       "subscriptionPlans",
       req.params.id,
       {
-        ...filterAllowed(req.body, PLAN_ALLOWED_FIELDS),
+        ...filtered,
         updatedAt: new Date().toISOString(),
       },
     );
@@ -404,6 +504,12 @@ router.put(
         .status(404)
         .json({ success: false, message: "Plan not found" });
     }
+    Promise.allSettled([
+      invalidateResponseCache("subscription-plans"),
+      invalidateResponseCache("admin-analytics-funnel"),
+      invalidateResponseCache("admin-payment-stats"),
+      invalidateResponseCache("admin-recent-activity"),
+    ]).catch(() => {});
     res.json({ success: true, data: updated });
   }),
 );
@@ -421,6 +527,12 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Plan not found" });
     }
+    Promise.allSettled([
+      invalidateResponseCache("subscription-plans"),
+      invalidateResponseCache("admin-analytics-funnel"),
+      invalidateResponseCache("admin-payment-stats"),
+      invalidateResponseCache("admin-recent-activity"),
+    ]).catch(() => {});
     res.json({ success: true, message: "Plan moved to trash" });
   }),
 );

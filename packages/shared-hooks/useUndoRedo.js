@@ -81,12 +81,13 @@ export function useUndoRedo(maxHistory = 50) {
     }
 
     // M44: execute side effect OUTSIDE the state updater (updater must be pure)
-    await entry.undoAction();
-
-    setIndex((prev) => prev - 1);
-    isExecutingRef.current = false;
-
-    return { result: true, label: entry.label };
+    try {
+      await entry.undoAction();
+      setIndex((prev) => prev - 1);
+      return { result: true, label: entry.label };
+    } finally {
+      isExecutingRef.current = false;
+    }
   }, [history, setIndex]);
 
   /**

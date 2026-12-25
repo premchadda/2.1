@@ -162,7 +162,7 @@ describe("Admin Live Mock Proctoring & Real-Time Intervention Console", () => {
       });
 
       expect(result.success).toBe(true);
-      expect(result.appliedStatus).toBe("PAUSED");
+      expect(result.appliedStatus).toBe("paused");
     });
 
     it("executes force_submit and transitions attempt status to SUBMITTED", async () => {
@@ -183,7 +183,7 @@ describe("Admin Live Mock Proctoring & Real-Time Intervention Console", () => {
       });
 
       expect(result.success).toBe(true);
-      expect(result.appliedStatus).toBe("SUBMITTED");
+      expect(result.appliedStatus).toBe("submitted");
     });
 
     it("rejects invalid intervention action", async () => {

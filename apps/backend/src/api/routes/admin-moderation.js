@@ -251,10 +251,11 @@ router.put("/doubts/:id/status", async (req, res) => {
       logger.warn("Audit log failed (non-fatal):", auditErr.message);
     }
 
-    await Promise.all([
+    await Promise.allSettled([
       invalidateResponseCache("admin-mod-stats"),
       invalidateResponseCache("admin-mod-doubts"),
-    ]);
+      invalidateResponseCache("doubts"),
+    ]).catch(() => {});
 
     res.json({ success: true, message: `Doubt status updated to ${status}` });
   } catch (error) {
@@ -315,10 +316,11 @@ router.delete("/doubts/:id", async (req, res) => {
       logger.warn("Audit log failed (non-fatal):", auditErr.message);
     }
 
-    await Promise.all([
+    await Promise.allSettled([
       invalidateResponseCache("admin-mod-stats"),
       invalidateResponseCache("admin-mod-doubts"),
-    ]);
+      invalidateResponseCache("doubts"),
+    ]).catch(() => {});
 
     res.json({ success: true, message: "Doubt deleted" });
   } catch (error) {

@@ -27,8 +27,9 @@ export const invalidateStageCaches = async () => {
     invalidateResponseCache("admin-stages-list"),
     invalidateResponseCache("admin-stages-counts"),
     invalidateResponseCache("stages-list"),
+    invalidateResponseCache("curriculum"),
     invalidateCurriculumCaches(),
-  ]);
+  ]).catch(() => {});
 };
 
 export const parseStageIdArray = (value) => {

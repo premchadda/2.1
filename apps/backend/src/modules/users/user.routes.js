@@ -435,14 +435,42 @@ router.put(
         ]) {
           if (value === "") {
             sanitizedData[kind] = null;
-          } else if (value && /^data:/i.test(value)) {
-            sanitizedData[kind] = await saveProfileAsset(
-              value,
-              req.user.id,
-              kind,
-            );
-          } else if (value) {
-            sanitizedData[kind] = String(value).trim().substring(0, 500);
+          } else if (value !== undefined && value !== null) {
+            if (typeof value !== "string") {
+              throw new ProfileAssetError(400, `Invalid ${kind} URL.`);
+            }
+            const trimmed = value.trim();
+            if (trimmed === "") {
+              sanitizedData[kind] = null;
+            } else if (/^data:/i.test(trimmed)) {
+              sanitizedData[kind] = await saveProfileAsset(
+                trimmed,
+                req.user.id,
+                kind,
+              );
+            } else {
+              const isRelativePath =
+                trimmed.startsWith("/") &&
+                !trimmed.startsWith("//") &&
+                !/[\\\r\n\t\0]/.test(trimmed);
+              let isHttpUrl = false;
+              if (!isRelativePath) {
+                try {
+                  const parsed = new URL(trimmed);
+                  isHttpUrl =
+                    parsed.protocol === "http:" || parsed.protocol === "https:";
+                } catch {
+                  isHttpUrl = false;
+                }
+              }
+              if (!isRelativePath && !isHttpUrl) {
+                throw new ProfileAssetError(
+                  400,
+                  `Invalid ${kind} URL. Use an http(s) URL, relative path, or supported image upload.`,
+                );
+              }
+              sanitizedData[kind] = trimmed.substring(0, 500);
+            }
           }
           if (
             Object.hasOwn(sanitizedData, kind) &&
@@ -870,12 +898,22 @@ router.delete("/unenroll/:seriesId", protect, async (req, res) => {
         [req.user.id, canonicalSeriesId],
       );
 
-      await dbHelpers.pool.query(
-        `DELETE FROM test_attempts 
-         WHERE user_id = $1 
-           AND (series_id = $2 OR test_id IN (SELECT id FROM tests WHERE series_id = $2))`,
-        [req.user.id, canonicalSeriesId],
-      );
+      try {
+        await dbHelpers.pool.query(
+          `DELETE FROM test_attempts 
+           WHERE user_id = $1 
+             AND (series_id = $2 OR test_id IN (SELECT id FROM tests WHERE series_id = $2))`,
+          [req.user.id, canonicalSeriesId],
+        );
+      } catch (legacyErr) {
+        // test_attempts is a read-only VIEW in newer schemas (migrations 039/048)
+        if (!["42P01", "55000", "0A000"].includes(legacyErr?.code)) {
+          logger.warn(
+            { code: legacyErr?.code },
+            "[Unenroll] Skipping legacy test_attempts delete",
+          );
+        }
+      }
 
       await dbHelpers.pool.query(
         `DELETE FROM study_progress 

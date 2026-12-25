@@ -33,6 +33,7 @@ import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { encryptPII, getPhoneLookup } from "../../shared/utils/piiCrypto.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 import { getRefreshSecret } from "../../modules/auth/refreshSecret.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
 
@@ -291,11 +292,21 @@ router.post(
 
       let userId,
         isNewUser = false;
-      // Normalize attacker-supplied profile fields (trim + cap length).
-      const suppliedEmail =
+      // Normalize & validate caller-supplied profile fields (trim + cap length).
+      const rawSuppliedEmail =
         typeof email === "string" && email.trim()
-          ? email.trim().slice(0, 255)
+          ? email.trim().toLowerCase().slice(0, 255)
           : null;
+      if (
+        rawSuppliedEmail &&
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawSuppliedEmail)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: "Please provide a valid email address.",
+        });
+      }
+      const suppliedEmail = rawSuppliedEmail;
       const suppliedName =
         typeof name === "string" && name.trim()
           ? name.trim().slice(0, 255)
@@ -304,18 +315,19 @@ router.post(
         suppliedEmail || `phone-${crypto.randomUUID()}@trstprep.local`;
       if (userResult.rows.length === 0) {
         // Uniqueness-check email before insert so a taken email returns 409,
-        // not a DB 23505 bubbling to 500.
+        // not a DB 23505 bubbling to 500. Use a neutral message to avoid
+        // email-registration enumeration.
         if (suppliedEmail) {
           const emailTaken = await dbHelpers.query(
-            "SELECT id FROM users WHERE email = $1",
+            "SELECT id FROM users WHERE LOWER(email) = $1",
             [suppliedEmail],
           );
           if (emailTaken.rows.length > 0) {
             return res.status(409).json({
               success: false,
-              code: "EMAIL_ALREADY_REGISTERED",
+              code: "EMAIL_UNAVAILABLE",
               error:
-                "Email already registered. Please log in with email or use a different email.",
+                "Unable to complete registration with this email. Try logging in or use another email.",
             });
           }
         }
@@ -355,6 +367,9 @@ router.post(
         }
         userId = createResult.rows[0].id;
         isNewUser = true;
+        Promise.allSettled([invalidateResponseCache("public-stats-v2")]).catch(
+          () => {},
+        );
       } else {
         userId = userResult.rows[0].id;
         // Update last login (H1: phone OTP verifies possession — also mark

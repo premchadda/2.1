@@ -36,7 +36,7 @@ function getPreferredTheme() {
   return "light";
 }
 
-function applyThemeDom(isDark) {
+function applyThemeDom(isDark, persist = false) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.classList.add("disable-transitions");
@@ -47,9 +47,11 @@ function applyThemeDom(isDark) {
     root.classList.remove("dark");
     root.setAttribute("data-theme", "light");
   }
-  try {
-    localStorage.setItem("trstprep_theme", isDark ? "dark" : "light");
-  } catch (e) {}
+  if (persist) {
+    try {
+      localStorage.setItem("trstprep_theme", isDark ? "dark" : "light");
+    } catch (e) {}
+  }
 
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
@@ -70,7 +72,7 @@ export function ThemeProvider({ children }) {
         typeof valueOrUpdater === "function"
           ? valueOrUpdater(prev)
           : valueOrUpdater;
-      applyThemeDom(next);
+      applyThemeDom(next, true);
       return next;
     });
   }, []);
@@ -80,7 +82,7 @@ export function ThemeProvider({ children }) {
   }, [setIsDarkMode]);
 
   useEffect(() => {
-    applyThemeDom(isDarkMode);
+    applyThemeDom(isDarkMode, false);
   }, []);
 
   // Follow the OS color-scheme while no explicit stored preference exists.
@@ -90,6 +92,7 @@ export function ThemeProvider({ children }) {
     if (readStoredTheme() === "dark" || readStoredTheme() === "light") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = (e) => {
+      applyThemeDom(e.matches, false);
       setIsDarkModeState(e.matches);
     };
     if (typeof mq.addEventListener === "function") {

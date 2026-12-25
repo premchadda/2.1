@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, screen, fireEvent } from "../../harness/domTester.js";
-import TestReview from "../../../apps/frontend/src/pages/tests/TestReview.jsx";
+import TestReview from "../../../../apps/frontend/src/pages/tests/TestReview.jsx";
 
 describe("Tier 1 - Feature F13: Frontend TestReview Activation", () => {
   let env;
@@ -125,8 +125,23 @@ describe("Tier 1 - Feature F13: Frontend TestReview Activation", () => {
 
     const reSolveBtn = screen.getByRole("button", { name: /re-solve/i });
     fireEvent.click(reSolveBtn);
-    const radios = screen.getAllByRole("radio");
-    expect(radios.length).toBe(4);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("Re-solve: ON")).toBeDefined();
+    expect(screen.getByText(/Interactive Resolve Active/i)).toBeDefined();
+
+    // Options are clickable cards in re-solve mode (no native radio inputs)
+    const correctOpt = Array.from(
+      globalThis.document.querySelectorAll("div"),
+    ).find(
+      (d) =>
+        typeof d.className === "string" &&
+        d.className.includes("cursor-pointer") &&
+        d.textContent.trim() === "B4",
+    );
+    expect(correctOpt).toBeDefined();
+    fireEvent.click(correctOpt);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(/Now Correct/i)).toBeDefined();
 
     env.cleanup();
   });

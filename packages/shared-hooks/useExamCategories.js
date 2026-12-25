@@ -24,8 +24,11 @@ export function useExamCategories(options = {}) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const abortRef = useRef(null);
+  const inFlightRef = useRef(0);
 
   const fetchCategories = useCallback(async () => {
+    const signal = abortRef.current?.signal;
+    inFlightRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -33,8 +36,9 @@ export function useExamCategories(options = {}) {
         warnMissingClient("useExamCategories.fetchCategories");
       const data = await request("GET", "/exam-categories", null, {
         apiClient,
-        signal: abortRef.current?.signal,
+        signal,
       });
+      if (signal?.aborted) return;
       if (data.success) {
         // Filter out "All Exams" and active only
         const filteredCategories = data.data
@@ -45,13 +49,22 @@ export function useExamCategories(options = {}) {
         setError(data.message || "Failed to fetch categories");
       }
     } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      )
+        return;
       setError(toActionableError(err, "useExamCategories.fetchCategories"));
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!signal?.aborted && inFlightRef.current === 0) setLoading(false);
     }
   }, [apiClient]);
 
   const fetchExamInfo = useCallback(async () => {
+    const signal = abortRef.current?.signal;
+    inFlightRef.current += 1;
     setLoading(true);
     setError(null);
     try {
@@ -59,8 +72,9 @@ export function useExamCategories(options = {}) {
         warnMissingClient("useExamCategories.fetchExamInfo");
       const data = await request("GET", "/exam-info", null, {
         apiClient,
-        signal: abortRef.current?.signal,
+        signal,
       });
+      if (signal?.aborted) return;
       if (data.success) {
         // Filter active only and sort by display_order
         const filteredExamInfo = data.data
@@ -77,9 +91,16 @@ export function useExamCategories(options = {}) {
         setError(data.message || "Failed to fetch exam info");
       }
     } catch (err) {
+      if (
+        signal?.aborted ||
+        err?.name === "AbortError" ||
+        err?.code === "ERR_CANCELED"
+      )
+        return;
       setError(toActionableError(err, "useExamCategories.fetchExamInfo"));
     } finally {
-      setLoading(false);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!signal?.aborted && inFlightRef.current === 0) setLoading(false);
     }
   }, [apiClient]);
 

@@ -3,6 +3,8 @@ import { toast } from "react-hot-toast";
 import { practiceAPI } from "../../../shared/lib/practiceAPI";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml.js";
 import MathRenderer from "../../../shared/components/MathRenderer";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
 import KnowledgeVaultModal from "./KnowledgeVaultModal";
 import { useAuth } from "../../../shared/providers/AuthContext";
 import { getAccountStorageKey } from "../../../shared/lib/accountStorage";
@@ -539,6 +541,12 @@ export default function PracticeWorkspace({
           throw new Error("Practice session ID is missing");
         }
         setAiTutorResponse(null);
+
+        // Clear supplementary data for the previous question immediately so
+        // stale explanations/approaches/similarQs never leak onto Q(N+1).
+        setExplanations(null);
+        setApproaches([]);
+        setSimilarQs([]);
 
         // Restore previously saved answer state if question was visited or answered
         const prev = userSelectionsRef.current[idx];
@@ -1173,6 +1181,21 @@ export default function PracticeWorkspace({
                   </button>
                 </div>
               </div>
+
+              {/* Shared Passage & Directions (language-aware) */}
+              <PassagePanel
+                key={question.passageId ?? question.passage_id ?? "passage"}
+                passage={question.passage}
+                passageHi={question.passageHi || question.passage_hi}
+                title={question.passageTitle || question.passage_title}
+                language={isHi ? "hi" : "en"}
+                defaultOpen={false}
+              />
+              <QuestionDirections
+                directions={question.directions}
+                directionsHi={question.directionsHi || question.directions_hi}
+                language={isHi ? "hi" : "en"}
+              />
 
               {/* Question Text (language-aware) with Q{currentIdx + 1}/{totalQuestions} before question */}
               <div

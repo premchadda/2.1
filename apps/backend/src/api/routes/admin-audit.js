@@ -1,7 +1,10 @@
 import express from "express";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { redactSensitiveValues } from "../../middleware/audit.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 
@@ -406,6 +409,11 @@ router.delete("/", admin, async (req, res) => {
        RETURNING id`,
       [days, maxRows],
     );
+
+    Promise.allSettled([
+      invalidateResponseCache("admin-audit-logs"),
+      invalidateResponseCache("admin-audit-stats"),
+    ]).catch(() => {});
 
     res.json({
       success: true,

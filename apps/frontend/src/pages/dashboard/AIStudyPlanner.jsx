@@ -80,6 +80,9 @@ export function AIStudyPlannerPanel({ embedded = false }) {
   );
 }
 
+const formatLocalDateKey = (date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
 function AIStudyPlanner() {
   return <AIStudyPlannerPanel embedded={false} />;
 }
@@ -259,7 +262,9 @@ function PlannerView({ accountKey, embedded = false }) {
 
   const cancelStream = () => {
     abortRef.current?.abort();
+    pendingRef.current = false;
     setIsStreaming(false);
+    abortRef.current = null;
   };
 
   const weekDays = Array.from({ length: 7 }, (_, i) => {
@@ -379,7 +384,7 @@ function PlannerView({ accountKey, embedded = false }) {
     buildDefaultSchedule(recommendations, weakTopics, currentWeekStart);
 
   const getDaySchedule = (date) => {
-    const key = date.toISOString().split("T")[0];
+    const key = formatLocalDateKey(date);
     return schedule[key] || [];
   };
 
@@ -1024,7 +1029,7 @@ function buildWeeklyPlan(recommendations, weakTopics, weekStart) {
   for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + dayOffset);
-    const key = date.toISOString().split("T")[0];
+    const key = formatLocalDateKey(date);
     plan[key] = [];
 
     // Assign 1-2 recommendations per day
@@ -1069,7 +1074,7 @@ function computeWeeklyStats(schedule, weekStart, _streakData) {
   for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + dayOffset);
-    const key = date.toISOString().split("T")[0];
+    const key = formatLocalDateKey(date);
     const dayItems = schedule[key] || [];
     sessions += dayItems.length;
     dayItems.forEach((item) => {

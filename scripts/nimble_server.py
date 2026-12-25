@@ -13,6 +13,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 # Attempt to import NimbleModel if present
 NIMBLE_LOADED = False
 nimble_model = None
+MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB request body cap
 
 try:
     sys.path.insert(0, "nimble-model")
@@ -39,7 +40,31 @@ class NimbleHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(status).encode('utf-8'))
 
     def do_POST(self):
-        content_length = int(self.headers.get('Content-Length', 0))
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+        except (TypeError, ValueError):
+            self.send_response(400)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error": "Invalid Content-Length header"}')
+            return
+
+        if content_length < 0:
+            self.send_response(400)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error": "Invalid Content-Length header"}')
+            return
+
+        if content_length > MAX_BODY_BYTES:
+            self.send_response(413)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "error": f"Request body exceeds maximum size of {MAX_BODY_BYTES} bytes"
+            }).encode('utf-8'))
+            return
+
         body = self.rfile.read(content_length).decode('utf-8')
 
         try:

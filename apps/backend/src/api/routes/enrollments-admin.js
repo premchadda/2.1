@@ -19,7 +19,15 @@ import {
   adminLimiter,
 } from "../../middleware/rateLimiterFactory.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+
+const invalidateEnrollmentAnalyticsCaches = () => {
+  Promise.allSettled([
+    invalidateResponseCache("admin-analytics-cohort"),
+    invalidateResponseCache("admin-analytics-engagement"),
+  ]).catch(() => {});
+};
 
 const router = express.Router();
 const adminEnrollLimiter = createRateLimiter("moderate");
@@ -232,6 +240,7 @@ router.post("/admin/enroll", adminEnrollLimiter, async (req, res) => {
       });
     }
 
+    invalidateEnrollmentAnalyticsCaches();
     res.json({
       success: true,
       data: { userId, enrolledSeriesIds: validSeriesIds },
@@ -281,6 +290,7 @@ router.delete("/admin/:userId/:seriesId", async (req, res) => {
       createdAt: new Date().toISOString(),
     });
 
+    invalidateEnrollmentAnalyticsCaches();
     res.json({
       success: true,
       message: "User unenrolled successfully",
@@ -363,6 +373,7 @@ router.post("/admin/bulk-enroll", async (req, res) => {
       createdAt: new Date().toISOString(),
     });
 
+    invalidateEnrollmentAnalyticsCaches();
     res.json({
       success: true,
       data: { enrolledCount, failedCount, errors },
@@ -552,6 +563,7 @@ router.post("/admin/bulk-unenroll", async (req, res) => {
       }
     }
 
+    invalidateEnrollmentAnalyticsCaches();
     res.json({
       success: true,
       data: { unenrolledCount, failedCount, errors },

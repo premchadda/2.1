@@ -9,13 +9,19 @@ import time
 
 sys.stdout.reconfigure(encoding='utf-8')
 
-dataset_dir = r"E:\Telegram Desktop\dataset_assets"
+PDF_BASE_DIR = os.environ.get("TRSTPREP_PDF_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "Dev Files", "pdf-inputs"
+)
+dataset_dir = os.path.join(PDF_BASE_DIR, "dataset_assets")
 master_json_path = os.path.join(dataset_dir, "ssc_steno_2026_master_dataset_2200.json")
-scratch_dir = r"E:\Telegram Desktop\scratch_temp\book_build"
+scratch_dir = os.path.join(PDF_BASE_DIR, "scratch_temp", "book_build")
 os.makedirs(scratch_dir, exist_ok=True)
 
 edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-orig_cleaned_pdf = r"E:\Telegram Desktop\steno_2026_exam_gk_gs_topic_wise_PDF_by_Borderland_ssc_xssc_journey_nowatermark.pdf"
+orig_cleaned_pdf = os.path.join(
+    PDF_BASE_DIR,
+    "steno_2026_exam_gk_gs_topic_wise_PDF_by_Borderland_ssc_xssc_journey_nowatermark.pdf",
+)
 
 t_start = time.time()
 print("=================================================================")
@@ -305,7 +311,7 @@ def build_section_html(section_title, section_header, questions_list, is_english
     <div class="q-text">{q_display}</div>
 ''')
             if q_img:
-                img_full_path = os.path.join(r"E:\Telegram Desktop\dataset_assets", q_img).replace('\\', '/')
+                img_full_path = os.path.join(dataset_dir, q_img).replace('\\', '/')
                 html_parts.append(f'''
     <div class="q-image-container"><img class="q-image" src="file:///{img_full_path}"></div>
 ''')
@@ -324,7 +330,7 @@ def build_section_html(section_title, section_header, questions_list, is_english
         <span class="opt-text">{opt_text}</span>
 ''')
                 if opt_img:
-                    opt_img_path = os.path.join(r"E:\Telegram Desktop\dataset_assets", opt_img).replace('\\', '/')
+                    opt_img_path = os.path.join(dataset_dir, opt_img).replace('\\', '/')
                     html_parts.append(f'<img class="opt-image" src="file:///{opt_img_path}">')
                 html_parts.append('      </div>')
                 
@@ -366,9 +372,8 @@ def render_html_to_pdf(html_content, out_pdf_path, temp_name):
         html_f
     ]
     subprocess.run(cmd, check=True)
-    doc = pymupdf.open(out_pdf_path)
-    p_count = len(doc)
-    doc.close()
+    with pymupdf.open(out_pdf_path) as doc:
+        p_count = len(doc)
     return p_count
 
 # Structure the sections
@@ -435,129 +440,121 @@ eng_p2_cnt = render_html_to_pdf(eng_html2, eng_pdf2, "sec_eng_part2")
 print(f"  * ENGLISH PART 2: {len(eng_part2_qs)} Qs -> {eng_p2_cnt} pages")
 
 print("\n--- [Step 4/4] Assembling Complete Master Omnibus PDF Book ---")
-doc_orig = pymupdf.open(orig_cleaned_pdf)
-master_book = pymupdf.open()
+with pymupdf.open(orig_cleaned_pdf) as doc_orig, pymupdf.open() as master_book:
+    # 4.1 Front matter from original PDF (Cover, Partner, Syllabus Weightage)
+    master_book.insert_pdf(doc_orig, from_page=0, to_page=2)
+    toc = [
+        [1, "COVER PAGE", 1],
+        [1, "EXAM WEIGHTAGE & SYLLABUS ANALYSIS", 3],
+        [1, "PART 1: GENERAL AWARENESS (550 QUESTIONS)", 4]
+    ]
 
-# 4.1 Front matter from original PDF (Cover, Partner, Syllabus Weightage)
-master_book.insert_pdf(doc_orig, from_page=0, to_page=2)
-toc = [
-    [1, "COVER PAGE", 1],
-    [1, "EXAM WEIGHTAGE & SYLLABUS ANALYSIS", 3],
-    [1, "PART 1: GENERAL AWARENESS (550 QUESTIONS)", 4]
-]
+    # 4.2 Insert GK sections with original syllabus index pages interleaved!
+    orig_gk_indices = {
+        "ANCIENT HISTORY": 3,
+        "MEDIEVAL HISTORY": 4,
+        "MODERN HISTORY": 5,
+        "GEOGRAPHY": 6,
+        "POLITY & CONSTITUTION": 7,
+        "ECONOMICS": 8,
+        "ENVIRONMENT & ECOLOGY": 9,
+        "PHYSICS": 10,
+        "CHEMISTRY": 11,
+        "STATIC GK & CULTURE": 12,
+        "CURRENT AFFAIRS": 13,
+        "BIOLOGY": 14
+    }
 
-# 4.2 Insert GK sections with original syllabus index pages interleaved!
-orig_gk_indices = {
-    "ANCIENT HISTORY": 3,
-    "MEDIEVAL HISTORY": 4,
-    "MODERN HISTORY": 5,
-    "GEOGRAPHY": 6,
-    "POLITY & CONSTITUTION": 7,
-    "ECONOMICS": 8,
-    "ENVIRONMENT & ECOLOGY": 9,
-    "PHYSICS": 10,
-    "CHEMISTRY": 11,
-    "STATIC GK & CULTURE": 12,
-    "CURRENT AFFAIRS": 13,
-    "BIOLOGY": 14
-}
+    for title, sec_pdf, p_cnt in gk_pdf_sections:
+        # Insert syllabus index page for this GK module
+        orig_idx = orig_gk_indices.get(title)
+        if orig_idx is not None and orig_idx < len(doc_orig):
+            master_book.insert_pdf(doc_orig, from_page=orig_idx, to_page=orig_idx)
+            cur_p = len(master_book)
+            toc.append([2, f"{title} — SYLLABUS INDEX", cur_p])
+            
+        start_q_p = len(master_book) + 1
+        with pymupdf.open(sec_pdf) as doc_s:
+            # Extract chapter titles for TOC
+            seen_c = set()
+            for p_off in range(len(doc_s)):
+                txt = doc_s[p_off].get_text()
+                matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
+                for m in matches:
+                    ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
+                    if ct not in seen_c:
+                        seen_c.add(ct)
+                        toc.append([3, ct, start_q_p + p_off])
+                        
+            master_book.insert_pdf(doc_s)
 
-for title, sec_pdf, p_cnt in gk_pdf_sections:
-    # Insert syllabus index page for this GK module
-    orig_idx = orig_gk_indices.get(title)
-    if orig_idx is not None and orig_idx < len(doc_orig):
-        master_book.insert_pdf(doc_orig, from_page=orig_idx, to_page=orig_idx)
-        cur_p = len(master_book)
-        toc.append([2, f"{title} — SYLLABUS INDEX", cur_p])
-        
-    start_q_p = len(master_book) + 1
-    doc_s = pymupdf.open(sec_pdf)
-    
-    # Extract chapter titles for TOC
-    seen_c = set()
-    for p_off in range(len(doc_s)):
-        txt = doc_s[p_off].get_text()
-        matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
-        for m in matches:
-            ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
-            if ct not in seen_c:
-                seen_c.add(ct)
-                toc.append([3, ct, start_q_p + p_off])
-                
-    master_book.insert_pdf(doc_s)
-    doc_s.close()
+    # 4.3 Insert Reasoning Section
+    part2_start = len(master_book) + 1
+    toc.append([1, "PART 2: GENERAL INTELLIGENCE & REASONING (550 QUESTIONS)", part2_start])
+    with pymupdf.open(reas_pdf_path) as doc_reas:
+        seen_c = set()
+        for p_off in range(len(doc_reas)):
+            txt = doc_reas[p_off].get_text()
+            matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
+            for m in matches:
+                ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
+                if ct not in seen_c:
+                    seen_c.add(ct)
+                    toc.append([2, ct, part2_start + p_off])
+        master_book.insert_pdf(doc_reas)
 
-# 4.3 Insert Reasoning Section
-part2_start = len(master_book) + 1
-toc.append([1, "PART 2: GENERAL INTELLIGENCE & REASONING (550 QUESTIONS)", part2_start])
-doc_reas = pymupdf.open(reas_pdf_path)
-seen_c = set()
-for p_off in range(len(doc_reas)):
-    txt = doc_reas[p_off].get_text()
-    matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
-    for m in matches:
-        ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
-        if ct not in seen_c:
-            seen_c.add(ct)
-            toc.append([2, ct, part2_start + p_off])
-master_book.insert_pdf(doc_reas)
-doc_reas.close()
+    # 4.4 Insert English Sections
+    part3_start = len(master_book) + 1
+    toc.append([1, "PART 3: ENGLISH LANGUAGE & COMPREHENSION (1,100 QUESTIONS)", part3_start])
 
-# 4.4 Insert English Sections
-part3_start = len(master_book) + 1
-toc.append([1, "PART 3: ENGLISH LANGUAGE & COMPREHENSION (1,100 QUESTIONS)", part3_start])
+    for eng_sub_pdf, sub_label in [(eng_pdf1, "ENGLISH SECTION PART 1"), (eng_pdf2, "ENGLISH SECTION PART 2")]:
+        cur_p = len(master_book) + 1
+        toc.append([2, sub_label, cur_p])
+        with pymupdf.open(eng_sub_pdf) as doc_eng:
+            seen_c = set()
+            for p_off in range(len(doc_eng)):
+                txt = doc_eng[p_off].get_text()
+                matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
+                for m in matches:
+                    ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
+                    if ct not in seen_c:
+                        seen_c.add(ct)
+                        toc.append([3, ct, cur_p + p_off])
+            master_book.insert_pdf(doc_eng)
 
-for eng_sub_pdf, sub_label in [(eng_pdf1, "ENGLISH SECTION PART 1"), (eng_pdf2, "ENGLISH SECTION PART 2")]:
-    cur_p = len(master_book) + 1
-    toc.append([2, sub_label, cur_p])
-    doc_eng = pymupdf.open(eng_sub_pdf)
-    seen_c = set()
-    for p_off in range(len(doc_eng)):
-        txt = doc_eng[p_off].get_text()
-        matches = re.finditer(r'(CHAPTER\s*\d+:\s*[^\n]+)', txt, flags=re.IGNORECASE)
-        for m in matches:
-            ct = re.sub(r'\s*\d+\s*Questions.*', '', m.group(1), flags=re.I).strip()
-            if ct not in seen_c:
-                seen_c.add(ct)
-                toc.append([3, ct, cur_p + p_off])
-    master_book.insert_pdf(doc_eng)
-    doc_eng.close()
+    # Clean all hyperlinks and stamp continuous page numbering
+    print(f"Total Master Book Pages: {len(master_book)}")
+    print("Applying bookmarks, continuous page numbers, and stripping hyperlinks...")
 
-# Clean all hyperlinks and stamp continuous page numbering
-print(f"Total Master Book Pages: {len(master_book)}")
-print("Applying bookmarks, continuous page numbers, and stripping hyperlinks...")
+    links_removed = 0
+    total_p = len(master_book)
 
-links_removed = 0
-total_p = len(master_book)
+    for pno in range(total_p):
+        page = master_book[pno]
+        for l in page.get_links():
+            page.delete_link(l)
+            links_removed += 1
+            
+        # Stamp footer on pages after front matter (page 4 onwards)
+        if pno >= 3:
+            w = page.rect.width
+            h = page.rect.height
+            footer_text = f"Page {pno + 1} of {total_p}"
+            rect_footer = pymupdf.Rect(w/2 - 70, h - 22, w/2 + 70, h - 7)
+            page.draw_rect(rect_footer, color=None, fill=(1, 1, 1))
+            page.insert_text(
+                pymupdf.Point(w/2 - 25, h - 12),
+                footer_text,
+                fontname="helv",
+                fontsize=7.5,
+                color=(0.35, 0.45, 0.55)
+            )
 
-for pno in range(total_p):
-    page = master_book[pno]
-    for l in page.get_links():
-        page.delete_link(l)
-        links_removed += 1
-        
-    # Stamp footer on pages after front matter (page 4 onwards)
-    if pno >= 3:
-        w = page.rect.width
-        h = page.rect.height
-        footer_text = f"Page {pno + 1} of {total_p}"
-        rect_footer = pymupdf.Rect(w/2 - 70, h - 22, w/2 + 70, h - 7)
-        page.draw_rect(rect_footer, color=None, fill=(1, 1, 1))
-        page.insert_text(
-            pymupdf.Point(w/2 - 25, h - 12),
-            footer_text,
-            fontname="helv",
-            fontsize=7.5,
-            color=(0.35, 0.45, 0.55)
-        )
+    # Set Table of Contents bookmarks
+    master_book.set_toc(toc)
 
-# Set Table of Contents bookmarks
-master_book.set_toc(toc)
-
-final_book_path = r"E:\Telegram Desktop\SSC_Steno_2026_Complete_Question_Bank_2200_Questions.pdf"
-master_book.save(final_book_path, garbage=3, deflate=True)
-master_book.close()
-doc_orig.close()
+    final_book_path = os.path.join(PDF_BASE_DIR, "SSC_Steno_2026_Complete_Question_Bank_2200_Questions.pdf")
+    master_book.save(final_book_path, garbage=3, deflate=True)
 
 t_end = time.time()
 size_mb = os.path.getsize(final_book_path) / (1024 * 1024)

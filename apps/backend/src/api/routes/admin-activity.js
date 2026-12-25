@@ -6,7 +6,10 @@ import {
 import { parsePagination, paginateResponse } from "./admin-helpers.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
 
@@ -215,6 +218,10 @@ router.post(
       metadata: metadata || {},
       createdAt: new Date().toISOString(),
     });
+
+    Promise.allSettled([
+      invalidateResponseCache("admin-recent-activity"),
+    ]).catch(() => {});
 
     res.status(201).json({ success: true, data: log });
   }),

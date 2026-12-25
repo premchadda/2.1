@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import sanitizeHtml from "../lib/sanitizeHtml";
 
 // A render-only environment may provide a DOM without supporting sanitization.
@@ -134,6 +134,9 @@ function formatExplanationTables(htmlString) {
 }
 
 const MAX_FORMULA_LENGTH = 2000;
+const RENDER_CACHE_MAX = 500;
+const renderCache = new Map();
+const ESCAPED_DOLLAR_SENTINEL = "\uE000";
 const KATEX_OPTIONS = {
   maxSize: 25,
   maxExpand: 100,
@@ -142,7 +145,31 @@ const KATEX_OPTIONS = {
   output: "html",
 };
 
-export default function MathRenderer({
+function getCachedRender(key) {
+  const cached = renderCache.get(key);
+  if (cached === undefined) return undefined;
+  renderCache.delete(key);
+  renderCache.set(key, cached);
+  return cached;
+}
+
+function setCachedRender(key, value) {
+  if (renderCache.has(key)) {
+    renderCache.delete(key);
+  } else if (renderCache.size >= RENDER_CACHE_MAX) {
+    renderCache.delete(renderCache.keys().next().value);
+  }
+  renderCache.set(key, value);
+}
+
+function replaceEscapedDollars(str, replacement) {
+  if (!str || typeof str !== "string") return "";
+  return str.replace(/(\\*)\\\$/g, (match, slashes) =>
+    slashes.length % 2 === 0 ? `${slashes}${replacement}` : match,
+  );
+}
+
+function MathRenderer({
   text,
   content,
   children,
@@ -150,14 +177,23 @@ export default function MathRenderer({
   className = "",
 }) {
   const ref = useRef(null);
-  const [html, setHtml] = useState("");
-
   const rawInput =
     text ?? content ?? (typeof children === "string" ? children : "") ?? "";
+  const cacheKey = rawInput ? `${display ? 1 : 0}:${String(rawInput)}` : "";
+
+  const [html, setHtml] = useState(() => {
+    if (!cacheKey || !canRenderHtml) return "";
+    return getCachedRender(cacheKey) ?? "";
+  });
 
   useEffect(() => {
-    if (!rawInput || !canRenderHtml) {
+    if (!cacheKey || !canRenderHtml) {
       setHtml("");
+      return;
+    }
+    const cached = getCachedRender(cacheKey);
+    if (cached !== undefined) {
+      setHtml((prev) => (prev === cached ? prev : cached));
       return;
     }
     let cancelled = false;
@@ -165,10 +201,13 @@ export default function MathRenderer({
     import("katex")
       .then(({ default: katex }) => {
         if (cancelled) return;
-        const str = String(rawInput);
+        const str = replaceEscapedDollars(
+          String(rawInput),
+          ESCAPED_DOLLAR_SENTINEL,
+        );
 
         const hasDelimiters =
-          /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$]+\$/g.test(
+          /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$]+\$/.test(
             str,
           );
 
@@ -180,8 +219,19 @@ export default function MathRenderer({
               const eq = blockEq1 || blockEq2 || parenEq || inlineEq;
               if (!eq) return match;
               if (eq.length > MAX_FORMULA_LENGTH) return match;
+              // Guard currency prose like "$5 and $10" or "Cost is $5.50 or $10.25"
+              if (
+                !blockEq1 &&
+                !blockEq2 &&
+                !parenEq &&
+                (/^[\d\s.,₹$+\-*/()]+$/.test(eq) ||
+                  /\b(?:and|or|to|per|for|is|was|are)\b/i.test(eq))
+              ) {
+                return match;
+              }
+              const restoredEq = eq.replace(/\uE000/g, () => "\\$");
               try {
-                return katex.renderToString(eq.trim(), {
+                return katex.renderToString(restoredEq.trim(), {
                   ...KATEX_OPTIONS,
                   displayMode:
                     display ||
@@ -206,34 +256,44 @@ export default function MathRenderer({
             str.includes("\\pm"))
         ) {
           try {
-            processed = katex.renderToString(str.trim(), {
-              ...KATEX_OPTIONS,
-              displayMode: display,
-              throwOnError: false,
-            });
+            processed = katex.renderToString(
+              str.replace(/\uE000/g, () => "\\$").trim(),
+              {
+                ...KATEX_OPTIONS,
+                displayMode: display,
+                throwOnError: false,
+              },
+            );
           } catch {
             processed = str;
           }
         }
+        processed = processed.replace(/\uE000/g, () => "$");
         const formatted = formatExplanationTables(processed);
         const sanitized = sanitizeHtml(formatted);
-        setHtml(sanitized);
+        setCachedRender(cacheKey, sanitized);
+        setHtml((prev) => (prev === sanitized ? prev : sanitized));
       })
       .catch(() => {
         if (!cancelled) {
-          const formatted = formatExplanationTables(String(rawInput));
+          const unescaped = replaceEscapedDollars(String(rawInput), "$");
+          const formatted = formatExplanationTables(unescaped);
           const sanitized = sanitizeHtml(formatted);
-          setHtml(sanitized);
+          setHtml((prev) => (prev === sanitized ? prev : sanitized));
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [rawInput, display]);
+  }, [rawInput, display, cacheKey]);
 
   if (!canRenderHtml) {
-    return <span className={className}>{rawInput}</span>;
+    return (
+      <span className={className}>
+        {replaceEscapedDollars(String(rawInput), "$")}
+      </span>
+    );
   }
 
   const hasBlockTags = /<(?:p|div|table|ul|ol|li|h[1-6]|blockquote)/i.test(
@@ -258,3 +318,5 @@ export default function MathRenderer({
     />
   );
 }
+
+export default memo(MathRenderer);

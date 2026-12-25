@@ -22,15 +22,13 @@
 
 services:
   backend-1:
-    volumes: []
-    command: pnpm start
+    command: node src/app-port5001.js
     ports: []
     environment:
       - NODE_ENV=production
 
   backend-2:
-    volumes: []
-    command: pnpm start
+    command: node src/app-port5001.js
     ports: []
     environment:
       - NODE_ENV=production

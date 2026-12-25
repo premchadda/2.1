@@ -142,6 +142,13 @@ export const authController = {
         },
       );
       if (!user) {
+        // Constant-time mitigation against account-enumeration timing oracle
+        await bcrypt
+          .compare(
+            String(password || ""),
+            "$2b$12$C6UzMDM.H6dfI/f/IKcEeO1uF9/kX6j0jF4v2dR8aD4Y3R1lG3Y8m",
+          )
+          .catch(() => {});
         // Record failed attempt for non-existent user
         await recordLoginAttempt(email, ipAddress, false, userAgent);
         return res.status(401).json({
@@ -160,6 +167,12 @@ export const authController = {
       }
 
       if (!passwordHash) {
+        await bcrypt
+          .compare(
+            String(password || ""),
+            "$2b$12$C6UzMDM.H6dfI/f/IKcEeO1uF9/kX6j0jF4v2dR8aD4Y3R1lG3Y8m",
+          )
+          .catch(() => {});
         // Account has no password set (e.g. OAuth-only). Treat as invalid creds.
         await recordLoginAttempt(email, ipAddress, false, userAgent);
         return res.status(401).json({
@@ -678,6 +691,11 @@ export const authController = {
       } catch (evtErr) {
         logger.warn("Failed to publish user.registered event:", evtErr.message);
       }
+
+      Promise.allSettled([
+        invalidateResponseCache("public-stats-v2"),
+        invalidateResponseCache("admin-analytics-funnel"),
+      ]).catch(() => {});
 
       return respond();
     } catch (error) {
@@ -2437,16 +2455,19 @@ export const authController = {
             message: "Valid TOTP or backup code is required to disable 2FA",
           });
         }
-        if (currentPassword) {
-          const pwRow = await dbHelpers.pool.query(
-            "SELECT password FROM users WHERE id = $1",
-            [String(req.user.id)],
-          );
-          const hash = pwRow.rows[0]?.password;
-          if (!hash || !(await bcrypt.compare(String(currentPassword), hash))) {
+        const pwRow = await dbHelpers.pool.query(
+          "SELECT password FROM users WHERE id = $1",
+          [String(req.user.id)],
+        );
+        const hash = pwRow.rows[0]?.password;
+        if (hash) {
+          if (
+            !currentPassword ||
+            !(await bcrypt.compare(String(currentPassword), hash))
+          ) {
             return res.status(401).json({
               success: false,
-              message: "Current password is incorrect",
+              message: "Current password is required to disable 2FA",
             });
           }
         }

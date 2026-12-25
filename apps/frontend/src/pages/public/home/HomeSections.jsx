@@ -498,9 +498,9 @@ function HomeSections(props) {
                                 </span>
                               </div>
                             </div>
-                            <button className="w-full py-2 bg-gradient-to-r from-red-500 to-red-600 text-white text-[10px] md:text-xs font-bold rounded-lg md:rounded-xl transition-all hover:shadow-lg focus:outline-none focus:ring-2 focus:ring-red-500">
+                            <span className="inline-flex items-center justify-center w-full py-2 bg-gradient-to-r from-red-500 to-red-600 text-white text-[10px] md:text-xs font-bold rounded-lg md:rounded-xl transition-all group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-red-500">
                               {user ? "▶ Start Now" : "🔒 Login to Start"}
-                            </button>
+                            </span>
                           </Link>
                         ))}
                   </div>
@@ -563,9 +563,9 @@ function HomeSections(props) {
                               {quiz.duration || quiz.timeLimit || 15} mins
                               <span>• {quiz.totalQuestions || 10} Qs</span>
                             </div>
-                            <button className="w-full py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white text-[10px] md:text-xs font-bold rounded-lg md:rounded-xl transition-all hover:shadow-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <span className="inline-flex items-center justify-center w-full py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white text-[10px] md:text-xs font-bold rounded-lg md:rounded-xl transition-all group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-indigo-500">
                               {user ? "▶ Start Now" : "🔒 Login to Start"}
-                            </button>
+                            </span>
                           </Link>
                         ))}
                   </div>
@@ -768,8 +768,7 @@ function HomeSections(props) {
       {/* ─── TESTIMONIALS (from real API) ───────────────── */}
       {!testimonialsLoading && testimonials.length > 0 && (
         <section
-          className="py-8 md:py-10"
-          style={{ background: "linear-gradient(180deg, #f8faff, #fdf4ff)" }}
+          className="py-8 md:py-10 bg-gradient-to-b from-[#f8faff] to-[#fdf4ff] dark:from-gray-900 dark:to-gray-800/90"
           id="reviews"
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

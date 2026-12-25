@@ -310,70 +310,64 @@ export default function FaqManager() {
                       key={faqId}
                       className="bg-white dark:bg-gray-800 rounded-lg border overflow-hidden"
                     >
-                      <button
-                        onClick={() =>
-                          setExpandedId(expandedId === faqId ? null : faqId)
-                        }
-                        className="w-full p-4 flex items-center justify-between text-left hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"
-                      >
-                        <div className="flex items-center gap-3">
+                      <div className="w-full p-4 flex items-center justify-between gap-3 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900">
+                        <button
+                          type="button"
+                          aria-expanded={expandedId === faqId}
+                          onClick={() =>
+                            setExpandedId(expandedId === faqId ? null : faqId)
+                          }
+                          className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                        >
                           <span
-                            className={`px-2 py-1 text-xs rounded ${faq.isActive ? "bg-green-100 text-green-700 dark:text-green-400" : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400"}`}
+                            className={`px-2 py-1 text-xs rounded shrink-0 ${faq.isActive ? "bg-green-100 text-green-700 dark:text-green-400" : "bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400"}`}
                           >
                             {faq.isActive ? "Active" : "Inactive"}
                           </span>
                           <span className="font-medium text-gray-900 dark:text-white">
                             {faq.question}
                           </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span
-                            role="button"
-                            tabIndex={0}
+                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
                             aria-label={`Edit FAQ: ${faq.question}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleEdit(faq);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                handleEdit(faq);
-                              }
-                            }}
+                            onClick={() => handleEdit(faq)}
                             className="p-1 text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
                             title="Edit FAQ"
                           >
                             <Edit className="w-4 h-4" />
-                          </span>
-                          <span
-                            role="button"
-                            tabIndex={0}
+                          </button>
+                          <button
+                            type="button"
                             aria-label={`Delete FAQ: ${faq.question}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDelete(faqId);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                handleDelete(faqId);
-                              }
-                            }}
+                            onClick={() => handleDelete(faqId)}
                             className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-600 dark:text-red-400 transition-colors cursor-pointer"
                             title="Delete FAQ"
                           >
                             <Trash2 className="w-4 h-4" />
-                          </span>
-                          {expandedId === faqId ? (
-                            <ChevronUp className="w-5 h-5 text-gray-400 dark:text-gray-500" />
-                          ) : (
-                            <ChevronDown className="w-5 h-5 text-gray-400 dark:text-gray-500" />
-                          )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={
+                              expandedId === faqId
+                                ? `Collapse FAQ: ${faq.question}`
+                                : `Expand FAQ: ${faq.question}`
+                            }
+                            aria-expanded={expandedId === faqId}
+                            onClick={() =>
+                              setExpandedId(expandedId === faqId ? null : faqId)
+                            }
+                            className="p-0.5 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                          >
+                            {expandedId === faqId ? (
+                              <ChevronUp className="w-5 h-5" />
+                            ) : (
+                              <ChevronDown className="w-5 h-5" />
+                            )}
+                          </button>
                         </div>
-                      </button>
+                      </div>
                       {expandedId === faqId && (
                         <div className="px-4 pb-4 pt-0 border-t bg-gray-50 dark:bg-gray-900">
                           <p className="text-gray-600 dark:text-gray-400 mt-3">

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, fireEvent } from "../../harness/domTester.js";
-import SocraticHintModal from "../../../apps/frontend/src/pages/tests/components/SocraticHintModal.jsx";
+import SocraticHintModal from "../../../../apps/frontend/src/pages/tests/components/SocraticHintModal.jsx";
 
 describe("Tier 2 - Feature F15: Socratic Hint Modal Boundaries", () => {
   const modalPath = path.resolve(

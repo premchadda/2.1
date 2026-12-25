@@ -427,6 +427,10 @@ router.get("/revenue", protect, admin, async (req, res) => {
 // @access  Private/Admin
 router.get("/content", protect, admin, async (req, res) => {
   try {
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 100),
+    );
     const [allStudyMaterials, allVideos, allPdfs, allQuestions, allBlogs] =
       await Promise.all([
         dbHelpers.find("studyMaterials", { isActive: true }),
@@ -455,18 +459,18 @@ router.get("/content", protect, admin, async (req, res) => {
           allQuestions.length +
           allBlogs.length,
         byType: contentByType,
-        materials: allStudyMaterials.map((m) => ({
+        materials: allStudyMaterials.slice(0, limit).map((m) => ({
           id: m.id || m._id,
           title: m.title || m.name,
           createdAt: m.createdAt,
         })),
-        videos: allVideos.map((v) => ({
+        videos: allVideos.slice(0, limit).map((v) => ({
           id: v.id || v._id,
           title: v.title,
           studyMaterialId: v.studyMaterialId || v.study_material_id,
           createdAt: v.createdAt,
         })),
-        pdfs: allPdfs.map((p) => ({
+        pdfs: allPdfs.slice(0, limit).map((p) => ({
           id: p.id || p._id,
           title: p.title,
           studyMaterialId: p.studyMaterialId || p.study_material_id,
@@ -490,19 +494,29 @@ router.get("/content", protect, admin, async (req, res) => {
 router.get("/export", protect, admin, async (req, res) => {
   try {
     const { type = "users" } = req.query;
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 100),
+    );
+    const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
 
     let exportData;
     switch (type) {
       case "users": {
-        const rawUsers = await dbHelpers.find("users");
+        const rawUsers = await dbHelpers.find("users", {}, limit, offset);
         exportData = rawUsers.map((u) => sanitizeUser(u));
         break;
       }
       case "tests":
-        exportData = await dbHelpers.find("tests", { isActive: true });
+        exportData = await dbHelpers.find(
+          "tests",
+          { isActive: true },
+          limit,
+          offset,
+        );
         break;
       case "subscriptions":
-        exportData = await dbHelpers.find("subscriptions");
+        exportData = await dbHelpers.find("subscriptions", {}, limit, offset);
         break;
       default:
         return res.status(400).json({
@@ -515,6 +529,8 @@ router.get("/export", protect, admin, async (req, res) => {
       success: true,
       data: exportData,
       count: exportData.length,
+      limit,
+      offset,
       exportedAt: new Date().toISOString(),
       type,
     });

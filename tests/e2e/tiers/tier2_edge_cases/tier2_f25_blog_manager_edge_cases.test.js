@@ -8,7 +8,7 @@ import { apiClient } from "../../harness/apiClient.js";
 import {
   generateSlug,
   validateBlogPost,
-} from "../../../apps/admin-panel/src/features/admin/study-materials/BlogManager.jsx";
+} from "../../../../apps/admin-panel/src/features/admin/study-materials/BlogManager.jsx";
 
 describe("Tier 2 - Feature F25: BlogManager Slugs & Validation Boundaries", () => {
   test("T2.F25.01: Auto-generating URL slug from article title handles special characters", () => {

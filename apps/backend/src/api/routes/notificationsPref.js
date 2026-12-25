@@ -13,36 +13,42 @@ router.get("/", auth, async (req, res) => {
   try {
     const userId = req.user.id;
     const { read, page = 1, limit = 20 } = req.query;
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
+    const safeOffset = (safePage - 1) * safeLimit;
 
     let query =
-      "SELECT id, user_id, type, title, message, data, image, action_url, action_text, is_read, read_at, sent_via, scheduled_at, is_sent, sent_at, priority, expires_at, created_at, updated_at, is_active, public_id_uuid, public_id, channel, is_deleted, deleted_at, deleted_by, read, metadata FROM notifications WHERE user_id = $1";
+      "SELECT id, user_id, type, title, message, data, image, action_url, action_text, is_read, read_at, sent_via, scheduled_at, is_sent, sent_at, priority, expires_at, created_at, updated_at, is_active, public_id_uuid, public_id, channel, is_deleted, deleted_at, deleted_by, metadata FROM notifications WHERE user_id = $1";
     const params = [userId];
     const paramCount = 2;
 
     if (read === "true") {
-      query += ` AND read = true`;
+      query += ` AND is_read = true`;
     } else if (read === "false") {
-      query += ` AND read = false`;
+      query += ` AND is_read = false`;
     }
 
     query += ` ORDER BY created_at DESC LIMIT $${paramCount} OFFSET $${paramCount + 1}`;
-    params.push(limit, (page - 1) * limit);
+    params.push(safeLimit, safeOffset);
 
     const result = await dbHelpers.query(query, params);
 
     // Get unread count
     const unreadResult = await dbHelpers.query(
-      "SELECT COUNT(*) as unread FROM notifications WHERE user_id = $1 AND read = false",
+      "SELECT COUNT(*) as unread FROM notifications WHERE user_id = $1 AND is_read = false",
       [userId],
     );
 
     res.json({
       success: true,
       data: result.rows,
-      unreadCount: parseInt(unreadResult.rows[0].unread),
+      unreadCount: parseInt(unreadResult.rows[0].unread, 10) || 0,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: safePage,
+        limit: safeLimit,
       },
     });
   } catch (error) {
@@ -62,7 +68,7 @@ router.put("/:id/read", auth, async (req, res) => {
     const { id } = req.params;
 
     const result = await dbHelpers.query(
-      `UPDATE notifications SET read = true, updated_at = NOW() 
+      `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, NOW()), updated_at = NOW() 
        WHERE id = $1 AND user_id = $2
        RETURNING *`,
       [id, userId],
@@ -91,8 +97,8 @@ router.put("/read-all", auth, async (req, res) => {
     const userId = req.user.id;
 
     await dbHelpers.query(
-      `UPDATE notifications SET read = true, updated_at = NOW() 
-       WHERE user_id = $1 AND read = false`,
+      `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, NOW()), updated_at = NOW() 
+       WHERE user_id = $1 AND is_read = false`,
       [userId],
     );
 
@@ -181,41 +187,28 @@ router.put("/preferences", auth, async (req, res) => {
       test_reminders = true,
     } = req.body;
 
-    let updated = null;
-    try {
-      const result = await dbHelpers.query(
-        `INSERT INTO notification_preferences 
-           (user_id, email_notifications, push_notifications, sms_notifications, marketing, test_reminders, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
-         ON CONFLICT (user_id) DO UPDATE SET 
-           email_notifications = EXCLUDED.email_notifications,
-           push_notifications = EXCLUDED.push_notifications,
-           sms_notifications = EXCLUDED.sms_notifications,
-           marketing = EXCLUDED.marketing,
-           test_reminders = EXCLUDED.test_reminders,
-           updated_at = NOW()
-         RETURNING *`,
-        [
-          userId,
-          Boolean(email_notifications),
-          Boolean(push_notifications),
-          Boolean(sms_notifications),
-          Boolean(marketing),
-          Boolean(test_reminders),
-        ],
-      );
-      updated = result.rows[0];
-    } catch {
-      // Fallback representation
-      updated = {
-        user_id: userId,
-        email_notifications,
-        push_notifications,
-        sms_notifications,
-        marketing,
-        test_reminders,
-      };
-    }
+    const result = await dbHelpers.query(
+      `INSERT INTO notification_preferences 
+         (user_id, email_notifications, push_notifications, sms_notifications, marketing, test_reminders, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW())
+       ON CONFLICT (user_id) DO UPDATE SET 
+         email_notifications = EXCLUDED.email_notifications,
+         push_notifications = EXCLUDED.push_notifications,
+         sms_notifications = EXCLUDED.sms_notifications,
+         marketing = EXCLUDED.marketing,
+         test_reminders = EXCLUDED.test_reminders,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        userId,
+        Boolean(email_notifications),
+        Boolean(push_notifications),
+        Boolean(sms_notifications),
+        Boolean(marketing),
+        Boolean(test_reminders),
+      ],
+    );
+    const updated = result.rows[0];
 
     res.json({ success: true, data: updated, message: "Preferences updated" });
   } catch (error) {
@@ -232,16 +225,12 @@ router.put("/preferences", auth, async (req, res) => {
 router.post("/unsubscribe", auth, async (req, res) => {
   try {
     const userId = req.user.id;
-    try {
-      await dbHelpers.query(
-        `UPDATE notification_preferences
-         SET email_notifications = false, push_notifications = false, marketing = false, updated_at = NOW()
-         WHERE user_id = $1`,
-        [userId],
-      );
-    } catch {
-      // Non-fatal
-    }
+    await dbHelpers.query(
+      `UPDATE notification_preferences
+       SET email_notifications = false, push_notifications = false, marketing = false, updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId],
+    );
     res.json({ success: true, message: "Successfully unsubscribed" });
   } catch (error) {
     res
@@ -283,19 +272,18 @@ router.post("/subscribe", auth, async (req, res) => {
            updated_at = NOW()`,
         [userId],
       );
-    } catch {
-      // Fallback if schema has notification_type column
-      try {
-        await dbHelpers.query(
-          `INSERT INTO notification_preferences (user_id, notification_type, email, push, created_at)
-           VALUES ($1, $2, $3, $4, NOW())
-           ON CONFLICT (user_id, notification_type) DO UPDATE SET 
-           email = $3, push = $4, updated_at = NOW()`,
-          [userId, type, email ?? true, push ?? true],
-        );
-      } catch {
-        // Non-fatal
+    } catch (err) {
+      // Fallback only if schema uses legacy notification_type column
+      if (err?.code !== "42703" && err?.code !== "42P01") {
+        throw err;
       }
+      await dbHelpers.query(
+        `INSERT INTO notification_preferences (user_id, notification_type, email, push, created_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (user_id, notification_type) DO UPDATE SET 
+         email = $3, push = $4, updated_at = NOW()`,
+        [userId, type, email ?? true, push ?? true],
+      );
     }
 
     res.json({ success: true, message: "Subscription updated" });

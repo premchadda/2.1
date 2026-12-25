@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { Radio, Crown, Download } from "lucide-react";
+import { getAssetUrl } from "@trstprep/shared-config";
 import Card from "../../../shared/components/ui/Card.jsx";
 import Badge from "../../../shared/components/ui/Badge.jsx";
 import { getCategoryEmoji } from "../../../assets/config/emoji.js";
@@ -153,7 +154,9 @@ function PypPaperCard({ test, user, examSlug }) {
             )}
             {test.pdfAssetId && (
               <a
-                href={`/api/assets/${test.pdfAssetId}/download`}
+                href={getAssetUrl(
+                  `/api/assets/${encodeURIComponent(String(test.pdfAssetId))}/download`,
+                )}
                 className="px-3 py-1 rounded text-[11px] font-semibold whitespace-nowrap text-center bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center gap-1"
               >
                 <Download className="w-3 h-3" />

@@ -320,10 +320,16 @@ function AnimatedHero({
 
         if (config.particles.color === "multi") {
           ctx.fillStyle = `hsla(${p.hue}, 80%, 60%, ${p.opacity})`;
+        } else if (/^rgba\(/i.test(config.particles.color)) {
+          ctx.fillStyle = config.particles.color.replace(
+            /,\s*[\d.]+\s*\)\s*$/,
+            `, ${p.opacity})`,
+          );
         } else {
-          ctx.fillStyle = config.particles.color
-            .replace(")", `, ${p.opacity})`)
-            .replace("rgba", "rgba");
+          ctx.fillStyle = config.particles.color.replace(
+            ")",
+            `, ${p.opacity})`,
+          );
         }
         ctx.fill();
       });
@@ -443,8 +449,8 @@ function AnimatedHero({
               key={i}
               className="absolute w-2 h-2 bg-yellow-300/60 rounded-full animate-twinkle"
               style={{
-                top: `${Math.random() * 100}%`,
-                left: `${Math.random() * 100}%`,
+                top: `${(i * 37 + 13) % 92}%`,
+                left: `${(i * 53 + 17) % 88}%`,
                 animationDelay: `${i * 0.5}s`,
               }}
             />

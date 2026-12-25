@@ -1,6 +1,8 @@
 -- Migration 159: Convert unique constraints on soft-deletable tables to partial indexes (SOFT-01)
 -- Allows re-registration and reuse of slugs/emails when existing records are soft-deleted.
 
+SET LOCAL lock_timeout = '5s';
+
 -- 1. users: email uniqueness only for active (undeleted) accounts
 ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_email_key;
 DROP INDEX IF EXISTS public.users_email_key;

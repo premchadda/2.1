@@ -292,3 +292,30 @@ table.w-full {
     background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
     background-size: 18px 18px;
 }
+
+/* ===== KaTeX Mobile Overflow & Devanagari Shaping ===== */
+.katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+    padding: 0.25rem 0;
+}
+
+[lang="hi"],
+.font-devanagari {
+    font-family: "Noto Sans Devanagari Variable", "Segoe UI", "Inter", sans-serif;
+    line-height: 1.6;
+}
+
+/* ===== Global Reduced-Motion Accessibility Guard ===== */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

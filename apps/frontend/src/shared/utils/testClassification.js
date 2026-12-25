@@ -155,13 +155,35 @@ export const checkIsLiveExpired = (test) => {
 
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+const getExplicitScheduleStartDate = (test) => {
+  if (!test) return null;
+  return (
+    test.scheduledAt ||
+    test.scheduled_at ||
+    test.liveSchedule ||
+    test.live_schedule ||
+    test.startTime ||
+    test.start_time ||
+    test.dateStart ||
+    test.date_start ||
+    null
+  );
+};
+
 export const getEffectiveTestEndDate = (test) => {
   const endDate = getTestEndDate(test);
   if (endDate) {
     const d = new Date(endDate);
     if (!isNaN(d.getTime())) return d;
   }
-  const startDate = getTestStartDate(test);
+  // Only synthesize end = start + duration from publishedAt/createdAt for
+  // live tests; evergreen catalog quizzes without explicit schedule fields
+  // must not expire after 60m or archive after 7d.
+  const isLiveItem =
+    checkIsLive(test) || isLiveCategory(test) || test?.type === "live-tests";
+  const startDate = isLiveItem
+    ? getTestStartDate(test)
+    : getExplicitScheduleStartDate(test);
   if (startDate) {
     const s = new Date(startDate);
     if (!isNaN(s.getTime())) {

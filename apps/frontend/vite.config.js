@@ -245,7 +245,7 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2}"],
+          globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
           cleanupOutdatedCaches: true,
           // An online document navigation must get the current deployed shell.
           // Do not silently return yesterday's precached index.html on reload.
@@ -342,13 +342,35 @@ export default defineConfig(({ mode }) => {
       cssMinify: "esbuild",
       rollupOptions: {
         output: {
-          manualChunks: {
-            vendor: ["react", "react-dom", "axios", "react-hot-toast"],
-            router: ["react-router-dom"],
-            recharts: ["recharts"],
-            katex: ["katex"],
-            query: ["@tanstack/react-query"],
-            ui: ["lucide-react"],
+          manualChunks(id) {
+            const normalized = id.replace(/\\/g, "/");
+            if (!normalized.includes("/node_modules/")) return;
+            if (
+              normalized.includes("/prop-types/") ||
+              normalized.includes("/clsx/") ||
+              normalized.includes("/react-is/")
+            ) {
+              return "vendor";
+            }
+            if (
+              normalized.includes("/react/") ||
+              normalized.includes("/react-dom/") ||
+              normalized.includes("/axios/") ||
+              normalized.includes("/react-hot-toast/")
+            ) {
+              return "vendor";
+            }
+            if (normalized.includes("/react-router")) return "router";
+            if (
+              normalized.includes("/recharts/") ||
+              normalized.includes("/d3-") ||
+              normalized.includes("/victory-vendor/")
+            ) {
+              return "recharts";
+            }
+            if (normalized.includes("/katex/")) return "katex";
+            if (normalized.includes("/@tanstack/react-query/")) return "query";
+            if (normalized.includes("/lucide-react/")) return "ui";
           },
         },
       },

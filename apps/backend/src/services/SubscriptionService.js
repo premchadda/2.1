@@ -1,6 +1,6 @@
 import { FREE_TEST_ATTEMPT_LIMIT } from "../constants/lifecycle.constants.js";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
-import { getReadPool } from "../../config/database-replicas.js";
+import { getReadPool, getServicePool } from "../../config/database-replicas.js";
 import logger from "../infrastructure/logger/logger.js";
 // Fisher-Yates moved to shared/utils/array.js (dead-code activation pass).
 // Re-exported here to preserve any existing external imports.
@@ -188,7 +188,7 @@ class SubscriptionService {
        WHERE user_id = $1 AND test_id = $2`,
       [userId, testId],
     );
-    return parseInt(result.rows[0].count);
+    return Number.parseInt(result.rows[0]?.count, 10) || 0;
   }
 
   async canAttemptTest(userId, testId) {
@@ -238,8 +238,9 @@ class SubscriptionService {
       await client.query("BEGIN");
 
       // MED createSubscription max: extend from existing expiry (no lost days).
+      // Lock the user row so concurrent activations cannot overwrite each other.
       const curRes = await client.query(
-        `SELECT pro_expiry FROM users WHERE id = $1`,
+        `SELECT pro_expiry FROM users WHERE id = $1 FOR UPDATE`,
         [userId],
       );
       const existingRaw = curRes.rows[0]?.pro_expiry || null;
@@ -282,7 +283,11 @@ class SubscriptionService {
       return result.rows[0];
     } catch (err) {
       if (client) {
-        await client.query("ROLLBACK");
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Preserve original error if connection dropped before rollback.
+        }
       }
       throw err;
     } finally {
@@ -299,7 +304,7 @@ class SubscriptionService {
       : "WHERE id = $1";
     const params = userId ? [subscriptionId, userId] : [subscriptionId];
     const result = await getPool().query(
-      `UPDATE subscriptions SET status = 'cancelled', updated_at = NOW() ${whereClause}`,
+      `UPDATE subscriptions SET status = 'cancelled', updated_at = NOW() ${whereClause} RETURNING *`,
       params,
     );
     // MED cancel 404: signal not-found when no row matched (ownership or id).
@@ -426,9 +431,15 @@ class SubscriptionService {
     gracePeriodHours = 48,
     notify = true,
   } = {}) {
-    // Guard: ensure gracePeriodHours is a positive number to prevent mass expiry
-    gracePeriodHours = Math.max(1, Number(gracePeriodHours) || 48);
-    const pool = getPool();
+    // Guard: ensure gracePeriodHours is a finite, bounded positive number to prevent mass expiry
+    const rawGrace = Number(gracePeriodHours);
+    gracePeriodHours =
+      Number.isFinite(rawGrace) && rawGrace > 0
+        ? Math.min(720, Math.max(1, rawGrace))
+        : 48;
+    const pool =
+      (typeof getServicePool === "function" ? getServicePool() : null) ||
+      getPool();
     let inGracePeriod = [];
     let downgradedToFree = [];
     let notifiedUsers = 0;

@@ -14,6 +14,7 @@ import weakAreaDetectionService from "../analytics/weakAreaDetection.service.js"
 import AiGenerationLog from "../../data/models/ai/AiGenerationLog.js";
 import { AI_CONFIG, callAIWithFallback } from "./aiClient.js";
 import AICache from "./aiCache.js";
+import { isCacheableAiResponse } from "./tier0Cache.js";
 
 async function getPromptTemplate(name, defaultSystem, defaultUser) {
   try {
@@ -90,7 +91,17 @@ const getAiCache = async () => {
 // Redis remains authoritative. Reconcile by comparing this Map against the
 // Redis daily key (ai:tokenbudget:<user>:<date>) during audits; any drift
 // means a replica served while Redis was unreachable.
+const MAX_FALLBACK_BUDGET_ENTRIES = 10_000;
 const userTokenUsage = new Map();
+function trimUserTokenUsage() {
+  if (userTokenUsage.size <= MAX_FALLBACK_BUDGET_ENTRIES) return;
+  const excess = userTokenUsage.size - MAX_FALLBACK_BUDGET_ENTRIES;
+  let removed = 0;
+  for (const k of userTokenUsage.keys()) {
+    userTokenUsage.delete(k);
+    if (++removed >= excess) break;
+  }
+}
 const MAX_HISTORY_TURNS = 20;
 const MAX_HISTORY_CHARS = 16000;
 
@@ -134,6 +145,7 @@ function recordTokenUsage(userId, tokensUsed) {
   }
   daily.count += Math.max(0, tokensUsed);
   userTokenUsage.set(userId, daily);
+  trimUserTokenUsage();
 }
 
 // Sanitize user input to prevent prompt injection (shared by AI prompt builders)
@@ -179,8 +191,8 @@ async function callAI(messages, options = {}) {
       options.userId || "anonymous",
       (result.tokensInput || 0) + (result.tokensOutput || 0),
     );
-    // Cache successful response (except explicitly uncacheable flows)
-    if (!options.skipCache) {
+    // Cache successful non-fallback responses (except explicitly uncacheable flows)
+    if (!options.skipCache && isCacheableAiResponse(result)) {
       await aiCache.set(messages, cacheModel, result, templateVersion);
     }
     return result;
@@ -220,9 +232,7 @@ async function callAI(messages, options = {}) {
           tokensOutput: 0,
           latencyMs: 0,
         };
-        if (!options.skipCache) {
-          await aiCache.set(messages, cacheModel, fallback, templateVersion);
-        }
+        // Do NOT cache degraded outage fallback responses for 24h (cache poisoning).
         return fallback;
       } catch {
         /* fall through to original throw */

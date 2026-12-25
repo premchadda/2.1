@@ -50,7 +50,10 @@ import {
   loadAdminPermissions,
   requireAdminPermission,
 } from "../../middleware/admin-permission.middleware.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 import { recordPracticeAnalytics } from "../../services/core/analyticsService.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -1918,6 +1921,14 @@ router.post("/sessions/:id/complete", protect, async (req, res) => {
         mastery = null;
       }
     }
+
+    Promise.allSettled([
+      invalidateResponseCache("smart-revision-due"),
+      invalidateResponseCache("intelligence-weak-topics"),
+      invalidateResponseCache("intelligence-recommendations"),
+      invalidateResponseCache("intelligence-streak"),
+      invalidateResponseCache("admin-analytics-engagement"),
+    ]).catch(() => {});
 
     res.json({
       success: true,

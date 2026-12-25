@@ -8,13 +8,25 @@ export class NodeEngineService {
 
   // 1. Calculate student mastery score (0.0 to 1.0)
   calculateMastery(correct, total, timeSpentSeconds = null) {
-    if (!total || total <= 0) return 0.0;
-    const accuracy = correct / total;
+    const numTotal = Number(total);
+    const numCorrect = Number(correct);
+    if (
+      !Number.isFinite(numTotal) ||
+      numTotal <= 0 ||
+      !Number.isFinite(numCorrect)
+    ) {
+      return 0.0;
+    }
+    const accuracy = numCorrect / numTotal;
     // Speed factor only penalizes slowness (fast answers gain nothing above
     // accuracy): optimal time per question is ~60s.
+    const numTime = Number(timeSpentSeconds);
     const speedFactor =
-      timeSpentSeconds > 0 ? Math.min(1.0, 60 / timeSpentSeconds) : 1.0;
+      timeSpentSeconds !== null && Number.isFinite(numTime) && numTime > 0
+        ? Math.min(1.0, 60 / numTime)
+        : 1.0;
     const mastery = accuracy * speedFactor;
+    if (!Number.isFinite(mastery)) return 0.0;
     return Math.min(1.0, Math.max(0.0, Number(mastery.toFixed(4))));
   }
 
@@ -249,7 +261,7 @@ export class NodeEngineService {
       // every call, or worse, collide with an unrelated node's id. Skipping
       // unknown ids keeps the engine quiet instead of error-spamming.
       const nodeRes = await client.query(
-        `SELECT ai_meta FROM nodes WHERE id = $1 FOR UPDATE`,
+        `SELECT ai_meta FROM nodes WHERE id = $1`,
         [nodeId],
       );
       if (nodeRes.rows.length === 0) {

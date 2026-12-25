@@ -12,6 +12,8 @@ import {
   Lightbulb,
   Filter,
   Check,
+  FileText,
+  PlayCircle,
 } from "lucide-react";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import PassagePanel from "../../../shared/components/PassagePanel";
@@ -23,6 +25,8 @@ import {
   getEstimatedReadingSeconds,
   formatReadingTime,
 } from "@trstprep/shared-config";
+import { apiClient } from "../../../shared/lib/apiClient";
+import { practiceAPI } from "../../../shared/lib/practiceAPI";
 
 export default function TestSolutionsList({
   sectionRef,
@@ -69,6 +73,58 @@ export default function TestSolutionsList({
     globalStatusCounts && Object.keys(globalStatusCounts).length > 0
       ? globalStatusCounts
       : statusCounts;
+
+  // Lazy per-question Multi-Way Solutions cache (zero DB migration — reuses
+  // existing GET /api/practice/questions/:id/approaches from migration 107).
+  const [approachesByQ, setApproachesByQ] = useState({});
+  const [activeApproachIdx, setActiveApproachIdx] = useState({});
+  const loadQuestionApproaches = async (questionId) => {
+    const key = String(questionId);
+    if (!questionId || approachesByQ[key]) return;
+    setApproachesByQ((prev) => ({
+      ...prev,
+      [key]: { loading: true, items: [], error: false },
+    }));
+    try {
+      const data = await practiceAPI.getApproaches(questionId);
+      const items = Array.isArray(data) ? data : data?.approaches || [];
+      setApproachesByQ((prev) => ({
+        ...prev,
+        [key]: { loading: false, items, error: false },
+      }));
+    } catch {
+      setApproachesByQ((prev) => ({
+        ...prev,
+        [key]: { loading: false, items: [], error: true },
+      }));
+    }
+  };
+
+  // Lazy per-question verified study-links cache (GET /api/kb/questions/:id/study-links)
+  const [studyLinksByQ, setStudyLinksByQ] = useState({});
+  const loadQuestionStudyLinks = async (questionId) => {
+    const key = String(questionId);
+    const numId = Number(questionId);
+    if (!questionId || !Number.isInteger(numId) || numId <= 0) return;
+    if (studyLinksByQ[key]) return;
+    setStudyLinksByQ((prev) => ({
+      ...prev,
+      [key]: { loading: true, items: [], loaded: false },
+    }));
+    try {
+      const res = await apiClient.get(`/api/kb/questions/${numId}/study-links`);
+      const items = Array.isArray(res?.data?.data) ? res.data.data : [];
+      setStudyLinksByQ((prev) => ({
+        ...prev,
+        [key]: { loading: false, items, loaded: true },
+      }));
+    } catch {
+      setStudyLinksByQ((prev) => ({
+        ...prev,
+        [key]: { loading: false, items: [], loaded: true },
+      }));
+    }
+  };
 
   const attemptedCount =
     counts.attempted ?? questions.filter((q) => !isSkippedQuestion?.(q)).length;
@@ -665,6 +721,207 @@ export default function TestSolutionsList({
                             </div>
                           </div>
                         )}
+
+                        {/* Lazy Multi-Way Solutions (reuses question_approaches from migration 107) */}
+                        {(() => {
+                          const qKey = String(q.id || q._id || "");
+                          if (!qKey) return null;
+                          const state = approachesByQ[qKey];
+                          const items = state?.items || [];
+                          const activeIdx = activeApproachIdx[qKey] ?? 0;
+                          const activeItem = items[activeIdx] || items[0];
+                          const isNumericQ =
+                            Number.isInteger(Number(qKey)) && Number(qKey) > 0;
+                          const studyState = studyLinksByQ[qKey];
+                          const studyLinks = studyState?.items || [];
+                          return (
+                            <>
+                              <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/60 overflow-hidden">
+                                <div className="flex items-center justify-between gap-2 pr-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      loadQuestionApproaches(qKey);
+                                      loadQuestionStudyLinks(qKey);
+                                    }}
+                                    className="flex-1 px-3.5 py-2 flex items-center justify-between text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 transition-colors cursor-pointer"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <Sparkles className="w-3.5 h-3.5" />
+                                      {state?.loading
+                                        ? "Loading alternative approaches..."
+                                        : items.length > 0
+                                          ? `Multi-Way Solutions (${items.length})`
+                                          : state
+                                            ? "No alternative approaches saved yet"
+                                            : "View Multi-Way Solutions (Shortcuts / Concept / Formula)"}
+                                    </span>
+                                  </button>
+                                  {isNumericQ && !studyState?.loaded && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        loadQuestionStudyLinks(qKey)
+                                      }
+                                      disabled={studyState?.loading}
+                                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/70 dark:border-emerald-800/60 transition-colors cursor-pointer disabled:opacity-60"
+                                    >
+                                      <BookOpen className="w-3 h-3" />
+                                      {studyState?.loading
+                                        ? "Loading..."
+                                        : "Study Links"}
+                                    </button>
+                                  )}
+                                </div>
+                                {items.length > 0 && (
+                                  <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {items.map((ap, idx) => (
+                                        <button
+                                          key={ap.id || idx}
+                                          type="button"
+                                          onClick={() =>
+                                            setActiveApproachIdx((prev) => ({
+                                              ...prev,
+                                              [qKey]: idx,
+                                            }))
+                                          }
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                            idx === activeIdx
+                                              ? "bg-indigo-600 text-white"
+                                              : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                                          }`}
+                                        >
+                                          {ap.title ||
+                                            ap.approachType ||
+                                            ap.approach_type ||
+                                            `Method ${idx + 1}`}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    {activeItem && (
+                                      <div className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed break-words">
+                                        <MathRenderer
+                                          text={sanitizeHtml(
+                                            getLocalizedField(
+                                              activeItem.content ||
+                                                activeItem.solution ||
+                                                activeItem.description ||
+                                                "",
+                                              language,
+                                            ) ||
+                                              activeItem.content ||
+                                              activeItem.solution ||
+                                              activeItem.description ||
+                                              "",
+                                          )}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              {studyLinks.length > 0 && (
+                                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
+                                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                                    <BookOpen className="w-3.5 h-3.5" />
+                                    <span>
+                                      Verified Study Links ({studyLinks.length})
+                                    </span>
+                                  </div>
+                                  <div className="space-y-1.5">
+                                    {studyLinks.map((link, idx) => {
+                                      const linkType = String(
+                                        link.link_type || "",
+                                      ).toLowerCase();
+                                      const isVideo = linkType === "video";
+                                      const isNote = linkType === "note";
+                                      const Icon = isVideo
+                                        ? PlayCircle
+                                        : isNote
+                                          ? FileText
+                                          : BookOpen;
+                                      const ts = Number(
+                                        link.video_timestamp_sec,
+                                      );
+                                      const formattedTs =
+                                        Number.isFinite(ts) && ts > 0
+                                          ? `${Math.floor(ts / 60)}:${String(Math.floor(ts % 60)).padStart(2, "0")}`
+                                          : null;
+                                      const pageNum = Number(link.page_number);
+                                      const hasPage =
+                                        Number.isFinite(pageNum) && pageNum > 0;
+                                      const targetPath =
+                                        isVideo && link.video_id
+                                          ? `/videos/${encodeURIComponent(link.video_id)}${formattedTs ? `?t=${Math.floor(ts)}` : ""}`
+                                          : link.study_material_id
+                                            ? `/study/${encodeURIComponent(link.study_material_id)}`
+                                            : null;
+                                      const title =
+                                        link.label ||
+                                        (isVideo
+                                          ? "Video Explanation"
+                                          : isNote
+                                            ? "Study Note"
+                                            : "Book Reference");
+                                      return (
+                                        <div
+                                          key={link.id || idx}
+                                          className="rounded-lg border border-emerald-200/70 dark:border-emerald-800/50 bg-white/80 dark:bg-slate-900/60 p-2.5 flex flex-col gap-1"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="inline-flex items-center gap-1.5 min-w-0 text-xs font-bold text-slate-900 dark:text-slate-100">
+                                              <Icon
+                                                className={`w-3.5 h-3.5 shrink-0 ${
+                                                  isVideo
+                                                    ? "text-rose-500 dark:text-rose-400"
+                                                    : "text-emerald-600 dark:text-emerald-400"
+                                                }`}
+                                              />
+                                              <span className="truncate">
+                                                {title}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              {hasPage && (
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                                  p. {pageNum}
+                                                </span>
+                                              )}
+                                              {formattedTs && (
+                                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                                                  <Clock className="w-2.5 h-2.5" />
+                                                  {formattedTs}
+                                                </span>
+                                              )}
+                                              {targetPath && navigate && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    navigate(targetPath)
+                                                  }
+                                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer transition-colors"
+                                                >
+                                                  Open
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                          {link.excerpt && (
+                                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                                              {link.excerpt}
+                                            </p>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {/* Quick Action Bar */}
                         <div className="flex items-center justify-between pt-1 text-xs">

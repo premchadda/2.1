@@ -3,7 +3,14 @@ import { protect } from "../../middleware/auth.middleware.js";
 import rateLimit from "express-rate-limit";
 import { idsMatch } from "../../services/core/common.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
+
+const invalidateDoubtsCache = () => {
+  Promise.allSettled([invalidateResponseCache("doubts")]).catch(() => {});
+};
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { sanitizeUserContent } from "../../middleware/htmlSanitizer.js";
 
@@ -67,6 +74,11 @@ const sanitizeReply = (reply) => {
 router.get("/", responseCache("doubts", 60), async (req, res) => {
   try {
     const { category, status, limit = 20, offset = 0, search } = req.query;
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
 
     let doubts = await dbHelpers.find("doubts", { isActive: true });
 
@@ -93,7 +105,7 @@ router.get("/", responseCache("doubts", 60), async (req, res) => {
     // Sort by date and apply pagination
     doubts = doubts
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(parseInt(offset), parseInt(offset) + parseInt(limit));
+      .slice(safeOffset, safeOffset + safeLimit);
 
     // Aggregate only the visible page's active replies in one statement.
     // The previous list fetched every reply body and user field for each of
@@ -221,6 +233,7 @@ router.post(
         createdAt: new Date().toISOString(),
       });
 
+      invalidateDoubtsCache();
       res.status(201).json({ success: true, data: sanitizeDoubt(doubt) });
     } catch (error) {
       res
@@ -261,6 +274,7 @@ router.put("/:id", protect, sanitizeUserContent(), async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
 
+    invalidateDoubtsCache();
     res.json({ success: true, data: updated });
   } catch (error) {
     res
@@ -292,6 +306,7 @@ router.delete("/:id", protect, async (req, res) => {
 
     await dbHelpers.softDelete("doubts", id, req.user.id);
 
+    invalidateDoubtsCache();
     res.json({ success: true, message: "Doubt deleted" });
   } catch (error) {
     res
@@ -342,6 +357,7 @@ router.post("/:id/reply", protect, sanitizeUserContent(), async (req, res) => {
       });
     }
 
+    invalidateDoubtsCache();
     res.status(201).json({ success: true, data: reply });
   } catch (error) {
     res
@@ -404,6 +420,7 @@ router.put("/:id/reply/:replyId/accept", protect, async (req, res) => {
       updatedAt: new Date().toISOString(),
     });
 
+    invalidateDoubtsCache();
     res.json({ success: true, data: updated });
   } catch (error) {
     res
@@ -445,6 +462,7 @@ router.put("/:id/reply/:replyId/upvote", protect, async (req, res) => {
       upvotedBy: [...upvotedBy, userId],
     });
 
+    invalidateDoubtsCache();
     res.json({ success: true, data: updated });
   } catch (error) {
     res

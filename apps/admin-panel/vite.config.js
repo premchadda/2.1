@@ -124,7 +124,7 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2}"],
+          globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
           cleanupOutdatedCaches: true,
           // Reloading online must receive the deployed shell, not the old
           // precached HTML. Retain the matching old shell for offline use.
@@ -238,16 +238,23 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    esbuild:
+      mode === "production" ? { drop: ["console", "debugger"] } : undefined,
     build: {
       outDir: "dist",
       sourcemap: false,
-      // Drop console statements in production to reduce bundle size and avoid info leakage
-      esbuildOptions: mode === "production" ? { dropConsole: true } : undefined,
       rollupOptions: {
         output: {
           manualChunks(id) {
             const normalized = id.replace(/\\/g, "/");
             if (!normalized.includes("/node_modules/")) return;
+            if (
+              normalized.includes("/prop-types/") ||
+              normalized.includes("/clsx/") ||
+              normalized.includes("/react-is/")
+            ) {
+              return "vendor";
+            }
             if (
               normalized.includes("/recharts/") ||
               normalized.includes("/d3-") ||

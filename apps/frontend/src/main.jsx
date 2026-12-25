@@ -12,6 +12,7 @@ import { ThemeProvider } from "./shared/context/ThemeContext.jsx";
 import { setSharedApiClient, initProPassAuth } from "@trstprep/shared-hooks";
 import { useAuth } from "./shared/providers/AuthContext";
 import { apiClient } from "./shared/lib/dataService.js";
+import "@fontsource-variable/noto-sans-devanagari";
 import "./styles/tokens.css";
 import "./styles/index.css";
 import "./styles/components.css";

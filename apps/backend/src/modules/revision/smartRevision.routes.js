@@ -1,8 +1,17 @@
 import express from "express";
 import { protect } from "../../middleware/auth.middleware.js";
 import smartRevisionService from "./smartRevision.service.js";
-import { responseCache } from "../../middleware/responseCache.middleware.js";
+import {
+  responseCache,
+  invalidateResponseCache,
+} from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+
+const invalidateSmartRevisionCache = () => {
+  Promise.allSettled([invalidateResponseCache("smart-revision-due")]).catch(
+    () => {},
+  );
+};
 
 const router = express.Router();
 
@@ -15,6 +24,7 @@ router.post("/generate-plan", protect, async (req, res) => {
         days: parseInt(days) || 14,
       },
     );
+    invalidateSmartRevisionCache();
     res.json({ success: true, data: result });
   } catch (error) {
     res
@@ -37,6 +47,7 @@ router.post("/add", protect, async (req, res) => {
       questionId,
       priority || "medium",
     );
+    invalidateSmartRevisionCache();
     res.json({ success: true, data: result });
   } catch (error) {
     res
@@ -75,6 +86,7 @@ router.post("/complete", protect, async (req, res) => {
       questionId,
       remembered !== false,
     );
+    invalidateSmartRevisionCache();
     res.json({ success: true, data: result });
   } catch (error) {
     res

@@ -48,6 +48,7 @@ jest.unstable_mockModule(
 );
 jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
   responseCache: () => (_req, _res, next) => next(),
+  invalidateResponseCache: jest.fn(async () => {}),
 }));
 jest.unstable_mockModule("../middleware/rateLimiterFactory.js", () => ({
   createRateLimiter: () => (_req, _res, next) => next(),

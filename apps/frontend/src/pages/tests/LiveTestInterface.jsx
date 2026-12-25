@@ -5,7 +5,7 @@ import { Helmet } from "react-helmet-async";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
-import { api } from "../../shared/lib/dataService";
+import { api, dataService } from "../../shared/lib/dataService";
 import { sanitizeHtml } from "../../shared/lib/htmlSanitizer";
 import Telemetry from "../../shared/lib/telemetry";
 import { useLiveTestMonitor } from "../../shared/hooks/useLiveTestMonitor";
@@ -79,6 +79,13 @@ const LiveTestInterface = () => {
   const [visitedQuestions, setVisitedQuestions] = useState(new Set());
   const [attemptId, setAttemptId] = useState(null);
   const [autoSubmitFailed, setAutoSubmitFailed] = useState(false);
+  const [pendingSavesCount, setPendingSavesCount] = useState(0);
+  const [saveWarning, setSaveWarning] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const pendingSavesRef = useRef(new Map());
+  const flushingSavesRef = useRef(false);
   const submittingRef = useRef(false);
   const autoSubmitRetryCountRef = useRef(0);
   const autoSubmitRetryTimerRef = useRef(null);
@@ -137,14 +144,20 @@ const LiveTestInterface = () => {
         }
         submittingRef.current = false;
 
+        pendingSavesRef.current.clear();
+        if (mountedRef.current) {
+          setPendingSavesCount(0);
+          setSaveWarning(false);
+        }
+
         // Clear client-side dashboard cache & invalidate queries so dashboard and tests refresh immediately
         clearDashboardCache();
         queryClient.invalidateQueries({ queryKey: ["live-tests"] });
         queryClient.invalidateQueries({ queryKey: ["user-attempts-live"] });
         queryClient.invalidateQueries({ queryKey: ["user-attempts"] });
-        queryClient.invalidateQueries({ queryKey: ["user-analytics"] });
-        queryClient.invalidateQueries({ queryKey: ["recent-activity"] });
-        queryClient.invalidateQueries({ queryKey: ["attempted-tests"] });
+        // ["user-analytics"], ["recent-activity"] and ["attempted-tests"] are
+        // not React Query keys; analytics is cached inside dataService's Map.
+        dataService.clearCacheForEndpoint("/users/analytics");
         queryClient.invalidateQueries({
           queryKey: ["live-test-leaderboard", liveTestId],
         });
@@ -215,6 +228,9 @@ const LiveTestInterface = () => {
     setAttemptId(null);
     setIsSubmitted(false);
     setAutoSubmitFailed(false);
+    pendingSavesRef.current.clear();
+    setPendingSavesCount(0);
+    setSaveWarning(false);
     autoSubmitRetryCountRef.current = 0;
     expiredAutoSubmitStartedRef.current = false;
     submittingRef.current = false;
@@ -558,27 +574,98 @@ const LiveTestInterface = () => {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [loading, isSubmitted, test, currentQuestion, requestSubmitConfirmation]);
 
-  const saveAnswerToServer = async (attemptQuestionId, value, sequence) => {
-    try {
-      await api.post(`/api/live-tests/${liveTestId}/save-answer`, {
-        attemptId,
-        attemptQuestionId,
-        answer: value,
-        sequence,
-      });
-    } catch (error) {
-      const code = getErrorDetails(error)?.code;
-      if (code === "DEADLINE_PASSED") {
-        handleSubmit();
-        return;
+  const syncPendingSaveState = useCallback(() => {
+    if (!mountedRef.current) return;
+    const count = pendingSavesRef.current.size;
+    setPendingSavesCount(count);
+    if (count === 0) setSaveWarning(false);
+  }, []);
+
+  const saveAnswerToServer = useCallback(
+    async (attemptQuestionId, value, sequence) => {
+      try {
+        await api.post(`/api/live-tests/${liveTestId}/save-answer`, {
+          attemptId,
+          attemptQuestionId,
+          answer: value,
+          sequence,
+        });
+        const pending = pendingSavesRef.current.get(attemptQuestionId);
+        if (pending && pending.sequence <= sequence) {
+          pendingSavesRef.current.delete(attemptQuestionId);
+          syncPendingSaveState();
+        }
+      } catch (error) {
+        const code = getErrorDetails(error)?.code;
+        if (code === "DEADLINE_PASSED") {
+          pendingSavesRef.current.delete(attemptQuestionId);
+          syncPendingSaveState();
+          handleSubmit();
+          return;
+        }
+        if (code === "ATTEMPT_ALREADY_COMPLETED") {
+          pendingSavesRef.current.delete(attemptQuestionId);
+          syncPendingSaveState();
+          setIsSubmitted(true);
+          return;
+        }
+        const existing = pendingSavesRef.current.get(attemptQuestionId);
+        if (!existing || sequence >= existing.sequence) {
+          pendingSavesRef.current.set(attemptQuestionId, {
+            attemptQuestionId,
+            value,
+            sequence,
+          });
+        }
+        if (mountedRef.current) {
+          setPendingSavesCount(pendingSavesRef.current.size);
+          setSaveWarning(true);
+        }
+        logger.error("Error saving answer:", error?.message ?? error);
       }
-      if (code === "ATTEMPT_ALREADY_COMPLETED") {
-        setIsSubmitted(true);
-        return;
-      }
-      logger.error("Error saving answer:", error?.message ?? error);
+    },
+    [attemptId, handleSubmit, liveTestId, syncPendingSaveState],
+  );
+
+  const flushPendingSaves = useCallback(async () => {
+    if (
+      !attemptId ||
+      isSubmitted ||
+      flushingSavesRef.current ||
+      pendingSavesRef.current.size === 0
+    ) {
+      return;
     }
-  };
+    flushingSavesRef.current = true;
+    try {
+      const entries = Array.from(pendingSavesRef.current.values());
+      await Promise.all(
+        entries.map((entry) =>
+          saveAnswerToServer(
+            entry.attemptQuestionId,
+            entry.value,
+            entry.sequence,
+          ),
+        ),
+      );
+    } finally {
+      flushingSavesRef.current = false;
+    }
+  }, [attemptId, isSubmitted, saveAnswerToServer]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void flushPendingSaves();
+    };
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [flushPendingSaves]);
 
   const handleAnswerChange = (value) => {
     const key = test?.questions[currentQuestion]?.attemptQuestionId;
@@ -840,6 +927,28 @@ const LiveTestInterface = () => {
           </button>
         </div>
       </div>
+
+      {!isSubmitted && (!isOnline || saveWarning || pendingSavesCount > 0) && (
+        <div
+          role="status"
+          className="bg-amber-950/90 border-b border-amber-700 text-amber-100 px-4 py-2 flex items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            {!isOnline
+              ? "You appear to be offline. Changes are kept locally until you reconnect."
+              : `${pendingSavesCount} answer${pendingSavesCount === 1 ? "" : "s"} failed to sync. Keep this tab open and retry.`}
+          </span>
+          {pendingSavesCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void flushPendingSaves()}
+              className="px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shrink-0"
+            >
+              Retry Sync
+            </button>
+          )}
+        </div>
+      )}
 
       {!isSubmitted && timeLeft <= 0 && autoSubmitFailed && (
         <div

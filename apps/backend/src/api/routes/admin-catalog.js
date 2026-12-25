@@ -5,6 +5,7 @@ import { parseAssetId } from "../../shared/utils/parseAssetId.js";
 import { buildAssetUrlMap } from "./admin-assets.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
+import { invalidateStudyCaches } from "../../utils/cache.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { aiRateLimiter } from "../../middleware/aiRateLimiter.js";
@@ -37,6 +38,10 @@ router.post(
       ...req.body,
       createdAt: new Date().toISOString(),
     });
+    Promise.allSettled([
+      invalidateStudyCaches(),
+      invalidateResponseCache("public-search-v2"),
+    ]).catch(() => {});
     res.status(201).json({ success: true, data: newVideo });
   }),
 );
@@ -81,7 +86,8 @@ const invalidateQuizCaches = async () => {
     invalidateResponseCache("tests-tag-v2"),
     invalidateResponseCache("public-quizzes"),
     invalidateResponseCache("tests-list-v2"),
-  ]);
+    invalidateResponseCache("public-search-v2"),
+  ]).catch(() => {});
 };
 
 const syncQuizQuestions = async (
@@ -558,6 +564,10 @@ router.put(
         .status(404)
         .json({ success: false, message: "Video not found" });
     }
+    Promise.allSettled([
+      invalidateStudyCaches(),
+      invalidateResponseCache("public-search-v2"),
+    ]).catch(() => {});
     res.json({ success: true, data: updated });
   }),
 );
@@ -575,6 +585,10 @@ router.delete(
         .status(404)
         .json({ success: false, message: "Video not found" });
     }
+    Promise.allSettled([
+      invalidateStudyCaches(),
+      invalidateResponseCache("public-search-v2"),
+    ]).catch(() => {});
     res.json({ success: true, message: "Video moved to trash" });
   }),
 );
@@ -657,6 +671,9 @@ router.post(
       ...req.body,
       createdAt: new Date().toISOString(),
     });
+    Promise.allSettled([invalidateResponseCache("public-faqs")]).catch(
+      () => {},
+    );
     res.status(201).json({ success: true, data: newFaq });
   }),
 );
@@ -671,6 +688,9 @@ router.put(
     if (!updated) {
       return res.status(404).json({ success: false, message: "FAQ not found" });
     }
+    Promise.allSettled([invalidateResponseCache("public-faqs")]).catch(
+      () => {},
+    );
     res.json({ success: true, data: updated });
   }),
 );
@@ -686,6 +706,9 @@ router.delete(
     if (!deleted) {
       return res.status(404).json({ success: false, message: "FAQ not found" });
     }
+    Promise.allSettled([invalidateResponseCache("public-faqs")]).catch(
+      () => {},
+    );
     res.json({ success: true, message: "FAQ moved to trash" });
   }),
 );

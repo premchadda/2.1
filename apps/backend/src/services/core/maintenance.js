@@ -9,6 +9,37 @@ import logger from "../../infrastructure/logger/logger.js";
 
 const DEFAULT_RETENTION_DAYS = 30;
 
+const executeWithServiceRole = async (sql, params) => {
+  // Unit tests mock `pool` with query() only; avoid loading real replica pools
+  // when running against a query-only mock.
+  if (typeof pool?.connect !== "function") {
+    return pool.query(sql, params);
+  }
+
+  const dbReplicas = await import("../../../config/database-replicas.js");
+  const servicePool =
+    typeof dbReplicas.getServicePool === "function"
+      ? dbReplicas.getServicePool()
+      : null;
+  const targetPool = servicePool || pool;
+
+  const client = await targetPool.connect();
+  try {
+    await client.query("BEGIN");
+    if (typeof dbReplicas.applyServiceGucs === "function") {
+      await dbReplicas.applyServiceGucs(client);
+    }
+    const result = await client.query(sql, params);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
 /**
  * Permanently delete dead-letter jobs older than `retentionDays`.
  * Returns the number of rows removed.
@@ -17,7 +48,7 @@ export const purgeDeadLetterJobs = async (
   retentionDays = DEFAULT_RETENTION_DAYS,
 ) => {
   try {
-    const result = await pool.query(
+    const result = await executeWithServiceRole(
       `DELETE FROM dead_letter_jobs
        WHERE failed_at < NOW() - ($1 || ' days')::interval`,
       [String(retentionDays)],

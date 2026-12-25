@@ -34,9 +34,14 @@ router.use(requireFeatureAvailable("studyGroups"));
 // @route   GET /api/study-groups
 // @desc    Get all study groups
 // @access  Public
-router.get("/", async (req, res) => {
+router.get("/", optionalAuth, async (req, res) => {
   try {
     const { category, search, limit = 20, offset = 0 } = req.query;
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
     const isAuth = req.user?.id;
 
     let groups = await dbHelpers.find("studyGroups", { isActive: true });
@@ -74,7 +79,7 @@ router.get("/", async (req, res) => {
     // Sort by most active and apply pagination
     groups = groups
       .sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0))
-      .slice(parseInt(offset), parseInt(offset) + parseInt(limit));
+      .slice(safeOffset, safeOffset + safeLimit);
 
     // Get member count for each group
     const groupsWithCounts = await Promise.all(
@@ -524,6 +529,11 @@ router.get("/:id/messages", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { limit = 50, offset = 0 } = req.query;
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 50),
+    );
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
 
     // Private group chat is members-only (401 anonymous / 403 non-member).
     // Public group chat stays readable so prospective members can see what the
@@ -544,7 +554,7 @@ router.get("/:id/messages", optionalAuth, async (req, res) => {
           new Date(a.createdAt || a.created_at || 0) -
           new Date(b.createdAt || b.created_at || 0),
       )
-      .slice(parseInt(offset), parseInt(offset) + parseInt(limit));
+      .slice(safeOffset, safeOffset + safeLimit);
 
     const messagesWithUser = await Promise.all(
       sorted.map(async (msg) => {
@@ -643,6 +653,12 @@ router.post(
 router.get("/:id/posts", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
+    const { limit = 50, offset = 0 } = req.query;
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 50),
+    );
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
     const access = await requireStudyGroupAccess(id, req.user);
     if (!access.ok) {
       return res
@@ -653,9 +669,9 @@ router.get("/:id/posts", optionalAuth, async (req, res) => {
       groupId: id,
       isActive: true,
     });
-    const sorted = (posts || []).sort(
-      (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
-    );
+    const sorted = (posts || [])
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+      .slice(safeOffset, safeOffset + safeLimit);
 
     const postsWithUser = await Promise.all(
       sorted.map(async (post) => {

@@ -36,8 +36,8 @@
 }
 
 @keyframes shine {
-    from { left: -100%; }
-    to { left: 200%; }
+    from { transform: translateX(-200%) skewX(-25deg); }
+    to { transform: translateX(300%) skewX(-25deg); }
 }
 
 .animate-shine {
@@ -49,6 +49,7 @@
     content: '';
     position: absolute;
     top: 0;
+    left: 0;
     width: 50%;
     height: 100%;
     background: linear-gradient(
@@ -57,7 +58,7 @@
         rgba(255, 255, 255, 0.3) 50%,
         rgba(255, 255, 255, 0) 100%
     );
-    transform: skewX(-25deg);
+    transform: translateX(-200%) skewX(-25deg);
     animation: shine 3s infinite;
 }
 

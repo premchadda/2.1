@@ -54,10 +54,10 @@
           animation: m-scan 4s ease-in-out infinite;
         }
         @keyframes m-scan {
-          0% { top: 0; opacity: 0; }
+          0% { transform: translateY(0); opacity: 0; }
           10% { opacity: 1; }
           90% { opacity: 1; }
-          100% { top: 100%; opacity: 0; }
+          100% { transform: translateY(100vh); opacity: 0; }
         }
 
         /* Second scanline — offset, different color */
@@ -94,10 +94,10 @@
         .m-p14 { left: 17%; bottom: -10px; animation-delay: 4.5s; animation-duration: 10s; }
         .m-p15 { left: 75%; bottom: -10px; animation-delay: 6s;   animation-duration: 7s; }
         @keyframes m-particle-rise {
-          0%   { bottom: -10px; opacity: 0; }
+          0%   { transform: translateY(0); opacity: 0; }
           10%  { opacity: 0.6; }
           90%  { opacity: 0.6; }
-          100% { bottom: 100%; opacity: 0; }
+          100% { transform: translateY(-100vh); opacity: 0; }
         }
 
         /* Hexagon pattern on the sides */

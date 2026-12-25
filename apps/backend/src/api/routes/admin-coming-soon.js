@@ -18,6 +18,10 @@ router.use(admin);
 router.get("/", async (req, res) => {
   try {
     const { category, status, limit = 50 } = req.query;
+    const rawLimit = Number.parseInt(limit, 10);
+    const safeLimit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(rawLimit, 1), 100)
+      : 50;
 
     let whereClause = "";
     const params = [];
@@ -67,7 +71,7 @@ router.get("/", async (req, res) => {
          END,
          created_at DESC
        LIMIT $${paramIndex}`,
-      [...params, parseInt(limit)],
+      [...params, safeLimit],
     );
 
     // Group by status
@@ -374,10 +378,18 @@ router.patch("/:id/progress", async (req, res) => {
     });
   }
 
-  if (progress_percentage < 0 || progress_percentage > 100) {
+  const numericProgress = Number(progress_percentage);
+  if (
+    progress_percentage === null ||
+    progress_percentage === "" ||
+    typeof progress_percentage === "boolean" ||
+    !Number.isFinite(numericProgress) ||
+    numericProgress < 0 ||
+    numericProgress > 100
+  ) {
     return res.status(400).json({
       success: false,
-      error: "progress_percentage must be between 0 and 100",
+      error: "progress_percentage must be a finite number between 0 and 100",
     });
   }
 
@@ -385,9 +397,9 @@ router.patch("/:id/progress", async (req, res) => {
     // Auto-update status based on progress
     let newStatus = status;
     if (!newStatus) {
-      if (progress_percentage === 0) newStatus = "planned";
-      else if (progress_percentage < 100) newStatus = "in_development";
-      else if (progress_percentage === 100) newStatus = "testing";
+      if (numericProgress === 0) newStatus = "planned";
+      else if (numericProgress < 100) newStatus = "in_development";
+      else if (numericProgress === 100) newStatus = "testing";
     }
 
     const { rows } = await pool.query(
@@ -395,7 +407,7 @@ router.patch("/:id/progress", async (req, res) => {
        SET progress_percentage = $1, status = $2, updated_at = NOW() 
        WHERE id = $3 
        RETURNING *`,
-      [progress_percentage, newStatus, id],
+      [numericProgress, newStatus, id],
     );
 
     if (rows.length === 0) {

@@ -532,16 +532,33 @@ async function listTestContent() {
   if (isS3Mode()) {
     const { ListObjectsV2Command } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
-    const response = await client.send(
-      new ListObjectsV2Command({
-        Bucket: process.env.S3_BUCKET,
-        Prefix: "tests/",
-      }),
-    );
-    return (response.Contents || [])
-      .map((obj) => obj.Key)
-      .filter((key) => key.endsWith(".json"))
-      .map((key) => key.replace(/^tests\//, "").replace(/\.json$/, ""));
+    const MAX_LIST_PAGES = 100;
+    const ids = [];
+    const seenTokens = new Set();
+    let continuationToken;
+
+    for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      const response = await client.send(
+        new ListObjectsV2Command({
+          Bucket: process.env.S3_BUCKET,
+          Prefix: "tests/",
+          ...(continuationToken
+            ? { ContinuationToken: continuationToken }
+            : {}),
+        }),
+      );
+      for (const obj of response.Contents || []) {
+        const key = obj?.Key;
+        if (key && key.endsWith(".json")) {
+          ids.push(key.replace(/^tests\//, "").replace(/\.json$/, ""));
+        }
+      }
+      if (!response.IsTruncated || !response.NextContinuationToken) break;
+      if (seenTokens.has(response.NextContinuationToken)) break;
+      seenTokens.add(response.NextContinuationToken);
+      continuationToken = response.NextContinuationToken;
+    }
+    return ids;
   }
 
   await ensureDir();

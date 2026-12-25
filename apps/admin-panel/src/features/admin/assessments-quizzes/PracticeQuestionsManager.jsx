@@ -1399,7 +1399,7 @@ export default function PracticeQuestionsManager() {
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full pl-9 pr-8 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:border-amber-500 transition"
+              className="w-full pl-9 pr-8 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40 transition"
             />
 
             {searchQuery && (
@@ -1422,7 +1422,7 @@ export default function PracticeQuestionsManager() {
                 setSelectedTopic("all");
                 setCurrentPage(1);
               }}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">All Chapters</option>
               {availableChapters.map((c, idx) => (
@@ -1445,7 +1445,7 @@ export default function PracticeQuestionsManager() {
                 setSelectedTopic(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500"
+              className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">All Topics</option>
               {availableTopics.map((t, idx) => (
@@ -1475,7 +1475,7 @@ export default function PracticeQuestionsManager() {
                 setDifficultyFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none"
+              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">Difficulty: All</option>
               {DIFFICULTY_LEVELS.map((lvl) => (
@@ -1493,7 +1493,7 @@ export default function PracticeQuestionsManager() {
                 setTypeFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none"
+              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">Type: All</option>
               <option value="mcq">MCQ</option>
@@ -1510,7 +1510,7 @@ export default function PracticeQuestionsManager() {
                 setStatusFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none"
+              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">Status: All</option>
               <option value="active">Active</option>
@@ -1526,7 +1526,7 @@ export default function PracticeQuestionsManager() {
                 setLangFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none"
+              className="px-2.5 py-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-700 dark:text-gray-300 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/40"
             >
               <option value="all">Language: All</option>
               <option value="en">English Only</option>
@@ -1986,7 +1986,7 @@ export default function PracticeQuestionsManager() {
                   setPageSize(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="px-2 py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs outline-none"
+                className="px-2 py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40"
               >
                 <option value={10}>10 per page</option>
                 <option value={25}>25 per page</option>
@@ -2262,7 +2262,7 @@ export default function PracticeQuestionsManager() {
                 value={aiPromptTopic}
                 onChange={(e) => setAiPromptTopic(e.target.value)}
                 placeholder="e.g. Syllogisms with 3 statements, Percentages profit & loss, Indian Polity Article 21..."
-                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500"
+                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-xs outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/40"
               />
             </div>
 

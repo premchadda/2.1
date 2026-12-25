@@ -72,11 +72,14 @@ router.get("/", optionalAuth, async (req, res) => {
 // @route   GET /api/community/groups
 // @desc    Get all community groups (public)
 // @access  Public
-router.get("/groups", async (req, res) => {
+router.get("/groups", optionalAuth, async (req, res) => {
   try {
     const { page = 1, limit = 20, isActive, search } = req.query;
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
+    const pageNum = Math.max(1, Number.parseInt(page, 10) || 1);
+    const limitNum = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
 
     const query = {};
     if (isActive !== undefined) {
@@ -369,8 +372,11 @@ router.post("/groups/:id/leave", protect, async (req, res) => {
 router.get("/groups/:id/posts", optionalAuth, async (req, res) => {
   try {
     const { page = 1, limit = 20, sortBy = "newest" } = req.query;
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
+    const pageNum = Math.max(1, Number.parseInt(page, 10) || 1);
+    const limitNum = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 20),
+    );
 
     const access = await requireCommunityGroupAccess(req.params.id, req.user);
     if (!access.ok) {
@@ -510,8 +516,15 @@ router.get("/posts/:postId/comments", optionalAuth, async (req, res) => {
     comments.sort(
       (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
     );
+    const { limit = 100, offset = 0 } = req.query;
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 100),
+    );
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
+    const paginated = comments.slice(safeOffset, safeOffset + safeLimit);
 
-    res.json({ success: true, data: comments });
+    res.json({ success: true, data: paginated, total: comments.length });
   } catch (error) {
     res
       .status(500)

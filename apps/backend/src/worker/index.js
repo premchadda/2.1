@@ -64,10 +64,10 @@ const start = async () => {
       logger.info("[Worker] Database connection established");
     } catch (dbErr) {
       logger.error(
-        "[Worker] Database connection failed — jobs touching the DB will fail:",
+        "[Worker] Fatal database connection failure during startup:",
         dbErr.message,
       );
-      // Don't exit — some jobs (notifications via Redis only) may still work.
+      throw dbErr;
     }
 
     startWorkers(handlersByQueue, queueConcurrency);
@@ -78,21 +78,50 @@ const start = async () => {
   }
 };
 
-const shutdown = async (signal) => {
-  logger.info(`[Worker] ${signal} received. Shutting down...`);
-  try {
-    await closeQueueResources();
-    await closeRedis();
-    logger.info("[Worker] Shutdown complete");
-    process.exit(0);
-  } catch (error) {
-    logger.error("[Worker] Shutdown error:", error.message);
+let shutdownPromise = null;
+let shutdownExitCode = 0;
+const SHUTDOWN_TIMEOUT_MS = 15_000;
+
+const shutdown = (signal, exitCode = 0) => {
+  shutdownExitCode = Math.max(shutdownExitCode, exitCode);
+  if (shutdownPromise) return shutdownPromise;
+
+  const forceExitTimer = setTimeout(() => {
+    logger.error(
+      `[Worker] Shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms; forcing exit.`,
+    );
     process.exit(1);
-  }
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExitTimer.unref?.();
+
+  shutdownPromise = (async () => {
+    logger.info(`[Worker] ${signal} received. Shutting down...`);
+    try {
+      await closeQueueResources();
+      await closeRedis();
+      try {
+        const { dbHelpers } =
+          await import("../infrastructure/database/postgres-helpers.js");
+        await dbHelpers?.close?.();
+      } catch (dbCloseErr) {
+        logger.error("[Worker] Database pool close error:", dbCloseErr.message);
+        shutdownExitCode = 1;
+      }
+      logger.info("[Worker] Shutdown complete");
+    } catch (error) {
+      logger.error("[Worker] Shutdown error:", error.message);
+      shutdownExitCode = 1;
+    } finally {
+      clearTimeout(forceExitTimer);
+      process.exit(shutdownExitCode);
+    }
+  })();
+
+  return shutdownPromise;
 };
 
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM", 0));
+process.on("SIGINT", () => shutdown("SIGINT", 0));
 
 // Uncaught exception / unhandled rejection handlers — mirror the main app.
 // Without these, an unhandled error in a job handler crashes the worker silently.
@@ -100,12 +129,12 @@ process.on("uncaughtException", (err) => {
   logger.error("[Worker] Uncaught exception:", err.message, {
     stack: err.stack,
   });
-  shutdown("uncaughtException");
+  shutdown("uncaughtException", 1);
 });
 
 process.on("unhandledRejection", (reason) => {
   logger.error("[Worker] Unhandled rejection:", reason);
-  shutdown("unhandledRejection");
+  shutdown("unhandledRejection", 1);
 });
 
 start();

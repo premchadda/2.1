@@ -689,7 +689,6 @@ router.get("/roles/:id/users", async (req, res) => {
         u.id,
         u.name,
         u.email,
-        u.phone,
         u.created_at,
         ur.created_at as assigned_at
       FROM user_roles ur

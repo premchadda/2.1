@@ -58,7 +58,11 @@ export async function resolve(specifier, context, nextResolve) {
   try {
     return await nextResolve(specifier, context);
   } catch (err) {
-    if (err.code === "ERR_MODULE_NOT_FOUND" && context.parentURL?.startsWith("file:")) {
+    if (
+      (err.code === "ERR_MODULE_NOT_FOUND" ||
+        err.code === "ERR_UNSUPPORTED_DIR_IMPORT") &&
+      context.parentURL?.startsWith("file:")
+    ) {
       let targetPath;
       if (specifier.startsWith("file:")) {
         try {
@@ -77,6 +81,8 @@ export async function resolve(specifier, context, nextResolve) {
         targetPath + ".tsx",
         path.join(targetPath, "index.js"),
         path.join(targetPath, "index.jsx"),
+        path.join(targetPath, "index.ts"),
+        path.join(targetPath, "index.tsx"),
       ];
       for (const candidate of candidates) {
         if (fs.existsSync(candidate)) {

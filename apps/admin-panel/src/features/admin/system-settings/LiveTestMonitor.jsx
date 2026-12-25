@@ -134,10 +134,15 @@ export default function LiveTestMonitor() {
 
   useEffect(() => {
     fetchLiveTests();
-    const clock = setInterval(() => setNow(Date.now()), 15000);
+    const tick = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const clock = setInterval(tick, 15000);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       liveRequest.current?.abort();
       clearInterval(clock);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [fetchLiveTests]);
 
@@ -260,7 +265,8 @@ export default function LiveTestMonitor() {
 
   // Prune stale participants (no heartbeat within grace window)
   useEffect(() => {
-    const interval = setInterval(() => {
+    const pruneStale = () => {
+      if (document.hidden) return;
       setParticipants((prev) => {
         const now = Date.now();
         let changed = false;
@@ -274,8 +280,13 @@ export default function LiveTestMonitor() {
         }
         return changed ? next : prev;
       });
-    }, 5000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(pruneStale, 5000);
+    document.addEventListener("visibilitychange", pruneStale);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", pruneStale);
+    };
   }, []);
 
   const scopedEntries = useMemo(

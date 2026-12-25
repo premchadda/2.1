@@ -57,6 +57,7 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
 }));
 jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
   responseCache: () => (_req, _res, next) => next(),
+  invalidateResponseCache: jest.fn(async () => {}),
 }));
 jest.unstable_mockModule("../infrastructure/logger/logger.js", () => ({
   default: { warn: jest.fn(), error: jest.fn() },

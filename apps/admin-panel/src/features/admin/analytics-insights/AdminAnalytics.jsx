@@ -317,31 +317,41 @@ export default function AdminAnalytics() {
       return;
     }
 
-    let csv = "Metric,Value,Time Range\n";
-    csv += `Total Users,${metrics.totalUsers},${timeRange}\n`;
-    csv += `Active Accounts,${metrics.activeAccounts},${timeRange}\n`;
-    csv += `New Users,${stats?.newUserCount || 0},${timeRange}\n`;
-    csv += `Total Tests,${metrics.totalTests},${timeRange}\n`;
-    csv += `New Tests,${stats?.newTestCount || 0},${timeRange}\n`;
-    csv += `Total Questions,${metrics.totalQuestions},${timeRange}\n`;
-    csv += `New Questions,${stats?.newQuestionCount || 0},${timeRange}\n`;
-    csv += `Study Materials,${stats?.studyMaterials || 0},${timeRange}\n`;
-    csv += `Videos,${stats?.videos || 0},${timeRange}\n`;
-    csv += `PDFs,${stats?.pdfs || 0},${timeRange}\n`;
-    csv += `Exams,${stats?.exams || 0},${timeRange}\n`;
-    csv += `Media Files,${stats?.media || 0},${timeRange}\n`;
-    csv += `Enrollments,${stats?.enrollments || 0},${timeRange}\n`;
-    csv += `Estimated Revenue,${totalRevenue ?? ""},${timeRange}\n`;
-    csv += `Pro Users,${revenue?.totalProUsers || 0},${timeRange}\n`;
+    const csvCell = (val) => {
+      const raw = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csvRow = (cells) => cells.map(csvCell).join(",") + "\n";
+
+    let csv = csvRow(["Metric", "Value", "Time Range"]);
+    csv += csvRow(["Total Users", metrics.totalUsers, timeRange]);
+    csv += csvRow(["Active Accounts", metrics.activeAccounts, timeRange]);
+    csv += csvRow(["New Users", stats?.newUserCount || 0, timeRange]);
+    csv += csvRow(["Total Tests", metrics.totalTests, timeRange]);
+    csv += csvRow(["New Tests", stats?.newTestCount || 0, timeRange]);
+    csv += csvRow(["Total Questions", metrics.totalQuestions, timeRange]);
+    csv += csvRow(["New Questions", stats?.newQuestionCount || 0, timeRange]);
+    csv += csvRow(["Study Materials", stats?.studyMaterials || 0, timeRange]);
+    csv += csvRow(["Videos", stats?.videos || 0, timeRange]);
+    csv += csvRow(["PDFs", stats?.pdfs || 0, timeRange]);
+    csv += csvRow(["Exams", stats?.exams || 0, timeRange]);
+    csv += csvRow(["Media Files", stats?.media || 0, timeRange]);
+    csv += csvRow(["Enrollments", stats?.enrollments || 0, timeRange]);
+    csv += csvRow(["Estimated Revenue", totalRevenue ?? "", timeRange]);
+    csv += csvRow(["Pro Users", revenue?.totalProUsers || 0, timeRange]);
 
     if (analytics?.dailyUsers?.length) {
-      csv += "\nDaily Activity\nDay,Users,Tests\n";
+      csv += "\n" + csvRow(["Daily Activity"]);
+      csv += csvRow(["Day", "Users", "Tests"]);
       analytics.dailyUsers.forEach((d) => {
-        csv += `${d.day},${d.users || 0},${d.tests || 0}\n`;
+        csv += csvRow([d.day, d.users || 0, d.tests || 0]);
       });
     }
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

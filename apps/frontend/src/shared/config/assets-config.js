@@ -294,9 +294,13 @@ export function getImageSizes(seed) {
 export const ASSET_BASE_URLS = {
   development:
     import.meta.env.VITE_API_URL ||
-    (typeof window !== "undefined" && window.location.hostname !== "localhost"
-      ? window.location.origin
-      : "http://localhost:5001"),
+    (import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    window.location.hostname === "localhost"
+      ? "http://localhost:5001"
+      : typeof window !== "undefined"
+        ? window.location.origin
+        : ""),
   production:
     import.meta.env.VITE_API_URL ||
     (typeof window !== "undefined" ? window.location.origin : ""),

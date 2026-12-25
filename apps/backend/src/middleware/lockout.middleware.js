@@ -8,6 +8,7 @@ import {
   getClientIp,
   normalizeIpForThrottling,
 } from "../shared/utils/clientIp.js";
+import { getPhoneLookup } from "../shared/utils/piiCrypto.js";
 
 export const LOCKOUT_CONFIG = {
   MAX_ATTEMPTS: 5,
@@ -224,7 +225,7 @@ export const lockoutMiddleware = async (req, res, next) => {
     req.body?.email ||
     req.body?.identifier ||
     (req.body?.phoneNumber
-      ? `phone:${String(req.body.phoneNumber).trim()}`
+      ? `phone:v2:${getPhoneLookup(String(req.body.phoneNumber).trim())}`
       : null) ||
     req.user?.email;
 
@@ -235,7 +236,9 @@ export const lockoutMiddleware = async (req, res, next) => {
     try {
       const secret = process.env.JWT_2FA_SECRET || process.env.JWT_SECRET;
       if (secret) {
-        const decoded = jwt.verify(String(req.body.tempToken), secret);
+        const decoded = jwt.verify(String(req.body.tempToken), secret, {
+          algorithms: ["HS256"],
+        });
         if (decoded?.type === "2fa-pending" && decoded?.userId) {
           const failUser = await dbHelpers.findById("users", decoded.userId);
           email =

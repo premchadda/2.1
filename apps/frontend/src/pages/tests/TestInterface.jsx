@@ -2347,71 +2347,101 @@ function TestInterfaceContent() {
   // through `keyHandlerRef`, so we never re-create the listener on every
   // question change.
   const keyHandlerRef = useRef(null);
-  keyHandlerRef.current = (e) => {
-    const tag = e.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable)
-      return;
+  useLayoutEffect(() => {
+    keyHandlerRef.current = (e) => {
+      const tag = e.target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        e.target?.isContentEditable
+      )
+        return;
 
-    const currentQ = questions[currentQuestion];
-    if (!currentQ) return;
+      const currentQ = questions[currentQuestion];
+      if (!currentQ) return;
 
-    // 1-4 / 1-6: select option by index
-    if (/^[1-9]$/.test(e.key)) {
-      const idx = parseInt(e.key) - 1;
-      // Options arrive either as a plain array or as a localized
-      // `{ en: [...], hi: [...] }` object. `Object.keys({en,hi}).length`
-      // returns 2, which capped every MCQ at two hotkeys.
-      const opts = Array.isArray(currentQ.options)
-        ? currentQ.options
-        : (currentQ.options?.en ?? []);
-      const optCount = Array.isArray(opts) ? opts.length : 0;
-      if (idx < optCount) {
-        e.preventDefault();
-        handleAnswer(idx);
+      // 1-4 / 1-6: select option by index
+      if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const idx = parseInt(e.key, 10) - 1;
+        // Options arrive either as a plain array or as a localized
+        // `{ en: [...], hi: [...] }` object. `Object.keys({en,hi}).length`
+        // returns 2, which capped every MCQ at two hotkeys.
+        const opts = Array.isArray(currentQ.options)
+          ? currentQ.options
+          : Array.isArray(currentQ.options?.[language]) &&
+              currentQ.options[language].length > 0
+            ? currentQ.options[language]
+            : (currentQ.options?.en ?? []);
+        const optCount = Array.isArray(opts) ? opts.length : 0;
+        if (idx < optCount) {
+          e.preventDefault();
+          handleAnswer(idx);
+        }
+        return;
       }
-      return;
-    }
 
-    // ArrowLeft/ArrowRight: navigate questions
-    if (e.key === "ArrowRight" && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      nextQuestion();
-      return;
-    }
-    if (e.key === "ArrowLeft" && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      prevQuestion();
-      return;
-    }
+      // ArrowLeft/ArrowRight: navigate questions
+      if (e.key === "ArrowRight" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        nextQuestion();
+        return;
+      }
+      if (e.key === "ArrowLeft" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        prevQuestion();
+        return;
+      }
 
-    // M: toggle mark for review
-    if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      toggleReview();
-      return;
-    }
+      // M: toggle mark for review
+      if (
+        e.key.toLowerCase() === "m" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        toggleReview();
+        return;
+      }
 
-    // C: clear response
-    if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      clearResponse();
-      return;
-    }
+      // C: clear response
+      if (
+        e.key.toLowerCase() === "c" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        clearResponse();
+        return;
+      }
 
-    // Ctrl/Cmd + Enter: next question
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      nextQuestion();
-      return;
-    }
+      // Ctrl/Cmd + Enter: next question
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key === "Enter"
+      ) {
+        e.preventDefault();
+        nextQuestion();
+        return;
+      }
 
-    // Ctrl/Cmd + Shift + Enter: submit
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "Enter") {
-      e.preventDefault();
-      confirmSubmit();
-      return;
-    }
-  };
+      // Ctrl/Cmd + Shift + Enter: submit
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key === "Enter"
+      ) {
+        e.preventDefault();
+        confirmSubmit();
+        return;
+      }
+    };
+  });
 
   useEffect(() => {
     if (
@@ -2419,14 +2449,26 @@ function TestInterfaceContent() {
       loading ||
       isPaused ||
       showPauseModal ||
-      showSubmitSummary
+      showSubmitSummary ||
+      showNotes ||
+      showDiscussions ||
+      showImageZoom
     )
       return;
 
     const listener = (e) => keyHandlerRef.current?.(e);
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [reviewMode, loading, isPaused, showPauseModal, showSubmitSummary]);
+  }, [
+    reviewMode,
+    loading,
+    isPaused,
+    showPauseModal,
+    showSubmitSummary,
+    showNotes,
+    showDiscussions,
+    showImageZoom,
+  ]);
 
   // Persist progress & track visits when changing questions.
   // Elapsed time is flushed cleanly in goToQuestion / handlePause / confirmSubmit
@@ -3708,7 +3750,10 @@ function TestInterfaceContent() {
       .join("")
       .toUpperCase() || "ST";
   return (
-    <div className="h-[100dvh] md:overflow-hidden flex flex-col md:flex-row bg-gray-50 dark:bg-gray-900 test-interface overscroll-none overscroll-y-none touch-pan-y">
+    <div
+      lang={language === "hi" ? "hi" : "en"}
+      className="h-[100dvh] md:overflow-hidden flex flex-col md:flex-row bg-gray-50 dark:bg-gray-900 test-interface overscroll-none overscroll-y-none touch-pan-y"
+    >
       <Helmet>
         <title>{test?.title || "Test"} | Trstprep</title>
         <meta name="description" content="Taking test on Trstprep." />

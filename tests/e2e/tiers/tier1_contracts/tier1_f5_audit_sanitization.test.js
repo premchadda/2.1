@@ -5,11 +5,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, test, expect } from "../../harness/testContext.js";
 import {
   redactSensitiveValues,
   SENSITIVE_KEY_PATTERN,
-} from "../../../apps/backend/src/middleware/audit.middleware.js";
+} from "../../../../apps/backend/src/middleware/audit.middleware.js";
 
 describe("Tier 1 - Feature F5: Audit Log Query Sanitization", () => {
   const auditPath = path.resolve(

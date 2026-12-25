@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, screen, fireEvent } from "../../harness/domTester.js";
-import QuestionNotes from "../../../apps/frontend/src/shared/components/QuestionNotes.jsx";
+import QuestionNotes from "../../../../apps/frontend/src/shared/components/QuestionNotes.jsx";
 
 describe("Tier 1 - Feature F19: Frontend QuestionNotes Dynamic Sync", () => {
   test("T1.F19.01: QuestionNotes.jsx component file exists", () => {
@@ -45,16 +45,31 @@ describe("Tier 1 - Feature F19: Frontend QuestionNotes Dynamic Sync", () => {
 
     const textarea = globalThis.document.querySelector("textarea");
     expect(textarea).not.toBeNull();
-    fireEvent.input(textarea, {
-      target: { value: "Pythagorean theorem application note" },
+    // React 18 evaluates isInputEventSupported before DomEnvironment sets window/document
+    // (react-dom is statically imported by QuestionNotes), selecting the IE9 attachEvent polyfill.
+    // Invoke the mounted textarea's React onChange prop directly so the real setDraft handler runs.
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      globalThis.window.HTMLTextAreaElement.prototype,
+      "value",
+    ).set;
+    const noteText = "Pythagorean theorem application note";
+    valueSetter.call(textarea, noteText);
+    const propsKey = Object.keys(textarea).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    expect(propsKey).toBeDefined();
+    textarea[propsKey].onChange({
+      target: textarea,
+      currentTarget: textarea,
     });
+    await new Promise((r) => setTimeout(r, 20));
 
     const saveBtn = screen.getByRole("button", { name: /save note/i });
+    expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
+    await new Promise((r) => setTimeout(r, 30));
 
-    expect(
-      screen.getByText("Pythagorean theorem application note"),
-    ).toBeDefined();
+    expect(screen.getByText(noteText)).toBeDefined();
 
     env.cleanup();
   });

@@ -16,7 +16,10 @@ TESSDATA_DIR = os.path.abspath('tessdata')
 pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 os.environ["TESSDATA_PREFIX"] = TESSDATA_DIR
 
-PDF_PATH = r"E:\Telegram Desktop\SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf"
+PDF_BASE_DIR = os.environ.get("TRSTPREP_PDF_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "Dev Files", "pdf-inputs"
+)
+PDF_PATH = os.path.join(PDF_BASE_DIR, "SSC CGL 2026 TIER 1 ALL 53 SHIFTS SSC COMPILATIONS-HI_cleaned.pdf")
 
 Q_HEADER_RE = re.compile(r"(\d{1,3})\s*(?:\n|\s+)\s*QUESTION\s*(?:\n|\s+)\s*KEY\s*([A-D])", re.IGNORECASE)
 SECTION_RE = re.compile(r"ANSWER KEY PART-([A-D])\s*\((.*?)\)", re.IGNORECASE)
@@ -217,10 +220,10 @@ if __name__ == "__main__":
     with manifest_path.open(encoding="utf-8") as f:
         manifest = json.load(f)
         
-    doc = pymupdf.open(PDF_PATH)
     test_shift = manifest[0]
     out_dir = "output/cgl_2026_test"
-    res = process_shift(test_shift, doc, out_dir, perform_ocr=True)
+    with pymupdf.open(PDF_PATH) as doc:
+        res = process_shift(test_shift, doc, out_dir, perform_ocr=True)
     print("Test Shift 1 complete! Total questions:", len(res["questions"]))
     for q in res["questions"][:3]:
         print(f"Q{q['question_number']} [{q['section_code']}] Key: {q['correct_option']}")

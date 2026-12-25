@@ -119,11 +119,7 @@ export function resolveQuestionMarks(question, testDefaults = {}) {
   const positive = positiveCandidate !== null ? positiveCandidate : 2;
 
   const defaultNegative =
-    positive === 2
-      ? 0.5
-      : positive === 1
-        ? 0.33
-        : Number((positive * 0.25).toFixed(2));
+    positive === 2 ? 0.5 : positive === 1 ? 1 / 3 : positive * 0.25;
 
   // `0` is a valid configuration: it means negative marking is disabled.
   // Explicit question-level penalty wins over test defaults.
@@ -187,7 +183,7 @@ const scoreChoiceSets = (
   // Partial correctness (subset of correct options, zero wrong options)
   if (allowPartial && corArr.length > 0) {
     return {
-      delta: Number(((selArr.length / corArr.length) * positive).toFixed(2)),
+      delta: (selArr.length / corArr.length) * positive,
       correct: 1,
       wrong: 0,
       unattempted: 0,

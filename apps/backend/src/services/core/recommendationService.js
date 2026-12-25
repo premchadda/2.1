@@ -1,4 +1,5 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import * as dbReplicas from "../../../config/database-replicas.js";
 import analyticsService from "./analyticsService.js";
 import { safeNumber } from "./common.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -257,7 +258,11 @@ export const refreshRecommendationsFromEvent = async ({ userId, testId }) => {
     // Fetch only distinct user IDs who attempted this specific test — canonical
     // attempts table. Soft-deleted/inactive users are skipped: queued
     // recalculation must never keep processing accounts that are gone.
-    const { rows } = await pool.query(
+    const servicePool =
+      typeof dbReplicas.getServicePool === "function"
+        ? dbReplicas.getServicePool()
+        : pool;
+    const { rows } = await servicePool.query(
       `SELECT DISTINCT a.user_id,
               (u.id IS NOT NULL
                AND u.is_active = true

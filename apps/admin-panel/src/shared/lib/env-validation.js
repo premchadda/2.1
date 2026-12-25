@@ -10,8 +10,13 @@
 
 import { logger } from "@trstprep/shared-config";
 
-const REQUIRED_ENV_VARS = ["VITE_API_URL", "VITE_ADMIN_SITE_URL"];
-const OPTIONAL_ENV_VARS_WITH_FALLBACK = ["VITE_BACKEND_URL", "VITE_SOCKET_URL"];
+const REQUIRED_ENV_VARS = [];
+const OPTIONAL_ENV_VARS_WITH_FALLBACK = [
+  "VITE_API_URL",
+  "VITE_ADMIN_SITE_URL",
+  "VITE_BACKEND_URL",
+  "VITE_SOCKET_URL",
+];
 // Documented-but-optional vars (warn-only when unset, never throw):
 // portal links hide (fail closed) and errorReporter stays no-op.
 const OPTIONAL_DOCUMENTED_VARS = [

@@ -24,6 +24,7 @@ class TelemetryService {
     this.flushInterval = null;
     this.heartbeatInterval = null;
     this.retryTimeout = null;
+    this.offlineFlushTimeout = null;
 
     // Server time offset in ms: ServerTime - ClientTime
     this.serverOffset = 0;
@@ -93,7 +94,13 @@ class TelemetryService {
     this.logEvent("start", { init: true }, "low");
 
     // Flush any leftover offline events from a previous crashed run
-    setTimeout(() => this.flushOfflineEvents(), 1000);
+    if (this.offlineFlushTimeout) {
+      clearTimeout(this.offlineFlushTimeout);
+    }
+    this.offlineFlushTimeout = setTimeout(() => {
+      this.offlineFlushTimeout = null;
+      this.flushOfflineEvents();
+    }, 1000);
   }
 
   /**
@@ -119,6 +126,10 @@ class TelemetryService {
     if (this.retryTimeout) {
       clearTimeout(this.retryTimeout);
       this.retryTimeout = null;
+    }
+    if (this.offlineFlushTimeout) {
+      clearTimeout(this.offlineFlushTimeout);
+      this.offlineFlushTimeout = null;
     }
 
     this.isRunning = false;
@@ -254,8 +265,10 @@ class TelemetryService {
       Math.min(30000, 2000 * Math.pow(2, this.retryCount)) +
       Math.random() * 1000;
     this.retryTimeout = setTimeout(() => {
+      this.retryTimeout = null;
+      if (!this.isRunning) return;
       this.flush().then(() => {
-        if (this.retryCount === 0) {
+        if (this.isRunning && this.retryCount === 0) {
           this.resumeInterval();
         }
       });
@@ -263,7 +276,7 @@ class TelemetryService {
   }
 
   resumeInterval() {
-    if (this.flushInterval) return;
+    if (!this.isRunning || this.flushInterval) return;
     this.flushInterval = setInterval(() => this.flush(), 8000);
   }
 
@@ -384,8 +397,14 @@ class TelemetryService {
       this.isFlushing = false;
 
       // If there are more offline events, schedule another flush
-      if (remainder.length > 0) {
-        setTimeout(() => this.flushOfflineEvents(), 1000);
+      if (remainder.length > 0 && this.isRunning) {
+        if (this.offlineFlushTimeout) {
+          clearTimeout(this.offlineFlushTimeout);
+        }
+        this.offlineFlushTimeout = setTimeout(() => {
+          this.offlineFlushTimeout = null;
+          this.flushOfflineEvents();
+        }, 1000);
       }
     } catch (err) {
       logger.error("[TelemetryService] Failed to flush offline events:", err);

@@ -76,6 +76,9 @@ export const handlersByQueue = {
         payload.subject,
         payload.htmlContent,
       );
+      if (result && result.success === false) {
+        throw new Error(result.error || "Email delivery failed");
+      }
       return defaultResult({ action: "email-sent", ...result });
     }
 

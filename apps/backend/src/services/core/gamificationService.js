@@ -208,19 +208,31 @@ export function calculateUserLevel(totalXp = 0) {
 }
 
 // In-memory freeze state tracking per user (userId -> { month, usedCount })
+// Bounded LRU map to prevent unbounded RAM growth across restarts/long uptime.
+const MAX_FREEZE_ENTRIES = 10_000;
 const freezeStateStore = new Map();
+
+function setFreezeRecord(key, record) {
+  if (freezeStateStore.has(key)) freezeStateStore.delete(key);
+  freezeStateStore.set(key, record);
+  if (freezeStateStore.size > MAX_FREEZE_ENTRIES) {
+    const oldest = freezeStateStore.keys().next().value;
+    if (oldest !== undefined) freezeStateStore.delete(oldest);
+  }
+}
 
 /**
  * Gets streak freeze availability for the current month
  */
 export function getStreakFreezeStatus(userId, isProUser = false) {
   const currentMonthKey = new Date().toISOString().slice(0, 7); // YYYY-MM
-  let record = freezeStateStore.get(String(userId));
+  const key = String(userId);
+  let record = freezeStateStore.get(key);
 
   // Initialize or reset if new month
   if (!record || record.month !== currentMonthKey) {
     record = { month: currentMonthKey, usedCount: 0 };
-    freezeStateStore.set(String(userId), record);
+    setFreezeRecord(key, record);
   }
 
   const maxFreezes = isProUser ? 2 : 1;

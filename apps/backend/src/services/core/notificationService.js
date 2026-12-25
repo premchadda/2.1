@@ -405,7 +405,7 @@ export const sendScheduledReminders = async ({ inactivityHours = 24 } = {}) => {
                 COALESCE(submitted_at, '1970-01-01'),
                 COALESCE(created_at,  '1970-01-01')
               )) AS last_activity
-       FROM test_attempts
+       FROM attempts
        GROUP BY user_id
      ) a ON a.user_id = u.id
      WHERE u.is_active = true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL

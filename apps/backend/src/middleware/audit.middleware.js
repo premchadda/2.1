@@ -1,5 +1,6 @@
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import { getClientIp } from "../shared/utils/clientIp.js";
+import { invalidateResponseCache } from "./responseCache.middleware.js";
 import logger from "../infrastructure/logger/logger.js";
 
 export const AUDIT_ACTIONS = {
@@ -165,6 +166,10 @@ export const logAuditEvent = async ({
         safeNewValues ? JSON.stringify(safeNewValues) : null,
       ],
     );
+    Promise.allSettled([
+      invalidateResponseCache("admin-audit-logs"),
+      invalidateResponseCache("admin-audit-stats"),
+    ]).catch(() => {});
   } catch (error) {
     // Silent failure — audit logging must never disrupt request flow
     logger.error("[AUDIT] Failed to write audit log:", error.message);

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, test, expect } from "../../harness/testContext.js";
 import { DomEnvironment, screen, fireEvent } from "../../harness/domTester.js";
-import TestReview from "../../../apps/frontend/src/pages/tests/TestReview.jsx";
+import TestReview from "../../../../apps/frontend/src/pages/tests/TestReview.jsx";
 
 describe("Tier 2 - Feature F13: TestReview Boundaries & Resilience", () => {
   const reviewPath = path.resolve(
@@ -115,7 +115,7 @@ describe("Tier 2 - Feature F13: TestReview Boundaries & Resilience", () => {
     env.cleanup();
   });
 
-  test("T2.F13.05: Interactive re-solve state toggling and option radio interaction", async () => {
+  test("T2.F13.05: Interactive re-solve state toggling and option card interaction", async () => {
     const mockTest = {
       id: "test-interactive",
       title: "Interactive Mock Test",
@@ -152,8 +152,28 @@ describe("Tier 2 - Feature F13: TestReview Boundaries & Resilience", () => {
 
     const reSolveBtn = screen.getByRole("button", { name: /re-solve/i });
     fireEvent.click(reSolveBtn);
-    const radios = screen.getAllByRole("radio");
-    expect(radios.length).toBe(3);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("Re-solve: ON")).toBeDefined();
+    expect(screen.getByText(/Interactive Resolve Active/i)).toBeDefined();
+
+    // Clicking the correct option card evaluates the re-solve attempt inline
+    const correctOpt = Array.from(
+      globalThis.document.querySelectorAll("div"),
+    ).find(
+      (d) =>
+        typeof d.className === "string" &&
+        d.className.includes("cursor-pointer") &&
+        d.textContent.trim() === "B100",
+    );
+    expect(correctOpt).toBeDefined();
+    fireEvent.click(correctOpt);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(/Now Correct/i)).toBeDefined();
+
+    // Toggling off exits interactive mode
+    fireEvent.click(screen.getByRole("button", { name: /re-solve: on/i }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("Re-solve Mode")).toBeDefined();
 
     env.cleanup();
   });

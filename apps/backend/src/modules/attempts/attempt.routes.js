@@ -5,6 +5,7 @@ import {
   withTransaction,
 } from "../../infrastructure/database/postgres-helpers.js";
 import { protect } from "../../middleware/auth.middleware.js";
+import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import { getIO } from "../../infrastructure/websocket/websocketManager.js";
 import {
   findEntityByIdentifier,
@@ -599,6 +600,11 @@ router.post("/pause", protect, async (req, res) => {
       currentQuestionIndex,
     });
 
+    Promise.allSettled([
+      invalidateResponseCache("user-attempts"),
+      invalidateResponseCache("user-incomplete-attempts"),
+    ]).catch(() => {});
+
     res.json({
       success: true,
       data: {
@@ -788,6 +794,11 @@ router.post("/resume", protect, async (req, res) => {
       questionCount: questionAttempts.length,
     });
 
+    Promise.allSettled([
+      invalidateResponseCache("user-attempts"),
+      invalidateResponseCache("user-incomplete-attempts"),
+    ]).catch(() => {});
+
     res.json({
       success: true,
       data: {
@@ -923,10 +934,30 @@ router.post("/save-progress", protect, async (req, res) => {
           existingRes.rows.map((r) => [String(r.question_id), r]),
         );
 
+        // Deduplicate by questionId (last entry wins, summing deltas) so PostgreSQL
+        // never throws 21000 ("ON CONFLICT DO UPDATE cannot affect row a second time").
+        const dedupedTimers = new Map();
+        for (const qt of normalizedQuestionTimers) {
+          const k = String(qt.questionId);
+          const prev = dedupedTimers.get(k);
+          if (prev) {
+            dedupedTimers.set(k, {
+              ...prev,
+              ...qt,
+              timeSpentDelta:
+                Number(prev.timeSpentDelta || 0) +
+                Number(qt.timeSpentDelta || 0),
+              newVisit: Boolean(prev.newVisit || qt.newVisit),
+            });
+          } else {
+            dedupedTimers.set(k, qt);
+          }
+        }
+
         const values = [];
         const params = [];
         let i = 1;
-        for (const qt of normalizedQuestionTimers) {
+        for (const qt of dedupedTimers.values()) {
           const ex = existingMap.get(String(qt.questionId));
           const existingTimeSpent = Number(
             ex?.time_spent_seconds ?? ex?.timeSpentSeconds ?? 0,
@@ -974,6 +1005,10 @@ router.post("/save-progress", protect, async (req, res) => {
       remainingTime,
       currentQuestionIndex,
     });
+
+    Promise.allSettled([invalidateResponseCache("user-attempts")]).catch(
+      () => {},
+    );
 
     res.json({
       success: true,
@@ -1053,8 +1088,17 @@ router.get("/:attemptId/state", protect, async (req, res) => {
     }));
 
     const serializedAnswers = questionAttempts.reduce((acc, entry) => {
-      if (entry.selectedOption) {
-        acc[entry.questionId] = entry.selectedOption;
+      if (
+        entry.selectedOption !== null &&
+        entry.selectedOption !== undefined &&
+        entry.selectedOption !== ""
+      ) {
+        const publicQuestionId = mapLookupId(
+          entry.questionId,
+          questionIdLookup,
+          entry.questionId,
+        );
+        acc[publicQuestionId] = entry.selectedOption;
       }
       return acc;
     }, {});

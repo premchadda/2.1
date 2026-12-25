@@ -738,6 +738,12 @@ export const getQuestionAnalytics = async ({
     });
   });
 
+  const questionById = new Map();
+  filteredQuestions.forEach((item) => {
+    const qid = getQuestionId(item);
+    if (qid !== undefined && qid !== null) questionById.set(String(qid), item);
+  });
+
   completed.forEach((attempt) => {
     const answers = Array.isArray(attempt.answers) ? attempt.answers : [];
     answers.forEach((answer) => {
@@ -745,9 +751,7 @@ export const getQuestionAnalytics = async ({
       const stats = statsByQuestion.get(key);
       if (!stats) return;
 
-      const question = filteredQuestions.find((item) =>
-        idsMatch(getQuestionId(item), answer?.questionId),
-      );
+      const question = questionById.get(key);
       if (!question) return;
 
       stats.attemptCount += 1;

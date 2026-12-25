@@ -109,6 +109,23 @@ router.get(
   },
 );
 
+// Serialize a single JS value safely for PostgreSQL SQL INSERT literals.
+const serializeSqlValue = (val) => {
+  if (val === null || val === undefined) return "NULL";
+  if (typeof val === "number")
+    return Number.isFinite(val) ? String(val) : "NULL";
+  if (typeof val === "bigint") return val.toString();
+  if (typeof val === "boolean") return val ? "true" : "false";
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? "NULL" : `'${val.toISOString()}'`;
+  }
+  if (Buffer.isBuffer(val)) return `'\\x${val.toString("hex")}'::bytea`;
+  if (typeof val === "object") {
+    return `'${JSON.stringify(val).replace(/\0/g, "").replace(/'/g, "''")}'::jsonb`;
+  }
+  return `'${String(val).replace(/\0/g, "").replace(/'/g, "''")}'`;
+};
+
 router.post("/", rejectOnServerless, async (req, res) => {
   try {
     const { name, type = "manual" } = req.body;
@@ -134,6 +151,7 @@ router.post("/", rejectOnServerless, async (req, res) => {
       fs.default.mkdirSync(backupDir, { recursive: true });
 
     let backupRecord = null;
+    let pgDumpError = null;
 
     // Strategy 1: Try pg_dump (preferred - produces binary dump)
     try {
@@ -176,16 +194,20 @@ router.post("/", rejectOnServerless, async (req, res) => {
         completedAt: new Date().toISOString(),
       });
 
+      Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
+        () => {},
+      );
+
       return res.status(201).json({
         success: true,
         data: backupRecord,
         message: `Database backup created successfully (${(stats.size / 1024 / 1024).toFixed(2)} MB)`,
       });
-    } catch (pgDumpError) {
+    } catch (err) {
+      pgDumpError = err;
       logger.warn(
-        `[Backups] pg_dump failed, falling back to SQL export: ${pgDumpError.message}`,
+        `[Backups] pg_dump failed, falling back to SQL export: ${err.message}`,
       );
-      global.pgDumpError = pgDumpError;
     }
 
     // Strategy 2: SQL export fallback (when pg_dump is unavailable)
@@ -266,16 +288,7 @@ router.post("/", rejectOnServerless, async (req, res) => {
 
           for (const row of rows) {
             const columns = Object.keys(row);
-            const values = columns.map((col) => {
-              const val = row[col];
-              if (val === null || val === undefined) return "NULL";
-              if (typeof val === "number") return String(val);
-              if (typeof val === "boolean") return val ? "true" : "false";
-              if (val instanceof Date) return `'${val.toISOString()}'`;
-              if (Array.isArray(val))
-                return `'${JSON.stringify(val).replace(/'/g, "''")}'::jsonb`;
-              return `'${String(val).replace(/'/g, "''")}'`;
-            });
+            const values = columns.map((col) => serializeSqlValue(row[col]));
 
             const colList = columns.map((c) => `"${c}"`).join(", ");
             const valList = values.join(", ");
@@ -317,6 +330,10 @@ router.post("/", rejectOnServerless, async (req, res) => {
         note: "SQL export fallback (pg_dump unavailable)",
       });
 
+      Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
+        () => {},
+      );
+
       return res.status(201).json({
         success: true,
         data: backupRecord,
@@ -326,7 +343,7 @@ router.post("/", rejectOnServerless, async (req, res) => {
     } catch (sqlError) {
       logger.error(`[Backups] SQL export also failed: ${sqlError.message}`);
       throw new Error(
-        `Backup failed: pg_dump error (${global.pgDumpError?.message || "unknown"}), SQL export error (${sqlError.message})`,
+        `Backup failed: pg_dump error (${pgDumpError?.message || "unknown"}), SQL export error (${sqlError.message})`,
       );
     }
   } catch (error) {
@@ -369,6 +386,9 @@ router.delete("/:id", rejectOnServerless, admin, async (req, res) => {
         .status(404)
         .json({ success: false, message: "Backup not found" });
     }
+    Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
+      () => {},
+    );
     res.json({
       success: true,
       message: "Backup and file deleted successfully",
@@ -562,6 +582,10 @@ router.post("/trigger", rejectOnServerless, admin, async (req, res) => {
       createdAt: new Date().toISOString(),
       completedAt: new Date().toISOString(),
     });
+
+    Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
+      () => {},
+    );
 
     res.status(201).json({
       success: true,

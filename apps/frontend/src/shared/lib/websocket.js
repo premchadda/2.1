@@ -92,13 +92,13 @@ export const initWebSocket = ({
     });
 
     if (onReconnect) {
-      socket.on("reconnect", (attemptNumber) => {
+      socket.io.on("reconnect", (attemptNumber) => {
         onReconnect(attemptNumber);
       });
     }
 
     if (onReconnectError) {
-      socket.on("reconnect_error", (err) => {
+      socket.io.on("reconnect_error", (err) => {
         if (import.meta.env.DEV)
           logger.warn("[WebSocket] Reconnection error:", err.message);
         onReconnectError(err);

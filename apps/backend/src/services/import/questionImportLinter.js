@@ -98,12 +98,20 @@ export function lintQuestionImport(
   existingQuestions = [],
   { similarityThreshold = 0.85 } = {},
 ) {
+  const safeQuestions = Array.isArray(questions) ? questions : [];
+  const threshold = Number.isFinite(similarityThreshold)
+    ? Math.max(0, Math.min(1, similarityThreshold))
+    : 0.85;
+
   const duplicateStems = [];
   const validationErrors = [];
   const linterWarnings = [];
 
   const seenBatchStems = []; // Array of { norm, original, row, len, bigrams }
-  const existingStems = (existingQuestions || []).map((eq) => {
+  const existingStems = (
+    Array.isArray(existingQuestions) ? existingQuestions : []
+  ).map((rawEq) => {
+    const eq = rawEq || {};
     const norm = normalizeStem(
       eq.question_text || eq.questionText || eq.text || "",
     );
@@ -118,7 +126,8 @@ export function lintQuestionImport(
 
   const validQuestions = [];
 
-  questions.forEach((q, idx) => {
+  safeQuestions.forEach((rawQ, idx) => {
+    const q = rawQ || {};
     const rowNumber = idx + 1;
     const text = String(
       q.question_text || q.questionText || q.question || "",
@@ -151,11 +160,16 @@ export function lintQuestionImport(
       hasFatalError = true;
     }
 
-    const parsedCorrect = Number(correctOpt);
-    if (
+    const isBlankOrInvalidType =
       correctOpt === null ||
       correctOpt === undefined ||
-      isNaN(parsedCorrect) ||
+      typeof correctOpt === "boolean" ||
+      Array.isArray(correctOpt) ||
+      (typeof correctOpt === "string" && correctOpt.trim() === "");
+    const parsedCorrect = Number(correctOpt);
+    if (
+      isBlankOrInvalidType ||
+      !Number.isInteger(parsedCorrect) ||
       parsedCorrect < 0 ||
       parsedCorrect >= options.length
     ) {
@@ -192,8 +206,12 @@ export function lintQuestionImport(
       });
     }
 
-    const marks = Number(q.marks);
-    if (!isNaN(marks) && (marks <= 0 || marks > 20)) {
+    const hasMarks =
+      q.marks !== null &&
+      q.marks !== undefined &&
+      String(q.marks).trim() !== "";
+    const marks = hasMarks ? Number(q.marks) : NaN;
+    if (Number.isFinite(marks) && (marks <= 0 || marks > 20)) {
       linterWarnings.push({
         row: rowNumber,
         field: "marks",
@@ -230,8 +248,8 @@ export function lintQuestionImport(
           break;
         }
 
-        const sim = compareStemEntries(currStem, seen, similarityThreshold);
-        if (sim >= similarityThreshold) {
+        const sim = compareStemEntries(currStem, seen, threshold);
+        if (sim >= threshold) {
           duplicateStems.push({
             row: rowNumber,
             type: "near_duplicate",
@@ -262,12 +280,8 @@ export function lintQuestionImport(
             break;
           }
 
-          const sim = compareStemEntries(
-            currStem,
-            existing,
-            similarityThreshold,
-          );
-          if (sim >= similarityThreshold) {
+          const sim = compareStemEntries(currStem, existing, threshold);
+          if (sim >= threshold) {
             duplicateStems.push({
               row: rowNumber,
               type: "near_duplicate",
@@ -299,7 +313,7 @@ export function lintQuestionImport(
   return {
     valid: validationErrors.length === 0 && duplicateStems.length === 0,
     summary: {
-      totalSubmitted: questions.length,
+      totalSubmitted: safeQuestions.length,
       readyToImport: validQuestions.length,
       duplicateCount: duplicateStems.length,
       errorCount: validationErrors.length,
@@ -349,18 +363,26 @@ export async function lintQuestionImportAsync(
   existingQuestions = [],
   { similarityThreshold = 0.85 } = {},
 ) {
-  if (questions.length <= 50) {
-    return lintQuestionImport(questions, existingQuestions, {
+  const safeQuestions = Array.isArray(questions) ? questions : [];
+  if (safeQuestions.length <= 50) {
+    return lintQuestionImport(safeQuestions, existingQuestions, {
       similarityThreshold,
     });
   }
+
+  const threshold = Number.isFinite(similarityThreshold)
+    ? Math.max(0, Math.min(1, similarityThreshold))
+    : 0.85;
 
   const duplicateStems = [];
   const validationErrors = [];
   const linterWarnings = [];
 
   const seenBatchStems = [];
-  const existingStems = (existingQuestions || []).map((eq) => {
+  const existingStems = (
+    Array.isArray(existingQuestions) ? existingQuestions : []
+  ).map((rawEq) => {
+    const eq = rawEq || {};
     const norm = normalizeStem(
       eq.question_text || eq.questionText || eq.text || "",
     );
@@ -376,12 +398,12 @@ export async function lintQuestionImportAsync(
   const validQuestions = [];
   const CHUNK_SIZE = 50;
 
-  for (let idx = 0; idx < questions.length; idx++) {
+  for (let idx = 0; idx < safeQuestions.length; idx++) {
     if (idx > 0 && idx % CHUNK_SIZE === 0) {
       await new Promise((resolve) => setImmediate(resolve));
     }
 
-    const q = questions[idx];
+    const q = safeQuestions[idx] || {};
     const rowNumber = idx + 1;
     const text = String(
       q.question_text || q.questionText || q.question || "",
@@ -414,11 +436,16 @@ export async function lintQuestionImportAsync(
       hasFatalError = true;
     }
 
-    const parsedCorrect = Number(correctOpt);
-    if (
+    const isBlankOrInvalidType =
       correctOpt === null ||
       correctOpt === undefined ||
-      isNaN(parsedCorrect) ||
+      typeof correctOpt === "boolean" ||
+      Array.isArray(correctOpt) ||
+      (typeof correctOpt === "string" && correctOpt.trim() === "");
+    const parsedCorrect = Number(correctOpt);
+    if (
+      isBlankOrInvalidType ||
+      !Number.isInteger(parsedCorrect) ||
       parsedCorrect < 0 ||
       parsedCorrect >= options.length
     ) {
@@ -454,8 +481,12 @@ export async function lintQuestionImportAsync(
       });
     }
 
-    const marks = Number(q.marks);
-    if (!isNaN(marks) && (marks <= 0 || marks > 20)) {
+    const hasMarks =
+      q.marks !== null &&
+      q.marks !== undefined &&
+      String(q.marks).trim() !== "";
+    const marks = hasMarks ? Number(q.marks) : NaN;
+    if (Number.isFinite(marks) && (marks <= 0 || marks > 20)) {
       linterWarnings.push({
         row: rowNumber,
         field: "marks",
@@ -491,8 +522,8 @@ export async function lintQuestionImportAsync(
           break;
         }
 
-        const sim = compareStemEntries(currStem, seen, similarityThreshold);
-        if (sim >= similarityThreshold) {
+        const sim = compareStemEntries(currStem, seen, threshold);
+        if (sim >= threshold) {
           duplicateStems.push({
             row: rowNumber,
             type: "near_duplicate",
@@ -522,12 +553,8 @@ export async function lintQuestionImportAsync(
             break;
           }
 
-          const sim = compareStemEntries(
-            currStem,
-            existing,
-            similarityThreshold,
-          );
-          if (sim >= similarityThreshold) {
+          const sim = compareStemEntries(currStem, existing, threshold);
+          if (sim >= threshold) {
             duplicateStems.push({
               row: rowNumber,
               type: "near_duplicate",
@@ -559,7 +586,7 @@ export async function lintQuestionImportAsync(
   return {
     valid: validationErrors.length === 0 && duplicateStems.length === 0,
     summary: {
-      totalSubmitted: questions.length,
+      totalSubmitted: safeQuestions.length,
       readyToImport: validQuestions.length,
       duplicateCount: duplicateStems.length,
       errorCount: validationErrors.length,

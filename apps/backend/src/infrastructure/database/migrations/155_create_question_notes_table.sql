@@ -1,6 +1,8 @@
 -- Migration 155: Create question_notes table for student note-taking
 -- F6: Adds persistent user-scoped notes for question reviews and practice
 
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS public.question_notes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,

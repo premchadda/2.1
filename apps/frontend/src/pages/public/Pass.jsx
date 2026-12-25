@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useLocation } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Helmet } from "react-helmet-async";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { AnimatedHero } from "../../shared/components";
@@ -48,7 +49,8 @@ import { getPlanSavingsPercent } from "../../shared/utils/pass-helpers.js";
 import { getErrorMessage, getErrorStatus } from "../../shared/lib/apiClient.js";
 
 function Pass() {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, refreshUser } = useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -177,6 +179,12 @@ function Pass() {
     }
   };
 
+  const handleSelectPlan = (planId) => {
+    if (planId === selectedPlanId) return;
+    setSelectedPlanId(planId);
+    setAppliedCoupon(null);
+  };
+
   const openUpgradeModal = (planId = "pro-yearly") => {
     if (!isAuthenticated) {
       navigate(
@@ -284,12 +292,23 @@ function Pass() {
             `🎉 Welcome to Pro Pass! ${currentPlan.name} is now active.`,
           );
           // Purchase path: dashboard entitlements are now stale — invalidate
-          // the in-memory dashboard cache before reloading.
+          // client caches and refresh the authenticated user profile in place.
           clearDashboardCache();
           setPlanModalOpen(false);
-          setTimeout(() => {
-            window.location.reload();
-          }, 1000);
+          try {
+            if (typeof refreshUser === "function") {
+              await refreshUser();
+            }
+          } catch (refreshErr) {
+            logger.warn(
+              "Failed to refresh user after upgrade:",
+              refreshErr?.message,
+            );
+          }
+          queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+          queryClient.invalidateQueries({ queryKey: ["user-attempts"] });
+          queryClient.invalidateQueries({ queryKey: ["subscription"] });
+          void fetchPlans(true);
         } else {
           toast.error(
             verifyRes.data?.message ||
@@ -398,9 +417,9 @@ function Pass() {
         msg.toLowerCase().includes("disabled")
       ) {
         toast(
-          "🚀 Online payment gateway is launching soon! You have been added to our VIP early-access priority list.",
+          "Online payments are temporarily unavailable. Please try again later or contact support.",
           {
-            icon: "✨",
+            icon: "ℹ️",
             duration: 5000,
           },
         );
@@ -1204,7 +1223,7 @@ function Pass() {
                     plans.map((plan) => (
                       <div
                         key={plan.id}
-                        onClick={() => setSelectedPlanId(plan.id)}
+                        onClick={() => handleSelectPlan(plan.id)}
                         // Decorative wrapper only: this card already contains a
                         // real radio input and a real "Select <plan>" button,
                         // both of which are keyboard reachable. Wrapping them in
@@ -1236,7 +1255,7 @@ function Pass() {
                               type="radio"
                               name="plan_choice"
                               checked={selectedPlanId === plan.id}
-                              onChange={() => setSelectedPlanId(plan.id)}
+                              onChange={() => handleSelectPlan(plan.id)}
                               className="w-4 h-4 text-purple-600 focus:ring-purple-500"
                             />
                           </div>
@@ -1281,7 +1300,7 @@ function Pass() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setSelectedPlanId(plan.id)}
+                          onClick={() => handleSelectPlan(plan.id)}
                           aria-pressed={selectedPlanId === plan.id}
                           className="mt-3 w-full py-1.5 sm:py-2 text-xs font-bold rounded-lg sm:rounded-xl bg-purple-600 text-white transition-all flex items-center justify-center gap-1.5"
                         >
@@ -1350,8 +1369,16 @@ function Pass() {
                           type="button"
                           onClick={() => {
                             if (navigator.clipboard?.writeText) {
-                              navigator.clipboard.writeText(appliedCoupon.code);
-                              toast.success("Coupon code copied to clipboard");
+                              navigator.clipboard
+                                .writeText(appliedCoupon.code)
+                                .then(() =>
+                                  toast.success(
+                                    "Coupon code copied to clipboard",
+                                  ),
+                                )
+                                .catch(() =>
+                                  toast.error("Failed to copy coupon code"),
+                                );
                             }
                           }}
                           aria-label="Copy coupon code"

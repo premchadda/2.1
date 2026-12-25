@@ -36,7 +36,10 @@
     }
     /* Override excessive padding that wastes 320px width (including audit flagged p-14,24,32) */
     .p-12, .md\:p-12, .p-14, .p-16, .md\:p-16, .p-20, .p-24, .p-32,
-    .px-12, .py-12, .pt-12, .pb-12, .px-16, .py-16, .m-12, .m-16, .m-24, .m-32 {
+    .px-12, .py-12, .pt-12, .pb-12, .px-16, .py-16 {
+        padding: 0 !important;
+    }
+    .m-12, .m-16, .m-24, .m-32 {
         margin: 0 !important;
     }
     .p-8, .px-8, .py-8 { padding: 1rem !important; }
@@ -44,7 +47,10 @@
         gap: 1rem !important;
     }
     /* Also handle responsive variants like sm:p-12 etc at narrow widths */
-    [class*="p-12"], [class*="p-16"], [class*="p-20"], [class*="gap-12"] {
+    [class*="p-12"], [class*="p-16"], [class*="p-20"] {
+        padding: 1rem !important;
+    }
+    [class*="gap-12"] {
         gap: 1rem !important;
     }
 }

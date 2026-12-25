@@ -100,7 +100,7 @@ export const getLiveTestCandidates = async (liveTestId, options = {}) => {
           .slice(-25)
           .reverse(),
         flagReason: row.flag_reason || null,
-        isExamPaused: row.status === "PAUSED",
+        isExamPaused: String(row.status || "").toLowerCase() === "paused",
       });
     }
   }
@@ -165,11 +165,11 @@ export const executeProctorIntervention = async (
 
   let newStatus = attempt.status;
   if (action === PROCTOR_ACTIONS.PAUSE_EXAM) {
-    newStatus = "PAUSED";
+    newStatus = "paused";
   } else if (action === PROCTOR_ACTIONS.RESUME_EXAM) {
-    newStatus = "IN_PROGRESS";
+    newStatus = "in_progress";
   } else if (action === PROCTOR_ACTIONS.FORCE_SUBMIT) {
-    newStatus = "SUBMITTED";
+    newStatus = "submitted";
   }
 
   // 3. Persist update into PostgreSQL

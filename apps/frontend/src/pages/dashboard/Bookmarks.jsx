@@ -534,7 +534,7 @@ export default function Bookmarks() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search saved questions..."
-                    className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl pl-7 sm:pl-9 pr-2 sm:pr-4 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:border-indigo-500 transition"
+                    className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl pl-7 sm:pl-9 pr-2 sm:pr-4 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 transition"
                   />
                   {searchQuery && (
                     <button
@@ -552,7 +552,7 @@ export default function Bookmarks() {
                     aria-label="Subject"
                     value={selectedSubject}
                     onChange={(e) => setSelectedSubject(e.target.value)}
-                    className="shrink-0 w-auto max-w-[85px] sm:max-w-[170px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 cursor-pointer"
+                    className="shrink-0 w-auto max-w-[85px] sm:max-w-[170px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 cursor-pointer"
                     title="Filter by Subject"
                   >
                     <option value="all">
@@ -571,7 +571,7 @@ export default function Bookmarks() {
                   aria-label="Difficulty"
                   value={selectedDifficulty}
                   onChange={(e) => setSelectedDifficulty(e.target.value)}
-                  className="shrink-0 w-auto max-w-[75px] sm:max-w-[130px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 cursor-pointer"
+                  className="shrink-0 w-auto max-w-[75px] sm:max-w-[130px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 cursor-pointer"
                   title="Filter by Difficulty"
                 >
                   <option value="all">All Diff</option>

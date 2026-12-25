@@ -69,13 +69,16 @@ export const useWebSocket = (enabled = true, optionsOrUrl = null) => {
 
     setIsConnected(Boolean(socket.connected));
 
-    const handleConnect = () => setIsConnected(true);
+    let errorCount = 0;
+    const handleConnect = () => {
+      errorCount = 0;
+      setIsConnected(true);
+    };
     const handleDisconnect = () => setIsConnected(false);
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
 
-    let errorCount = 0;
     const handleConnectError = (error) => {
       errorCount++;
       if (errorCount <= 3 && import.meta.env.DEV) {

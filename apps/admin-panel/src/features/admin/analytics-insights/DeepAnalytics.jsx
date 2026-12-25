@@ -253,8 +253,8 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
           ),
           drop_off_rate: Number(
             (
-              ((Math.max(f.enrolled, 1) - (f.attempted_test || 0)) /
-                Math.max(f.enrolled, 1)) *
+              ((Math.max(f.enrolled || 0, 1) - (f.attempted_test || 0)) /
+                Math.max(f.enrolled || 0, 1)) *
               100
             ).toFixed(1),
           ),
@@ -269,8 +269,8 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
           ),
           drop_off_rate: Number(
             (
-              ((Math.max(f.attempted_test, 1) - (f.completed_test || 0)) /
-                Math.max(f.attempted_test, 1)) *
+              ((Math.max(f.attempted_test || 0, 1) - (f.completed_test || 0)) /
+                Math.max(f.attempted_test || 0, 1)) *
               100
             ).toFixed(1),
           ),
@@ -348,33 +348,62 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
 
   // Export CSV
   const handleExportCSV = () => {
-    let csv = `Deep Analytics Export - ${activeTab.toUpperCase()} - ${new Date().toISOString().slice(0, 10)}\n\n`;
+    const csvCell = (val) => {
+      const raw = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csvRow = (cells) => cells.map(csvCell).join(",") + "\n";
+
+    let csv =
+      csvRow([
+        `Deep Analytics Export - ${activeTab.toUpperCase()} - ${new Date().toISOString().slice(0, 10)}`,
+      ]) + "\n";
     if (activeTab === "funnel") {
-      csv += "Stage,Count,Conversion Rate %,Drop Off %\n";
+      csv += csvRow(["Stage", "Count", "Conversion Rate %", "Drop Off %"]);
       funnelStages.forEach((s) => {
-        csv += `"${s.name}",${s.count},${s.conversion_rate},${s.drop_off_rate}\n`;
+        csv += csvRow([s.name, s.count, s.conversion_rate, s.drop_off_rate]);
       });
     } else if (activeTab === "scores") {
-      csv +=
-        "User ID,Name,Email,Tier,Engagement Score,Tests Completed,Avg Score,Bookmarks,Enrollments\n";
+      csv += csvRow([
+        "User ID",
+        "Name",
+        "Email",
+        "Tier",
+        "Engagement Score",
+        "Tests Completed",
+        "Avg Score",
+        "Bookmarks",
+        "Enrollments",
+      ]);
       candidateScores.forEach((u) => {
-        csv += `${u.id},"${(u.name || "").replace(/"/g, '""')}","${u.email}",${u.engagementLevel},${u.engagementScore},${u.testsCompleted},${u.avgScore},${u.bookmarks || 0},${u.enrollments || 0}\n`;
+        csv += csvRow([
+          u.id,
+          u.name || "",
+          u.email || "",
+          u.engagementLevel,
+          u.engagementScore,
+          u.testsCompleted,
+          u.avgScore,
+          u.bookmarks || 0,
+          u.enrollments || 0,
+        ]);
       });
     } else if (activeTab === "engagement") {
-      csv += "Date,Daily Active Users\n";
+      csv += csvRow(["Date", "Daily Active Users"]);
       const dau = engagementData?.trends?.daily_active_users || [];
       dau.forEach((d) => {
-        csv += `${d.date},${d.count}\n`;
+        csv += csvRow([d.date, d.count]);
       });
     } else if (activeTab === "diagnostics") {
-      csv += "Section,Metric,Value\n";
+      csv += csvRow(["Section", "Metric", "Value"]);
       for (const [section, values] of Object.entries(diagnostics)) {
         for (const [name, value] of Object.entries(values)) {
-          csv += `${section},${name},${value ?? ""}\n`;
+          csv += csvRow([section, name, value ?? ""]);
         }
       }
     } else {
-      csv += "Cohort,Size,P1,P2,P3,P4,P5,P6\n";
+      csv += csvRow(["Cohort", "Size", "P1", "P2", "P3", "P4", "P5", "P6"]);
       cohorts.forEach((c) => {
         const rates = [0, 1, 2, 3, 4, 5].map(
           (i) =>
@@ -382,11 +411,17 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
             c.retention?.[`m${i}`]?.retentionRate ??
             "N/A",
         );
-        csv += `"${c.cohort_period || c.cohortMonth}",${c.user_count || c.cohortSize},${rates.join(",")}\n`;
+        csv += csvRow([
+          c.cohort_period || c.cohortMonth,
+          c.user_count || c.cohortSize,
+          ...rates,
+        ]);
       });
     }
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

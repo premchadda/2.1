@@ -19,7 +19,8 @@ export const ERROR_CATEGORIES = {
 const SPIKE_WINDOW_MS = 60_000; // 1 minute
 const SPIKE_THRESHOLD = 10; // 10 occurrences / min
 
-// In-memory cluster store
+// In-memory cluster store (bounded LRU to prevent unbounded growth)
+const MAX_ERROR_CLUSTERS = 5000;
 const errorClusters = new Map();
 
 /**
@@ -165,6 +166,9 @@ export function ingestErrorLog(rawLog = {}) {
   let cluster = errorClusters.get(fingerprint);
 
   if (!cluster) {
+    if (errorClusters.size >= MAX_ERROR_CLUSTERS) {
+      errorClusters.delete(errorClusters.keys().next().value);
+    }
     cluster = {
       fingerprint,
       category,
@@ -183,8 +187,11 @@ export function ingestErrorLog(rawLog = {}) {
       alertTriggered: false,
       alertReason: null,
     };
-    errorClusters.set(fingerprint, cluster);
+  } else {
+    // Refresh insertion order for LRU eviction
+    errorClusters.delete(fingerprint);
   }
+  errorClusters.set(fingerprint, cluster);
 
   // Update cluster stats
   cluster.occurrenceCount += 1;

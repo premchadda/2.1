@@ -5,12 +5,17 @@
 
 import { describe, test, expect } from "../../harness/testContext.js";
 import { apiClient } from "../../harness/apiClient.js";
+import { registerCsrfForToken } from "../../harness/authFixture.js";
 
 describe("Tier 2 - Feature F7: Notes IDOR, Security & Validation Boundaries", () => {
   test("T2.F7.01: Cross-user IDOR access isolation (User B cannot update User A's note)", async () => {
-    const attackerClient = apiClient.asStudent({
+    const baseAttackerClient = apiClient.asStudent({
       id: 9999,
       email: "attacker@test.com",
+    });
+    const csrfToken = await registerCsrfForToken(baseAttackerClient.token);
+    const attackerClient = baseAttackerClient.withHeaders({
+      "x-csrf-token": csrfToken,
     });
 
     // Test invalid note ID format
@@ -20,8 +25,8 @@ describe("Tier 2 - Feature F7: Notes IDOR, Security & Validation Boundaries", ()
     expect(badFormatRes.status).toBe(400);
     expect(badFormatRes.body.message).toContain("Invalid note ID format");
 
-    // Test IDOR against a non-owned valid UUID note
-    const validUuid = "00000000-0000-0000-0000-000000000001";
+    // Test IDOR against a non-owned valid UUID (v4) note
+    const validUuid = "00000000-0000-4000-8000-000000000001";
     const idorRes = await attackerClient.put(`/api/notes/${validUuid}`, {
       noteText: "Attacker overwriting User A note",
     });

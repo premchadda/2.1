@@ -18,6 +18,15 @@ const WHITELIST_PATH_PATTERNS = [
   /^\/favicon\.ico$/,
 ];
 
+const MAINTENANCE_CACHE_TTL_MS = 5000;
+let cachedMaintenance = null;
+let cachedMaintenanceAt = 0;
+
+export const invalidateMaintenanceCache = () => {
+  cachedMaintenance = null;
+  cachedMaintenanceAt = 0;
+};
+
 /**
  * Maintenance mode middleware for the backend API.
  * When maintenance mode is toggled on in admin settings:
@@ -34,8 +43,14 @@ export const maintenanceMiddleware = async (req, res, next) => {
   }
 
   try {
-    const publicSettings = await getPublicSettings({ strict: true });
-    const maintenance = publicSettings.maintenance || {};
+    const now = Date.now();
+    let maintenance = cachedMaintenance;
+    if (!maintenance || now - cachedMaintenanceAt > MAINTENANCE_CACHE_TTL_MS) {
+      const publicSettings = await getPublicSettings({ strict: true });
+      maintenance = publicSettings.maintenance || {};
+      cachedMaintenance = maintenance;
+      cachedMaintenanceAt = now;
+    }
 
     if (!maintenance.enabled) {
       return next();

@@ -65,7 +65,7 @@ export default function ChapterPageModal({
           className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col"
           onClick={(event) => event.stopPropagation()}
         >
-          <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-emerald-50 to-indigo-50 flex items-start justify-between gap-4">
+          <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-emerald-50 to-indigo-50 dark:from-emerald-950/50 dark:to-indigo-950/50 flex items-start justify-between gap-4">
             <div>
               <p className="text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400 font-semibold">
                 {chapterView.subject?.name || "Subject"}
@@ -128,7 +128,7 @@ export default function ChapterPageModal({
                               selectedSubtopicId: "",
                             }))
                           }
-                          className={`w-full text-left px-2 py-1.5 rounded-md text-sm flex items-center justify-between gap-2 ${isTopicSelected ? "bg-amber-50 text-amber-900 font-semibold" : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"}`}
+                          className={`w-full text-left px-2 py-1.5 rounded-md text-sm flex items-center justify-between gap-2 ${isTopicSelected ? "bg-amber-50 dark:bg-amber-900/30 text-amber-900 dark:text-amber-200 font-semibold" : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"}`}
                         >
                           <span className="flex items-center gap-2 min-w-0">
                             <span>{getLevelEmoji("topics")}</span>
@@ -167,7 +167,7 @@ export default function ChapterPageModal({
                                           : subtopicId,
                                       }))
                                     }
-                                    className={`w-full text-left px-2 py-1 rounded-md text-xs flex items-center gap-2 ${isSubtopicSelected ? "bg-purple-50 text-purple-900 font-semibold" : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"}`}
+                                    className={`w-full text-left px-2 py-1 rounded-md text-xs flex items-center gap-2 ${isSubtopicSelected ? "bg-purple-50 dark:bg-purple-900/30 text-purple-900 dark:text-purple-200 font-semibold" : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900"}`}
                                   >
                                     <span>{getLevelEmoji("subtopics")}</span>
                                     <span className="truncate">
@@ -189,20 +189,20 @@ export default function ChapterPageModal({
             <section className="flex flex-col min-h-0">
               <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
                 <div className="flex flex-wrap gap-2 text-xs mb-3">
-                  <span className="px-2 py-1 rounded-full bg-emerald-50 border border-emerald-100 text-emerald-800">
+                  <span className="px-2 py-1 rounded-full bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
                     Chapter:{" "}
                     {chapterView.chapter?.title ||
                       chapterView.chapter?.name ||
                       "N/A"}
                   </span>
                   {selectedChapterTopic && (
-                    <span className="px-2 py-1 rounded-full bg-amber-50 dark:bg-amber-900/20 border border-amber-100 text-amber-800">
+                    <span className="px-2 py-1 rounded-full bg-amber-50 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800 text-amber-800 dark:text-amber-300">
                       Topic:{" "}
                       {selectedChapterTopic.name || selectedChapterTopic.title}
                     </span>
                   )}
                   {selectedChapterSubtopic && (
-                    <span className="px-2 py-1 rounded-full bg-purple-50 border border-purple-100 text-purple-800">
+                    <span className="px-2 py-1 rounded-full bg-purple-50 dark:bg-purple-900/20 border border-purple-100 dark:border-purple-800 text-purple-800 dark:text-purple-300">
                       Subtopic:{" "}
                       {selectedChapterSubtopic.name ||
                         selectedChapterSubtopic.title}
@@ -229,7 +229,7 @@ export default function ChapterPageModal({
                         <Icon className="w-4 h-4" />
                         {tab.label}
                         <span
-                          className={`text-[11px] px-1.5 py-0.5 rounded-full ${isActive ? "bg-white dark:bg-gray-800/20 text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400"}`}
+                          className={`text-[11px] px-1.5 py-0.5 rounded-full ${isActive ? "bg-white/20 text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-400"}`}
                         >
                           {getChapterTabCount(tab.id)}
                         </span>
@@ -340,7 +340,7 @@ export default function ChapterPageModal({
                                     reorderChapterResource("up", item, index);
                                   }}
                                   disabled={index === 0}
-                                  className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 transition-colors ${index === 0 ? "text-gray-200 cursor-not-allowed" : "text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:text-indigo-400"}`}
+                                  className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 transition-colors ${index === 0 ? "text-gray-300 dark:text-gray-600 cursor-not-allowed" : "text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:text-indigo-400"}`}
                                   title="Move Up"
                                 >
                                   <ArrowUp className="w-4 h-4" />
@@ -354,7 +354,7 @@ export default function ChapterPageModal({
                                   disabled={
                                     index === chapterActiveItems.length - 1
                                   }
-                                  className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 transition-colors ${index === chapterActiveItems.length - 1 ? "text-gray-200 cursor-not-allowed" : "text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:text-indigo-400"}`}
+                                  className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 transition-colors ${index === chapterActiveItems.length - 1 ? "text-gray-300 dark:text-gray-600 cursor-not-allowed" : "text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:text-indigo-400"}`}
                                   title="Move Down"
                                 >
                                   <ArrowDown className="w-4 h-4" />

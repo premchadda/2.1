@@ -94,6 +94,9 @@ if (process.env.NODE_ENV === 'production') {
   } else if (!process.env.PG_SSL_REJECT_UNAUTHORIZED) {
     warnings.push('PG_SSL_REJECT_UNAUTHORIZED is not explicitly set; defaulting to true in production')
   }
+  if (!process.env.TRUST_PROXY_CIDRS) {
+    warnings.push('TRUST_PROXY_CIDRS is not set in production; defaulting Express trust proxy to private subnets (loopback, linklocal, uniquelocal)')
+  }
 }
 
 // Check recommended vars

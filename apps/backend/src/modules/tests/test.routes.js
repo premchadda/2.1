@@ -2040,6 +2040,10 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         // Dispatch after commit without holding the start response on Redis/outbox RTT.
         void publishEvent("test_started", startEventPayload);
       }
+      Promise.allSettled([
+        invalidateResponseCache("user-attempts"),
+        invalidateResponseCache("user-incomplete-attempts"),
+      ]).catch(() => {});
 
       const currentAttemptNo =
         attempt.attemptNumber || attempt.attempt_number || 1;
@@ -3245,6 +3249,9 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     }
     await settle(true);
     req.assessmentTrace?.mark("writeAndCommitMs");
+    Promise.allSettled([invalidateResponseCache("user-attempts")]).catch(
+      () => {},
+    );
 
     const responseNow = new Date();
     res.json({
@@ -4219,6 +4226,19 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
     // "Result" CTA instead of "Start Now"). The frontend calls refreshUser()
     // right after submit; without this it would serve the stale 120s cache.
     invalidateResponseCache("auth-me").catch(() => {});
+    Promise.allSettled([
+      invalidateResponseCache("smart-revision-due"),
+      invalidateResponseCache("test-result"),
+      invalidateResponseCache("test-result-attempt"),
+      invalidateResponseCache("user-attempts"),
+      invalidateResponseCache("user-incomplete-attempts"),
+      invalidateResponseCache("intelligence-top-performers"),
+      invalidateResponseCache("intelligence-weak-topics"),
+      invalidateResponseCache("intelligence-recommendations"),
+      invalidateResponseCache("intelligence-streak"),
+      invalidateResponseCache("admin-analytics-cohort"),
+      invalidateResponseCache("admin-analytics-engagement"),
+    ]).catch(() => {});
 
     // Dispatch post-commit side effects without holding the HTTP response open
     // on remote Redis/BullMQ RTT or synchronous fallback recomputations.

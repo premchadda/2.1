@@ -1,4 +1,6 @@
 -- Migration 180: group_messages soft-delete pair + missing FK supporting indexes
+SET LOCAL lock_timeout = '5s';
+
 -- group_messages already carries is_deleted; add the matching deleted_at timestamp.
 ALTER TABLE public.group_messages ADD COLUMN IF NOT EXISTS deleted_at timestamp with time zone;
 

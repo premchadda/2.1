@@ -23,7 +23,7 @@ export const config = {
   options: {
     noConnectionReuse: false,
     userAgent: "TrstprepLoadTest/1.0",
-    insecureSkipTLSVerify: true,
+    insecureSkipTLSVerify: __ENV.INSECURE_TLS === "true",
     batchPerHost: 6,
     httpDebug: __ENV.HTTP_DEBUG || "",
   },

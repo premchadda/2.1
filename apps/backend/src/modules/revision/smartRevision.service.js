@@ -126,12 +126,8 @@ Create a ${options.days || 14}-day revision plan that:
   async getWrongQuestions(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           wq.id,
           wq.question_id,
@@ -148,13 +144,10 @@ Create a ${options.days || 14}-day revision plan that:
         WHERE wq.user_id = $1
         ORDER BY wq.wrong_count DESC, wq.last_seen_at DESC
       `,
-        [userId],
-      );
+      [userId],
+    );
 
-      return result.rows;
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows;
   },
 
   /**
@@ -180,51 +173,44 @@ Create a ${options.days || 14}-day revision plan that:
   async addToRevisionQueue(userId, questionId, priority = "medium") {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const priorityMap = { low: 0, medium: 1, high: 2 };
+    const priorityInt =
+      priorityMap[priority] !== undefined ? priorityMap[priority] : 1;
 
-    try {
-      client = await pool.connect();
-      const priorityMap = { low: 0, medium: 1, high: 2 };
-      const priorityInt =
-        priorityMap[priority] !== undefined ? priorityMap[priority] : 1;
+    // Check if already in queue
+    const existing = await pool.query(
+      `SELECT id FROM revision_queue WHERE user_id = $1 AND question_id = $2`,
+      [userId, questionId],
+    );
 
-      // Check if already in queue
-      const existing = await client.query(
-        `SELECT id FROM revision_queue WHERE user_id = $1 AND question_id = $2`,
-        [userId, questionId],
+    if (existing.rows.length > 0) {
+      // Update priority
+      await pool.query(
+        `UPDATE revision_queue SET priority = $1, updated_at = NOW()
+         WHERE user_id = $2 AND question_id = $3`,
+        [priorityInt, userId, questionId],
       );
-
-      if (existing.rows.length > 0) {
-        // Update priority
-        await client.query(
-          `UPDATE revision_queue SET priority = $1, updated_at = NOW()
-           WHERE user_id = $2 AND question_id = $3`,
-          [priorityInt, userId, questionId],
-        );
-        return { action: "updated", priority };
-      }
-
-      // Calculate next review time based on priority
-      const intervals = {
-        high: 1, // 1 day
-        medium: 3, // 3 days
-        low: 7, // 7 days
-      };
-
-      const nextReview = new Date();
-      const daysInterval = intervals[priority] || 3;
-      nextReview.setDate(nextReview.getDate() + daysInterval);
-
-      await client.query(
-        `INSERT INTO revision_queue (user_id, question_id, priority, due_at, schedule_day, status)
-         VALUES ($1, $2, $3, $4, $5, 'pending')`,
-        [userId, questionId, priorityInt, nextReview, daysInterval],
-      );
-
-      return { action: "added", priority, nextReview };
-    } finally {
-      if (client) client.release();
+      return { action: "updated", priority };
     }
+
+    // Calculate next review time based on priority
+    const intervals = {
+      high: 1, // 1 day
+      medium: 3, // 3 days
+      low: 7, // 7 days
+    };
+
+    const nextReview = new Date();
+    const daysInterval = intervals[priority] || 3;
+    nextReview.setDate(nextReview.getDate() + daysInterval);
+
+    await pool.query(
+      `INSERT INTO revision_queue (user_id, question_id, priority, due_at, schedule_day, status)
+       VALUES ($1, $2, $3, $4, $5, 'pending')`,
+      [userId, questionId, priorityInt, nextReview, daysInterval],
+    );
+
+    return { action: "added", priority, nextReview };
   },
 
   /**
@@ -233,12 +219,8 @@ Create a ${options.days || 14}-day revision plan that:
   async getDueRevisions(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           id,
           question_id,
@@ -272,17 +254,14 @@ Create a ${options.days || 14}-day revision plan that:
         ) deduped
         ORDER BY priority DESC, next_review_at ASC
       `,
-        [userId],
-      );
+      [userId],
+    );
 
-      const priorityStrMap = { 0: "low", 1: "medium", 2: "high" };
-      return result.rows.map((row) => ({
-        ...row,
-        priority: priorityStrMap[row.priority] || "medium",
-      }));
-    } finally {
-      if (client) client.release();
-    }
+    const priorityStrMap = { 0: "low", 1: "medium", 2: "high" };
+    return result.rows.map((row) => ({
+      ...row,
+      priority: priorityStrMap[row.priority] || "medium",
+    }));
   },
 
   /**
@@ -291,106 +270,97 @@ Create a ${options.days || 14}-day revision plan that:
   async completeRevision(userId, questionId, remembered = true) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    // Get current revision — earliest-due pending row, so the reschedule
+    // always targets the row the user was actually shown. review_count is
+    // the dedicated column promoted out of metadata JSONB by migration 136
+    // (COALESCE-guarded for rows written before the column existed).
+    const current = await pool.query(
+      `SELECT id, user_id, question_id, priority, due_at, metadata,
+              COALESCE(review_count, (metadata->>'reviewCount')::int, 0) AS review_count
+       FROM revision_queue
+       WHERE user_id = $1 AND question_id = $2 AND status = 'pending'
+       ORDER BY due_at ASC, id ASC LIMIT 1`,
+      [userId, questionId],
+    );
 
-    try {
-      client = await pool.connect();
-      // Get current revision — earliest-due pending row, so the reschedule
-      // always targets the row the user was actually shown. review_count is
-      // the dedicated column promoted out of metadata JSONB by migration 136
-      // (COALESCE-guarded for rows written before the column existed).
-      const current = await client.query(
-        `SELECT id, user_id, question_id, priority, due_at, metadata,
-                COALESCE(review_count, (metadata->>'reviewCount')::int, 0) AS review_count
-         FROM revision_queue
-         WHERE user_id = $1 AND question_id = $2 AND status = 'pending'
-         ORDER BY due_at ASC, id ASC LIMIT 1`,
-        [userId, questionId],
-      );
-
-      if (current.rows.length === 0) {
-        return null;
-      }
-
-      const revision = current.rows[0];
-
-      // Calculate next interval based on performance
-      const intervals = {
-        high: [1, 3, 7, 14, 30],
-        medium: [3, 7, 14, 30, 60],
-        low: [7, 14, 30, 60, 120],
-      };
-
-      const priorityStrMap = { 0: "low", 1: "medium", 2: "high" };
-      const priorityStr = priorityStrMap[revision.priority] || "medium";
-      const currentInterval = intervals[priorityStr] || intervals.medium;
-
-      let metadata = {};
-      try {
-        metadata =
-          typeof revision.metadata === "string"
-            ? JSON.parse(revision.metadata)
-            : revision.metadata || {};
-      } catch {
-        metadata = {};
-      }
-      // review_count is the dedicated column (migration 136) — only fall back
-      // to the legacy metadata value when the column is somehow empty.
-      const reviewCount = Number(
-        revision.review_count ?? metadata.reviewCount ?? 0,
-      );
-
-      let nextInterval;
-      if (remembered) {
-        nextInterval =
-          currentInterval[
-            Math.min(reviewCount + 1, currentInterval.length - 1)
-          ];
-      } else {
-        nextInterval = currentInterval[0];
-      }
-
-      const nextReview = new Date();
-      nextReview.setDate(nextReview.getDate() + nextInterval);
-
-      // Clear the other pre-inserted rows (days 1/3/7/14) for this question so
-      // duplicates never resurface in the due list.
-      await client.query(
-        `UPDATE revision_queue SET
-          status = 'completed',
-          completed_at = NOW(),
-          updated_at = NOW()
-         WHERE user_id = $1 AND question_id = $2 AND status = 'pending' AND id <> $3`,
-        [userId, questionId, revision.id],
-      );
-
-      await client.query(
-        `UPDATE revision_queue SET
-          due_at = $1,
-          metadata = $2,
-          review_count = $3,
-          updated_at = NOW()
-         WHERE id = $4`,
-        [
-          nextReview,
-          JSON.stringify({
-            ...metadata,
-            lastReviewed: new Date(),
-            remembered,
-          }),
-          reviewCount + 1,
-          revision.id,
-        ],
-      );
-
-      return {
-        nextReview,
-        interval: nextInterval,
-        reviewCount: reviewCount + 1,
-      };
-    } finally {
-      if (client) client.release();
+    if (current.rows.length === 0) {
+      return null;
     }
+
+    const revision = current.rows[0];
+
+    // Calculate next interval based on performance
+    const intervals = {
+      high: [1, 3, 7, 14, 30],
+      medium: [3, 7, 14, 30, 60],
+      low: [7, 14, 30, 60, 120],
+    };
+
+    const priorityStrMap = { 0: "low", 1: "medium", 2: "high" };
+    const priorityStr = priorityStrMap[revision.priority] || "medium";
+    const currentInterval = intervals[priorityStr] || intervals.medium;
+
+    let metadata = {};
+    try {
+      metadata =
+        typeof revision.metadata === "string"
+          ? JSON.parse(revision.metadata)
+          : revision.metadata || {};
+    } catch {
+      metadata = {};
+    }
+    // review_count is the dedicated column (migration 136) — only fall back
+    // to the legacy metadata value when the column is somehow empty.
+    const reviewCount = Number(
+      revision.review_count ?? metadata.reviewCount ?? 0,
+    );
+
+    let nextInterval;
+    if (remembered) {
+      nextInterval =
+        currentInterval[Math.min(reviewCount + 1, currentInterval.length - 1)];
+    } else {
+      nextInterval = currentInterval[0];
+    }
+
+    const nextReview = new Date();
+    nextReview.setDate(nextReview.getDate() + nextInterval);
+
+    // Clear the other pre-inserted rows (days 1/3/7/14) for this question so
+    // duplicates never resurface in the due list.
+    await pool.query(
+      `UPDATE revision_queue SET
+        status = 'completed',
+        completed_at = NOW(),
+        updated_at = NOW()
+       WHERE user_id = $1 AND question_id = $2 AND status = 'pending' AND id <> $3`,
+      [userId, questionId, revision.id],
+    );
+
+    await pool.query(
+      `UPDATE revision_queue SET
+        due_at = $1,
+        metadata = $2,
+        review_count = $3,
+        updated_at = NOW()
+       WHERE id = $4`,
+      [
+        nextReview,
+        JSON.stringify({
+          ...metadata,
+          lastReviewed: new Date(),
+          remembered,
+        }),
+        reviewCount + 1,
+        revision.id,
+      ],
+    );
+
+    return {
+      nextReview,
+      interval: nextInterval,
+      reviewCount: reviewCount + 1,
+    };
   },
 
   /**
@@ -399,12 +369,8 @@ Create a ${options.days || 14}-day revision plan that:
   async getRevisionStats(userId) {
     const { pool } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
-
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         SELECT
           COUNT(*) as total_in_queue,
           COUNT(CASE WHEN due_at <= NOW() AND status = 'pending' THEN 1 END) as due_now,
@@ -414,13 +380,10 @@ Create a ${options.days || 14}-day revision plan that:
         FROM revision_queue
         WHERE user_id = $1
       `,
-        [userId],
-      );
+      [userId],
+    );
 
-      return result.rows[0];
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows[0];
   },
 
   /**
@@ -428,25 +391,44 @@ Create a ${options.days || 14}-day revision plan that:
    */
   async getMistakePracticeQuestions(
     userId,
-    { testId = null, _subjectId = null, limit = 25 } = {},
+    { testId = null, subjectId = null, limit = 25 } = {},
   ) {
     const { pool, dbHelpers } =
       await import("../../infrastructure/database/postgres-helpers.js");
-    let client;
+    const params = [userId];
+    let idx = 2;
 
-    try {
-      client = await pool.connect();
-      const params = [userId];
-      let idx = 2;
+    let testFilter = "";
+    const numTestId = Number(testId);
+    if (
+      testId !== null &&
+      testId !== "" &&
+      Number.isInteger(numTestId) &&
+      numTestId > 0
+    ) {
+      testFilter = `AND (wq.test_id = $${idx} OR wq.source_attempt_id = $${idx})`;
+      params.push(numTestId);
+      idx++;
+    }
 
-      let testFilter = "";
-      if (testId && !isNaN(Number(testId))) {
-        testFilter = `AND (wq.test_id = $${idx} OR wq.source_attempt_id = $${idx})`;
-        params.push(Number(testId));
-        idx++;
-      }
+    let subjectFilter = "";
+    const numSubjectId = Number(subjectId);
+    if (
+      subjectId !== null &&
+      subjectId !== "" &&
+      Number.isInteger(numSubjectId) &&
+      numSubjectId > 0
+    ) {
+      subjectFilter = `AND (t.subject_id = $${idx} OR q.subject = $${idx})`;
+      params.push(numSubjectId);
+      idx++;
+    }
 
-      const sql = `
+    const safeLimit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(limit, 10) || 25),
+    );
+    const sql = `
         WITH unified_mistakes AS (
           SELECT question_id, created_at FROM practice_answers WHERE user_id = $1 AND is_correct = false
           UNION
@@ -464,30 +446,27 @@ Create a ${options.days || 14}-day revision plan that:
         JOIN questions q ON d.question_id = q.id
         LEFT JOIN subject_topics t ON t.id = q.topic_id
         LEFT JOIN subjects s ON s.id = t.subject_id
-        WHERE q.is_active = true
+        WHERE q.is_active = true ${subjectFilter}
         ORDER BY d.created_at DESC
         LIMIT $${idx}
       `;
-      params.push(Math.min(limit, 100));
+    params.push(safeLimit);
 
-      const result = await client.query(sql, params);
-      return result.rows.map((row) => {
-        const q = dbHelpers.toCamel(row);
-        const {
-          correctAnswer,
-          correct_option,
-          correctOption,
-          correct,
-          answer,
-          isCorrect,
-          is_correct,
-          ...safe
-        } = q;
-        return safe;
-      });
-    } finally {
-      if (client) client.release();
-    }
+    const result = await pool.query(sql, params);
+    return result.rows.map((row) => {
+      const q = dbHelpers.toCamel(row);
+      const {
+        correctAnswer,
+        correct_option,
+        correctOption,
+        correct,
+        answer,
+        isCorrect,
+        is_correct,
+        ...safe
+      } = q;
+      return safe;
+    });
   },
 };
 

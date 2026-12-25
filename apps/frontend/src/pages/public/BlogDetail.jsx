@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
+import { toast } from "react-hot-toast";
 import { Calendar, User, Clock, ArrowLeft, Share2 } from "lucide-react";
 // NOTE: dataService default-exports the shared axios instance (apiClient).
 import apiClient, { isCancel } from "../../shared/lib/dataService";
@@ -47,6 +48,40 @@ export default function BlogDetail() {
       }
     } finally {
       if (!signal?.aborted) setLoading(false);
+    }
+  };
+
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    const shareData = {
+      title: blog?.title || "Trstprep Blog",
+      text: blog?.title || "Check out this article on Trstprep",
+      url: shareUrl,
+    };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        toast.success("Article link copied to clipboard");
+        return;
+      }
+      toast.error("Sharing is not supported in this browser");
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(shareUrl);
+          toast.success("Article link copied to clipboard");
+          return;
+        }
+      } catch {
+        // Fall through to error toast
+      }
+      logger.error("Failed to share article:", err);
+      toast.error("Could not share article link");
     }
   };
 
@@ -168,7 +203,10 @@ export default function BlogDetail() {
                 <span className="text-gray-600">Share this article:</span>
                 <div className="flex gap-2">
                   <button
+                    type="button"
+                    onClick={handleShare}
                     aria-label="Share this article"
+                    title="Share this article"
                     className="p-2 hover:bg-gray-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     <Share2 className="w-5 h-5 text-gray-600" />

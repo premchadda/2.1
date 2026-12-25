@@ -1,169 +1,20 @@
-import DOMPurify from "dompurify";
+import { sanitizeHtml as sharedSanitizeHtml } from "@trstprep/shared-config";
 
-const purify = typeof window !== "undefined" ? DOMPurify(window) : null;
-
-// QUESTION ENGINE FIX #1 (HIGH): harden HTML sanitization used before every
-// question/answer/explanation render (MathRenderer, ContentReader, test
-// review/result pages). Previously the sanitizer allowed a raw `style` attribute
-// (a vector for CSS-based exfiltration / legacy CSS expression injection) and did
-// not neutralise `javascript:`/`data:` URLs or force safe link attributes.
-//
-// We strip `style`, block non-http(s)/relative resource URLs, and force every
-// anchor to open safely in a new context so a stored question can never hijack
-// the session or leak the token.
-if (purify) {
-  purify.addHook("afterSanitizeAttributes", (node) => {
-    if (node.tagName === "A") {
-      // Force safe external-link behaviour so a stored link cannot
-      // window.opener-navigate the parent or leak the referrer.
-      node.setAttribute("target", "_blank");
-      node.setAttribute("rel", "noopener noreferrer nofollow");
-      node.setAttribute("referrerpolicy", "no-referrer");
-    }
-    // Reject any resource URL that is not http(s), a relative path, or an
-    // inline-safe data URI for images only. Block javascript:/vbscript:/file:
-    // and any data: URI that is not data:image/ (data:text/html etc.).
-    ["href", "src"].forEach((attr) => {
-      if (!node.hasAttribute(attr)) return;
-      const value = node.getAttribute(attr);
-      if (/^\s*(javascript|vbscript|file):/i.test(value)) {
-        node.removeAttribute(attr);
-      } else if (/^\s*data:/i.test(value) && !/^\s*data:image\//i.test(value)) {
-        node.removeAttribute(attr);
-      }
-    });
-    // SVG hygiene: strip event-handler attributes that may have slipped through
-    // via ALLOW_DATA_ATTR or non-standard casing (e.g. onload, onerror).
-    [...node.attributes].forEach((attr) => {
-      if (/^on/i.test(attr.name)) {
-        node.removeAttribute(attr.name);
-      }
-    });
-    // Remove style attribute if present — CSS exfiltration vector (already
-    // excluded from ALLOWED_ATTR, but belt-and-suspenders for inline styles
-    // injected via parser quirks).
-    if (node.hasAttribute("style")) {
-      node.removeAttribute("style");
-    }
-  });
-}
-
+// Converged onto @trstprep/shared-config's canonical DOMPurify sanitizer, which:
+// - Preserves safe inline `style` attrs ONLY on KaTeX math nodes (fixing
+//   stripped fraction bars / vertical alignments)
+// - Allows safe inline geometry SVG elements/attrs (<text>, <polyline>,
+//   <ellipse>, x1/y1/cx/cy/r/points) for PracticeWorkspace visual diagrams
+// - Blocks javascript:/vbscript:/file:, non-image data: URIs, on* handlers,
+//   and forces safe rel/target/referrerpolicy on anchors.
 export const sanitizeHtml = (html) => {
-  if (!purify || !html) return html;
+  if (!html) return html;
   const needsWrap = typeof html === "string" && !html.trim().startsWith("<");
   const payload = needsWrap
     ? `<span data-sanitizer-wrap="1">${html}</span>`
     : html;
-  const sanitized = purify.sanitize(payload, {
-    ALLOWED_TAGS: [
-      // Standard Typography & Structural Tags
-      "b",
-      "i",
-      "em",
-      "strong",
-      "a",
-      "p",
-      "br",
-      "hr",
-      "ul",
-      "ol",
-      "li",
-      "span",
-      "div",
-      "table",
-      "tr",
-      "td",
-      "th",
-      "thead",
-      "tbody",
-      "tfoot",
-      "img",
-      "h1",
-      "h2",
-      "h3",
-      "h4",
-      "h5",
-      "h6",
-      "pre",
-      "code",
-      "blockquote",
-      "sub",
-      "sup",
-      // Authoring formatting (underline, highlight, strikethrough)
-      "u",
-      "mark",
-      "s",
-      "del",
-      "ins",
-      // KaTeX, MathML & Math SVG Elements
-      "math",
-      "mrow",
-      "mi",
-      "mn",
-      "mo",
-      "mfrac",
-      "msup",
-      "msub",
-      "msubsup",
-      "msqrt",
-      "mroot",
-      "mspace",
-      "mtext",
-      "annotation",
-      "semantics",
-      "mtable",
-      "mtr",
-      "mtd",
-      "svg",
-      "path",
-      "line",
-      "rect",
-      "polygon",
-      "circle",
-      "g",
-      "defs",
-      "clippath",
-    ],
-    ALLOWED_ATTR: [
-      // style is intentionally excluded — CSS exfiltration / expression vector
-      "href",
-      "src",
-      "alt",
-      "class",
-      "id",
-      "title",
-      "target",
-      "rel",
-      "colspan",
-      "rowspan",
-      "start",
-      "aria-hidden",
-      "aria-label",
-      "role",
-      "tabindex",
-      "xmlns",
-      // SVG attributes are case-sensitive (viewBox / preserveAspectRatio) —
-      // lowercase duplicates are intentionally NOT listed: DOMPurify matches
-      // SVG attributes case-sensitively and the lowercase forms would widen
-      // the allowlist without rendering benefit.
-      "viewBox",
-      "d",
-      "width",
-      "height",
-      "fill",
-      "stroke",
-      "stroke-width",
-      "stroke-linecap",
-      "stroke-linejoin",
-      "preserveAspectRatio",
-      "clip-path",
-    ],
-    ALLOW_DATA_ATTR: true,
-    // Keep `img` usable for diagrams but only allow safe data:image uris.
-    ALLOWED_URI_REGEXP:
-      /^(?:(?:(?:https?|ftp):|data:image\/)|[^a-z]|[a-z+.]+[^a-z+.:])/i,
-  });
-  if (needsWrap) {
+  const sanitized = sharedSanitizeHtml(payload);
+  if (needsWrap && typeof sanitized === "string") {
     return sanitized
       .replace(/^<span data-sanitizer-wrap="1">/i, "")
       .replace(/<\/span>$/i, "");
