@@ -33,14 +33,11 @@ try {
   await client.connect();
   initialSetPrivilege = (await one("SELECT pg_has_role(session_user,'trstprep_app','SET') AS allowed")).allowed;
   await query("BEGIN");
-  if (!initialSetPrivilege) {
-    // PostgreSQL 16+ gives the non-superuser creator ADMIN OPTION but
-    // not SET by default. The disposable Supabase postgres owns the
-    // freshly bootstrapped role. Grant SET only to this session owner
-    // inside the existing transaction, and verify rollback below.
-    await query("GRANT trstprep_app TO CURRENT_USER WITH SET TRUE");
-  }
-  assert.equal((await one("SELECT pg_has_role(session_user,'trstprep_app','SET') AS allowed")).allowed,true);
+  // A non-superuser provider creator can lack SET membership. The hosted
+  // disposable CI service prepares that single membership via its local
+  // provider admin and verifies restoration in an EXIT trap. Never self-grant
+  // here: the pinned Supabase build crashes on that particular operation.
+  assert.equal(initialSetPrivilege,true,"Disposable fixture SET role membership must be prepared by the owner");
   const idx = await one(`SELECT i.indisvalid, i.indisready, am.amname, pg_get_indexdef(i.indexrelid) AS def
     FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam
     WHERE i.indexrelid='public.idx_search_text_fts_simple'::regclass`);

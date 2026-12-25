@@ -322,7 +322,53 @@ jobs:
       - name: Rehearse adaptive ownership and Hindi search policies (rollback-only)
         env:
           TRSTPREP_DB_POLICY_REHEARSAL: "1"
+          TRSTPREP_CI_DB_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          set -euo pipefail
+          # Scope provider administration to this job's exact disposable
+          # service. The Supabase non-superuser postgres role has ADMIN but
+          # not SET membership in its newly created app role; self-GRANT
+          # triggers a crash in the pinned provider build.
+          [[ "$TRSTPREP_CI_DB_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          expected_image="supabase/postgres:17.6.1.063@sha256:178f0976b54a39237096bfa310c1a352dbc82fb1b08dda45cdb8acb5d40c1426"
+          test "$(docker inspect --format '{{.Config.Image}}' "$TRSTPREP_CI_DB_CONTAINER")" = "$expected_image"
+          provider_sql() {
+            docker exec "$TRSTPREP_CI_DB_CONTAINER" psql -X -U supabase_admin -d postgres -At -w -v ON_ERROR_STOP=1 -c "$1"
+          }
+          test "$(provider_sql "SELECT current_user='supabase_admin' AND current_database()='postgres' AND rolsuper FROM pg_roles WHERE rolname=current_user")" = t
+          member_snapshot="SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY grantor),'[]'::jsonb) FROM pg_auth_members m WHERE roleid='trstprep_app'::regrole AND member='postgres'::regrole"
+          original="$(provider_sql "$member_snapshot")"
+          initial_set="$(provider_sql "SELECT pg_has_role('postgres','trstprep_app','SET')")"
+          [[ "$initial_set" == f || "$initial_set" == t ]]
+          changed=0
+          cleanup() {
+            status=$?
+            trap - EXIT
+            set +e
+            if [[ "$changed" == 1 ]]; then
+              # The bootstrap creator's ADMIN/INHERIT membership existed
+              # before the run. Revoke ONLY the temporary SET option.
+              provider_sql "REVOKE SET OPTION FOR trstprep_app FROM postgres" || status=1
+            fi
+            restored="$(provider_sql "$member_snapshot")" || status=1
+            restored_set="$(provider_sql "SELECT pg_has_role('postgres','trstprep_app','SET')")" || status=1
+            if [[ "$restored" != "$original" || "$restored_set" != "$initial_set" ]]; then
+              echo "::error::Disposable role membership was not restored"
+              status=1
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          if [[ "$initial_set" == f ]]; then
+            # Superuser implicit grants use the bootstrap superuser grantor.
+            # Only modify the existing creator row; refuse to create a new
+            # membership or broaden ADMIN/INHERIT privileges.
+            existing="$(provider_sql "SELECT count(*) FROM pg_auth_members WHERE roleid='trstprep_app'::regrole AND member='postgres'::regrole AND grantor=10 AND admin_option AND NOT set_option")"
+            test "$existing" = 1
+            changed=1
+            provider_sql "GRANT trstprep_app TO postgres WITH SET TRUE"
+            test "$(provider_sql "SELECT pg_has_role('postgres','trstprep_app','SET')")" = t
+          fi
           export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
           node scripts/verify-disposable-policies.mjs
       - name: Rehearse encrypted backup and restore using synthetic data only
