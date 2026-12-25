@@ -33,13 +33,15 @@ const MODEL_PRICING = {
   default: { input: 0.002 / 1000, output: 0.002 / 1000 },
 };
 
+// Pre-sorted longest-first once at module load so specific variants win over prefixes.
+const SORTED_PRICING_KEYS = Object.keys(MODEL_PRICING)
+  .filter((key) => key !== "default")
+  .sort((a, b) => b.length - a.length);
+
 function calculateCost(model, inputTokens, outputTokens) {
   const name = model?.toLowerCase?.() || "";
-  // Longest-prefix match so specific variants win over family prefixes.
   const modelKey =
-    Object.keys(MODEL_PRICING)
-      .filter((key) => key !== "default" && name.includes(key))
-      .sort((a, b) => b.length - a.length)[0] || "default";
+    SORTED_PRICING_KEYS.find((key) => name.includes(key)) || "default";
   const pricing = MODEL_PRICING[modelKey];
   return inputTokens * pricing.input + outputTokens * pricing.output;
 }

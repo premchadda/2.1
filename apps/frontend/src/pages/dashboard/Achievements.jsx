@@ -14,8 +14,11 @@ import {
   Zap,
   GraduationCap,
   AlertTriangle,
+  Copy,
+  ExternalLink,
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
+import { apiClient } from "../../shared/lib/apiClient";
 import {
   getAchievements,
   checkAchievements,
@@ -45,12 +48,30 @@ function AchievementView({ user }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [checking, setChecking] = useState(false);
+  const [certificates, setCertificates] = useState([]);
+  const [certsLoading, setCertsLoading] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     ownerRequest.current = controller;
     if (hasAccount) {
       fetchAchievements(controller.signal);
+      setCertsLoading(true);
+      apiClient
+        .get("/api/certificates/my", {
+          params: { limit: 20, offset: 0 },
+          signal: controller.signal,
+        })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setCertificates(Array.isArray(res?.data?.data) ? res.data.data : []);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setCertificates([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setCertsLoading(false);
+        });
     } else {
       setLoading(false);
     }
@@ -561,6 +582,107 @@ function AchievementView({ user }) {
                 </div>
               )}
           </>
+        )}
+
+        {/* Verified Completion Certificates */}
+        {hasAccount && (
+          <section className="mt-8 bg-white dark:bg-gray-800 rounded-xl border border-gray-200/80 dark:border-gray-700 p-5 sm:p-6">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2">
+                <GraduationCap
+                  className="w-5 h-5 text-brand-start shrink-0"
+                  aria-hidden="true"
+                />
+                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                  Verified Certificates
+                </h2>
+              </div>
+              <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                {certificates.length} earned
+              </span>
+            </div>
+
+            {certsLoading ? (
+              <p className="text-sm text-gray-500 dark:text-gray-400 py-3">
+                Loading certificates...
+              </p>
+            ) : certificates.length === 0 ? (
+              <p className="text-sm text-gray-500 dark:text-gray-400 py-3">
+                Complete a mock test meeting the passing mark to earn a
+                verifiable certificate.
+              </p>
+            ) : (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {certificates.map((cert) => {
+                  const verifyUrl = `${window.location.origin}${cert.verificationUrl}`;
+                  return (
+                    <div
+                      key={cert.certificateId}
+                      className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/60 p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div>
+                        <p className="text-[11px] font-mono font-bold text-brand-start">
+                          {cert.certificateId}
+                        </p>
+                        <h3 className="text-sm font-bold text-gray-900 dark:text-white mt-1 line-clamp-2">
+                          {cert.testTitle || "Competitive Exam Mock"}
+                        </h3>
+                        <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+                          Score: {cert.score}/{cert.totalMarks} (
+                          {cert.percentage}%)
+                        </p>
+                        {cert.issuedAt && (
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 font-mono">
+                            {new Date(cert.issuedAt).toLocaleDateString(
+                              "en-IN",
+                              {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                              },
+                            )}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard?.writeText) {
+                              navigator.clipboard
+                                .writeText(verifyUrl)
+                                .then(() =>
+                                  toast.success("Verification link copied"),
+                                )
+                                .catch(() =>
+                                  toast.error("Could not copy link"),
+                                );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
+                        >
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          Copy Link
+                        </button>
+                        <a
+                          href={cert.verificationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-brand-start hover:underline"
+                        >
+                          <ExternalLink
+                            className="w-3.5 h-3.5"
+                            aria-hidden="true"
+                          />
+                          Verify
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         )}
       </div>
     </div>

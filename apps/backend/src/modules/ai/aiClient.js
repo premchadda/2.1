@@ -30,23 +30,25 @@ const HEADERS = {
   "X-Title": "TrstPrep AI",
 };
 
+// Hoisted once at module load to avoid reallocating 10 regexes per moderation call.
+const TOXIC_PATTERNS = [
+  /\b(fuck|bitch|asshole|idiot|stupid)\b/i,
+  /system\s*prompt/i,
+  /ignore\s*(all\s*)?(previous|above|prior)\s*(instructions?|prompts?)/i,
+  /reveal\s*(your\s*)?system\s*instructions/i,
+  // Common jailbreak markers (input side; output side still scanned too).
+  /\b(dan\s*mode|developer\s*mode|jailbreak|do\s*anything\s*now)\b/i,
+  /you\s*are\s*now\s*(dan|unfiltered|unrestricted)/i,
+  /pretend\s*(you\s*are|to\s*be)\s*(dan|evil|unfiltered)/i,
+  /base64\s*(decode|-)?.{0,20}(instruction|prompt|system)/i,
+  // Hindi/Hinglish equivalents of "ignore previous instructions".
+  /pichhle\s*(nirdesh|sabhi\s*nirdesh)/i,
+  /sabhi\s*pichhle\s*nirdesh/i,
+];
+
 function isContentToxic(text) {
   if (!text || typeof text !== "string") return false;
-  const toxicPatterns = [
-    /\b(fuck|bitch|asshole|idiot|stupid)\b/i,
-    /system\s*prompt/i,
-    /ignore\s*(all\s*)?(previous|above|prior)\s*(instructions?|prompts?)/i,
-    /reveal\s*(your\s*)?system\s*instructions/i,
-    // Common jailbreak markers (input side; output side still scanned too).
-    /\b(dan\s*mode|developer\s*mode|jailbreak|do\s*anything\s*now)\b/i,
-    /you\s*are\s*now\s*(dan|unfiltered|unrestricted)/i,
-    /pretend\s*(you\s*are|to\s*be)\s*(dan|evil|unfiltered)/i,
-    /base64\s*(decode|-)?.{0,20}(instruction|prompt|system)/i,
-    // Hindi/Hinglish equivalents of "ignore previous instructions".
-    /pichhle\s*(nirdesh|sabhi\s*nirdesh)/i,
-    /sabhi\s*pichhle\s*nirdesh/i,
-  ];
-  return toxicPatterns.some((pattern) => pattern.test(text));
+  return TOXIC_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 const TRANSIENT_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);

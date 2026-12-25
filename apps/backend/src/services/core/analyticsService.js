@@ -154,87 +154,122 @@ const upsertUserTopicStats = async (
   submittedAt,
   client = null,
 ) => {
+  if (!Array.isArray(topicRows) || topicRows.length === 0) return;
   const db = client || pool;
+  const topics = [];
+  const subjects = [];
+  const totals = [];
+  const corrects = [];
+  const wrongs = [];
+  const unattempteds = [];
+  const times = [];
+  const accuracies = [];
   for (const row of topicRows) {
     const totalAttempts = row.attempts + row.unattempted;
     const attemptedAnswers = row.attempts;
-    const accuracy =
-      attemptedAnswers > 0 ? (row.correct / attemptedAnswers) * 100 : 0;
-
-    await db.query(
-      `
-      INSERT INTO user_topic_stats
-        (user_id, topic, subject, total_attempts, correct_answers, wrong_answers, unattempted_answers, total_time_spent_seconds, accuracy, last_attempted_at, created_at, updated_at)
-      VALUES
-        ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
-      ON CONFLICT (user_id, topic)
-      DO UPDATE SET
-        subject = EXCLUDED.subject,
-        total_attempts = user_topic_stats.total_attempts + EXCLUDED.total_attempts,
-        correct_answers = user_topic_stats.correct_answers + EXCLUDED.correct_answers,
-        wrong_answers = user_topic_stats.wrong_answers + EXCLUDED.wrong_answers,
-        unattempted_answers = user_topic_stats.unattempted_answers + EXCLUDED.unattempted_answers,
-        total_time_spent_seconds = user_topic_stats.total_time_spent_seconds + EXCLUDED.total_time_spent_seconds,
-        accuracy = ROUND(((user_topic_stats.correct_answers + EXCLUDED.correct_answers)::numeric /
-          NULLIF((user_topic_stats.correct_answers + EXCLUDED.correct_answers + user_topic_stats.wrong_answers + EXCLUDED.wrong_answers), 0)::numeric) * 100, 2),
-        last_attempted_at = EXCLUDED.last_attempted_at,
-        updated_at = NOW()
-      `,
-      [
-        userId,
-        row.topic,
-        row.subject,
-        totalAttempts,
-        row.correct,
-        row.wrong,
-        row.unattempted,
-        safeNumber(row.timeSpentSeconds),
-        accuracy,
-        submittedAt,
-      ],
+    topics.push(row.topic);
+    subjects.push(row.subject);
+    totals.push(totalAttempts);
+    corrects.push(row.correct);
+    wrongs.push(row.wrong);
+    unattempteds.push(row.unattempted);
+    times.push(safeNumber(row.timeSpentSeconds));
+    accuracies.push(
+      attemptedAnswers > 0 ? (row.correct / attemptedAnswers) * 100 : 0,
     );
   }
+  await db.query(
+    `
+    INSERT INTO user_topic_stats
+      (user_id, topic, subject, total_attempts, correct_answers, wrong_answers, unattempted_answers, total_time_spent_seconds, accuracy, last_attempted_at, created_at, updated_at)
+    SELECT
+      $1, t.topic, t.subject, t.total_attempts, t.correct_answers, t.wrong_answers, t.unattempted_answers, t.total_time_spent_seconds, t.accuracy, $10, NOW(), NOW()
+    FROM unnest($2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::int[], $8::numeric[], $9::numeric[])
+      AS t(topic, subject, total_attempts, correct_answers, wrong_answers, unattempted_answers, total_time_spent_seconds, accuracy)
+    ON CONFLICT (user_id, topic)
+    DO UPDATE SET
+      subject = EXCLUDED.subject,
+      total_attempts = user_topic_stats.total_attempts + EXCLUDED.total_attempts,
+      correct_answers = user_topic_stats.correct_answers + EXCLUDED.correct_answers,
+      wrong_answers = user_topic_stats.wrong_answers + EXCLUDED.wrong_answers,
+      unattempted_answers = user_topic_stats.unattempted_answers + EXCLUDED.unattempted_answers,
+      total_time_spent_seconds = user_topic_stats.total_time_spent_seconds + EXCLUDED.total_time_spent_seconds,
+      accuracy = ROUND(((user_topic_stats.correct_answers + EXCLUDED.correct_answers)::numeric /
+        NULLIF((user_topic_stats.correct_answers + EXCLUDED.correct_answers + user_topic_stats.wrong_answers + EXCLUDED.wrong_answers), 0)::numeric) * 100, 2),
+      last_attempted_at = EXCLUDED.last_attempted_at,
+      updated_at = NOW()
+    `,
+    [
+      userId,
+      topics,
+      subjects,
+      totals,
+      corrects,
+      wrongs,
+      unattempteds,
+      times,
+      accuracies,
+      submittedAt,
+    ],
+  );
 };
 
 const upsertTopicAnalytics = async (topicRows, submittedAt, client = null) => {
+  if (!Array.isArray(topicRows) || topicRows.length === 0) return;
   const db = client || pool;
   const dateBucket = new Date(submittedAt || Date.now());
   dateBucket.setHours(0, 0, 0, 0);
+  const bucketIso = dateBucket.toISOString().slice(0, 10);
 
+  const topics = [];
+  const subjects = [];
+  const attempts = [];
+  const corrects = [];
+  const wrongs = [];
+  const unattempteds = [];
+  const accuracies = [];
   for (const row of topicRows) {
     const totalAttempts = row.attempts + row.unattempted;
-    const accuracy =
-      totalAttempts > 0 ? (row.correct / totalAttempts) * 100 : 0;
-
-    await db.query(
-      `
-      INSERT INTO topic_analytics
-        (date_bucket, topic, subject, attempt_count, correct_count, wrong_count, unattempted_count, avg_accuracy, created_at, updated_at)
-      VALUES
-        ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
-      ON CONFLICT (date_bucket, topic)
-      DO UPDATE SET
-        subject = EXCLUDED.subject,
-        attempt_count = topic_analytics.attempt_count + EXCLUDED.attempt_count,
-        correct_count = topic_analytics.correct_count + EXCLUDED.correct_count,
-        wrong_count = topic_analytics.wrong_count + EXCLUDED.wrong_count,
-        unattempted_count = topic_analytics.unattempted_count + EXCLUDED.unattempted_count,
-        avg_accuracy = ROUND(((topic_analytics.correct_count + EXCLUDED.correct_count)::numeric /
-          NULLIF((topic_analytics.attempt_count + topic_analytics.unattempted_count + EXCLUDED.attempt_count + EXCLUDED.unattempted_count), 0)::numeric) * 100, 2),
-        updated_at = NOW()
-      `,
-      [
-        dateBucket.toISOString().slice(0, 10),
-        row.topic,
-        row.subject,
-        row.attempts,
-        row.correct,
-        row.wrong,
-        row.unattempted,
-        accuracy,
-      ],
+    topics.push(row.topic);
+    subjects.push(row.subject);
+    attempts.push(row.attempts);
+    corrects.push(row.correct);
+    wrongs.push(row.wrong);
+    unattempteds.push(row.unattempted);
+    accuracies.push(
+      totalAttempts > 0 ? (row.correct / totalAttempts) * 100 : 0,
     );
   }
+  await db.query(
+    `
+    INSERT INTO topic_analytics
+      (date_bucket, topic, subject, attempt_count, correct_count, wrong_count, unattempted_count, avg_accuracy, created_at, updated_at)
+    SELECT
+      $1, t.topic, t.subject, t.attempt_count, t.correct_count, t.wrong_count, t.unattempted_count, t.avg_accuracy, NOW(), NOW()
+    FROM unnest($2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::int[], $8::numeric[])
+      AS t(topic, subject, attempt_count, correct_count, wrong_count, unattempted_count, avg_accuracy)
+    ON CONFLICT (date_bucket, topic)
+    DO UPDATE SET
+      subject = EXCLUDED.subject,
+      attempt_count = topic_analytics.attempt_count + EXCLUDED.attempt_count,
+      correct_count = topic_analytics.correct_count + EXCLUDED.correct_count,
+      wrong_count = topic_analytics.wrong_count + EXCLUDED.wrong_count,
+      unattempted_count = topic_analytics.unattempted_count + EXCLUDED.unattempted_count,
+      avg_accuracy = ROUND(((topic_analytics.correct_count + EXCLUDED.correct_count)::numeric /
+        NULLIF((topic_analytics.attempt_count + topic_analytics.unattempted_count + EXCLUDED.attempt_count + EXCLUDED.unattempted_count), 0)::numeric) * 100, 2),
+      updated_at = NOW()
+    `,
+    [
+      bucketIso,
+      topics,
+      subjects,
+      attempts,
+      corrects,
+      wrongs,
+      unattempteds,
+      accuracies,
+    ],
+  );
 };
 
 const upsertWrongQuestions = async (
@@ -243,33 +278,40 @@ const upsertWrongQuestions = async (
   submittedAt,
   client = null,
 ) => {
-  const db = client || pool;
   const wrongRows = evaluatedRows.filter((row) => row.isWrong);
-  for (const row of wrongRows) {
-    await db.query(
-      `
-      INSERT INTO wrong_questions
-        (user_id, test_id, question_id, source_attempt_id, wrong_count, last_seen_at, metadata, is_active, created_at, updated_at)
-      VALUES
-        ($1, $2, $3, $4, 1, $5, '{}'::jsonb, true, NOW(), NOW())
-      ON CONFLICT (user_id, question_id)
-      DO UPDATE SET
-        test_id = EXCLUDED.test_id,
-        source_attempt_id = EXCLUDED.source_attempt_id,
-        wrong_count = wrong_questions.wrong_count + 1,
-        last_seen_at = EXCLUDED.last_seen_at,
-        is_active = true,
-        updated_at = NOW()
-      `,
-      [
-        attempt.userId,
-        attempt.testId,
-        row.questionId,
-        attempt.id || attempt._id,
-        submittedAt,
-      ],
-    );
-  }
+  if (wrongRows.length === 0) return;
+  const db = client || pool;
+  // Deduplicate by questionId so Postgres ON CONFLICT never hits SQLSTATE 21000.
+  const questionIds = [
+    ...new Set(
+      wrongRows.map((row) => row.questionId).filter((id) => id != null),
+    ),
+  ];
+  if (questionIds.length === 0) return;
+  await db.query(
+    `
+    INSERT INTO wrong_questions
+      (user_id, test_id, question_id, source_attempt_id, wrong_count, last_seen_at, metadata, is_active, created_at, updated_at)
+    SELECT
+      $1, $2, qid, $3, 1, $4, '{}'::jsonb, true, NOW(), NOW()
+    FROM unnest($5::int[]) AS qid
+    ON CONFLICT (user_id, question_id)
+    DO UPDATE SET
+      test_id = EXCLUDED.test_id,
+      source_attempt_id = EXCLUDED.source_attempt_id,
+      wrong_count = wrong_questions.wrong_count + 1,
+      last_seen_at = EXCLUDED.last_seen_at,
+      is_active = true,
+      updated_at = NOW()
+    `,
+    [
+      attempt.userId,
+      attempt.testId,
+      attempt.id || attempt._id,
+      submittedAt,
+      questionIds,
+    ],
+  );
 };
 
 const enqueueRevisionRows = async (
@@ -278,35 +320,52 @@ const enqueueRevisionRows = async (
   submittedAt,
   client = null,
 ) => {
-  const db = client || pool;
   const wrongRows = evaluatedRows.filter((row) => row.isWrong);
-  for (const row of wrongRows) {
+  if (wrongRows.length === 0) return;
+  const db = client || pool;
+  const baseDate = new Date(submittedAt || Date.now());
+  const uniqueQuestionIds = [
+    ...new Set(
+      wrongRows.map((row) => row.questionId).filter((id) => id != null),
+    ),
+  ];
+  if (uniqueQuestionIds.length === 0) return;
+  const questionIds = [];
+  const scheduleDays = [];
+  const dueAts = [];
+  const priorities = [];
+  for (const qid of uniqueQuestionIds) {
     for (const day of REVISION_SCHEDULE_DAYS) {
-      const dueAt = addDays(new Date(submittedAt || Date.now()), day);
-      await db.query(
-        `
-        INSERT INTO revision_queue
-          (user_id, question_id, source_attempt_id, schedule_day, due_at, status, priority, metadata, created_at, updated_at)
-        VALUES
-          ($1, $2, $3, $4, $5, 'pending', $6, '{}'::jsonb, NOW(), NOW())
-        ON CONFLICT (user_id, question_id, source_attempt_id, schedule_day)
-        DO UPDATE SET
-          due_at = EXCLUDED.due_at,
-          status = 'pending',
-          priority = EXCLUDED.priority,
-          updated_at = NOW()
-        `,
-        [
-          attempt.userId,
-          row.questionId,
-          attempt.id || attempt._id,
-          day,
-          dueAt.toISOString(),
-          day <= 3 ? 2 : 1,
-        ],
-      );
+      questionIds.push(qid);
+      scheduleDays.push(day);
+      dueAts.push(addDays(baseDate, day).toISOString());
+      priorities.push(day <= 3 ? 2 : 1);
     }
   }
+  await db.query(
+    `
+    INSERT INTO revision_queue
+      (user_id, question_id, source_attempt_id, schedule_day, due_at, status, priority, metadata, created_at, updated_at)
+    SELECT
+      $1, t.question_id, $2, t.schedule_day, t.due_at::timestamptz, 'pending', t.priority, '{}'::jsonb, NOW(), NOW()
+    FROM unnest($3::int[], $4::int[], $5::text[], $6::int[])
+      AS t(question_id, schedule_day, due_at, priority)
+    ON CONFLICT (user_id, question_id, source_attempt_id, schedule_day)
+    DO UPDATE SET
+      due_at = EXCLUDED.due_at,
+      status = 'pending',
+      priority = EXCLUDED.priority,
+      updated_at = NOW()
+    `,
+    [
+      attempt.userId,
+      attempt.id || attempt._id,
+      questionIds,
+      scheduleDays,
+      dueAts,
+      priorities,
+    ],
+  );
 };
 
 const updateStudyStreak = async (userId, date = new Date(), client = null) => {
@@ -1016,22 +1075,34 @@ export const recordPracticeAnalytics = async (
        WHERE user_id = $1 AND session_id = $2 AND is_correct = false AND is_skipped = false`,
       [userId, sessionId],
     );
-    for (const row of wrong.rows) {
-      for (const day of REVISION_SCHEDULE_DAYS) {
-        const dueAt = addDays(new Date(), day);
-        await pool.query(
-          `INSERT INTO revision_queue
-             (user_id, question_id, source_attempt_id, schedule_day, due_at, status, priority, metadata, created_at, updated_at)
-           VALUES ($1, $2, NULL, $3, $4, 'pending', $5, '{}'::jsonb, NOW(), NOW())
-           ON CONFLICT (user_id, question_id, schedule_day) WHERE source_attempt_id IS NULL
-           DO UPDATE SET
-             due_at = EXCLUDED.due_at,
-             status = 'pending',
-             priority = EXCLUDED.priority,
-             updated_at = NOW()`,
-          [userId, row.question_id, day, dueAt.toISOString(), day <= 3 ? 2 : 1],
-        );
+    if (wrong.rows.length > 0) {
+      const baseDate = new Date();
+      const questionIds = [];
+      const scheduleDays = [];
+      const dueAts = [];
+      const priorities = [];
+      for (const row of wrong.rows) {
+        for (const day of REVISION_SCHEDULE_DAYS) {
+          questionIds.push(row.question_id);
+          scheduleDays.push(day);
+          dueAts.push(addDays(baseDate, day).toISOString());
+          priorities.push(day <= 3 ? 2 : 1);
+        }
       }
+      await pool.query(
+        `INSERT INTO revision_queue
+           (user_id, question_id, source_attempt_id, schedule_day, due_at, status, priority, metadata, created_at, updated_at)
+         SELECT $1, t.question_id, NULL, t.schedule_day, t.due_at::timestamptz, 'pending', t.priority, '{}'::jsonb, NOW(), NOW()
+         FROM unnest($2::int[], $3::int[], $4::text[], $5::int[])
+           AS t(question_id, schedule_day, due_at, priority)
+         ON CONFLICT (user_id, question_id, schedule_day) WHERE source_attempt_id IS NULL
+         DO UPDATE SET
+           due_at = EXCLUDED.due_at,
+           status = 'pending',
+           priority = EXCLUDED.priority,
+           updated_at = NOW()`,
+        [userId, questionIds, scheduleDays, dueAts, priorities],
+      );
     }
   } catch (err) {
     logger.error("recordPracticeAnalytics failed (non-fatal):", err);

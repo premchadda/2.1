@@ -87,6 +87,7 @@ import testsRoutes from "./modules/tests/test.routes.js";
 import questionsRoutes from "./api/routes/questions.js";
 import studyRoutes from "./api/routes/study.js";
 import kbPublicRoutes from "./api/routes/kb-public.js";
+import certificatesRoutes from "./api/routes/certificates.js";
 import assetRoutes from "./api/routes/assets.js";
 import { describeIntegrations } from "./integrations/optionalIntegrations.js";
 import usersRoutes from "./modules/users/user.routes.js";
@@ -1350,6 +1351,7 @@ app.use("/api/test-builder", validateCsrfToken, testBuilderRoutes);
 app.use("/api/sections", validateCsrfToken, sectionRoutes);
 app.use("/api/study-materials", studyRoutes);
 app.use("/api/kb", kbPublicRoutes);
+app.use("/api/certificates", certificatesRoutes);
 app.use("/api/assets", assetRoutes);
 
 // Certificate Generation & Verification Engine

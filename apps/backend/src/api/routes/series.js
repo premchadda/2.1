@@ -7,6 +7,7 @@ import {
 } from "../../shared/utils/identifier-utils.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import { readQuery } from "../../../config/database-replicas.js";
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
@@ -144,11 +145,11 @@ const STATIC_METADATA_TTL_MS = 60 * 1000;
 
 async function loadStaticSeriesMetadata() {
   const [stagesRes, categoriesRes, examsRes] = await Promise.all([
-    dbHelpers.pool.query("SELECT id, name FROM stages WHERE is_active = true"),
-    dbHelpers.pool.query(
+    readQuery("SELECT id, name FROM stages WHERE is_active = true"),
+    readQuery(
       "SELECT id, category_id, label, slug FROM exam_categories WHERE is_active = true",
     ),
-    dbHelpers.pool.query(
+    readQuery(
       "SELECT id, exam_id, title, slug FROM exams WHERE is_active = true",
     ),
   ]);
@@ -212,10 +213,10 @@ async function enrichSeriesWithTestCounts(seriesList) {
 
   const [testRows, enrollmentRows, staticMeta] = await Promise.all([
     seriesIds.length
-      ? dbHelpers.pool.query(SERIES_TEST_COUNTS_SQL, [seriesIds])
+      ? readQuery(SERIES_TEST_COUNTS_SQL, [seriesIds])
       : { rows: [] },
     seriesIds.length
-      ? dbHelpers.pool.query(SERIES_ENROLLMENT_COUNTS_SQL, [seriesIds])
+      ? readQuery(SERIES_ENROLLMENT_COUNTS_SQL, [seriesIds])
       : { rows: [] },
     getStaticSeriesMetadata(),
   ]);

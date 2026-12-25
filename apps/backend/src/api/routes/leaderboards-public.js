@@ -3,6 +3,7 @@ import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
+import { readQuery } from "../../../config/database-replicas.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
@@ -27,7 +28,7 @@ const getOptedOutUserIds = async (userIds) => {
   ];
   if (numericIds.length === 0) return new Set();
 
-  const { rows } = await pool.query(
+  const { rows } = await readQuery(
     `SELECT id FROM users
      WHERE id = ANY($1::int[])
        AND COALESCE(to_jsonb(users)->'privacy'->>'showOnLeaderboard', 'true') = 'false'`,
@@ -76,7 +77,7 @@ router.get("/", optionalAuth, async (req, res) => {
     // 1. Check for an explicit admin-curated leaderboard config row (non-empty rankings JSONB)
     if (resolvedTestId && !resolvedSeriesId) {
       try {
-        const { rows: configRows } = await pool.query(
+        const { rows: configRows } = await readQuery(
           `SELECT id, rankings
            FROM leaderboards
            WHERE test_id = $1
@@ -152,7 +153,7 @@ router.get("/", optionalAuth, async (req, res) => {
       conditions.push(`t.exam_id = $${params.length}`);
     }
 
-    const { rows: attemptRows } = await pool.query(
+    const { rows: attemptRows } = await readQuery(
       `SELECT
          a.user_id,
          COALESCE(a.score, 0)::numeric AS score,
