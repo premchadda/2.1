@@ -6,6 +6,8 @@ export default function TestBottomBar({
   nextQuestion,
   currentQuestion,
   questionsLength,
+  atEnd = currentQuestion === questionsLength - 1,
+  onFinish,
   reviewMode,
   toggleReview,
   markedForReview,
@@ -71,17 +73,17 @@ export default function TestBottomBar({
 
         <button
           type="button"
-          onClick={nextQuestion}
+          onClick={atEnd ? onFinish : nextQuestion}
           className="flex items-center gap-1 px-3.5 sm:px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs sm:text-sm font-bold shadow-md shadow-blue-500/20 active:scale-95 transition-all cursor-pointer"
         >
           <span>
             {reviewMode ? (
-              currentQuestion === questionsLength - 1 ? (
+              atEnd ? (
                 "Finish"
               ) : (
                 "Next"
               )
-            ) : currentQuestion === questionsLength - 1 ? (
+            ) : atEnd ? (
               "Submit"
             ) : (
               <>
@@ -101,6 +103,8 @@ TestBottomBar.propTypes = {
   nextQuestion: PropTypes.func.isRequired,
   currentQuestion: PropTypes.number.isRequired,
   questionsLength: PropTypes.number.isRequired,
+  atEnd: PropTypes.bool,
+  onFinish: PropTypes.func.isRequired,
   reviewMode: PropTypes.bool,
   toggleReview: PropTypes.func.isRequired,
   markedForReview: PropTypes.instanceOf(Set).isRequired,

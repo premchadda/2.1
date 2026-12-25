@@ -4,6 +4,7 @@ import {
   matchesTypedAnswer,
   getAttemptQuestionType,
   serializeAttemptAnswers,
+  toggleMsqOption,
 } from "../../shared/utils/attemptAnswers.js";
 import {
   useState,
@@ -21,6 +22,7 @@ import {
   readReviewNavigation,
   reviewHref,
   withResultAttempt,
+  matchesRequestedAttempt,
 } from "../../shared/utils/resultNavigation.js";
 import {
   useParams,
@@ -997,7 +999,13 @@ function TestInterfaceContent() {
           let rawResultData = reviewResultData;
 
           // If no resultData in state, fetch from the API
-          if (!rawResultData?.questions?.length) {
+          if (
+            !rawResultData?.questions?.length ||
+            !matchesRequestedAttempt(
+              selectedReview.attemptId,
+              rawResultData.attemptId,
+            )
+          ) {
             const attemptId = selectedReview.attemptId;
             const endpoint = attemptId
               ? `/api/tests/${testId}/result/${attemptId}`
@@ -1010,9 +1018,10 @@ function TestInterfaceContent() {
 
           if (controller.signal.aborted) return;
           if (
-            selectedReview.attemptId?.startsWith("att_") &&
-            rawResultData?.attemptId != null &&
-            String(rawResultData.attemptId) !== selectedReview.attemptId
+            !matchesRequestedAttempt(
+              selectedReview.attemptId,
+              rawResultData?.attemptId,
+            )
           )
             throw new Error("The returned result belongs to another attempt");
           if (rawResultData?.questions?.length) {
@@ -1476,6 +1485,37 @@ function TestInterfaceContent() {
                 resume.currentSection,
             );
           }
+        }
+        // The start/resume response carries the saved answer durations. A reload
+        // used to reset these to zero and later submit the same answers without
+        // their recorded timing. Seed only valid records in this pinned attempt.
+        if (Array.isArray(attemptData.answers)) {
+          const seededQuestionMs = { ...questionTimersMsRef.current };
+          for (const answer of attemptData.answers) {
+            const index = Number(answer?.questionIndex);
+            const question = finalQuestions[index];
+            if (!Number.isInteger(index) || index < 0 || !question) continue;
+            const seconds = readRecordedNumber(
+              answer.timeSpent,
+              answer.timeTaken,
+              answer.time_spent,
+              answer.time_taken,
+            );
+            if (seconds === null || seconds < 0) continue;
+            seededQuestionMs[index] = Math.max(
+              seededQuestionMs[index] ?? 0,
+              seconds * 1000,
+            );
+          }
+          questionTimersMsRef.current = seededQuestionMs;
+          setQuestionTimers(
+            Object.fromEntries(
+              Object.entries(seededQuestionMs).map(([index, ms]) => [
+                index,
+                Math.round(ms / 1000),
+              ]),
+            ),
+          );
         }
         if (
           attemptData.sectionTimers &&
@@ -2263,9 +2303,14 @@ function TestInterfaceContent() {
         );
         const timing = response.data?.data;
         if (!Array.isArray(timing?.deadlines) || !timing.deadlines.length) {
-          throw new Error("Section timing could not be synchronized. Retry resume or reload this attempt.");
+          throw new Error(
+            "Section timing could not be synchronized. Retry resume or reload this attempt.",
+          );
         }
-        serverSectionsRef.current = readSectionDeadlines(timing, timing.serverNow);
+        serverSectionsRef.current = readSectionDeadlines(
+          timing,
+          timing.serverNow,
+        );
       }
 
       // Reset the start time reference BEFORE computing section timers,
@@ -2439,7 +2484,18 @@ function TestInterfaceContent() {
         const optCount = Array.isArray(opts) ? opts.length : 0;
         if (idx < optCount) {
           e.preventDefault();
-          handleAnswer(idx);
+          if (getAttemptQuestionType(currentQ) === "msq") {
+            handleAnswer(
+              toggleMsqOption(
+                autosaveStateRef.current.answers[currentQuestion],
+                idx,
+              ),
+            );
+          } else if (
+            ["mcq", "true-false"].includes(getAttemptQuestionType(currentQ))
+          ) {
+            handleAnswer(idx);
+          }
         }
         return;
       }
@@ -3052,15 +3108,31 @@ function TestInterfaceContent() {
     setAnswers(next);
   };
 
+  const returnToReviewResult = () => {
+    if (selectedReview.invalid) {
+      navigate("/attempted-tests");
+      return;
+    }
+    const selectedAttempt = selectedReview.attemptId ?? test?.attemptId;
+    navigate(
+      withResultAttempt(`/${seriesId}/tests/${testId}/result`, selectedAttempt),
+      { state: { attemptId: selectedAttempt } },
+    );
+  };
+  const nextReviewIndex =
+    reviewMode && isReviewFilterActive(reviewFilter)
+      ? questions.findIndex(
+          (_, idx) =>
+            idx > currentQuestion &&
+            isQuestionMatchingFilter(idx, reviewFilter),
+        )
+      : currentQuestion + 1 < questions.length
+        ? currentQuestion + 1
+        : -1;
+
   const nextQuestion = () => {
-    if (reviewMode && isReviewFilterActive(reviewFilter)) {
-      const nextIdx = questions.findIndex(
-        (_, idx) =>
-          idx > currentQuestion && isQuestionMatchingFilter(idx, reviewFilter),
-      );
-      if (nextIdx !== -1) {
-        goToQuestion(nextIdx);
-      }
+    if (reviewMode) {
+      if (nextReviewIndex >= 0) goToQuestion(nextReviewIndex);
       return;
     }
     if (currentQuestion < questions.length - 1) {
@@ -3228,8 +3300,13 @@ function TestInterfaceContent() {
           disableNegativeMarking: false,
           receiptOnly: true,
         });
-        if (response?.data?.success !== true)
-          throw new Error("Submission was not confirmed");
+        if (
+          response?.data?.success !== true ||
+          !matchesRequestedAttempt(attemptId, response.data?.data?.attemptId)
+        )
+          throw new Error(
+            "Submission was not confirmed for the active attempt",
+          );
       } catch (submitError) {
         const status = getErrorStatus(submitError);
         if (status && status !== 409 && status !== 429 && status < 500)
@@ -3999,6 +4076,12 @@ function TestInterfaceContent() {
             nextQuestion={nextQuestion}
             currentQuestion={currentQuestion}
             questionsLength={questions.length}
+            atEnd={
+              reviewMode
+                ? nextReviewIndex < 0
+                : currentQuestion === questions.length - 1
+            }
+            onFinish={reviewMode ? returnToReviewResult : confirmSubmit}
             reviewMode={reviewMode}
             toggleReview={toggleReview}
             markedForReview={markedForReview}
@@ -4033,10 +4116,7 @@ function TestInterfaceContent() {
         reviewFilter={reviewFilter}
         confirmSubmit={confirmSubmit}
         isSubmitting={isSubmitting}
-        navigate={navigate}
-        seriesId={seriesId}
-        testId={testId}
-        location={location}
+        onBackToResult={returnToReviewResult}
       />
 
       {/* Submit Summary Modal */}

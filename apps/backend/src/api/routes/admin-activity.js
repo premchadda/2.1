@@ -181,28 +181,51 @@ router.get(
   "/activity-logs",
   asyncHandler(async (req, res) => {
     const { userId, action } = req.query;
-    const { limit, offset } = parsePagination(req.query);
-
-    let logs = await dbHelpers.find("activityLogs", {}, limit, offset);
-
-    // Filter by user if specified
-    if (userId) {
-      logs = logs.filter((log) => log.userId === userId);
+    const parsed = parsePagination(req.query);
+    const limit = Math.floor(parsed.limit);
+    const offset = Math.floor(parsed.offset);
+    if (!Number.isSafeInteger(offset)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid offset" });
     }
-
-    // Filter by action if specified
-    if (action) {
-      logs = logs.filter((log) => log.action === action);
+    const params = [];
+    const conditions = ["is_active = true"];
+    if (userId !== undefined && userId !== "") {
+      if (
+        typeof userId !== "string" ||
+        !/^[0-9]+$/.test(userId) ||
+        Number(userId) <= 0 ||
+        Number(userId) > 2147483647
+      ) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid userId" });
+      }
+      conditions.push(`user_id = $${params.push(Number(userId))}`);
     }
-
-    // Sort by most recent (already paginated at the DB layer)
-    logs = logs.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    res.json({
-      success: true,
-      ...paginateResponse(logs, limit, offset),
-      count: logs.length,
-    });
+    if (action !== undefined && action !== "") {
+      if (typeof action !== "string") {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid action" });
+      }
+      conditions.push(`action = $${params.push(action)}`);
+    }
+    const limitParam = params.push(limit + 1);
+    const offsetParam = params.push(offset);
+    // Filters and newest-first ordering must run before pagination. Fetch one
+    // extra row so hasMore is true only when another matching row exists.
+    const { rows } = await pool.query(
+      `SELECT * FROM activity_logs WHERE ${conditions.join(" AND ")}
+       ORDER BY created_at DESC NULLS LAST, id DESC
+       LIMIT $${limitParam} OFFSET $${offsetParam}`,
+      params,
+    );
+    const logs = rows.slice(0, limit).map((row) => dbHelpers.toCamel(row));
+    const page = paginateResponse(logs, limit, offset);
+    page.pagination.hasMore = rows.length > limit;
+    res.json({ success: true, ...page, count: logs.length });
   }),
 );
 

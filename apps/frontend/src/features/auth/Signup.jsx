@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
 import AnimatedHero from "../../shared/components/common/AnimatedHero";
+import useDesktopAuthHero from "./useDesktopAuthHero";
 import { Logo } from "../../shared/components";
 import { getPublicStats } from "../../shared/lib/dataService";
 import { usePublicSettings } from "../../shared/hooks/usePublicSettings";
@@ -37,6 +38,7 @@ function Signup() {
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState("");
   const [agreedToTerms, setAgreedToTerms] = useState(false);
+  const desktopHero = useDesktopAuthHero();
   const [platformStats, setPlatformStats] = useState({
     activeLearners: 0,
     mockTests: 0,
@@ -46,21 +48,27 @@ function Signup() {
   const formRenderedAt = useRef(Date.now());
 
   useEffect(() => {
+    if (!desktopHero) return;
+    let cancelled = false;
     const fetchStats = async () => {
       try {
         const stats = await getPublicStats();
-        if (stats) {
+        if (stats && !cancelled) {
           setPlatformStats({
             activeLearners: Number(stats.activeLearners) || 0,
             mockTests: Number(stats.mockTests) || 0,
           });
         }
       } catch (error) {
-        logger.error("Failed to fetch stats:", error?.message ?? error);
+        if (!cancelled)
+          logger.error("Failed to fetch stats:", error?.message ?? error);
       }
     };
     fetchStats();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [desktopHero]);
 
   const handleClose = () => {
     if (isSubmitting || loading) return;
@@ -511,51 +519,53 @@ function Signup() {
         </div>
 
         {/* Right Side - Animated Hero (Desktop only) */}
-        <AnimatedHero
-          pageType="signup"
-          className="hidden lg:flex flex-1 items-center justify-center !rounded-none"
-        >
-          <div className="max-w-lg text-center p-8">
-            <div className="text-8xl mb-8 animate-float">🚀</div>
-            <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-4 animate-slide-up">
-              {platformStats.activeLearners > 0
-                ? `Join ${platformStats.activeLearners.toLocaleString()} Students`
-                : "Join Students"}
-            </h2>
-            <p
-              className="text-white/80 text-lg mb-8 animate-slide-up"
-              style={{ animationDelay: "0.1s" }}
-            >
-              Create your free account and start preparing for your dream
-              government job today.
-            </p>
+        {desktopHero && (
+          <AnimatedHero
+            pageType="signup"
+            className="hidden lg:flex flex-1 items-center justify-center !rounded-none"
+          >
+            <div className="max-w-lg text-center p-8">
+              <div className="text-8xl mb-8 animate-float">🚀</div>
+              <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-4 animate-slide-up">
+                {platformStats.activeLearners > 0
+                  ? `Join ${platformStats.activeLearners.toLocaleString()} Students`
+                  : "Join Students"}
+              </h2>
+              <p
+                className="text-white/80 text-lg mb-8 animate-slide-up"
+                style={{ animationDelay: "0.1s" }}
+              >
+                Create your free account and start preparing for your dream
+                government job today.
+              </p>
 
-            {/* Benefits */}
-            <div
-              className="text-left space-y-4 animate-slide-up"
-              style={{ animationDelay: "0.2s" }}
-            >
-              {[
-                `${
-                  platformStats.mockTests > 0
-                    ? `${platformStats.mockTests.toLocaleString()} Free Mock Tests`
-                    : "Free Mock Tests"
-                }`,
-                "Detailed Performance Analysis",
-                "All India Ranking",
-                "Free Study Materials",
-              ].map((benefit, i) => (
-                <div
-                  key={i}
-                  className="flex items-center gap-3 bg-white/10 backdrop-blur-sm px-4 py-3 rounded-xl hover:bg-white/15 transition-colors"
-                >
-                  <CheckCircle className="w-5 h-5 text-green-300" />
-                  <span className="text-white">{benefit}</span>
-                </div>
-              ))}
+              {/* Benefits */}
+              <div
+                className="text-left space-y-4 animate-slide-up"
+                style={{ animationDelay: "0.2s" }}
+              >
+                {[
+                  `${
+                    platformStats.mockTests > 0
+                      ? `${platformStats.mockTests.toLocaleString()} Free Mock Tests`
+                      : "Free Mock Tests"
+                  }`,
+                  "Detailed Performance Analysis",
+                  "All India Ranking",
+                  "Free Study Materials",
+                ].map((benefit, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-3 bg-white/10 backdrop-blur-sm px-4 py-3 rounded-xl hover:bg-white/15 transition-colors"
+                  >
+                    <CheckCircle className="w-5 h-5 text-green-300" />
+                    <span className="text-white">{benefit}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        </AnimatedHero>
+          </AnimatedHero>
+        )}
       </div>
     </div>,
     document.body,

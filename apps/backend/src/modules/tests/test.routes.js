@@ -27,6 +27,7 @@ import {
   canonicalAssessmentLookup,
   answersNormalizeLocally,
   readAssessmentPair,
+  readPhysicalResumeSummary,
 } from "./assessmentLookup.js";
 import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
@@ -53,6 +54,7 @@ import {
   validateServerSectionTimers,
 } from "../../shared/utils/timingPolicy.js";
 import { getTestRevisionById } from "./testRevisions.service.js";
+import { artifactError } from "./revisionArtifact.js";
 import * as revisionService from "./testRevisions.service.js";
 import * as testContentStorage from "../../services/import/testContentStorage.js";
 import {
@@ -1981,12 +1983,31 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         }
         questionsPinned = questions.length > 0;
       } else {
-        frozenForPreload = await fetchPinnedAttemptQuestions(
-          attempt,
-          startClient,
-          { deliveryOnly: true },
-        );
-        questionsPinned = areAttemptQuestionsPinned(frozenForPreload);
+        const meta = parseAttemptMeta(attempt);
+        const expectedCount = Number(meta.questionSnapshotCount);
+        const revisionId = getAttemptRevisionId(attempt);
+        const metadataOnly = req.body?.includeQuestions !== true &&
+          Number.isSafeInteger(expectedCount) && expectedCount > 0 &&
+          !meta.artifactSnapshot && !(attempt.artifactHash ?? attempt.artifact_hash) &&
+          revisionId;
+        const summary = metadataOnly
+          ? await readPhysicalResumeSummary(
+              startClient, getInternalId(attempt), req.user.id,
+              getInternalId(test), revisionId,
+            )
+          : null;
+        if (summary?.revision && !summary.requires_full_read) {
+          if (Number(summary.question_count) !== expectedCount) throw artifactError();
+          questionsPinned = true;
+          pinnedRevision = summary.revision;
+        } else {
+          frozenForPreload = await fetchPinnedAttemptQuestions(
+            attempt,
+            startClient,
+            { deliveryOnly: true },
+          );
+          questionsPinned = areAttemptQuestionsPinned(frozenForPreload);
+        }
       }
 
       // Server timing snapshot for create/resume: deadlines + persisted section
@@ -2000,6 +2021,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           attempt,
           startClient,
           pinnedRevision,
+          { lightweight: wasResumed && questionsPinned },
         );
         if (isSectionalTiming(ctx.policy) && !(ctx.policy.units || []).length) {
           const err = new Error(
@@ -2881,10 +2903,15 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
   const settle = async (commit) => {
     if (settled || !client) return;
     settled = true;
+    let releaseError;
     try {
       await client.query(commit ? "COMMIT" : "ROLLBACK");
+    } catch (error) {
+      releaseError = error;
+      throw error;
     } finally {
-      client?.release();
+      if (releaseError) client?.release(releaseError);
+      else client?.release();
     }
   };
   try {
@@ -3346,9 +3373,8 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
     }
     await settle(true);
     req.assessmentTrace?.mark("writeAndCommitMs");
-    Promise.allSettled([invalidateResponseCache("user-attempts")]).catch(
-      () => {},
-    );
+    // Completed history is now a fresh, uncached read. Autosave changes
+    // progress only; don't scan/delete its obsolete namespace on every save.
 
     const responseNow = new Date();
     res.json({
@@ -3386,6 +3412,9 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
         code: "REVISION_UNAVAILABLE",
         message: "Pinned attempt questions are unavailable",
       });
+    if (isTransientDbError(error))
+      return res.status(503).json({ success: false, code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please try again." });
     res
       .status(500)
       .json({ success: false, message: sanitizeErrorMessage(error) });
@@ -3459,9 +3488,19 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
 
     const pairKey = canonicalAssessmentLookup(req.params.testId, attemptId);
     const pair = pairKey
-      ? await timeSubmitStep("pairLookupMs", () =>
-          readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user }),
-        )
+      ? await timeSubmitStep("pairLookupMs", async () => {
+          try {
+            return await readAssessmentPair(dbHelpers.pool, pairKey, {
+              user: req.user, includeAntiCheat: true,
+            });
+          } catch (error) {
+            // Old or restricted telemetry schema must not block grading.
+            // Retry only explicit optional-relation/column/privilege errors;
+            // overload/transport faults keep the existing 503 behavior.
+            if (!["42P01", "42703", "42501"].includes(error?.code)) throw error;
+            return readAssessmentPair(dbHelpers.pool, pairKey, { user: req.user });
+          }
+        })
       : null;
     const [test, locatedAttempt] =
       pair?.test && pair?.attempt
@@ -3575,7 +3614,16 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
 
     const attemptInternalId = getInternalId(attemptRow);
     const hasPinnedSnapshot = Number(attemptMeta.questionSnapshotCount) > 0;
-    const antiCheatPromise = attemptInternalId
+    const joinedAntiCheat = pair?.anti_cheat;
+    const antiCheatPromise = joinedAntiCheat &&
+        Number.isFinite(Number(joinedAntiCheat.tabSwitches)) &&
+        Number.isFinite(Number(joinedAntiCheat.windowBlurs))
+      ? Promise.resolve({
+          tabSwitches: Number(joinedAntiCheat.tabSwitches),
+          windowBlurs: Number(joinedAntiCheat.windowBlurs),
+          flagged: Number(joinedAntiCheat.tabSwitches) + Number(joinedAntiCheat.windowBlurs) > 10,
+        })
+      : attemptInternalId
       ? timeSubmitStep("antiCheatReadMs", () =>
           dbHelpers.pool.query(
             `SELECT event_type, COUNT(*) as count

@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
     get: vi.fn(),
     getSectionsForTest: vi.fn(),
     bulkUploadTests: vi.fn(),
+    bulkStatusTests: vi.fn(),
+    unpublishTest: vi.fn(),
     shufflePreviewTest: vi.fn(),
     categories,
     exams,
@@ -31,6 +33,8 @@ vi.mock("../../../../shared/lib/dataService", () => ({
     apiClient: { get: mocks.get },
     getSectionsForTest: mocks.getSectionsForTest,
     bulkUploadTests: mocks.bulkUploadTests,
+    bulkStatusTests: mocks.bulkStatusTests,
+    unpublishTest: mocks.unpublishTest,
     shufflePreviewTest: mocks.shufflePreviewTest,
   },
 }));
@@ -61,6 +65,7 @@ const test = {
   examId: "exam-1",
   type: "mock",
   status: "draft",
+  version: 7,
   duration: 30,
   totalMarks: 20,
   totalQuestions: 10,
@@ -159,5 +164,81 @@ describe("test workspace public modal entries", () => {
     fireEvent.keyDown(document.activeElement, { key: "Escape" });
     expect(dialog).not.toBeInTheDocument();
     expect(shuffle).toHaveFocus();
+  });
+  it("uses the server's current version after bulk publish, then unpublishes safely", async () => {
+    let current = test;
+    const baseGet = mocks.get.getMockImplementation();
+    mocks.get.mockImplementation((url, config) =>
+      url === "/admin/tests"
+        ? Promise.resolve({ data: { success: true, data: [current] } })
+        : baseGet(url, config),
+    );
+    mocks.bulkStatusTests.mockImplementation(async () => {
+      current = { ...test, status: "published", version: 11, isActive: true };
+      return { data: { success: true, updated: 1, status: "published" } };
+    });
+    mocks.unpublishTest.mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...test, version: 12, isActive: true, isLive: false },
+      },
+    });
+    const { workspace } = await openWorkspace();
+    fireEvent.click(
+      within(workspace).getByRole("button", { name: "Select", exact: true }),
+    );
+    fireEvent.click(
+      within(workspace).getByRole("checkbox", {
+        name: "Select test Fixture test",
+      }),
+    );
+    fireEvent.click(
+      within(workspace).getByRole("button", { name: "Publish (1)" }),
+    );
+    const unpublish = await within(workspace).findByRole("button", {
+      name: "Unpublish",
+    });
+    fireEvent.click(unpublish);
+    await waitFor(() =>
+      expect(mocks.unpublishTest).toHaveBeenCalledWith(12, {
+        expectedVersion: 11,
+      }),
+    );
+    expect(
+      mocks.get.mock.calls.filter(([url]) => url === "/admin/tests"),
+    ).toHaveLength(2);
+  });
+
+  it("keeps a validation-rejected paper draft and selected", async () => {
+    mocks.bulkStatusTests.mockRejectedValue({
+      response: {
+        data: {
+          errors: [
+            { testId: 12, errors: [{ message: "Fix missing questions" }] },
+          ],
+        },
+      },
+    });
+    const { workspace } = await openWorkspace();
+    fireEvent.click(
+      within(workspace).getByRole("button", { name: "Select", exact: true }),
+    );
+    fireEvent.click(
+      within(workspace).getByRole("checkbox", {
+        name: "Select test Fixture test",
+      }),
+    );
+    fireEvent.click(
+      within(workspace).getByRole("button", { name: "Publish (1)" }),
+    );
+    await waitFor(() => expect(mocks.bulkStatusTests).toHaveBeenCalledTimes(1));
+    expect(
+      within(workspace).getByRole("checkbox", {
+        name: "Select test Fixture test",
+      }),
+    ).toBeChecked();
+    expect(
+      within(workspace).queryByRole("button", { name: "Unpublish" }),
+    ).not.toBeInTheDocument();
   });
 });

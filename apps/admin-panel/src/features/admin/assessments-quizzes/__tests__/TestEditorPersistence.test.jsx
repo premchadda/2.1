@@ -174,4 +174,28 @@ describe("Assessment editor persistence", () => {
     ).toHaveTextContent("category: Select a category linked to this series.");
     expect(title).toHaveValue("Still in the editor");
   });
+  it("prevents editing the submitted snapshot while an update is pending", async () => {
+    let finish;
+    mocks.update.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const editor = await openEditor();
+    const title = editor.getByPlaceholderText(
+      "e.g. SSC CGL Tier-I Full Mock Test 1",
+    );
+    fireEvent.change(title, { target: { value: "Pending title" } });
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(title).toBeDisabled();
+    finish({
+      data: { data: { ...testRow, title: "Pending title", version: 8 } },
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "Edit Test" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
 });

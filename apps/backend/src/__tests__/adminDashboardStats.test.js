@@ -85,6 +85,8 @@ describe("admin dashboard stats", () => {
     expect(data).not.toHaveProperty("avgTimeOnSite");
     expect(query).toHaveBeenCalledTimes(5);
     expect(query.mock.calls[0][0].values).toHaveLength(1);
+    expect(query.mock.calls[0][0].text.match(/FROM users/g)).toHaveLength(1);
+    expect(query.mock.calls[0][0].text).toContain("COUNT(*) FILTER");
     expect(query.mock.calls[2][0].values).toEqual(
       query.mock.calls[0][0].values,
     );

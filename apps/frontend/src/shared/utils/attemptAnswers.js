@@ -61,6 +61,21 @@ function toOptionPosition(value) {
   return null;
 }
 
+// Multiple-select keyboard and checkbox actions must share one toggle rule.
+export function getMsqOptionIndexes(value) {
+  const values = Array.isArray(value) ? value : [value];
+  return [
+    ...new Set(values.map(toOptionPosition).filter((index) => index !== null)),
+  ];
+}
+
+export function toggleMsqOption(value, index) {
+  const selected = getMsqOptionIndexes(value);
+  return selected.includes(index)
+    ? selected.filter((entry) => entry !== index)
+    : [...selected, index];
+}
+
 export function isAttemptAnswerBlank(question, value) {
   if (value == null) return true;
   if (typeof value === "string" && value.trim() === "") return true;

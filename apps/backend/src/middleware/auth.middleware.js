@@ -104,10 +104,17 @@ async function getCachedSession(sessionId, userId) {
         if (cached) {
           const session = JSON.parse(cached);
           if (sessionMatchesOwner(session, userId)) {
-            rememberSession(sessionId, session, SESSION_CACHE_TTL);
-            return session;
+            // Redis rounds TTL to seconds; never extend a DB expiry (or the
+            // original cache observation) by rehydrating an L1 hit.
+            const remaining = session.isActive === true
+              ? Number(session.validUntil) - Date.now()
+              : SESSION_CACHE_TTL;
+            if (Number.isFinite(remaining) && remaining > 0) {
+              rememberSession(sessionId, session, Math.min(remaining, SESSION_CACHE_TTL));
+              return session;
+            }
           }
-          // Legacy positive entries without a verified owner are misses.
+          // Legacy positive entries without a verified owner/expiry miss.
           return null;
         }
         localSessionCache.delete(String(sessionId));
@@ -130,7 +137,10 @@ export async function setCachedSession(
   session,
   ttlMs = SESSION_CACHE_TTL,
 ) {
-  if (getLocalSessionEntry(sessionId)?.revoked) return false;
+  if (getLocalSessionEntry(sessionId)?.revoked || ttlMs <= 0) return false;
+  if (session.isActive === true) {
+    session = { ...session, validUntil: Date.now() + ttlMs };
+  }
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
@@ -150,7 +160,12 @@ export async function setCachedSession(
   }
   // Revocation may have arrived on this process during the Redis roundtrip.
   if (getLocalSessionEntry(sessionId)?.revoked) return false;
-  rememberSession(sessionId, session, ttlMs);
+  // Time spent waiting for Redis must not extend an active observation.
+  const remaining = session.isActive === true
+    ? session.validUntil - Date.now()
+    : ttlMs;
+  if (remaining <= 0) return false;
+  rememberSession(sessionId, session, remaining);
   return true;
 }
 
@@ -184,9 +199,10 @@ async function lookupOwnedSession(decoded) {
   const { rows } = await runWithRequestIdentity(
     { userId: decoded.id },
     () => dbHelpers.pool.query(
-      `SELECT is_active, created_at, last_active, last_activity
+      `SELECT id, is_active, created_at, last_active, last_activity,
+              EXTRACT(EPOCH FROM expires_at AT TIME ZONE 'UTC') * 1000 AS expires_at_ms
        FROM user_sessions
-       WHERE (session_id = $1 OR id::text = $1) AND user_id = $2
+       WHERE (session_id = $1 OR id = $1) AND user_id = $2
          AND NOT COALESCE(is_deleted, false)
          AND (expires_at IS NULL OR expires_at > timezone('UTC', now()))
        ORDER BY CASE WHEN session_id = $1 THEN 0 ELSE 1 END LIMIT 1`,
@@ -194,6 +210,14 @@ async function lookupOwnedSession(decoded) {
     ),
   );
   return rows[0] || null;
+}
+
+function activeSessionTtlMs(row) {
+  if (row.expires_at_ms == null) return SESSION_CACHE_TTL;
+  const expiresAt = Number(row.expires_at_ms);
+  return Number.isFinite(expiresAt)
+    ? Math.min(SESSION_CACHE_TTL, expiresAt - Date.now())
+    : 0;
 }
 
 async function verifyAuxiliarySession(decoded) {
@@ -204,7 +228,7 @@ async function verifyAuxiliarySession(decoded) {
   const accepted = await setCachedSession(decoded.sessionId, {
     isActive: active,
     userId: decoded.id,
-  }, active ? SESSION_CACHE_TTL : 60_000);
+  }, active ? activeSessionTtlMs(row) : 60_000);
   return active && accepted !== false;
 }
 
@@ -213,7 +237,7 @@ function getLocalSessionEntry(sessionId) {
   const key = String(sessionId);
   const entry = localSessionCache.get(key);
   if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
+  if (Date.now() >= entry.expiresAt) {
     localSessionCache.delete(key);
     return null;
   }
@@ -229,7 +253,7 @@ function getLocalUserEntry(id) {
     localUserCache.get(strKey) ??
     (numKey !== null ? localUserCache.get(numKey) : undefined);
   if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
+  if (Date.now() >= entry.expiresAt) {
     localUserCache.delete(id);
     localUserCache.delete(strKey);
     if (numKey !== null) localUserCache.delete(numKey);
@@ -238,26 +262,54 @@ function getLocalUserEntry(id) {
   return entry.user;
 }
 
-async function getCachedUser(id) {
-  // 1. Check L1 in-memory cache first (0.001ms)
-  const localUser = getLocalUserEntry(id);
-  if (localUser) {
-    return localUser;
+// Use a versioned key so a rolling deploy cannot feed an envelope to an
+// older replica expecting a raw user object. Expiry belongs to the original
+// DB observation, not to successive L1/L2 hits.
+const userCacheKey = (id) => `user:cache:v2:${id}`;
+const AUTH_CACHE_SECRETS = new Set([
+  "password", "passwordhash", "salt", "refreshtoken", "refreshtokenversion",
+  "otp", "otpsecret", "emailverificationtoken", "emailverificationexpires",
+  "resettoken", "resetpasswordtoken", "resetpasswordexpires",
+  "twofactorsecret", "twofactorsecretencrypted", "twofactorbackupcodes",
+  "twofactorbackuphashes", "twofactorrecoverycodes", "backupcodes",
+  "backupcodehashes", "otpcode", "phoneauthsecret", "loginsecret", "devicefingerprint",
+]);
+const stripAuthSecrets = (user) => Object.fromEntries(
+  Object.entries(user ?? {}).filter(([key]) =>
+    !AUTH_CACHE_SECRETS.has(key.replaceAll("_", "").toLowerCase()),
+  ),
+);
+const ownsUserCache = (user, id) =>
+  user && String(user.id ?? user._id) === String(id);
+const rememberUser = (id, user, expiresAt) => {
+  if (localUserCache.size >= USER_CACHE_MAX) {
+    localUserCache.delete(localUserCache.keys().next().value);
   }
+  localUserCache.set(String(id), { user, expiresAt });
+};
 
-  // 2. Check L2 Redis only if L1 missed and Redis is ready
+async function getCachedUser(id) {
+  const local = getLocalUserEntry(id);
+  if (local && ownsUserCache(local, id)) return local;
+
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
       try {
-        const cached = await redis.get(`user:cache:${id}`);
+        const cached = await redis.get(userCacheKey(id));
         if (cached) {
-          const user = JSON.parse(cached);
-          localUserCache.set(id, {
-            user,
-            expiresAt: Date.now() + USER_CACHE_TTL,
-          });
-          return user;
+          const { user, expiresAt } = JSON.parse(cached);
+          const now = Date.now();
+          if (
+            ownsUserCache(user, id) &&
+            Number.isFinite(expiresAt) &&
+            expiresAt > now &&
+            expiresAt <= now + USER_CACHE_TTL
+          ) {
+            const safeUser = stripAuthSecrets(user);
+            rememberUser(id, safeUser, expiresAt);
+            return safeUser;
+          }
         }
       } catch (err) {
         logger.warn("[Auth] Redis getCachedUser error:", err.message);
@@ -267,25 +319,44 @@ async function getCachedUser(id) {
   return null;
 }
 
-export async function setCachedUser(id, user) {
-  // 1. Immediately store in L1 in-memory cache
-  if (localUserCache.size >= USER_CACHE_MAX) {
-    const firstKey = localUserCache.keys().next().value;
-    localUserCache.delete(firstKey);
-  }
-  localUserCache.set(id, { user, expiresAt: Date.now() + USER_CACHE_TTL });
+export async function setCachedUser(id, user, observedAt = Date.now()) {
+  if (!ownsUserCache(user, id)) return;
+  const expiresAt = observedAt + USER_CACHE_TTL;
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) return;
+  // Keep encrypted DB profile shadows for /auth/me; never cache a decrypted
+  // projection or credentials from the DB helper or a request.
+  const safeUser = stripAuthSecrets(user);
+  rememberUser(id, safeUser, expiresAt);
 
-  // 2. Asynchronously update L2 Redis without blocking HTTP response
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
-      redis
-        .set(`user:cache:${id}`, JSON.stringify(user), "EX", 60)
-        .catch((err) => {
-          logger.warn("[Auth] Redis setCachedUser error:", err.message);
-        });
+      // Redis I/O is intentionally not on the response's critical path.
+      redis.set(
+        userCacheKey(id),
+        JSON.stringify({ user: safeUser, expiresAt }),
+        "PX",
+        remaining,
+      ).catch((err) => {
+        logger.warn("[Auth] Redis setCachedUser error:", err.message);
+      });
     }
   }
+}
+
+async function loadAuthUser(id) {
+  const cached = await getCachedUser(id);
+  if (cached) return cached;
+  const observedAt = Date.now();
+  const user = await runWithRequestIdentity({ userId: id }, () =>
+    dbHelpers.findById("users", id),
+  );
+  if (!ownsUserCache(user, id)) return null;
+  const safeUser = stripAuthSecrets(user);
+  // Fixed TTL; do not write or renew the cache on a successful hit.
+  await setCachedUser(id, safeUser, observedAt);
+  return safeUser;
 }
 
 export async function invalidateUserCache(id) {
@@ -297,7 +368,7 @@ export async function invalidateUserCache(id) {
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
-      redis.del(`user:cache:${id}`).catch((err) => {
+      await redis.del(userCacheKey(id), `user:cache:${id}`).catch((err) => {
         logger.warn("[Auth] Redis invalidateUserCache error:", err.message);
       });
     }
@@ -399,8 +470,13 @@ export function isSessionExpired(
   const createdAt = sessionRow.created_at
     ? new Date(sessionRow.created_at).getTime()
     : null;
-  const lastActivity = sessionRow.last_activity || sessionRow.last_active;
-  const lastActivityMs = lastActivity ? new Date(lastActivity).getTime() : null;
+  // Older login/refresh paths write last_active; migrated paths also write
+  // last_activity. Use the latest recorded activity without extending either.
+  const activityTimes = [sessionRow.last_activity, sessionRow.last_active]
+    .filter((value) => value != null)
+    .map((value) => new Date(value).getTime())
+    .filter(Number.isFinite);
+  const lastActivityMs = activityTimes.length ? Math.max(...activityTimes) : null;
 
   if (createdAt && now - createdAt > absoluteThresholdMs) {
     return { expired: true, reason: "absolute" };
@@ -411,7 +487,7 @@ export function isSessionExpired(
   return { expired: false };
 }
 
-async function enforceSessionExpiry(decoded, user) {
+async function enforceSessionExpiry(decoded, user, sessionRow = null) {
   const sessionId = decoded.sessionId;
   if (!sessionId) return;
 
@@ -436,7 +512,8 @@ async function enforceSessionExpiry(decoded, user) {
   const key = getIdleActivityKey(sessionId);
   const now = Date.now();
   const entry = idleActivityCache.get(key);
-  const needRefresh = !entry || now - entry.lastOp > IDLE_WRITE_THROTTLE_MS;
+  const needRefresh = !entry || String(entry.userId) !== String(decoded.id) ||
+    now - entry.lastOp > IDLE_WRITE_THROTTLE_MS;
 
   if (!needRefresh) {
     const expired = isSessionExpired(
@@ -450,18 +527,13 @@ async function enforceSessionExpiry(decoded, user) {
   }
 
   try {
-    const res = await dbHelpers.pool.query(
-      "SELECT created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-      [key],
-    );
-
-    if (res.rows.length === 0) {
+    const row = sessionRow || await lookupOwnedSession(decoded);
+    if (!row || row.is_active === false) {
       // Session row not found — fail-closed: missing session is treated as expired/revoked.
       idleActivityCache.delete(key);
       throw { sessionExpired: true, reason: "idle" };
     }
 
-    const row = res.rows[0];
     const expired = isSessionExpired(
       row,
       idleThreshold,
@@ -471,22 +543,27 @@ async function enforceSessionExpiry(decoded, user) {
     if (expired.expired) throw { sessionExpired: true, reason: expired.reason };
 
     // Throttled write: record activity now (non-blocking).
-    dbHelpers.pool
-      .query(
-        "UPDATE user_sessions SET last_active = NOW() WHERE session_id = $1 OR id::text = $1",
-        [key],
-      )
-      .catch((writeErr) => {
-        logger.warn(
-          "[Auth] Session activity write failed (fail-open):",
-          writeErr.message,
-        );
-      });
+    if (row.id != null) {
+      dbHelpers.pool
+        .query(
+          `UPDATE user_sessions SET last_active = NOW(), last_activity = NOW()
+           WHERE id = $1 AND user_id = $2 AND is_active = true
+             AND NOT COALESCE(is_deleted, false)`,
+          [String(row.id), Number(decoded.id)],
+        )
+        .catch((writeErr) => {
+          logger.warn(
+            "[Auth] Session activity write failed:",
+            writeErr.message,
+          );
+        });
+    }
 
     if (idleActivityCache.size >= IDLE_CACHE_MAX) {
       idleActivityCache.delete(idleActivityCache.keys().next().value);
     }
     idleActivityCache.set(key, {
+      userId: decoded.id,
       activityTs: now,
       createdAt: row.created_at ? new Date(row.created_at).getTime() : now,
       lastOp: now,
@@ -526,13 +603,17 @@ const AUTH_RATE_LIMIT_MAX = parseInt(
   10,
 );
 
-const isActiveSessionValidSync = (sessionId, rememberMe = false) => {
+const isActiveSessionValidSync = (sessionId, userId, rememberMe = false) => {
   if (!sessionId) return false;
   const session = getLocalSessionEntry(sessionId);
-  if (!session || session.isActive !== true) return false;
+  if (
+    !session || session.isActive !== true ||
+    !sessionMatchesOwner(session, userId) ||
+    !Number.isFinite(session.validUntil) || session.validUntil <= Date.now()
+  ) return false;
 
   const idleEntry = idleActivityCache.get(getIdleActivityKey(sessionId));
-  if (idleEntry) {
+  if (idleEntry && String(idleEntry.userId) === String(userId)) {
     const idleThreshold = rememberMe
       ? SESSION_IDLE_REMEMBER_ME_TIMEOUT_MS
       : ADMIN_IDLE_TIMEOUT_MS;
@@ -606,7 +687,7 @@ export const isUserAdminRequest = (req) => {
 
       const rememberMe =
         decoded.rememberMe === true || decoded.remember_me === true;
-      if (!isActiveSessionValidSync(decoded.sessionId, rememberMe)) {
+      if (!isActiveSessionValidSync(decoded.sessionId, decoded.id, rememberMe)) {
         return false;
       }
 
@@ -713,19 +794,12 @@ export const protect = async (req, res, next) => {
     // session validation below. On a cold cache these were two sequential DB
     // round trips to Postgres; on hosted DBs (Supabase) that doubles auth latency.
     let userLookupError = null;
-    const userPromise = (async () => {
-      let u = await getCachedUser(decoded.id);
-      if (!u) {
-        u = await runWithRequestIdentity({ userId: decoded.id }, () =>
-          dbHelpers.findById("users", decoded.id),
-        );
-      }
-      return u;
-    })().catch((err) => {
+    const userPromise = loadAuthUser(decoded.id).catch((err) => {
       userLookupError = err;
       return null;
     });
 
+    let verifiedSessionRow = null;
     // SESSION-SEC: Verify session is still active if token contains sessionId
     // (sessionId is embedded in JWT at login via auth.controller.js)
     if (decoded.sessionId) {
@@ -760,30 +834,20 @@ export const protect = async (req, res, next) => {
               message: "Your session has been revoked. Please log in again.",
             });
           } else {
-            const sRow = sessionCheck.rows[0];
-            // Cache session for 5 minutes to amortize future lookups.
-            if (!(await setCachedSession(decoded.sessionId, { isActive: true, userId: decoded.id }))) {
+            verifiedSessionRow = sessionCheck.rows[0];
+            // Cache only until the earlier of five minutes or DB expiry.
+            if (!(await setCachedSession(
+              decoded.sessionId,
+              { isActive: true, userId: decoded.id },
+              activeSessionTtlMs(verifiedSessionRow),
+            ))) {
               return res.status(401).json({
                 success: false,
                 message: "Your session has been revoked. Please log in again.",
               });
             }
-            // Pre-hydrate idle activity cache so enforceSessionExpiry does not perform a duplicate DB query
-            const sNow = Date.now();
-            const sKey = String(decoded.sessionId);
-            if (idleActivityCache.size >= IDLE_CACHE_MAX) {
-              idleActivityCache.delete(idleActivityCache.keys().next().value);
-            }
-            idleActivityCache.set(sKey, {
-              activityTs:
-                sRow.last_activity || sRow.last_active
-                  ? new Date(sRow.last_activity || sRow.last_active).getTime()
-                  : sNow,
-              createdAt: sRow.created_at
-                ? new Date(sRow.created_at).getTime()
-                : sNow,
-              lastOp: sNow,
-            });
+            // Reuse this exact owner-bound row for expiry/activity checking,
+            // avoiding another DB read and not resetting the activity throttle.
           }
         } catch (sessionErr) {
           if (sessionErr.code === "42P01") {
@@ -856,8 +920,6 @@ export const protect = async (req, res, next) => {
       });
     }
 
-    await setCachedUser(decoded.id, user);
-
     if (user.isActive === false) {
       return res.status(403).json({
         success: false,
@@ -900,18 +962,11 @@ export const protect = async (req, res, next) => {
     req.user.is_pro_user = req.user.isProUser;
     req.user.isPro = req.user.isProUser;
     req.authToken = token;
-    // Mark verified so a downstream duplicate protect() can fast-path safely.
-    req.authVerified = true;
-
-    // Cache the user for subsequent requests — cache the password-stripped object
-    // (never the full row, which still contains the bcrypt `password`).
-    setCachedUser(decoded.id, userWithoutPassword);
-
     // Server-side session expiry (idle + absolute) for all sessions.
     // enforceSessionExpiry() is fail-closed: any DB/lookup error returns 503.
     try {
       await runWithRequestIdentity({ userId: decoded.id }, () =>
-        enforceSessionExpiry(decoded, req.user),
+        enforceSessionExpiry(decoded, req.user, verifiedSessionRow),
       );
     } catch (expiryErr) {
       if (expiryErr && expiryErr.sessionExpired) {
@@ -942,6 +997,8 @@ export const protect = async (req, res, next) => {
       throw expiryErr;
     }
 
+    // Only mark the request after *all* checks including expiry succeeded.
+    req.authVerified = true;
     // RLS: run downstream handlers with this request's DB identity so every
     // pooled query in the chain evaluates user-scoped policies correctly.
     // SET LOCAL scoping (pool wrapper / withTransaction) guarantees no leak.
@@ -1054,11 +1111,7 @@ export const requireImageAuth = async (req, res, next) => {
     // Mirrors the protect() user checks (existence, isActive, email-verified
     // in production). Fail-closed: any outcome other than a verified active
     // user rejects the asset request.
-    const imgUser =
-      (await getCachedUser(decoded.id)) ||
-      (await runWithRequestIdentity({ userId: decoded.id }, () =>
-        dbHelpers.findById("users", decoded.id),
-      ));
+    const imgUser = await loadAuthUser(decoded.id);
     if (!imgUser) {
       return res
         .status(401)
@@ -1170,11 +1223,7 @@ export const optionalAuth = async (req, res, next) => {
         return next();
       }
 
-      const user =
-        (await getCachedUser(decoded.id)) ||
-        (await runWithRequestIdentity({ userId: decoded.id }, () =>
-          dbHelpers.findById("users", decoded.id),
-        ));
+      const user = await loadAuthUser(decoded.id);
       const isVerified = user
         ? (user.isEmailVerified ?? user.emailVerified ?? false)
         : false;

@@ -3,6 +3,7 @@ import {
   answersNormalizeLocally,
   canonicalAssessmentLookup,
   readAssessmentPair,
+  readPhysicalResumeSummary,
 } from "../modules/tests/assessmentLookup.js";
 
 const attemptId = "att_01234567-89ab-4def-8123-456789abcdef";
@@ -59,6 +60,33 @@ describe("exact assessment pair query", () => {
     );
     expect(client.query.mock.calls[1][0]).toContain("t.public_id = $1");
     expect(client.query.mock.calls[1][0]).not.toContain("FOR UPDATE");
+  });
+
+  it("includes telemetry counts only for submit pair lookup", async () => {
+    const row={anti_cheat:{tabSwitches:8,windowBlurs:4}};
+    const client={query:jest.fn(async()=>({rows:[row]}))};
+    const key=canonicalAssessmentLookup("982",attemptId);
+    expect(await readAssessmentPair(client,key,{user:{id:2},includeAntiCheat:true})).toEqual(row);
+    const [sql,params]=client.query.mock.lastCall;
+    expect(sql).toContain("FROM attempt_events WHERE attempt_id = a.id");
+    expect(sql).toContain("'tab_switch', 'visibility_hidden'");
+    expect(params).toEqual([982,attemptId,2,false]);
+    await readAssessmentPair(client,key,{user:{id:2}});
+    expect(client.query.mock.lastCall[0]).not.toContain("attempt_events");
+  });
+
+  it("returns only physical snapshot validation and stripped timing revision, scoped to owner/test", async()=>{
+    const revision="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const row={question_count:200,requires_full_read:false,revision:{id:revision,snapshot:{test:{}}}};
+    const client={query:jest.fn(async()=>({rows:[row]}))};
+    expect(await readPhysicalResumeSummary(client,3,2,982,revision)).toEqual(row);
+    const [sql,params]=client.query.mock.lastCall;
+    expect(sql).toContain("a.id = $1 AND a.user_id = $2 AND a.test_id = $3");
+    expect(sql).toContain("r.snapshot - 'placements'");
+    expect(sql).toContain("aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb");
+    expect(sql).toContain("to_jsonb(aqs)->>'content_ordinal' IS NOT NULL");
+    expect(sql).toContain("to_jsonb(a)->>'artifact_hash' IS NULL");
+    expect(params).toEqual([3,2,982,revision]);
   });
 
   it("does not allow alias normalization to acquire another DB connection under the lock", () => {

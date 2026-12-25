@@ -49,7 +49,7 @@ export function answersNormalizeLocally(answers) {
 export async function readAssessmentPair(
   client,
   key,
-  { lock = false, user } = {},
+  { lock = false, user, includeAntiCheat = false } = {},
 ) {
   const userId = integerId(user?.id);
   if (!key || !userId) return null;
@@ -63,13 +63,50 @@ export async function readAssessmentPair(
          'snapshot', CASE WHEN jsonb_typeof(r.snapshot) = 'object'
            THEN r.snapshot - 'placements' ELSE r.snapshot END
        ) END AS revision
+       ${includeAntiCheat ? ", jsonb_build_object('tabSwitches', e.tab_switches, 'windowBlurs', e.window_blurs) AS anti_cheat" : ""}
      FROM attempts a
      JOIN tests t ON t.id = a.test_id
      LEFT JOIN test_revisions r ON r.id = a.test_revision_id
+     ${includeAntiCheat ? `LEFT JOIN LATERAL (
+       SELECT COUNT(*) FILTER (WHERE event_type IN ('tab_switch', 'visibility_hidden'))::int AS tab_switches,
+              COUNT(*) FILTER (WHERE event_type = 'window_blur')::int AS window_blurs
+       FROM attempt_events WHERE attempt_id = a.id
+         AND event_type IN ('tab_switch', 'window_blur', 'visibility_hidden')
+     ) e ON true` : ""}
      WHERE ${testPredicate} AND a.public_id = $2
        AND (a.user_id = $3 OR $4::boolean)
      ${lock ? "FOR UPDATE OF a" : ""}`,
     [key.test, key.attempt, userId, user.role === "admin"],
+  );
+  return rows[0] ?? null;
+}
+
+// A metadata-only resume needs the exact physical question count/format and
+// pinned timing revision, not translated stems/options, explanations or
+// placement payloads. Compact artifacts and mixed/legacy rows must use the
+// original authoritative delivery reader.
+export async function readPhysicalResumeSummary(client, attemptId, userId, testId, revisionId) {
+  const { rows } = await client.query(
+    `SELECT s.question_count, s.requires_full_read,
+        CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object(
+          'id', r.id, 'version_number', r.version_number, 'test_id', r.test_id,
+          'status', r.status, 'snapshot',
+          CASE WHEN jsonb_typeof(r.snapshot) = 'object'
+            THEN r.snapshot - 'placements' ELSE r.snapshot END
+        ) END AS revision
+     FROM attempts a
+     LEFT JOIN test_revisions r ON r.id = $4 AND r.test_id = a.test_id
+     CROSS JOIN LATERAL (
+       SELECT COUNT(*)::int AS question_count,
+         COALESCE(BOOL_OR(
+           aqs.metadata->'snapshotFormat' IS DISTINCT FROM '2'::jsonb
+           OR to_jsonb(aqs)->>'content_ordinal' IS NOT NULL
+         ), false) AS requires_full_read
+       FROM attempt_question_snapshots aqs WHERE aqs.attempt_id = a.id
+     ) s
+     WHERE a.id = $1 AND a.user_id = $2 AND a.test_id = $3
+       AND a.is_deleted IS NOT TRUE AND to_jsonb(a)->>'artifact_hash' IS NULL`,
+    [attemptId, userId, testId, revisionId],
   );
   return rows[0] ?? null;
 }

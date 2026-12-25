@@ -2660,7 +2660,11 @@ function TestsManager() {
                 ...t,
                 ...(updatedRow ? normalizeTest(updatedRow) : {}),
                 status: "draft",
-                isActive: false,
+                isActive: updatedRow?.isActive ?? updatedRow?.is_active ?? true,
+                is_active:
+                  updatedRow?.is_active ?? updatedRow?.isActive ?? true,
+                isLive: false,
+                is_live: false,
                 version: updatedRow?.version ?? Number(t.version ?? 1) + 1,
               }
             : t,
@@ -2951,66 +2955,67 @@ function TestsManager() {
     setShowSelectDropdown(false);
   };
 
-  const handleBulkPublishSelected = async () => {
-    if (selectedTestIds.length === 0) {
+  const handleBulkStatusSelected = async (status) => {
+    if (bulkProcessing || deleteActionRef.current) return;
+    if (!selectedTestIds.length) {
       toast.error("No tests selected");
       return;
     }
+    // Freeze the selected IDs before the request. The server increments each
+    // current revision; the list's prior version may already be stale.
+    const ids = [...selectedTestIds];
+    const publishing = status === "published";
+    deleteActionRef.current = true;
+    setBulkProcessing(true);
+    setPublicationIssue(null);
     try {
-      setBulkProcessing(true);
-      await adminAPI.bulkStatusTests(selectedTestIds, "published");
-      setTests((prev) =>
-        prev.map((t) =>
-          selectedTestIds.some((id) => idsEqual(id, getTestId(t)))
-            ? { ...t, status: "published", isActive: true }
-            : t,
-        ),
-      );
-      toast.success(`Published ${selectedTestIds.length} test(s) successfully`);
+      const response = await adminAPI.bulkStatusTests(ids, status);
+      const body = response.data;
+      if (!body?.success)
+        throw new Error(body?.message || "Status update was not confirmed");
+      const confirmed = body.updated;
+      // The bulk endpoint returns a count, not updated rows. Read back just
+      // the test list (catalogue, stages and categories did not change).
+      try {
+        const refresh = await adminAPI.apiClient.get("/admin/tests");
+        if (!Array.isArray(refresh.data?.data))
+          throw new Error("Missing test list");
+        setTests(refresh.data.data.map(normalizeTest));
+      } catch (error) {
+        const message =
+          "The server accepted the status update, but the list could not refresh. Refresh before editing or publishing again.";
+        setPublicationIssue({ title: "Bulk status", messages: [message] });
+        toast.error(message);
+        setSelectedTestIds([]);
+        return;
+      }
       setSelectedTestIds([]);
+      if (confirmed !== ids.length) {
+        toast.error(
+          `Server confirmed ${confirmed ?? "an unknown number of"} of ${ids.length} updates. Review the refreshed list.`,
+        );
+        return;
+      }
+      toast.success(
+        `${publishing ? "Published" : "Unpublished"} ${confirmed} test(s)`,
+      );
     } catch (error) {
-      logger.error("Bulk publish error:", error);
+      logger.error("Bulk status error:", error);
       const data = error.details ?? error.response?.data;
       const first = data?.errors?.[0];
       const reason = first?.errors?.[0]?.message;
-      toast.error(
-        reason
-          ? `Test #${first.testId}: ${reason} (${data.errors.length} affected)`
-          : data?.message ||
-              error.message ||
-              "Failed to publish selected tests",
-      );
+      const message = reason
+        ? `Test #${first.testId}: ${reason} (${data.errors.length} affected)`
+        : data?.message || error.message || "Failed to update selected tests";
+      setPublicationIssue({ title: "Bulk status", messages: [message] });
+      toast.error(message);
     } finally {
+      deleteActionRef.current = false;
       setBulkProcessing(false);
     }
   };
-
-  const handleBulkUnpublishSelected = async () => {
-    if (selectedTestIds.length === 0) {
-      toast.error("No tests selected");
-      return;
-    }
-    try {
-      setBulkProcessing(true);
-      await adminAPI.bulkStatusTests(selectedTestIds, "draft");
-      setTests((prev) =>
-        prev.map((t) =>
-          selectedTestIds.some((id) => idsEqual(id, getTestId(t)))
-            ? { ...t, status: "draft", isActive: false }
-            : t,
-        ),
-      );
-      toast.success(`Unpublished ${selectedTestIds.length} test(s)`);
-      setSelectedTestIds([]);
-    } catch (error) {
-      logger.error("Bulk unpublish error:", error);
-      toast.error(
-        error.response?.data?.message || "Failed to unpublish selected tests",
-      );
-    } finally {
-      setBulkProcessing(false);
-    }
-  };
+  const handleBulkPublishSelected = () => handleBulkStatusSelected("published");
+  const handleBulkUnpublishSelected = () => handleBulkStatusSelected("draft");
 
   const handleBulkDeleteConfirm = async () => {
     if (

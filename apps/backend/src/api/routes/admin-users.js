@@ -13,6 +13,7 @@ import {
 import { invalidateAdminPermissionsCache } from "../../middleware/admin-permission.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { sanitizeUser } from "../../shared/utils/user-utils.js";
+import { decryptPii, getPhoneLookup } from "../../shared/utils/piiCrypto.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
 
 const router = express.Router();
@@ -45,7 +46,21 @@ router.get("/users", async (req, res) => {
     const page = Math.max(1, rawPage);
     const limit = Math.min(Math.max(1, rawLimit), 100); // Max 100 per page
     const offset = (page - 1) * limit;
-    const search = req.query.search?.toLowerCase();
+    if (!Number.isSafeInteger(offset)) {
+      return res.status(400).json({ success: false, message: "Invalid page" });
+    }
+    if (
+      req.query.search !== undefined &&
+      typeof req.query.search !== "string"
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid search" });
+    }
+    const search = req.query.search?.trim().toLowerCase();
+    // Older installations may retain phone; the canonical schema uses mobile
+    // and encrypted phone identity. Never reference a missing SQL column.
+    const hasLegacyPhone = await dbHelpers.columnExists("users", "phone");
     const statusFilter = req.query.status; // 'active' | 'inactive'
     const includeInactive = req.query.includeInactive === "true";
     const roleFilter = req.query.role; // 'admin' | 'user' (allowlisted below)
@@ -85,9 +100,20 @@ router.get("/users", async (req, res) => {
     }
     if (search) {
       const like = addParam(`%${search}%`);
-      conditions.push(
-        `(LOWER(name) LIKE ${like} OR LOWER(email) LIKE ${like} OR LOWER(phone) LIKE ${like})`,
-      );
+      const matches = [
+        `LOWER(name) LIKE ${like}`,
+        `LOWER(email) LIKE ${like}`,
+        `LOWER(mobile) LIKE ${like}`,
+      ];
+      if (hasLegacyPhone) matches.push(`LOWER(phone) LIKE ${like}`);
+      // Randomized ciphertext cannot be substring searched. Reuse the same
+      // exact verified-phone lookup as phoneAuth for a full ten-digit number.
+      if (/^[0-9]{10}$/.test(search)) {
+        matches.push(
+          `(phone_verified IS TRUE AND phone_lookup = ${addParam(getPhoneLookup(search))})`,
+        );
+      }
+      conditions.push(`(${matches.join(" OR ")})`);
     }
 
     const whereClause = conditions.length
@@ -105,8 +131,12 @@ router.get("/users", async (req, res) => {
     // Page query reuses the filter params, then appends LIMIT/OFFSET.
     const pageParams = [...params, limit, offset];
     const pageResult = await pool.query(
-      `SELECT * FROM users ${whereClause}
-       ORDER BY created_at DESC
+      `SELECT id, public_id, name, email, mobile, phone_enc,
+              ${hasLegacyPhone ? "phone AS legacy_phone," : ""}
+              role, is_pro_user, pro_pass_expiry, pro_expiry, pass_type,
+              is_active, created_at, session_limit
+         FROM users ${whereClause}
+       ORDER BY created_at DESC NULLS LAST, id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       pageParams,
     );
@@ -114,8 +144,26 @@ router.get("/users", async (req, res) => {
     // Raw SQL rows are snake_case — dbHelpers.find() normally applies
     // toCamel(); replicate that here so sanitizeUser + the admin panel see
     // the same camelCase shape as before (isProUser, isActive, createdAt…).
-    const sanitized = pageResult.rows.map((u) =>
-      sanitizeUser(dbHelpers.toCamel(u)),
+    const sanitized = pageResult.rows.map(
+      ({ phone_enc, legacy_phone, mobile, ...row }) => {
+        // Expose only the existing phone display field, not raw encrypted shadow
+        // columns or the lookup hash. A decrypt failure must not return ciphertext.
+        const phone = [legacy_phone, mobile, phone_enc]
+          .filter(Boolean)
+          .map(decryptPii)
+          .find(
+            (value) =>
+              typeof value === "string" &&
+              /^(?=.*[0-9])[+0-9 ()-]{3,32}$/.test(value),
+          );
+        return sanitizeUser(
+          dbHelpers.toCamel({
+            ...row,
+            mobile: phone ?? null,
+            phone: phone ?? null,
+          }),
+        );
+      },
     );
     const totalPages = Math.ceil(total / limit);
 

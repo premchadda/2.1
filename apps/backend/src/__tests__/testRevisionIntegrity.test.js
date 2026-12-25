@@ -601,6 +601,36 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     },
   );
 
+  it.each([2, 1])("metadata-only resume validates the exact pinned snapshot count (%s rows)", async (count) => {
+    const started = new Date().toISOString();
+    const revision = { id: REV_ID, test_id: 10, version_number: 1,
+      snapshot: { test: { id: 10, duration: 60, totalQuestions: 2 }, sections: [] } };
+    mockFindTest.mockResolvedValue({ id: 10, _id: 10, status: "published", isActive: true, duration: 60 });
+    mockDbFind.mockResolvedValueOnce([{id:200,testId:10,userId:42,status:"in_progress",startTime:started,
+      testRevisionId:REV_ID,metadata:{questionSnapshotCount:2,testRevisionId:REV_ID}}]);
+    mockClientQuery.mockImplementation(async sql=>({
+      rows: String(sql).includes("AS requires_full_read")
+        ? [{question_count:count,requires_full_read:false,revision}] : [],
+    }));
+    const result = await invokeFinalHandler(testRouter,"POST","/:testId/start",{
+      params:{testId:"10"},body:{resumeAttemptId:200},
+    });
+    if (count===2) {
+      expect(result).toMatchObject({statusCode:200,body:{action:"resume",data:{
+        attemptId:200,questionsPinned:true,testRevisionId:REV_ID,serverStartTime:started,
+      }}});
+      expect(result.body.data).not.toHaveProperty("preloadedQuestions");
+      expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+    } else {
+      expect(result).toMatchObject({statusCode:409,body:{code:"REVISION_UNAVAILABLE"}});
+      expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    }
+    expect(mockGetTestRevisionById).not.toHaveBeenCalled();
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+    expect(mockClientQuery.mock.calls.some(([sql])=>String(sql).includes("SELECT aqs.id"))).toBe(false);
+  });
+
   it("resume-only keeps the exact in-progress attempt even with a stale reattempt flag", async () => {
     const publicId = "att_5d78ab61-5248-4102-8c8b-bc2c5be5221f";
     mockFindTest.mockResolvedValue({

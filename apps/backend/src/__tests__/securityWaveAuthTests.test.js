@@ -301,7 +301,7 @@ describe("Security Wave: Auth, Tests & Attempts Hardening", () => {
       mockPoolQuery.mockResolvedValueOnce({ rows: [] });
       expect(await invalidateSession(alias, "1", { expectedUserId: 1 })).toBe(false);
       expect(mockPoolQuery).toHaveBeenCalledWith(expect.stringContaining("user_id = $2"), [alias, 1]);
-      expect(JSON.parse(mockRedisStore.get(`session:${alias}`))).toEqual(active);
+      expect(JSON.parse(mockRedisStore.get(`session:${alias}`))).toEqual(expect.objectContaining({ ...active, validUntil: expect.any(Number) }));
     });
   });
 });

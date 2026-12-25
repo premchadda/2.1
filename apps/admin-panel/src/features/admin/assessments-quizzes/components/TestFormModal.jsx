@@ -680,7 +680,10 @@ export default function TestFormModal({
           onSubmit={handleSubmit}
           className="flex-1 flex flex-col min-h-0 overflow-hidden"
         >
-          <div className="flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-6 min-h-0 pb-16 sm:pb-6">
+          <fieldset
+            disabled={pending}
+            className="m-0 border-0 flex-1 min-w-0 overflow-y-auto p-3.5 sm:p-6 min-h-0 pb-16 sm:pb-6"
+          >
             <div
               className={
                 editingId && relationshipSummary
@@ -1405,7 +1408,7 @@ export default function TestFormModal({
                 </div>
               )}
             </div>
-          </div>
+          </fieldset>
 
           {saveIssues.length > 0 && (
             <ul

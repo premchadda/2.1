@@ -234,10 +234,13 @@ describe("assessment dialog direct component entries", () => {
     }
     const trigger = openEntry((close) => <Form close={close} />);
     const dialog = screen.getByRole("dialog", { name: "Create Question" });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: /^Create Question$/i }),
-    );
+    const content = dialog.querySelector("#question-text");
+    act(() => {
+      fireEvent.submit(dialog.querySelector("form"));
+      fireEvent.submit(dialog.querySelector("form"));
+    });
     expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(content).toBeDisabled();
     expect(onSubmit.mock.calls[0][0]).toMatchObject({
       questionText: question.questionText,
       correctOption: 0,

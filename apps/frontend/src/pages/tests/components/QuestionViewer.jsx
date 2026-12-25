@@ -2,8 +2,10 @@ import {
   isAttemptAnswerBlank,
   matchesTypedAnswer,
   normalizeBooleanAnswer,
+  getMsqOptionIndexes,
+  toggleMsqOption,
 } from "../../../shared/utils/attemptAnswers.js";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import {
   Clock,
@@ -143,6 +145,27 @@ export default function QuestionViewer({
   setShowReviewExplanation,
 }) {
   const [showSocraticHint, setShowSocraticHint] = useState(false);
+  // The same question/options render again on answer changes and clock ticks.
+  // Keep the existing sanitation boundary without reparsing identical HTML.
+  const sanitizedQuestion = useMemo(
+    () =>
+      currentQ?.text
+        ? sanitizeHtml(
+            renderClozeBlanks(getLocalizedField(currentQ.text, language)),
+          )
+        : "",
+    [currentQ?.text, language],
+  );
+  const sanitizedOptions = useMemo(() => {
+    const options = getLocalizedField(currentQ?.options, language);
+    return Array.isArray(options)
+      ? options.map((option) =>
+          sanitizeHtml(getLocalizedField(option, language)),
+        )
+      : [];
+  }, [currentQ?.options, language]);
+  const selectedMsqIndexes = getMsqOptionIndexes(answers[currentQuestion]);
+
   const currentQId = currentQ?.id || currentQ?._id || currentQuestion;
   const isQuestionSaved = savedQuestions.has(String(currentQId));
   const isReattemptActive = Boolean(
@@ -412,11 +435,7 @@ export default function QuestionViewer({
           className={`text-gray-900 dark:text-gray-100 leading-relaxed break-words antialiased ${reviewMode ? "text-sm sm:text-base font-semibold" : "text-sm sm:text-base md:text-lg font-medium"}`}
         >
           {currentQ?.text ? (
-            <MathRenderer
-              text={sanitizeHtml(
-                renderClozeBlanks(getLocalizedField(currentQ.text, language)),
-              )}
-            />
+            <MathRenderer text={sanitizedQuestion} />
           ) : (
             "Loading question..."
           )}
@@ -426,79 +445,69 @@ export default function QuestionViewer({
       {/* MSQ (Multi-Select) Checkboxes */}
       {currentQ?.type === "msq" && (
         <div className={`space-y-2 ${reviewMode ? "space-y-1.5" : ""}`}>
-          {(getLocalizedField(currentQ?.options, language) || []).map(
-            (option, idx) => {
-              const isSelected =
-                Array.isArray(answers[currentQuestion]) &&
-                answers[currentQuestion].includes(idx);
-              const rawCorrect =
-                currentQ.correctOption ??
-                currentQ.correct_option ??
-                currentQ.correct_option_id ??
-                currentQ.correctOptionId ??
-                currentQ.correctAnswer ??
-                currentQ.correct_answer ??
-                currentQ.correct;
-              const isCorrectOption = Array.isArray(rawCorrect)
-                ? rawCorrect.includes(idx)
-                : resolveCorrectIndex(currentQ) === idx;
-              const isReviewMode = reviewMode;
-              let optionButtonClass =
-                "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
-              if (isReviewMode) {
-                if (isCorrectOption)
-                  optionButtonClass =
-                    "border-green-500 bg-green-50 dark:bg-green-900/20";
-                else if (isSelected && !isCorrectOption)
-                  optionButtonClass =
-                    "border-red-500 bg-red-50 dark:bg-red-900/20";
-              } else if (isSelected) {
+          {sanitizedOptions.map((option, idx) => {
+            const isSelected = selectedMsqIndexes.includes(idx);
+            const rawCorrect =
+              currentQ.correctOption ??
+              currentQ.correct_option ??
+              currentQ.correct_option_id ??
+              currentQ.correctOptionId ??
+              currentQ.correctAnswer ??
+              currentQ.correct_answer ??
+              currentQ.correct;
+            const isCorrectOption = Array.isArray(rawCorrect)
+              ? rawCorrect.includes(idx)
+              : resolveCorrectIndex(currentQ) === idx;
+            const isReviewMode = reviewMode;
+            let optionButtonClass =
+              "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
+            if (isReviewMode) {
+              if (isCorrectOption)
                 optionButtonClass =
-                  "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
-              }
-              return (
-                <label
-                  key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
-                  className={`flex items-center gap-3 rounded-xl border-2 cursor-pointer transition-all ${optionButtonClass} ${isReviewMode ? "cursor-default p-2 sm:p-2.5" : "p-2.5 sm:p-3"}`}
+                  "border-green-500 bg-green-50 dark:bg-green-900/20";
+              else if (isSelected && !isCorrectOption)
+                optionButtonClass =
+                  "border-red-500 bg-red-50 dark:bg-red-900/20";
+            } else if (isSelected) {
+              optionButtonClass =
+                "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
+            }
+            return (
+              <label
+                key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
+                className={`flex items-center gap-3 rounded-xl border-2 cursor-pointer transition-all ${optionButtonClass} ${isReviewMode ? "cursor-default p-2 sm:p-2.5" : "p-2.5 sm:p-3"}`}
+              >
+                <input
+                  aria-label={`Option ${idx + 1}`}
+                  type="checkbox"
+                  checked={isSelected}
+                  disabled={isReviewMode}
+                  onChange={() => {
+                    if (isReviewMode) return;
+                    handleAnswer(
+                      toggleMsqOption(answers[currentQuestion], idx),
+                    );
+                  }}
+                  className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span
+                  className={`leading-relaxed break-words min-w-0 flex-1 ${reviewMode ? "text-xs sm:text-sm" : "text-sm sm:text-base"}`}
                 >
-                  <input
-                    aria-label={`Option ${idx + 1}`}
-                    type="checkbox"
-                    checked={isSelected}
-                    disabled={isReviewMode}
-                    onChange={() => {
-                      if (isReviewMode) return;
-                      const current = Array.isArray(answers[currentQuestion])
-                        ? answers[currentQuestion]
-                        : [];
-                      const updated = current.includes(idx)
-                        ? current.filter((i) => i !== idx)
-                        : [...current, idx];
-                      handleAnswer(updated);
-                    }}
-                    className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <span
-                    className={`leading-relaxed break-words min-w-0 flex-1 ${reviewMode ? "text-xs sm:text-sm" : "text-sm sm:text-base"}`}
-                  >
-                    <MathRenderer
-                      text={sanitizeHtml(getLocalizedField(option, language))}
-                    />
+                  <MathRenderer text={option} />
+                </span>
+                {isReviewMode && isCorrectOption && (
+                  <span className="px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 text-xs font-bold">
+                    Correct
                   </span>
-                  {isReviewMode && isCorrectOption && (
-                    <span className="px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 text-xs font-bold">
-                      Correct
-                    </span>
-                  )}
-                  {isReviewMode && isSelected && !isCorrectOption && (
-                    <span className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold">
-                      Attempt
-                    </span>
-                  )}
-                </label>
-              );
-            },
-          )}
+                )}
+                {isReviewMode && isSelected && !isCorrectOption && (
+                  <span className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold">
+                    Attempt
+                  </span>
+                )}
+              </label>
+            );
+          })}
         </div>
       )}
 
@@ -601,174 +610,167 @@ export default function QuestionViewer({
         <div
           className={`grid grid-cols-1 w-full ${reviewMode ? "gap-2" : "gap-2 md:gap-2.5"}`}
         >
-          {(getLocalizedField(currentQ?.options, language) || []).map(
-            (option, idx) =>
-              (() => {
-                const resolvedCorrectIdx = resolveCorrectIndex(currentQ);
-                const originalResponse = answers[currentQuestion];
-                const isOriginalChosen = originalResponse === idx;
-                const isReattemptChosen = reviewCurrentResponse === idx;
-                const isCorrectOption =
-                  resolvedCorrectIdx !== null && idx === resolvedCorrectIdx;
+          {sanitizedOptions.map((option, idx) =>
+            (() => {
+              const resolvedCorrectIdx = resolveCorrectIndex(currentQ);
+              const originalResponse = answers[currentQuestion];
+              const isOriginalChosen = originalResponse === idx;
+              const isReattemptChosen = reviewCurrentResponse === idx;
+              const isCorrectOption =
+                resolvedCorrectIdx !== null && idx === resolvedCorrectIdx;
 
-                // When reattempt is active, answers are revealed only AFTER user reattempts
-                const revealReviewAnswers =
-                  !isReattemptActive || hasReattemptedCurrentQ;
+              // When reattempt is active, answers are revealed only AFTER user reattempts
+              const revealReviewAnswers =
+                !isReattemptActive || hasReattemptedCurrentQ;
 
-                let optionButtonClass;
-                let optionIndicatorClass;
-                let optionTextClass;
+              let optionButtonClass;
+              let optionIndicatorClass;
+              let optionTextClass;
 
-                if (reviewMode) {
-                  if (isReattemptActive && !hasReattemptedCurrentQ) {
-                    // Fresh reattempt state: completely neutral and clickable
+              if (reviewMode) {
+                if (isReattemptActive && !hasReattemptedCurrentQ) {
+                  // Fresh reattempt state: completely neutral and clickable
+                  optionButtonClass =
+                    "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/20 cursor-pointer";
+                  optionIndicatorClass =
+                    "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 group-hover:border-indigo-400 group-hover:text-indigo-600";
+                  optionTextClass = "text-gray-700 dark:text-gray-300";
+                } else if (isReattemptActive && hasReattemptedCurrentQ) {
+                  // Reattempted feedback state
+                  if (isCorrectOption) {
                     optionButtonClass =
-                      "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/20 cursor-pointer";
+                      "border-green-500 bg-green-50 dark:bg-green-900/20 ring-1 ring-green-500/40";
                     optionIndicatorClass =
-                      "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 group-hover:border-indigo-400 group-hover:text-indigo-600";
-                    optionTextClass = "text-gray-700 dark:text-gray-300";
-                  } else if (isReattemptActive && hasReattemptedCurrentQ) {
-                    // Reattempted feedback state
-                    if (isCorrectOption) {
-                      optionButtonClass =
-                        "border-green-500 bg-green-50 dark:bg-green-900/20 ring-1 ring-green-500/40";
-                      optionIndicatorClass =
-                        "border-green-600 bg-green-600 text-white shadow-xs";
-                      optionTextClass =
-                        "text-green-900 dark:text-green-200 font-medium";
-                    } else if (isReattemptChosen && !isCorrectOption) {
-                      optionButtonClass =
-                        "border-red-500 bg-red-50 dark:bg-red-900/20 ring-1 ring-red-400/40";
-                      optionIndicatorClass =
-                        "border-red-600 bg-red-600 text-white shadow-xs";
-                      optionTextClass =
-                        "text-red-900 dark:text-red-200 font-medium";
-                    } else if (isOriginalChosen && !isReattemptChosen) {
-                      optionButtonClass =
-                        "border-amber-400 dark:border-amber-600 bg-amber-50/70 dark:bg-amber-900/20";
-                      optionIndicatorClass =
-                        "border-amber-500 bg-amber-500 text-white shadow-xs";
-                      optionTextClass =
-                        "text-amber-900 dark:text-amber-200 font-medium";
-                    } else {
-                      optionButtonClass =
-                        "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700";
-                      optionIndicatorClass =
-                        "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-400 dark:text-gray-500";
-                      optionTextClass = "text-gray-700 dark:text-gray-300";
-                    }
+                      "border-green-600 bg-green-600 text-white shadow-xs";
+                    optionTextClass =
+                      "text-green-900 dark:text-green-200 font-medium";
+                  } else if (isReattemptChosen && !isCorrectOption) {
+                    optionButtonClass =
+                      "border-red-500 bg-red-50 dark:bg-red-900/20 ring-1 ring-red-400/40";
+                    optionIndicatorClass =
+                      "border-red-600 bg-red-600 text-white shadow-xs";
+                    optionTextClass =
+                      "text-red-900 dark:text-red-200 font-medium";
+                  } else if (isOriginalChosen && !isReattemptChosen) {
+                    optionButtonClass =
+                      "border-amber-400 dark:border-amber-600 bg-amber-50/70 dark:bg-amber-900/20";
+                    optionIndicatorClass =
+                      "border-amber-500 bg-amber-500 text-white shadow-xs";
+                    optionTextClass =
+                      "text-amber-900 dark:text-amber-200 font-medium";
                   } else {
-                    // Standard review mode (not reattempt mode)
-                    if (isCorrectOption) {
-                      optionButtonClass =
-                        "border-green-500 bg-green-50 dark:bg-green-900/20";
-                      optionIndicatorClass =
-                        "border-green-600 bg-green-600 text-white shadow-xs";
-                      optionTextClass =
-                        "text-green-900 dark:text-green-200 font-medium";
-                    } else if (isOriginalChosen && !isCorrectOption) {
-                      optionButtonClass =
-                        "border-red-500 bg-red-50 dark:bg-red-900/20";
-                      optionIndicatorClass =
-                        "border-red-600 bg-red-600 text-white shadow-xs";
-                      optionTextClass =
-                        "text-red-900 dark:text-red-200 font-medium";
-                    } else {
-                      optionButtonClass =
-                        "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700";
-                      optionIndicatorClass =
-                        "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-400 dark:text-gray-500";
-                      optionTextClass = "text-gray-700 dark:text-gray-300";
-                    }
+                    optionButtonClass =
+                      "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700";
+                    optionIndicatorClass =
+                      "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-400 dark:text-gray-500";
+                    optionTextClass = "text-gray-700 dark:text-gray-300";
                   }
                 } else {
-                  // Test taking mode
-                  if (isOriginalChosen) {
+                  // Standard review mode (not reattempt mode)
+                  if (isCorrectOption) {
                     optionButtonClass =
-                      "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
+                      "border-green-500 bg-green-50 dark:bg-green-900/20";
                     optionIndicatorClass =
-                      "border-indigo-600 bg-indigo-600 text-white shadow-xs";
+                      "border-green-600 bg-green-600 text-white shadow-xs";
                     optionTextClass =
-                      "text-indigo-900 dark:text-indigo-200 font-medium";
+                      "text-green-900 dark:text-green-200 font-medium";
+                  } else if (isOriginalChosen && !isCorrectOption) {
+                    optionButtonClass =
+                      "border-red-500 bg-red-50 dark:bg-red-900/20";
+                    optionIndicatorClass =
+                      "border-red-600 bg-red-600 text-white shadow-xs";
+                    optionTextClass =
+                      "text-red-900 dark:text-red-200 font-medium";
                   } else {
                     optionButtonClass =
-                      "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
+                      "border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700";
                     optionIndicatorClass =
-                      "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 group-hover:border-indigo-400 dark:group-hover:border-indigo-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400";
+                      "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-400 dark:text-gray-500";
                     optionTextClass = "text-gray-700 dark:text-gray-300";
                   }
                 }
+              } else {
+                // Test taking mode
+                if (isOriginalChosen) {
+                  optionButtonClass =
+                    "border-indigo-600 bg-indigo-50 dark:bg-indigo-900/30 shadow-sm ring-1 ring-indigo-600";
+                  optionIndicatorClass =
+                    "border-indigo-600 bg-indigo-600 text-white shadow-xs";
+                  optionTextClass =
+                    "text-indigo-900 dark:text-indigo-200 font-medium";
+                } else {
+                  optionButtonClass =
+                    "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-700";
+                  optionIndicatorClass =
+                    "border-gray-300 dark:border-gray-500 bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 group-hover:border-indigo-400 dark:group-hover:border-indigo-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400";
+                  optionTextClass = "text-gray-700 dark:text-gray-300";
+                }
+              }
 
-                return (
-                  <button
-                    key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
-                    data-testid={`option-${idx}`}
-                    onClick={() => {
-                      if (reviewMode && !isReattemptActive) return;
-                      handleAnswer(idx);
-                    }}
-                    className={`group flex items-start text-left w-full border-2 rounded-xl transition-all duration-200 select-none ${
-                      reviewMode && !isReattemptActive
-                        ? "cursor-default"
-                        : "cursor-pointer"
-                    } ${optionButtonClass} ${reviewMode ? "p-2 sm:p-2.5" : "p-2.5 sm:p-3"}`}
+              return (
+                <button
+                  key={currentQ?.optionIds?.[idx] ?? `option-${idx}`}
+                  data-testid={`option-${idx}`}
+                  onClick={() => {
+                    if (reviewMode && !isReattemptActive) return;
+                    handleAnswer(idx);
+                  }}
+                  className={`group flex items-start text-left w-full border-2 rounded-xl transition-all duration-200 select-none ${
+                    reviewMode && !isReattemptActive
+                      ? "cursor-default"
+                      : "cursor-pointer"
+                  } ${optionButtonClass} ${reviewMode ? "p-2 sm:p-2.5" : "p-2.5 sm:p-3"}`}
+                >
+                  <div
+                    className={`mt-0.5 w-6 h-6 min-w-[24px] min-h-[24px] rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-all aspect-square mr-3 ${optionIndicatorClass}`}
                   >
-                    <div
-                      className={`mt-0.5 w-6 h-6 min-w-[24px] min-h-[24px] rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-all aspect-square mr-3 ${optionIndicatorClass}`}
-                    >
-                      {(() => {
-                        const optionLabel = String.fromCharCode(65 + idx);
-                        if (isReattemptActive && !hasReattemptedCurrentQ) {
+                    {(() => {
+                      const optionLabel = String.fromCharCode(65 + idx);
+                      if (isReattemptActive && !hasReattemptedCurrentQ) {
+                        return (
+                          <span className="text-xs font-bold leading-none">
+                            {optionLabel}
+                          </span>
+                        );
+                      }
+                      if (isReattemptActive && hasReattemptedCurrentQ) {
+                        if (isCorrectOption) {
                           return (
-                            <span className="text-xs font-bold leading-none">
-                              {optionLabel}
-                            </span>
+                            <Check
+                              className="w-3.5 h-3.5 text-white"
+                              strokeWidth={3}
+                            />
                           );
                         }
-                        if (isReattemptActive && hasReattemptedCurrentQ) {
-                          if (isCorrectOption) {
-                            return (
-                              <Check
-                                className="w-3.5 h-3.5 text-white"
-                                strokeWidth={3}
-                              />
-                            );
-                          }
-                          if (isReattemptChosen) {
-                            return (
-                              <X
-                                className="w-3.5 h-3.5 text-white"
-                                strokeWidth={3}
-                              />
-                            );
-                          }
+                        if (isReattemptChosen) {
                           return (
-                            <span className="text-xs font-bold leading-none text-white">
-                              {optionLabel}
-                            </span>
+                            <X
+                              className="w-3.5 h-3.5 text-white"
+                              strokeWidth={3}
+                            />
                           );
                         }
-                        if (reviewMode) {
-                          if (isCorrectOption) {
-                            return (
-                              <Check
-                                className="w-3.5 h-3.5 text-white"
-                                strokeWidth={3}
-                              />
-                            );
-                          }
-                          if (isOriginalChosen) {
-                            return (
-                              <X
-                                className="w-3.5 h-3.5 text-white"
-                                strokeWidth={3}
-                              />
-                            );
-                          }
+                        return (
+                          <span className="text-xs font-bold leading-none text-white">
+                            {optionLabel}
+                          </span>
+                        );
+                      }
+                      if (reviewMode) {
+                        if (isCorrectOption) {
                           return (
-                            <span className="text-xs font-bold leading-none">
-                              {optionLabel}
-                            </span>
+                            <Check
+                              className="w-3.5 h-3.5 text-white"
+                              strokeWidth={3}
+                            />
+                          );
+                        }
+                        if (isOriginalChosen) {
+                          return (
+                            <X
+                              className="w-3.5 h-3.5 text-white"
+                              strokeWidth={3}
+                            />
                           );
                         }
                         return (
@@ -776,74 +778,77 @@ export default function QuestionViewer({
                             {optionLabel}
                           </span>
                         );
-                      })()}
-                    </div>
-                    <span
-                      className={`leading-relaxed break-words min-w-0 flex-1 ${
-                        reviewMode
-                          ? "text-xs sm:text-sm font-medium pt-0.5"
-                          : "text-sm sm:text-base font-normal pt-0.5"
-                      } ${optionTextClass}`}
-                    >
-                      <MathRenderer
-                        text={sanitizeHtml(getLocalizedField(option, language))}
-                      />
-                    </span>
+                      }
+                      return (
+                        <span className="text-xs font-bold leading-none">
+                          {optionLabel}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  <span
+                    className={`leading-relaxed break-words min-w-0 flex-1 ${
+                      reviewMode
+                        ? "text-xs sm:text-sm font-medium pt-0.5"
+                        : "text-sm sm:text-base font-normal pt-0.5"
+                    } ${optionTextClass}`}
+                  >
+                    <MathRenderer text={option} />
+                  </span>
 
-                    {/* Helpful status tags on options when answers are revealed */}
-                    {reviewMode &&
-                      (revealReviewAnswers || hasReattemptedCurrentQ) && (
-                        <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1 ml-2 shrink-0 self-center">
-                          {isCorrectOption && (
+                  {/* Helpful status tags on options when answers are revealed */}
+                  {reviewMode &&
+                    (revealReviewAnswers || hasReattemptedCurrentQ) && (
+                      <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1 ml-2 shrink-0 self-center">
+                        {isCorrectOption && (
+                          <span
+                            data-testid={`badge-correct-${idx}`}
+                            className="text-[10px] sm:text-xs font-extrabold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/60 text-green-700 dark:text-green-300 flex items-center gap-1 shadow-2xs"
+                          >
+                            <Check className="w-3 h-3 text-green-600" /> Correct
+                          </span>
+                        )}
+                        {isReattemptActive &&
+                          hasReattemptedCurrentQ &&
+                          isReattemptChosen && (
                             <span
-                              data-testid={`badge-correct-${idx}`}
-                              className="text-[10px] sm:text-xs font-extrabold px-2 py-0.5 rounded-full bg-green-100 dark:bg-green-900/60 text-green-700 dark:text-green-300 flex items-center gap-1 shadow-2xs"
-                            >
-                              <Check className="w-3 h-3 text-green-600" />{" "}
-                              Correct
-                            </span>
-                          )}
-                          {isReattemptActive &&
-                            hasReattemptedCurrentQ &&
-                            isReattemptChosen && (
-                              <span
-                                data-testid={`badge-reattempt-${idx}`}
-                                className={`text-[10px] sm:text-xs font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-2xs ${
-                                  isCorrectOption
-                                    ? "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200"
-                                    : "bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300"
-                                }`}
-                              >
-                                {isCorrectOption ? (
-                                  <Check className="w-3 h-3 text-emerald-600" />
-                                ) : (
-                                  <X className="w-3 h-3 text-red-500" />
-                                )}
-                                Reattempt{" "}
-                                {isCorrectOption ? "(Right)" : "(Wrong)"}
-                              </span>
-                            )}
-                          {isOriginalChosen && (
-                            <span
-                              data-testid={`badge-attempt-${idx}`}
+                              data-testid={`badge-reattempt-${idx}`}
                               className={`text-[10px] sm:text-xs font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-2xs ${
-                                isReattemptActive && isReattemptChosen
-                                  ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
-                                  : isCorrectOption
-                                    ? "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300"
-                                    : "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200"
+                                isCorrectOption
+                                  ? "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200"
+                                  : "bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300"
                               }`}
                             >
-                              {isReattemptActive && isReattemptChosen
-                                ? "Same as 1st Attempt"
-                                : "1st Attempt"}
+                              {isCorrectOption ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <X className="w-3 h-3 text-red-500" />
+                              )}
+                              Reattempt{" "}
+                              {isCorrectOption ? "(Right)" : "(Wrong)"}
                             </span>
                           )}
-                        </div>
-                      )}
-                  </button>
-                );
-              })(),
+                        {isOriginalChosen && (
+                          <span
+                            data-testid={`badge-attempt-${idx}`}
+                            className={`text-[10px] sm:text-xs font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-2xs ${
+                              isReattemptActive && isReattemptChosen
+                                ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
+                                : isCorrectOption
+                                  ? "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300"
+                                  : "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200"
+                            }`}
+                          >
+                            {isReattemptActive && isReattemptChosen
+                              ? "Same as 1st Attempt"
+                              : "1st Attempt"}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                </button>
+              );
+            })(),
           )}
         </div>
       )}

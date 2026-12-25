@@ -34,6 +34,7 @@ import toast from "react-hot-toast";
 import { formatRelativeTime, getDeviceType } from "@trstprep/shared-config";
 import { useAuth } from "../../shared/providers/AuthContext";
 import AnimatedHero from "../../shared/components/common/AnimatedHero";
+import useDesktopAuthHero from "./useDesktopAuthHero";
 import { Logo } from "../../shared/components";
 import { getPublicStats } from "../../shared/lib/dataService";
 
@@ -67,6 +68,7 @@ function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [formError, setFormError] = useState("");
+  const desktopHero = useDesktopAuthHero();
   const [platformStats, setPlatformStats] = useState({
     activeLearners: 0,
     tests: 0,
@@ -90,10 +92,12 @@ function Login() {
   const formRenderedAt = useRef(Date.now());
 
   useEffect(() => {
+    if (!desktopHero) return;
+    let cancelled = false;
     const fetchStats = async () => {
       try {
         const stats = await getPublicStats();
-        if (stats) {
+        if (stats && !cancelled) {
           setPlatformStats({
             activeLearners: stats.activeLearners || 0,
             tests: stats.tests || 0,
@@ -103,11 +107,15 @@ function Login() {
           });
         }
       } catch (error) {
-        logger.error("Failed to fetch stats:", error?.message ?? error);
+        if (!cancelled)
+          logger.error("Failed to fetch stats:", error?.message ?? error);
       }
     };
     fetchStats();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [desktopHero]);
 
   const handleClose = useCallback(() => {
     if (isSubmitting || loading) return;
@@ -760,65 +768,67 @@ function Login() {
         </div>
 
         {/* Right Side - Animated Hero (Desktop only) */}
-        <AnimatedHero
-          pageType="login"
-          className="hidden lg:flex flex-1 items-center justify-center !rounded-none"
-        >
-          <div className="max-w-lg text-center p-8">
-            <div className="text-8xl mb-8 animate-float">📚</div>
-            <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-4 animate-slide-up">
-              Start Your Preparation Journey
-            </h2>
-            <p
-              className="text-white/80 text-lg animate-slide-up"
-              style={{ animationDelay: "0.1s" }}
-            >
-              Access {platformStats.mockTests.toLocaleString()} mock tests,
-              previous year papers, and live tests for SSC, Railway, and Banking
-              exams.
-            </p>
-            <div
-              className="mt-8 flex justify-center gap-6 animate-slide-up"
-              style={{ animationDelay: "0.2s" }}
-            >
-              <div className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
-                  {platformStats.activeLearners.toLocaleString()}
+        {desktopHero && (
+          <AnimatedHero
+            pageType="login"
+            className="hidden lg:flex flex-1 items-center justify-center !rounded-none"
+          >
+            <div className="max-w-lg text-center p-8">
+              <div className="text-8xl mb-8 animate-float">📚</div>
+              <h2 className="text-xl sm:text-2xl lg:text-3xl font-bold text-white mb-4 animate-slide-up">
+                Start Your Preparation Journey
+              </h2>
+              <p
+                className="text-white/80 text-lg animate-slide-up"
+                style={{ animationDelay: "0.1s" }}
+              >
+                Access {platformStats.mockTests.toLocaleString()} mock tests,
+                previous year papers, and live tests for SSC, Railway, and
+                Banking exams.
+              </p>
+              <div
+                className="mt-8 flex justify-center gap-6 animate-slide-up"
+                style={{ animationDelay: "0.2s" }}
+              >
+                <div className="text-center">
+                  <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                    {platformStats.activeLearners.toLocaleString()}
+                  </div>
+                  <div className="text-white/70 text-sm">Students</div>
                 </div>
-                <div className="text-white/70 text-sm">Students</div>
-              </div>
-              <div className="text-center">
-                <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
-                  {(
-                    platformStats.tests || platformStats.mockTests
-                  ).toLocaleString()}
+                <div className="text-center">
+                  <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                    {(
+                      platformStats.tests || platformStats.mockTests
+                    ).toLocaleString()}
+                  </div>
+                  <div className="text-white/70 text-sm">Tests</div>
                 </div>
-                <div className="text-white/70 text-sm">Tests</div>
-              </div>
-              <div className="text-center">
-                {platformStats.satisfaction != null ? (
-                  <>
-                    <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
-                      {`${Number(platformStats.satisfaction).toFixed(1)}⭐`}
-                    </div>
-                    <div className="text-white/70 text-sm">Rating</div>
-                  </>
-                ) : (
-                  <>
-                    <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
-                      {platformStats.questions > 0
-                        ? platformStats.questions.toLocaleString()
-                        : "—"}
-                    </div>
-                    <div className="text-white/70 text-sm">
-                      {platformStats.questions > 0 ? "Questions" : "Rating"}
-                    </div>
-                  </>
-                )}
+                <div className="text-center">
+                  {platformStats.satisfaction != null ? (
+                    <>
+                      <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                        {`${Number(platformStats.satisfaction).toFixed(1)}⭐`}
+                      </div>
+                      <div className="text-white/70 text-sm">Rating</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
+                        {platformStats.questions > 0
+                          ? platformStats.questions.toLocaleString()
+                          : "—"}
+                      </div>
+                      <div className="text-white/70 text-sm">
+                        {platformStats.questions > 0 ? "Questions" : "Rating"}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        </AnimatedHero>
+          </AnimatedHero>
+        )}
       </div>
     </div>,
     document.body,

@@ -1,6 +1,7 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   readResultAttempt,
+  matchesRequestedAttempt,
   reviewHref,
 } from "../../shared/utils/resultNavigation.js";
 import {
@@ -421,10 +422,7 @@ export const buildSectionPathRollup = (result) => {
   // Apply sectionTimers fallback to leaf rows first
   list.forEach((row) => {
     if (!hasChildren(row.path) && row.timeSpent === 0) {
-      row.timeSpent =
-        timerFor(row.path) ||
-        timerFor(row.label) ||
-        0;
+      row.timeSpent = timerFor(row.path) || timerFor(row.label) || 0;
     }
   });
 
@@ -519,10 +517,7 @@ export const buildSectionSubjectRollup = (result) => {
       if (subjectTimer > 0) {
         row.timeSpent = subjectTimer;
       } else if (leafCountByPath.get(row.path) === 1) {
-        row.timeSpent =
-          timerFor(row.path) ||
-          timerFor(row.label) ||
-          0;
+        row.timeSpent = timerFor(row.path) || timerFor(row.label) || 0;
       }
     }
   });
@@ -751,6 +746,8 @@ function TestResultContent() {
         const resultData = response.data?.data;
 
         if (resultData) {
+          if (!matchesRequestedAttempt(selectedAttemptId, resultData.attemptId))
+            throw new Error("The returned result belongs to another attempt");
           const answersMap = new Map();
           if (Array.isArray(resultData.answers)) {
             resultData.answers.forEach((ans) => {

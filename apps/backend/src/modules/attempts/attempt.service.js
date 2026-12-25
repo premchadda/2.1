@@ -216,13 +216,19 @@ export const attemptService = {
         if (data.timeSpent != null) {
           patch.timeSpent = normalizeTimeSpent(data.timeSpent);
         }
-        await repo.update(attemptId, patch, client);
-
-        if (data.answers) {
-          // Keep the answer replacement and attempt update atomic. A failed
-          // insert must never leave the saved attempt without its prior answers.
-          await repo.saveAnswers(attemptId, data.answers, client);
+        if (data.answers != null && !Array.isArray(data.answers)) {
+          throw Object.assign(new Error("Answers must be an array"), {
+            statusCode: 400, code: "INVALID_ANSWERS",
+          });
         }
+        // Standard attempts use attempts.answers, including the canonical
+        // autosave and submit path. The normalized attempt_answers write is
+        // adaptive-only under the restricted app role; duplicating the JSON
+        // into it rolls back this otherwise valid legacy managed save.
+        const updated = await repo.update(attemptId, patch, client);
+        if (!updated) throw Object.assign(new Error("Answer save was not confirmed"), {
+          statusCode: 409, code: "ANSWER_SAVE_NOT_CONFIRMED",
+        });
       },
     );
   },

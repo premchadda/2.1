@@ -1,5 +1,5 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -28,10 +28,14 @@ import {
 } from "./fullTestPreflight";
 
 // Custom Checkbox Component supporting Checked, Partial, and Unchecked states
-const CustomCheckbox = ({ state, onChange }) => {
+const CustomCheckbox = ({ state, onChange, label, disabled }) => {
   return (
     <button
       type="button"
+      role="checkbox"
+      aria-label={label}
+      aria-checked={state === "partial" ? "mixed" : state === "checked"}
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
         onChange();
@@ -52,6 +56,119 @@ const CustomCheckbox = ({ state, onChange }) => {
   );
 };
 
+// Group tests into a nested hierarchy tree recursively supporting N-level subcategories
+const buildHierarchy = (testList) => {
+  const root = {
+    type: "folder",
+    name: "Root",
+    key: "root",
+    children: {},
+    tests: [],
+  };
+
+  testList.forEach((t) => {
+    const pathParts = [];
+
+    if (t.examCategoryId)
+      pathParts.push({
+        type: "examGroup",
+        name: String(t.examCategoryTitle || t.examCategoryId),
+      });
+    if (t.examId)
+      pathParts.push({
+        type: "exam",
+        name: String(t.examTitle || t.examSlug || t.examId),
+      });
+    if (t.testSeriesId)
+      pathParts.push({
+        type: "series",
+        name: String(t.seriesTitle || t.seriesSlug || t.testSeriesId),
+      });
+    if (t.stageId)
+      pathParts.push({
+        type: "stage",
+        name: String(t.stageName || t.stageSlug || t.stageId),
+      });
+
+    // Add subcategories dynamically
+    if (t.categoryId || t.category)
+      pathParts.push({
+        type: "subcategory",
+        name: String(
+          t.category || t.categoryTitle || t.categoryName || t.categoryId,
+        ),
+        level: 0,
+      });
+    if (t.subcategory)
+      pathParts.push({
+        type: "subcategory",
+        name: String(t.subcategory),
+        level: 1,
+      });
+    if (t.pyqYear)
+      pathParts.push({
+        type: "subcategory",
+        name: String(t.pyqYear),
+        level: 2,
+      });
+
+    let current = root;
+    let currentKey = "root";
+
+    pathParts.forEach((part) => {
+      const key = `${part.type}:${part.name}`;
+      currentKey = `${currentKey}/${key}`;
+
+      if (!current.children[key]) {
+        current.children[key] = {
+          type: "folder",
+          nodeType: part.type,
+          name: part.name,
+          key: currentKey,
+          level: part.level,
+          children: {},
+          tests: [],
+        };
+      }
+      current.children[key].tests.push(t);
+      current = current.children[key];
+    });
+
+    const leafKey = `test:${t.index}`;
+    current.children[leafKey] = {
+      type: "test",
+      test: t,
+      key: `${currentKey}/${leafKey}`,
+    };
+  });
+
+  return root;
+};
+
+const FOLDER_PAGE_SIZE = 50;
+const AUTO_EXPAND_LIMIT = 100;
+const collectFolderKeys = (root) => {
+  const keys = new Set();
+  const visit = (node) => {
+    if (node.type !== "folder") return;
+    keys.add(node.key);
+    Object.values(node.children).forEach(visit);
+  };
+  visit(root);
+  return keys;
+};
+const filterTests = (tests, query) => {
+  const q = String(query || "").toLowerCase();
+  if (!q) return tests;
+  return tests.filter((t) =>
+    [t.title, t.categoryId, t.subcategory, t.pyqYear].some((value) =>
+      String(value ?? "")
+        .toLowerCase()
+        .includes(q),
+    ),
+  );
+};
+
 const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   const [step, setStep] = useState(1); // 1: Upload & Validate, 2: Select Tests, 3: Preview Test, 4: Import Progress/Results
   const [file, setFile] = useState(null);
@@ -69,9 +186,9 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   const [selectedIndices, setSelectedIndices] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedNodes, setExpandedNodes] = useState(new Set());
+  const [visibleLimits, setVisibleLimits] = useState({});
 
   // Preview state
-  const [_previewIndex, setPreviewIndex] = useState(null);
   const [previewTest, setPreviewTest] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [activePreviewSectionIndex, setActivePreviewSectionIndex] = useState(0);
@@ -82,6 +199,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   const [importResult, setImportResult] = useState(null);
   const [uploadSessionId, setUploadSessionId] = useState(null);
   const abortControllerRef = useRef(null);
+  const previewControllerRef = useRef(null);
+  const [stopping, setStopping] = useState(false);
   const [importProgress, setImportProgress] = useState({
     current: 0,
     total: 0,
@@ -89,16 +208,25 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   });
 
   const handleAbort = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    toast("Import aborted by user", { icon: "ℹ️" });
+    if (
+      !abortControllerRef.current ||
+      abortControllerRef.current.signal.aborted
+    )
+      return;
+    setStopping(true);
+    abortControllerRef.current.abort();
+    toast(
+      "Stopping import. Check the summary for confirmed and uncertain results.",
+      { icon: "ℹ️" },
+    );
   };
 
   useEffect(() => {
     if (isOpen) {
       setStep(1);
       setFile(null);
+      setUploading(false);
+      setImporting(false);
       setTests([]);
       setSchemaValidation(null);
       setPreflight(null);
@@ -106,14 +234,46 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       setSelectedIndices([]);
       setSearchQuery("");
       setExpandedNodes(new Set());
-      setPreviewIndex(null);
+      setVisibleLimits({});
       setPreviewTest(null);
       setImportResult(null);
       setActivePreviewTab("details");
       setImportProgress({ current: 0, total: 0, currentTitle: "" });
       setStorageMode("database");
+      setUploadSessionId(null);
+      setLoadingPreview(false);
+      setStopping(false);
     }
+    return () => {
+      abortControllerRef.current?.abort();
+      previewControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      previewControllerRef.current = null;
+    };
   }, [isOpen]);
+
+  const selectedSet = useMemo(
+    () => new Set(selectedIndices),
+    [selectedIndices],
+  );
+  const filteredTests = useMemo(
+    () => filterTests(tests, searchQuery),
+    [tests, searchQuery],
+  );
+  const hierarchyTree = useMemo(
+    () => buildHierarchy(filteredTests),
+    [filteredTests],
+  );
+
+  const notAttemptedCount =
+    importResult?.failed?.filter((item) => item.outcome === "not-attempted")
+      .length || 0;
+  const unconfirmedCount =
+    importResult?.failed?.filter((item) => item.outcome === "unconfirmed")
+      .length || 0;
+  const failedCount =
+    (importResult?.failed?.length || 0) - notAttemptedCount - unconfirmedCount;
+  const reviewCount = notAttemptedCount + unconfirmedCount;
 
   if (!isOpen) return null;
 
@@ -137,6 +297,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   };
 
   const handleFileChange = (e) => {
+    if (abortControllerRef.current) return;
     setUploadSessionId(null);
     setPreflight(null);
     const selected = e.target.files?.[0] || null;
@@ -154,16 +315,22 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
 
   // Step 1: Upload and get test list + schema validation
   const handleUploadAndValidate = async () => {
+    if (abortControllerRef.current) return;
     if (!file) {
       toast.error("Please select a JSON or TRST file first");
       return;
     }
     if (!validateFile(file)) return;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setUploading(true);
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await adminAPI.uploadFullTestJson(fd);
+      const res = await adminAPI.uploadFullTestJson(fd, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
 
       const {
         tests: loadedTests,
@@ -177,24 +344,35 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       // Auto-select all by default
       setSelectedIndices(loadedTests.map((t) => t.index));
 
-      // Auto-expand all hierarchy levels
-      autoExpandAll(loadedTests);
+      // Small files are immediately browsable; large folders stay collapsed
+      // until the admin opens them, with bounded child rendering.
+      setExpandedNodes(
+        loadedTests.length <= AUTO_EXPAND_LIMIT
+          ? collectFolderKeys(buildHierarchy(loadedTests))
+          : new Set(),
+      );
+      setVisibleLimits({});
 
       toast.success(
         res.data.message || "File uploaded and validated successfully!",
       );
       setStep(2); // Move to selection step
     } catch (error) {
-      toast.error(
-        error.response?.data?.message || error.message || "Upload failed",
-      );
+      if (!controller.signal.aborted)
+        toast.error(
+          error.response?.data?.message || error.message || "Upload failed",
+        );
     } finally {
-      setUploading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setUploading(false);
+      }
     }
   };
 
   const handlePreflight = async () => {
-    if (!file || selectedIndices.length === 0 || preflighting) return;
+    if (!file || selectedIndices.length === 0 || abortControllerRef.current)
+      return;
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setPreflight(null);
@@ -202,9 +380,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     try {
       const results = await runFullTestPreflight({
         file,
-        selectedTests: tests.filter(({ index }) =>
-          selectedIndices.includes(index),
-        ),
+        selectedTests: tests.filter(({ index }) => selectedSet.has(index)),
         strict,
         preview: adminAPI.previewFullTest,
         loadTest: file.name.toLowerCase().endsWith(".trst")
@@ -225,59 +401,20 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         toast.error(error.message || "Could not read the uploaded test file");
       }
     } finally {
-      if (abortControllerRef.current === controller) setPreflighting(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setPreflighting(false);
+      }
     }
-  };
-
-  // Auto-expand all nodes by default
-  const autoExpandAll = (testList) => {
-    const keys = new Set();
-    testList.forEach((t) => {
-      const examCat = String(
-        t.examCategoryTitle || t.examCategoryId || "Uncategorized",
-      );
-      const exam = String(t.examTitle || t.examSlug || t.examId || "No Exam");
-      const series = String(
-        t.seriesTitle || t.seriesSlug || t.testSeriesId || "No Series",
-      );
-      const stage = String(
-        t.stageName || t.stageSlug || t.stageId || "No Stage",
-      );
-
-      const pathParts = [];
-      pathParts.push(`cat:${examCat}`);
-      pathParts.push(`cat:${examCat}/exam:${exam}`);
-      pathParts.push(`cat:${examCat}/exam:${exam}/series:${series}`);
-      pathParts.push(
-        `cat:${examCat}/exam:${exam}/series:${series}/stage:${stage}`,
-      );
-
-      // Add all levels of subcategories
-      let currentKey = `cat:${examCat}/exam:${exam}/series:${series}/stage:${stage}`;
-      if (t.categoryId || t.category) {
-        const cat = String(
-          t.category || t.categoryTitle || t.categoryName || t.categoryId,
-        );
-        currentKey = `${currentKey}/subcategory:${cat}`;
-        pathParts.push(currentKey);
-      }
-      if (t.subcategory) {
-        currentKey = `${currentKey}/subcategory:${String(t.subcategory)}`;
-        pathParts.push(currentKey);
-      }
-      if (t.pyqYear) {
-        currentKey = `${currentKey}/subcategory:${String(t.pyqYear)}`;
-        pathParts.push(currentKey);
-      }
-
-      pathParts.forEach((k) => keys.add(k));
-    });
-    setExpandedNodes(keys);
   };
 
   // Step 2: Fetch single test preview
   const handlePreviewTest = async (index) => {
-    setPreviewIndex(index);
+    if (abortControllerRef.current) return;
+    previewControllerRef.current?.abort();
+    const controller = new AbortController();
+    previewControllerRef.current = controller;
+    setPreviewTest(null);
     setLoadingPreview(true);
     setStep(3);
     setActivePreviewTab("details");
@@ -285,10 +422,13 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       const res = await adminAPI.previewSingleTest(
         index,
         uploadSessionId ? { uploadSessionId } : {},
+        { signal: controller.signal },
       );
+      if (controller.signal.aborted) return;
       setPreviewTest(res.data.data);
       setActivePreviewSectionIndex(0);
     } catch (error) {
+      if (controller.signal.aborted) return;
       toast.error(
         error.response?.data?.message ||
           error.message ||
@@ -296,17 +436,30 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       );
       setStep(2);
     } finally {
-      setLoadingPreview(false);
+      if (previewControllerRef.current === controller) {
+        previewControllerRef.current = null;
+        setLoadingPreview(false);
+      }
     }
+  };
+
+  const backToList = () => {
+    previewControllerRef.current?.abort();
+    previewControllerRef.current = null;
+    setPreviewTest(null);
+    setLoadingPreview(false);
+    setStep(2);
   };
 
   // Serialize batches so CSRF recovery completes before the next write.
   const handleImportSelected = async () => {
+    if (abortControllerRef.current) return;
     if (selectedIndices.length === 0) {
       toast.error("Please select at least one test to import");
       return;
     }
     setImporting(true);
+    setStopping(false);
     setStep(4);
 
     const total = selectedIndices.length;
@@ -327,6 +480,17 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
       const batchSize = 5;
       const titles = new Map(tests.map((test) => [test.index, test.title]));
       for (let start = 0; start < total; start += batchSize) {
+        if (controller.signal.aborted) {
+          accumulatedResults.failed.push(
+            ...selectedIndices.slice(start).map((index) => ({
+              index,
+              testTitle: titles.get(index),
+              outcome: "not-attempted",
+              error: "Not attempted because import was stopped.",
+            })),
+          );
+          break;
+        }
         const indices = selectedIndices.slice(start, start + batchSize);
         setImportProgress({
           current: start,
@@ -352,11 +516,16 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         } catch (error) {
           // The shared client already retries CSRF once. A lost response
           // may follow a commit, so never blindly replay an entire batch.
-          const reason = error.response?.data?.message || error.message;
+          const reason = controller.signal.aborted
+            ? "Import stopped before this batch could be confirmed"
+            : error.response?.data?.message || error.message;
           for (const index of selectedIndices.slice(start)) {
             accumulatedResults.failed.push({
               index,
               testTitle: titles.get(index),
+              outcome: indices.includes(index)
+                ? "unconfirmed"
+                : "not-attempted",
               error: indices.includes(index)
                 ? `${reason}. Check saved drafts before retrying.`
                 : "Not attempted because the previous batch stopped.",
@@ -365,12 +534,22 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           break;
         }
       }
-      if (!accumulatedResults.failed.length && uploadSessionId) {
+      if (
+        !controller.signal.aborted &&
+        !accumulatedResults.failed.length &&
+        uploadSessionId
+      ) {
         await adminAPI.finishFullTestUpload(uploadSessionId).catch(() => {
           logger.warn(
             "Import finished. Temporary upload will expire automatically.",
           );
         });
+      }
+      if (abortControllerRef.current !== controller) {
+        // Parent route was left while importing. Refresh confirmed writes
+        // but never overwrite a reopened import session with old results.
+        if (accumulatedResults.imported.length) onImported?.();
+        return;
       }
       setImportResult(accumulatedResults);
 
@@ -382,144 +561,54 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
         onImported?.();
       }
       if (failCount > 0) {
-        toast.error(`Failed to import ${failCount} test(s)`);
+        toast.error(
+          accumulatedResults.failed.some((item) => item.outcome)
+            ? `${failCount} test(s) not confirmed imported. Review the summary.`
+            : `Failed to import ${failCount} test(s)`,
+        );
       }
     } catch (err) {
       logger.error("[FullTestImportModal] Import batch failure:", err);
       toast.error("Import failed due to an unexpected error");
     } finally {
-      setImporting(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setImporting(false);
+        setStopping(false);
+      }
     }
   };
 
-  // Toggle single selection
+  // Selection is independent from the rendered branch page.
   const handleToggleSelect = (index) => {
-    if (selectedIndices.includes(index)) {
-      setSelectedIndices(selectedIndices.filter((i) => i !== index));
-    } else {
-      setSelectedIndices([...selectedIndices, index]);
-    }
+    if (preflighting || abortControllerRef.current) return;
+    setPreflight(null);
+    setSelectedIndices((previous) =>
+      previous.includes(index)
+        ? previous.filter((id) => id !== index)
+        : [...previous, index],
+    );
   };
 
-  // Group tests into a nested hierarchy tree recursively supporting N-level subcategories
-  const buildHierarchy = (testList) => {
-    const root = {
-      type: "folder",
-      name: "Root",
-      key: "root",
-      children: {},
-      tests: [],
-    };
-
-    testList.forEach((t) => {
-      const pathParts = [];
-
-      if (t.examCategoryId)
-        pathParts.push({
-          type: "examGroup",
-          name: String(t.examCategoryTitle || t.examCategoryId),
-        });
-      if (t.examId)
-        pathParts.push({
-          type: "exam",
-          name: String(t.examTitle || t.examSlug || t.examId),
-        });
-      if (t.testSeriesId)
-        pathParts.push({
-          type: "series",
-          name: String(t.seriesTitle || t.seriesSlug || t.testSeriesId),
-        });
-      if (t.stageId)
-        pathParts.push({
-          type: "stage",
-          name: String(t.stageName || t.stageSlug || t.stageId),
-        });
-
-      // Add subcategories dynamically
-      if (t.categoryId || t.category)
-        pathParts.push({
-          type: "subcategory",
-          name: String(
-            t.category || t.categoryTitle || t.categoryName || t.categoryId,
-          ),
-          level: 0,
-        });
-      if (t.subcategory)
-        pathParts.push({
-          type: "subcategory",
-          name: String(t.subcategory),
-          level: 1,
-        });
-      if (t.pyqYear)
-        pathParts.push({
-          type: "subcategory",
-          name: String(t.pyqYear),
-          level: 2,
-        });
-
-      let current = root;
-      let currentKey = "root";
-
-      pathParts.forEach((part) => {
-        const key = `${part.type}:${part.name}`;
-        currentKey = `${currentKey}/${key}`;
-
-        if (!current.children[key]) {
-          current.children[key] = {
-            type: "folder",
-            nodeType: part.type,
-            name: part.name,
-            key: currentKey,
-            level: part.level,
-            children: {},
-            tests: [],
-          };
-        }
-        current.children[key].tests.push(t);
-        current = current.children[key];
-      });
-
-      const leafKey = `test:${t.index}`;
-      current.children[leafKey] = {
-        type: "test",
-        test: t,
-        key: `${currentKey}/${leafKey}`,
-      };
-    });
-
-    return root;
-  };
-
-  // Recursively collect all tests inside a subtree node
-  const _getAllTestsInSubtree = (node) => {
-    if (node.type === "test") return [node.test];
-    if (node.type === "folder") {
-      return node.tests;
-    }
-    return [];
-  };
-
-  // Determine checkbox state for a subtree
   const getNodeSelectionState = (testsInNode) => {
-    const indices = testsInNode.map((t) => t.index);
-    const selectedCount = indices.filter((idx) =>
-      selectedIndices.includes(idx),
-    ).length;
+    const selectedCount = testsInNode.reduce(
+      (count, test) => count + Number(selectedSet.has(test.index)),
+      0,
+    );
     if (selectedCount === 0) return "unchecked";
-    if (selectedCount === indices.length) return "checked";
-    return "partial";
+    return selectedCount === testsInNode.length ? "checked" : "partial";
   };
 
-  // Bulk select/deselect a subtree branch
   const handleToggleSubtree = (testsInNode, currentState) => {
-    const indices = testsInNode.map((t) => t.index);
-    if (currentState === "checked") {
-      setSelectedIndices(
-        selectedIndices.filter((idx) => !indices.includes(idx)),
-      );
-    } else {
-      setSelectedIndices(Array.from(new Set([...selectedIndices, ...indices])));
-    }
+    if (preflighting || abortControllerRef.current) return;
+    setPreflight(null);
+    const indices = testsInNode.map((test) => test.index);
+    const scoped = new Set(indices);
+    setSelectedIndices((previous) =>
+      currentState === "checked"
+        ? previous.filter((index) => !scoped.has(index))
+        : Array.from(new Set([...previous, ...indices])),
+    );
   };
 
   const toggleNode = (nodeKey) => {
@@ -532,26 +621,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     setExpandedNodes(next);
   };
 
-  const filteredTests = tests.filter((t) => {
-    const q = String(searchQuery || "").toLowerCase();
-    const title = String(t.title ?? "").toLowerCase();
-    const categoryId = String(t.categoryId ?? "").toLowerCase();
-    const subcategory = String(t.subcategory ?? "").toLowerCase();
-    const pyqYear = t.pyqYear ? String(t.pyqYear) : "";
-    return (
-      title.includes(q) ||
-      categoryId.includes(q) ||
-      subcategory.includes(q) ||
-      pyqYear.includes(q)
-    );
-  });
-
-  const hierarchyTree = buildHierarchy(filteredTests);
-
   const handleClose = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
+    abortControllerRef.current?.abort();
+    previewControllerRef.current?.abort();
+    previewControllerRef.current = null;
+    setLoadingPreview(false);
     setFile(null);
     setTests([]);
     setSchemaValidation(null);
@@ -564,11 +638,38 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     onClose();
   };
 
+  const renderChildren = (node, depth) => {
+    const keys = Object.keys(node.children).sort();
+    const limit = visibleLimits[node.key] || FOLDER_PAGE_SIZE;
+    return (
+      <>
+        {keys
+          .slice(0, limit)
+          .map((key) => renderNode(node.children[key], depth))}
+        {keys.length > limit && (
+          <button
+            type="button"
+            onClick={() =>
+              setVisibleLimits((previous) => ({
+                ...previous,
+                [node.key]: limit + FOLDER_PAGE_SIZE,
+              }))
+            }
+            className="ml-3 px-3 py-2 text-xs font-semibold text-indigo-600 underline"
+          >
+            Show {Math.min(FOLDER_PAGE_SIZE, keys.length - limit)} more in{" "}
+            {node.name} ({limit} of {keys.length})
+          </button>
+        )}
+      </>
+    );
+  };
+
   // Render tree nodes recursively with dynamic indentation and custom badges
   const renderNode = (node, depth = 0) => {
     if (node.type === "test") {
       const test = node.test;
-      const isTestSelected = selectedIndices.includes(test.index);
+      const isTestSelected = selectedSet.has(test.index);
       const testState = isTestSelected ? "checked" : "unchecked";
 
       return (
@@ -580,6 +681,8 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           <div className="flex items-center gap-2 min-w-0">
             <CustomCheckbox
               state={testState}
+              label={`Select ${test.title}`}
+              disabled={preflighting}
               onChange={() => handleToggleSelect(test.index)}
             />
 
@@ -597,6 +700,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             <button
               type="button"
               onClick={() => handlePreviewTest(test.index)}
+              disabled={preflighting}
               className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 dark:text-indigo-400 font-bold rounded transition-colors"
             >
               Preview
@@ -652,51 +756,45 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
     return (
       <div key={node.key} className="space-y-1">
         <div
-          role="button"
-          tabIndex={0}
-          aria-expanded={isExpanded}
-          onClick={() => toggleNode(node.key)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              toggleNode(node.key);
-            }
-          }}
           style={{ paddingLeft: `${depth * 16}px` }}
           className="flex items-center gap-2 py-1.5 px-3 hover:bg-gray-100/70 dark:hover:bg-gray-800/20 rounded-lg cursor-pointer select-none font-semibold text-gray-800 dark:text-gray-200 text-xs"
         >
-          <span className="p-0.5 hover:bg-gray-200 dark:hover:bg-gray-700 rounded transition-colors">
-            {isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </span>
           <CustomCheckbox
             state={nodeState}
+            label={`Select all tests in ${node.name}`}
+            disabled={preflighting}
             onChange={() => handleToggleSubtree(node.tests, nodeState)}
           />
 
-          {icon}
-          <span
-            className={`uppercase text-[11px] tracking-wider px-1.5 py-0.5 rounded font-bold mr-1 ${badgeColor}`}
+          <button
+            type="button"
+            onClick={() => toggleNode(node.key)}
+            aria-expanded={isExpanded}
+            aria-label={`${isExpanded ? "Collapse" : "Expand"} ${node.name}`}
+            className="flex items-center gap-2 text-left min-w-0"
           >
-            {typeLabel}
-          </span>
-          <span className="capitalize">
-            {String(node.name ?? "").replace(/[-_]/g, " ")}
-          </span>
-          <span className="text-[11px] text-gray-400 font-normal">
-            ({node.tests.length} tests)
-          </span>
+            {isExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            )}
+            {icon}
+            <span
+              className={`uppercase text-[11px] tracking-wider px-1.5 py-0.5 rounded font-bold mr-1 ${badgeColor}`}
+            >
+              {typeLabel}
+            </span>
+            <span className="capitalize">
+              {String(node.name ?? "").replace(/[-_]/g, " ")}
+            </span>
+            <span className="text-[11px] text-gray-400 font-normal">
+              ({node.tests.length} tests)
+            </span>
+          </button>
         </div>
 
         {isExpanded && (
-          <div className="space-y-1">
-            {Object.keys(node.children)
-              .sort()
-              .map((key) => renderNode(node.children[key], depth + 1))}
-          </div>
+          <div className="space-y-1">{renderChildren(node, depth + 1)}</div>
         )}
       </div>
     );
@@ -992,11 +1090,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             </div>
           </div>
           <button
-            disabled={!importing && (uploading || preflighting)}
+            disabled={stopping || (!importing && (uploading || preflighting))}
             type="button"
             onClick={importing ? handleAbort : handleClose}
             className="p-2 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
-            title={importing ? "Abort import and close" : "Close"}
+            title={importing ? "Abort import" : "Close"}
           >
             <X className="w-5 h-5 text-gray-500" />
           </button>
@@ -1050,8 +1148,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                   onDragEnter={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
+                    if (abortControllerRef.current) return;
                     const dropped = e.dataTransfer.files?.[0];
                     if (dropped && validateFile(dropped)) {
+                      setUploadSessionId(null);
+                      setPreflight(null);
                       setFile(dropped);
                       setTests([]);
                       setSchemaValidation(null);
@@ -1063,6 +1164,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                     type="file"
                     accept=".json,.trst"
                     onChange={handleFileChange}
+                    disabled={uploading}
                     className="hidden"
                     id="full-test-file-input"
                   />
@@ -1181,7 +1283,17 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                       aria-label="Search by title or subcategory"
                       placeholder="Search by title, subcategory..."
                       value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onChange={(e) => {
+                        const query = e.target.value;
+                        setSearchQuery(query);
+                        setVisibleLimits({});
+                        const matches = filterTests(tests, query);
+                        if (matches.length <= AUTO_EXPAND_LIMIT) {
+                          setExpandedNodes(
+                            collectFolderKeys(buildHierarchy(matches)),
+                          );
+                        }
+                      }}
                       className="pl-9 pr-4 py-2 w-full border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
@@ -1197,9 +1309,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                       No tests match your search query.
                     </div>
                   ) : (
-                    Object.keys(hierarchyTree.children)
-                      .sort()
-                      .map((key) => renderNode(hierarchyTree.children[key], 0))
+                    renderChildren(hierarchyTree, 0)
                   )}
                 </div>
               </div>
@@ -1297,7 +1407,10 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                       id="strict-import-toggle"
                       checked={strict}
                       disabled={preflighting}
-                      onChange={(e) => setStrict(e.target.checked)}
+                      onChange={(e) => {
+                        setStrict(e.target.checked);
+                        setPreflight(null);
+                      }}
                       className="w-3.5 h-3.5 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500 mt-0.5 cursor-pointer"
                     />
 
@@ -1321,7 +1434,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                   >
                     <h4 className="text-xs font-semibold">Dry-run results</h4>
                     {preflight.results
-                      .filter(({ index }) => selectedIndices.includes(index))
+                      .filter(({ index }) => selectedSet.has(index))
                       .map((item) => (
                         <details key={item.index} className="mt-2 text-xs">
                           <summary className="cursor-pointer">
@@ -1673,9 +1786,10 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                   <button
                     type="button"
                     onClick={handleAbort}
+                    disabled={stopping}
                     className="mt-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs sm:text-sm font-semibold transition-all shadow-sm"
                   >
-                    Abort Import
+                    {stopping ? "Stopping…" : "Stop Import"}
                   </button>
                 </div>
               ) : importResult ? (
@@ -1700,11 +1814,14 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                       <AlertTriangle className="w-6 h-6 text-red-600 dark:text-red-500 shrink-0" />
                       <div>
                         <h3 className="text-base font-bold text-red-900 dark:text-red-300">
-                          Import Failed — No Tests Imported
+                          {reviewCount
+                            ? "Import Stopped — No Confirmed Imports"
+                            : "Import Failed — No Tests Imported"}
                         </h3>
                         <p className="text-xs text-red-700 dark:text-red-400/90 mt-0.5">
-                          All {importResult.failed?.length} selected test(s)
-                          failed. See errors below.
+                          {reviewCount
+                            ? `${failedCount} failed, ${unconfirmedCount} unconfirmed, ${notAttemptedCount} not attempted. Check saved drafts before retrying any unconfirmed tests.`
+                            : `All ${failedCount} selected test(s) failed. See errors below.`}
                         </p>
                       </div>
                     </div>
@@ -1717,7 +1834,11 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                         </h3>
                         <p className="text-xs text-amber-700 dark:text-amber-400/90 mt-0.5">
                           {importResult.imported?.length} test(s) imported,{" "}
-                          {importResult.failed?.length} test(s) failed.
+                          {failedCount} failed
+                          {reviewCount
+                            ? `, ${unconfirmedCount} unconfirmed, ${notAttemptedCount} not attempted`
+                            : ""}
+                          .
                         </p>
                       </div>
                     </div>
@@ -1762,7 +1883,10 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                     <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-white dark:bg-gray-900">
                       <div className="px-4 py-2.5 bg-red-50/50 dark:bg-red-950/20 border-b border-gray-200 dark:border-gray-800 flex justify-between items-center">
                         <span className="text-xs font-bold text-red-800 dark:text-red-400">
-                          Failed ({importResult.failed?.length || 0})
+                          {reviewCount
+                            ? "Failed / unconfirmed / not attempted"
+                            : "Failed"}{" "}
+                          ({importResult.failed?.length || 0})
                         </span>
                       </div>
                       <div className="p-4 max-h-48 overflow-y-auto space-y-2.5">
@@ -1803,7 +1927,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             {step === 3 && (
               <button
                 type="button"
-                onClick={() => setStep(2)}
+                onClick={backToList}
                 className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 text-xs sm:text-sm font-semibold transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -1819,7 +1943,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
                 if (!(importing || uploading || preflighting))
                   handleClose(event);
               }}
-              disabled={uploading || importing}
+              disabled={uploading || importing || preflighting}
               className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300 transition-colors text-center"
             >
               {step === 4 && !importing ? "Close" : "Cancel"}

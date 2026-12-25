@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { useLayoutEffect, useRef } from "react";
 import { render, waitFor } from "@testing-library/react";
 import MathRenderer from "../shared/components/MathRenderer.jsx";
 
@@ -15,6 +16,30 @@ describe("wave4 KaTeX generated markup isolation", () => {
     expect(container.querySelector("annotation")?.textContent).toBe(
       "x^2+\\frac{2}{3}",
     );
+  });
+  it("never commits prior question text under the next question before passive effects", async () => {
+    const commits = [];
+    function Probe({ text }) {
+      const ref = useRef(null);
+      useLayoutEffect(() => {
+        commits.push(ref.current.textContent);
+      }, [text]);
+      return (
+        <div ref={ref}>
+          <MathRenderer text={text} />
+        </div>
+      );
+    }
+    const { rerender, container } = render(<Probe text="Question old $x^2$" />);
+    await waitFor(() =>
+      expect(container.querySelector(".katex")).not.toBeNull(),
+    );
+    rerender(<Probe text="New question हिंदी" />);
+    expect(commits.at(-1)).toBe("New question हिंदी");
+    expect(container.querySelector(".katex")).toBeNull();
+    rerender(<Probe text="Another $y^2$" />);
+    expect(commits.at(-1)).toContain("Another");
+    expect(commits.at(-1)).not.toContain("New question");
   });
   it("renders explicit and standalone formulas separately without marker collision", async () => {
     const { container } = render(

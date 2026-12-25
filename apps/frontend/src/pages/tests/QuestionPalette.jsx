@@ -24,10 +24,7 @@ function QuestionPalette({
   reviewFilter = "all",
   confirmSubmit,
   isSubmitting,
-  navigate,
-  seriesId,
-  testId,
-  location,
+  onBackToResult,
 }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const buttonRefs = useRef([]);
@@ -479,11 +476,7 @@ function QuestionPalette({
                 </button>
               ) : (
                 <button
-                  onClick={() =>
-                    navigate(`/test-result/${seriesId}/${testId}`, {
-                      state: { attemptId: location.state?.attemptId },
-                    })
-                  }
+                  onClick={onBackToResult}
                   className="w-full py-2 bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-bold rounded hover:shadow-md active:scale-[0.98] transition-all text-sm cursor-pointer"
                 >
                   Back To Result

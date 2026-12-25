@@ -207,7 +207,7 @@ describe("Worker M8 Security Remediation Verifications", () => {
       expect(isUserAdminRequest(req)).toBe(false);
 
       // Active session + active admin user in cache passes
-      await setCachedSession("sess-remediation-42", { isActive: true });
+      await setCachedSession("sess-remediation-42", { isActive: true, userId: 42 });
       await setCachedUser(42, {
         id: 42,
         isActive: true,

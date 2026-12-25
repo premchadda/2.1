@@ -177,10 +177,13 @@ export const adminAPI = {
   bulkDeleteTests: (ids) =>
     apiClient.post("/admin/tests/bulk-delete", { ids }, { timeout: 60000 }),
   bulkStatusTests: (ids, status) =>
-    apiClient.post(
-      "/admin/tests/bulk-status",
-      { ids, status },
-      { timeout: 60000 },
+    withInvalidation(
+      apiClient.post(
+        "/admin/tests/bulk-status",
+        { ids, status },
+        { timeout: 60000 },
+      ),
+      ["tests", "test-series", "live-tests"],
     ),
   bulkUploadTests: (formData, config = {}) =>
     apiClient.post("/admin/tests/bulk", formData, {

@@ -520,51 +520,50 @@ function MathRenderer({
     [rawInput],
   );
   const needsMath = useMemo(() => hasMathMarkup(decodedInput), [decodedInput]);
-  const [html, setHtml] = useState(() => {
-    if (!decodedInput) return "";
-    if (katexInstance && needsMath) {
-      return formatAndSanitize(decodedInput, katexInstance, display);
+  const [resolved, setResolved] = useState(null);
+  const rendered = useMemo(() => {
+    if (!decodedInput) return { value: "", pending: false };
+    if (!needsMath || katexInstance) {
+      return {
+        value: formatAndSanitize(
+          decodedInput,
+          needsMath ? katexInstance : null,
+          display,
+        ),
+        pending: false,
+      };
     }
-    return formatAndSanitize(decodedInput, null, display);
-  });
+    return {
+      value: formatAndSanitize(decodedInput, null, display),
+      pending: true,
+    };
+  }, [decodedInput, needsMath, display]);
+  // A new question must never display the prior question's markup even for a
+  // frame while the asynchronously imported renderer is still loading.
+  const html =
+    resolved?.input === decodedInput && resolved.display === display
+      ? resolved.value
+      : rendered.value;
 
   useEffect(() => {
-    if (!decodedInput) {
-      setHtml("");
-      return;
-    }
-    if (!needsMath) {
-      setHtml((prev) => {
-        const next = formatAndSanitize(decodedInput, null, display);
-        return prev === next ? prev : next;
-      });
-      return;
-    }
-
-    if (katexInstance) {
-      const next = formatAndSanitize(decodedInput, katexInstance, display);
-      setHtml((prev) => (prev === next ? prev : next));
-      return;
-    }
-
+    if (!rendered.pending) return;
     let cancelled = false;
     loadKatex()
       .then((katex) => {
         if (cancelled) return;
-        const next = formatAndSanitize(decodedInput, katex, display);
-        setHtml((prev) => (prev === next ? prev : next));
+        setResolved({
+          input: decodedInput,
+          display,
+          value: formatAndSanitize(decodedInput, katex, display),
+        });
       })
       .catch(() => {
-        if (!cancelled) {
-          const next = formatAndSanitize(decodedInput, null, display);
-          setHtml((prev) => (prev === next ? prev : next));
-        }
+        // The current sanitized preview remains visible.
       });
-
     return () => {
       cancelled = true;
     };
-  }, [decodedInput, needsMath, display]);
+  }, [decodedInput, display, rendered]);
 
   const hasBlockTags =
     /<(?:p|div|table|ul|ol|li|h[1-6]|blockquote)/i.test(html) ||
