@@ -1,3 +1,4 @@
+import { buildSectionScores } from "./sectionScoreRollup.js";
 import { AttemptRepository } from "./attempt.repository.js";
 import { isAdaptiveAttempt } from "./attemptMode.js";
 import { assertMutableAttempt as assertAttemptOpen } from "./attemptGuards.js";
@@ -536,63 +537,12 @@ export const attemptService = {
       await repo.saveAnswers(attempt.id, evaluatedAnswers, client);
 
       if (sectionTimers) {
-        const sectionScores = {};
-        for (const [sectionId, timer] of Object.entries(sectionTimers)) {
-          // FE keys sectionTimers by section name; DB may use section_id.
-          // Match either so section scorecards stay accurate.
-          const sectionQuestions = questions.filter((q) => {
-            const key = String(sectionId);
-            if (String(q.section_id ?? q.sectionId ?? "") === key) return true;
-            const name = String(
-              q.section || q.subject || q.section_name || "",
-            ).trim();
-            return name.toLowerCase() === key.toLowerCase();
-          });
-          const secCorrect = evaluatedAnswers.filter(
-            (a) =>
-              a.isCorrect &&
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-          ).length;
-          const secWrong = evaluatedAnswers.filter(
-            (a) =>
-              a.isWrong &&
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-          ).length;
-          const secUnattempted =
-            sectionQuestions.length - secCorrect - secWrong;
-          const secScore = evaluatedAnswers
-            .filter((a) =>
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-            )
-            .reduce((sum, a) => sum + (a.marks || 0), 0);
-          const secTotalMarks = sectionQuestions.reduce(
-            (sum, q) =>
-              sum +
-              Number(
-                q.marks ??
-                  q.junctionMarks ??
-                  q.junction_marks ??
-                  q.positiveMarks ??
-                  q.positive_marks ??
-                  fallbackMarksPerQ,
-              ),
-            0,
-          );
-          sectionScores[sectionId] = {
-            score: Number(secScore.toFixed(2)),
-            totalMarks: secTotalMarks,
-            correct: secCorrect,
-            wrong: secWrong,
-            unattempted: secUnattempted,
-            timeSpent: timer,
-          };
-        }
+        const sectionScores = buildSectionScores(
+          questions,
+          evaluatedAnswers,
+          sectionTimers,
+          fallbackMarksPerQ,
+        );
         await repo.saveSectionScores(attempt.id, sectionScores, client);
       }
 

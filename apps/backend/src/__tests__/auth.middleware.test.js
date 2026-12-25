@@ -319,6 +319,36 @@ describe("protect middleware", () => {
     }
   });
 
+  it.each(["session", "user"])(
+    "returns retryable 503 for pool saturation during %s lookup",
+    async (source) => {
+      const token = signToken({ id: 1, sessionId: "sess-pool-busy" });
+      const busy = Object.assign(
+        new Error("Database busy. Please try again."),
+        { code: "DATABASE_BUSY", statusCode: 503 },
+      );
+      mockRedisGet.mockResolvedValue(null);
+      mockPoolQuery.mockResolvedValue({
+        rows: [
+          { is_active: true, created_at: new Date(), last_active: new Date() },
+        ],
+      });
+      mockFindById.mockResolvedValue({ id: 1, isActive: true, role: "user" });
+      if (source === "session") mockPoolQuery.mockRejectedValueOnce(busy);
+      else mockFindById.mockRejectedValueOnce(busy);
+      const res = makeRes(),
+        next = jest.fn();
+      await protect(
+        makeReq({ headers: { authorization: `Bearer ${token}` } }),
+        res,
+        next,
+      );
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe("SERVICE_UNAVAILABLE");
+      expect(next).not.toHaveBeenCalled();
+    },
+  );
+
   it("allows a provisional pass outside production when the user_sessions table is missing (42P01)", async () => {
     const prevEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = "test";
@@ -674,6 +704,69 @@ describe("isUserAdminRequest (BE-06 fail-closed admin exemption)", () => {
     expect(isUserAdminRequest(req)).toBe(true);
     await invalidateUserCache(42);
     expect(isUserAdminRequest(req)).toBe(false);
+  });
+
+  it("reuses only request-scoped signature proof, not admin/session state", async () => {
+    const token = signToken({
+      id: 42,
+      sessionId: "sess-proof",
+      role: "admin",
+      type: "session",
+    });
+    await setCachedSession("sess-proof", { isActive: true });
+    await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const verify = jest.spyOn(jwt, "verify");
+    try {
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(1);
+      await invalidateSessionCache("sess-proof");
+      expect(isUserAdminRequest(req)).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(1);
+      await setCachedSession("sess-proof", { isActive: true });
+      expect(isUserAdminRequest(req)).toBe(true);
+      const otherReq = makeReq({
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(isUserAdminRequest(otherReq)).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(2);
+      req.headers.authorization = "Bearer invalid-token";
+      expect(isUserAdminRequest(req)).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it("re-verifies after the request proof's expiration or secret changes", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now * 1000);
+    const token = jwt.sign(
+      {
+        id: 42,
+        sessionId: "sess-proof-expiry",
+        role: "admin",
+        type: "session",
+        exp: now + 2,
+      },
+      JWT_SECRET,
+      { algorithm: "HS256" },
+    );
+    await setCachedSession("sess-proof-expiry", { isActive: true });
+    await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    try {
+      expect(isUserAdminRequest(req)).toBe(true);
+      process.env.JWT_SECRET = JWT_SECRET + "-rotated";
+      expect(isUserAdminRequest(req)).toBe(false);
+      process.env.JWT_SECRET = JWT_SECRET;
+      clock.mockReturnValue((now + 3) * 1000);
+      expect(isUserAdminRequest(req)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("rejects deactivated req.user or non-session token types", async () => {

@@ -3401,6 +3401,9 @@ function TestInterfaceContent() {
   if (loading)
     return (
       <div
+        // Do not recycle the placeholder footer into the question canvas:
+        // Chromium measured a large layout shift when React reused those nodes.
+        key="assessment-loading"
         role="status"
         aria-busy="true"
         aria-label={reviewMode ? "Loading Test Review" : "Loading Assessment"}

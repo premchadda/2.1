@@ -1,6 +1,7 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import { idsMatch, safeNumber } from "./common.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { getLeaderboardDateWindow } from "./leaderboardDateWindow.js";
 
 const getCompletedAttempts = async (filter = {}) => {
   // Build a targeted WHERE clause with parameterized bindings (SQLi-safe via $ placeholders).
@@ -29,13 +30,20 @@ const getCompletedAttempts = async (filter = {}) => {
     conditions.push(`t.series_id = $${paramIdx++}`);
     params.push(filter.seriesId);
   }
-  if (filter.startDate) {
-    conditions.push(`a.submitted_at >= $${paramIdx++}`);
-    params.push(filter.startDate);
+  // Bind actual timestamp strings, not epoch-millisecond numbers to a
+  // timestamptz column. Recalculation historically accepted legacy completed
+  // rows without a submit date via updated_at/created_at; preserve that fallback
+  // solely for those recalculation paths, not live ranking reads.
+  const submitted = filter.includeLegacyTimestamps
+    ? "COALESCE(a.submitted_at, a.updated_at, a.created_at)"
+    : "a.submitted_at";
+  if (filter.startDate != null) {
+    conditions.push(`${submitted} >= $${paramIdx++}`);
+    params.push(new Date(filter.startDate).toISOString());
   }
-  if (filter.endDate) {
-    conditions.push(`a.submitted_at <= $${paramIdx++}`);
-    params.push(filter.endDate);
+  if (filter.endExclusive != null) {
+    conditions.push(`${submitted} < $${paramIdx++}`);
+    params.push(new Date(filter.endExclusive).toISOString());
   }
 
   const whereClause =
@@ -153,26 +161,6 @@ const getLocalDateParts = (date) => {
   };
 };
 
-const getLocalDayRange = (date = new Date()) => {
-  const { year, month, day } = getLocalDateParts(date);
-  return {
-    start: new Date(year, month, day, 0, 0, 0, 0).getTime(),
-    end: new Date(year, month, day, 23, 59, 59, 999).getTime(),
-  };
-};
-
-const getLocalWeekRange = (date = new Date()) => {
-  const reference = new Date(date);
-  const dayOfWeek = reference.getDay();
-  const monday = new Date(reference);
-  monday.setDate(reference.getDate() - ((dayOfWeek + 6) % 7));
-  monday.setHours(0, 0, 0, 0);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  sunday.setHours(23, 59, 59, 999);
-  return { start: monday.getTime(), end: sunday.getTime(), monday };
-};
-
 const aggregateAttemptsByUser = (attempts) => {
   const aggregateByUser = new Map();
   attempts.forEach((attempt) => {
@@ -229,24 +217,28 @@ const buildAttemptLeaderboard = ({
         : ranked;
 
   const total = sorted.length;
-  const rankedForDisplay = sorted.map((entry, index) => {
-    const rank = index + 1;
-    const percentile = total > 1 ? ((total - rank) / (total - 1)) * 100 : 100;
-    return {
-      ...entry,
-      rank,
-      percentile: Number(percentile.toFixed(2)),
-    };
-  });
   const offset = (page - 1) * limit;
+  const displayPage = sorted.slice(offset, offset + limit);
+  // Default score order already contains the exact rank+percentile. Other
+  // sort modes historically re-rank by displayed index; do that only for
+  // the requested page, retaining ranks, ties, and rounding unchanged.
+  const entries =
+    sorted === ranked
+      ? displayPage
+      : displayPage.map((entry, index) => {
+          const rank = Math.trunc(offset) + index + 1;
+          const percentile =
+            total > 1 ? ((total - rank) / (total - 1)) * 100 : 100;
+          return { ...entry, rank, percentile: Number(percentile.toFixed(2)) };
+        });
   return {
     type,
     scopeKey,
     batchDate,
     page,
     limit,
-    entries: rankedForDisplay.slice(offset, offset + limit),
-    total: rankedForDisplay.length,
+    entries,
+    total,
   };
 };
 
@@ -409,16 +401,15 @@ export const recalculateTestLeaderboard = async (
 };
 
 export const recalculateDailyLeaderboard = async (date = new Date()) => {
-  const batchDate = toDateString(date);
-  const start = new Date(`${batchDate}T00:00:00.000Z`).getTime();
-  const end = new Date(`${batchDate}T23:59:59.999Z`).getTime();
-
-  const completed = await getCompletedAttempts();
+  const { batchDate, start, endExclusive } = getLeaderboardDateWindow(date);
+  const completed = await getCompletedAttempts({
+    startDate: start,
+    endExclusive,
+    includeLegacyTimestamps: true,
+  });
   const dailyAttempts = completed.filter((attempt) => {
-    const submitted = new Date(
-      attempt.submittedAt || attempt.updatedAt || attempt.createdAt || 0,
-    ).getTime();
-    return submitted >= start && submitted <= end;
+    const submitted = attemptSubmittedAt(attempt);
+    return submitted >= start && submitted < endExclusive;
   });
 
   const aggregateByUser = new Map();
@@ -465,25 +456,17 @@ export const recalculateDailyLeaderboard = async (date = new Date()) => {
 };
 
 export const recalculateWeeklyLeaderboard = async (date = new Date()) => {
-  // Compute Monday 00:00:00.000 -> Sunday 23:59:59.999 in IST (UTC+05:30)
-  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(new Date(date).getTime() + IST_OFFSET_MS);
-  const dayOfWeek = istNow.getUTCDay();
-  const mondayIst = new Date(istNow);
-  mondayIst.setUTCDate(istNow.getUTCDate() - ((dayOfWeek + 6) % 7));
-  mondayIst.setUTCHours(0, 0, 0, 0);
-  const monday = new Date(mondayIst.getTime() - IST_OFFSET_MS);
-  const sunday = new Date(monday.getTime() + 7 * 24 * 60 * 60 * 1000 - 1);
-
-  const scopeKey = `weekly:${mondayIst.toISOString().slice(0, 10)}`;
-  const batchDate = toDateString(istNow);
-  const completed = await getCompletedAttempts();
-
+  const { batchDate, scopeDate, start, endExclusive } =
+    getLeaderboardDateWindow(date, true);
+  const scopeKey = `weekly:${scopeDate}`;
+  const completed = await getCompletedAttempts({
+    startDate: start,
+    endExclusive,
+    includeLegacyTimestamps: true,
+  });
   const weeklyAttempts = completed.filter((attempt) => {
-    const submitted = new Date(
-      attempt.submittedAt || attempt.updatedAt || attempt.createdAt || 0,
-    ).getTime();
-    return submitted >= monday.getTime() && submitted <= sunday.getTime();
+    const submitted = attemptSubmittedAt(attempt);
+    return submitted >= start && submitted < endExclusive;
   });
 
   const aggregateByUser = new Map();
@@ -589,28 +572,25 @@ export const getLeaderboard = async ({
   }
 
   if (normalizedType === "daily" || normalizedType === "weekly") {
-    const range =
-      normalizedType === "daily"
-        ? getLocalDayRange(referenceDate)
-        : getLocalWeekRange(referenceDate);
+    const range = getLeaderboardDateWindow(
+      referenceDate,
+      normalizedType === "weekly",
+    );
     const completed = await getCompletedAttempts({
       startDate: range.start,
-      endDate: range.end,
+      endExclusive: range.endExclusive,
     });
     const filtered = completed.filter((attempt) => {
       const submitted = attemptSubmittedAt(attempt);
-      return submitted >= range.start && submitted <= range.end;
+      return submitted >= range.start && submitted < range.endExclusive;
     });
 
     return withUserNames(
       buildAttemptLeaderboard({
         attempts: filtered,
         type: normalizedType,
-        scopeKey:
-          normalizedType === "daily"
-            ? `daily:${batchDate}`
-            : `weekly:${toDateString(range.monday)}`,
-        batchDate,
+        scopeKey: `${normalizedType}:${range.scopeDate}`,
+        batchDate: range.batchDate,
         page: normalizedPage,
         limit: normalizedLimit,
         sortBy,

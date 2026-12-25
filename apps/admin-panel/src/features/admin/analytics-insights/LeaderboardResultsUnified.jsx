@@ -1,3 +1,4 @@
+import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -125,7 +126,6 @@ export default function LeaderboardResultsUnified() {
     "audit",
     user?.permissions?.includes("*"),
   );
-  const autoRefreshTimerRef = useRef(null);
 
   // -------------------------------------------------------------
   // 1. Fetch Real-time Live Rankings from Completed Attempts
@@ -235,15 +235,8 @@ export default function LeaderboardResultsUnified() {
 
   // Auto-refresh interval (every 10s for real-time live data)
   useEffect(() => {
-    if (autoRefresh && activeTab === "realtime") {
-      autoRefreshTimerRef.current = setInterval(() => {
-        fetchRealtimeRankings(false);
-      }, 10000);
-    }
-    return () => {
-      if (autoRefreshTimerRef.current)
-        clearInterval(autoRefreshTimerRef.current);
-    };
+    if (!autoRefresh || activeTab !== "realtime") return;
+    return startVisiblePolling(() => fetchRealtimeRankings(false), 10000);
   }, [autoRefresh, activeTab, fetchRealtimeRankings]);
 
   const handleManualRefresh = async () => {

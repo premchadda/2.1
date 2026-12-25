@@ -6,6 +6,7 @@ import {
   FileText,
   ChevronRight as _ChevronRight,
 } from "lucide-react";
+import Pagination from "../../../../shared/components/common/Pagination.jsx";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import { getSeriesId } from "./questionHelpers.js";
 
@@ -13,6 +14,7 @@ function SeriesDrillGrid({
   seriesList = [],
   seriesStatsMap = new Map(),
   onSelectSeries,
+  pagination,
 }) {
   if (!seriesList || seriesList.length === 0) {
     return (
@@ -28,7 +30,7 @@ function SeriesDrillGrid({
 
   return (
     <div className="flex flex-col gap-3">
-      {seriesList.map((series) => {
+      {(pagination?.rows ?? seriesList).map((series) => {
         const seriesId = getSeriesId(series);
         const seriesStat = seriesStatsMap.get(String(seriesId ?? "")) || {
           testsCount: 0,
@@ -40,7 +42,15 @@ function SeriesDrillGrid({
         return (
           <div
             key={seriesId}
+            role="button"
+            tabIndex={0}
             onClick={() => onSelectSeries(series)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onSelectSeries(series);
+              }
+            }}
             className="group bg-white dark:bg-gray-800 border border-gray-200/90 dark:border-gray-700/80 rounded-2xl cursor-pointer transition-all duration-300 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 relative overflow-hidden hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-lg hover:shadow-indigo-500/5 active:scale-[0.99] animate-fade-in"
           >
             <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-indigo-500 via-indigo-600 to-indigo-700 opacity-90" />
@@ -92,6 +102,16 @@ function SeriesDrillGrid({
           </div>
         );
       })}
+      {pagination && pagination.total > Math.min(20, pagination.limit) && (
+        <Pagination
+          page={pagination.page}
+          limit={pagination.limit}
+          total={pagination.total}
+          onPageChange={pagination.onPageChange}
+          onLimitChange={pagination.onLimitChange}
+          className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900"
+        />
+      )}
     </div>
   );
 }
@@ -100,6 +120,7 @@ SeriesDrillGrid.propTypes = {
   seriesList: PropTypes.array,
   seriesStatsMap: PropTypes.instanceOf(Map),
   onSelectSeries: PropTypes.func.isRequired,
+  pagination: PropTypes.object,
 };
 
 export default memo(SeriesDrillGrid);

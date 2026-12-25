@@ -7,28 +7,29 @@
 
 // Node network / DNS error codes.
 const TRANSIENT_SYSCALL_CODES = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EPIPE',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-])
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "DATABASE_BUSY", // bounded pool admission/backpressure, not a revoked credential
+]);
 
 // PostgreSQL SQLSTATE class 08 (connection exceptions) + admin shutdown codes.
 const TRANSIENT_PG_CODES = new Set([
-  '08000', // connection_exception
-  '08003', // connection_does_not_exist
-  '08006', // connection_failure
-  '08001', // sqlclient_unable_to_establish_sqlconnection
-  '08004', // sqlserver_rejected_establishment_of_sqlconnection
-  '57P01', // admin_shutdown
-  '57P02', // crash_shutdown
-  '57P03', // cannot_connect_now
-  '53300', // too_many_connections
-])
+  "08000", // connection_exception
+  "08003", // connection_does_not_exist
+  "08006", // connection_failure
+  "08001", // sqlclient_unable_to_establish_sqlconnection
+  "08004", // sqlserver_rejected_establishment_of_sqlconnection
+  "57P01", // admin_shutdown
+  "57P02", // crash_shutdown
+  "57P03", // cannot_connect_now
+  "53300", // too_many_connections
+]);
 
 const TRANSIENT_MESSAGE_PATTERNS = [
   /connection terminated/i,
@@ -39,15 +40,28 @@ const TRANSIENT_MESSAGE_PATTERNS = [
   /read econnreset/i,
   /server closed the connection/i,
   /terminating connection/i,
-]
+];
 
 export const isTransientDbError = (err) => {
-  if (!err) return false
-  if (err.code && (TRANSIENT_SYSCALL_CODES.has(err.code) || TRANSIENT_PG_CODES.has(err.code))) {
-    return true
+  // Snapshot and storage layers preserve the original driver error in cause.
+  // Inspect bounded causes to keep saturation retryable through sanitized
+  // wrappers, without treating an arbitrary application failure as transient.
+  for (
+    let depth = 0, current = err;
+    current && depth < 4;
+    depth++, current = current.cause
+  ) {
+    if (
+      current.code &&
+      (TRANSIENT_SYSCALL_CODES.has(current.code) ||
+        TRANSIENT_PG_CODES.has(current.code))
+    )
+      return true;
+    const message = typeof current.message === "string" ? current.message : "";
+    if (TRANSIENT_MESSAGE_PATTERNS.some((pattern) => pattern.test(message)))
+      return true;
   }
-  const message = typeof err.message === 'string' ? err.message : ''
-  return TRANSIENT_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
-}
+  return false;
+};
 
-export default isTransientDbError
+export default isTransientDbError;

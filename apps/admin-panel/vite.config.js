@@ -1,3 +1,5 @@
+import { stripLegacyKatexFonts } from "../../packages/shared-config/stripLegacyKatexFonts.mjs";
+import { webManualChunkName } from "../../packages/shared-config/webManualChunks.mjs";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
@@ -38,6 +40,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       suppressProxyErrors(),
+      stripLegacyKatexFonts(),
       react(),
       VitePWA({
         // "prompt" instead of "autoUpdate": the panel now owns the update UI
@@ -248,37 +251,7 @@ export default defineConfig(({ mode }) => {
       sourcemap: false,
       rollupOptions: {
         output: {
-          manualChunks(id) {
-            const normalized = id.replace(/\\/g, "/");
-            if (!normalized.includes("/node_modules/")) return;
-            if (
-              normalized.includes("/prop-types/") ||
-              normalized.includes("/clsx/") ||
-              normalized.includes("/react-is/")
-            ) {
-              return "vendor";
-            }
-            if (normalized.includes("/katex/")) return "katex";
-            if (
-              normalized.includes("/lucide-react/") ||
-              normalized.includes("/@heroicons/react/")
-            ) {
-              return "icons";
-            }
-            if (
-              normalized.includes("/axios/") ||
-              normalized.includes("/react-hot-toast/")
-            ) {
-              return "utils";
-            }
-            if (
-              normalized.includes("/react/") ||
-              normalized.includes("/react-dom/") ||
-              normalized.includes("/react-router")
-            ) {
-              return "vendor";
-            }
-          },
+          manualChunks: (id) => webManualChunkName(id, "admin-panel"),
         },
       },
     },

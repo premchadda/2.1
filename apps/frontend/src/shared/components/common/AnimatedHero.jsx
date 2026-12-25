@@ -274,11 +274,14 @@ function AnimatedHero({
     let particles = [];
 
     const resize = () => {
-      canvas.width = canvas.offsetWidth;
-      canvas.height = canvas.offsetHeight;
+      const width = canvas.offsetWidth;
+      const height = canvas.offsetHeight;
+      if (canvas.width === width && canvas.height === height) return false;
+      canvas.width = width;
+      canvas.height = height;
+      return true;
     };
     resize();
-    window.addEventListener("resize", resize);
 
     // Initialize particles based on type
     const initParticles = () => {
@@ -296,9 +299,10 @@ function AnimatedHero({
       }
     };
 
-    const prefersReducedMotion = window.matchMedia(
+    const motionPreference = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
-    ).matches;
+    );
+    let prefersReducedMotion = motionPreference.matches;
 
     const drawFrame = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -336,50 +340,105 @@ function AnimatedHero({
     };
 
     let particleFrameId = 0;
-    const animate = () => {
-      // visibilitychange restarts the loop; don't wake the CPU while hidden.
-      if (document.hidden) return;
-      drawFrame();
-      particleFrameId = requestAnimationFrame(animate);
-    };
-
-    initParticles();
-
-    if (prefersReducedMotion) {
-      drawFrame();
-      return () => window.removeEventListener("resize", resize);
-    }
-
-    // Start after the first idle period: the hero is usually the LCP element,
-    // so the decorative loop must not compete with the initial render.
-    // schedule() is idempotent: whichever of idle/visibility fires last wins
-    // and there is never more than one animation loop.
-    const schedule = () => {
-      cancelAnimationFrame(particleFrameId);
-      particleFrameId = requestAnimationFrame(animate);
-    };
+    let resizeFrameId = 0;
     let idleId = null;
     let timeoutId = null;
-    if (typeof window.requestIdleCallback === "function") {
-      idleId = window.requestIdleCallback(schedule, { timeout: 1000 });
-    } else {
-      timeoutId = setTimeout(schedule, 250);
-    }
-
-    const handleVisibility = () => {
+    // Before the first IntersectionObserver notification, use actual viewport
+    // geometry. Older browsers without observers keep the previous behavior.
+    const bounds = canvas.getBoundingClientRect();
+    let onscreen =
+      typeof IntersectionObserver !== "function" ||
+      (bounds.bottom > 0 &&
+        bounds.top < window.innerHeight &&
+        bounds.right > 0 &&
+        bounds.left < window.innerWidth);
+    const canAnimate = () =>
+      onscreen && !document.hidden && !prefersReducedMotion;
+    const stop = () => {
       cancelAnimationFrame(particleFrameId);
-      if (!document.hidden) schedule();
+      particleFrameId = 0;
     };
-    document.addEventListener("visibilitychange", handleVisibility);
+    const animate = () => {
+      particleFrameId = 0;
+      if (!canAnimate()) return;
+      drawFrame();
+      particleFrameId = requestAnimationFrame(animate);
+    };
+    const schedule = () => {
+      if (!canAnimate() || particleFrameId) return;
+      particleFrameId = requestAnimationFrame(animate);
+    };
+    // Start after first idle period so decorative drawing does not compete
+    // with LCP. Intersection and visibility changes can stop immediately;
+    // a pending idle callback cannot restart an offscreen/hidden canvas.
+    const startWhenIdle = () => {
+      if (!canAnimate() || idleId !== null || timeoutId !== null) return;
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = null;
+            schedule();
+          },
+          { timeout: 1000 },
+        );
+      } else {
+        timeoutId = setTimeout(() => {
+          timeoutId = null;
+          schedule();
+        }, 250);
+      }
+    };
+    const updateActivity = () => {
+      if (!canAnimate()) stop();
+      if (prefersReducedMotion && onscreen && !document.hidden) drawFrame();
+      else startWhenIdle();
+    };
+    const onResize = () => {
+      if (resizeFrameId) return;
+      resizeFrameId = requestAnimationFrame(() => {
+        resizeFrameId = 0;
+        if (resize() && prefersReducedMotion && onscreen && !document.hidden) {
+          drawFrame();
+        }
+      });
+    };
+    initParticles();
+    updateActivity();
+
+    const observer =
+      typeof IntersectionObserver === "function"
+        ? new IntersectionObserver(([entry]) => {
+            if (onscreen === entry.isIntersecting) return;
+            onscreen = entry.isIntersecting;
+            updateActivity();
+          })
+        : null;
+    observer?.observe(canvas);
+    const resizeObserver =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(onResize)
+        : null;
+    resizeObserver?.observe(canvas);
+    window.addEventListener("resize", onResize, { passive: true });
+    document.addEventListener("visibilitychange", updateActivity);
+    const onMotionChange = (event) => {
+      prefersReducedMotion = event.matches;
+      updateActivity();
+    };
+    motionPreference.addEventListener?.("change", onMotionChange);
 
     return () => {
-      cancelAnimationFrame(particleFrameId);
+      stop();
+      cancelAnimationFrame(resizeFrameId);
       if (idleId !== null && window.cancelIdleCallback) {
         window.cancelIdleCallback(idleId);
       }
       if (timeoutId !== null) clearTimeout(timeoutId);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      window.removeEventListener("resize", resize);
+      observer?.disconnect();
+      resizeObserver?.disconnect();
+      motionPreference.removeEventListener?.("change", onMotionChange);
+      document.removeEventListener("visibilitychange", updateActivity);
+      window.removeEventListener("resize", onResize);
     };
   }, [config]);
 

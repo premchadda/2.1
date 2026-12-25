@@ -256,15 +256,58 @@ describe("patched pool.query", () => {
     expect(client.release).toHaveBeenCalledTimes(1);
   });
 
-  test("callback-style queries bypass the wrapper (pg handles them)", async () => {
+  test("callback queries scope identity to each transaction and return results once", async () => {
+    delete process.env.DB_ENCRYPTION_KEY;
     const pool = makePool();
     const client = makeClient();
     pool.connect.mockResolvedValue(client);
-    const cb = jest.fn();
-    await runWithRequestIdentity({ userId: 7 }, async () => {
-      await pool.query("SELECT 1", cb);
+    for (const userId of [7, 9]) {
+      const cb = jest.fn();
+      await runWithRequestIdentity({ userId, isAdmin: userId === 9 }, () =>
+        new Promise((resolve) => {
+          const returned = pool.query("SELECT protected WHERE id = $1", [3], (...args) => {
+            cb(...args);
+            resolve();
+          });
+          expect(returned).toBeUndefined();
+        }),
+      );
+      expect(cb.mock.calls).toEqual([[null, { rows: [{ one: 1 }] }]]);
+      expect(getRequestIdentity()).toBeNull();
+    }
+    const calls = client.query.mock.calls;
+    expect(calls.map(([sql]) => sql.startsWith("SELECT set_config") ? "identity" : sql)).toEqual([
+      "BEGIN", "identity", "SELECT protected WHERE id = $1", "COMMIT",
+      "BEGIN", "identity", "SELECT protected WHERE id = $1", "COMMIT",
+    ]);
+    expect(calls[1][1]).toEqual(["7", "false", ""]);
+    expect(calls[5][1]).toEqual(["9", "true", ""]);
+    expect(calls[2][1]).toEqual([3]);
+    expect(calls[6][1]).toEqual([3]);
+    expect(client.release).toHaveBeenCalledTimes(2);
+  });
+
+  test("callback query failure rolls back, releases, and calls back exactly once", async () => {
+    const pool = makePool();
+    const error = new Error("callback failure");
+    const client = makeClient(async (sql) => {
+      if (sql === "SELECT boom") throw error;
+      return { rows: [] };
     });
-    expect(pool.connect).not.toHaveBeenCalled();
-    expect(client.query).not.toHaveBeenCalled();
+    pool.connect.mockResolvedValue(client);
+    const cb = jest.fn();
+    await runWithRequestIdentity({ userId: 7 }, () =>
+      new Promise((resolve) => {
+        pool.query("SELECT boom", (...args) => {
+          cb(...args);
+          resolve();
+        });
+      }),
+    );
+    expect(cb.mock.calls).toEqual([[error]]);
+    expect(client.query.mock.calls.map(([sql]) => sql.startsWith("SELECT set_config") ? "identity" : sql)).toEqual([
+      "BEGIN", "identity", "SELECT boom", "ROLLBACK",
+    ]);
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 });

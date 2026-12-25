@@ -31,6 +31,7 @@ import {
 import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
+import { isTransientDbError } from "../../shared/utils/db-errors.js";
 import testControllerRouter from "./test.controller.js";
 import catalogQuizRouter, { toPublicQuizDTO } from "./catalogQuiz.routes.js";
 import {
@@ -2138,6 +2139,12 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       throw startTxnErr;
     }
   } catch (error) {
+    if (isTransientDbError(error))
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please try again.",
+      });
     const status =
       Number.isInteger(error?.status) &&
       error.status >= 400 &&
@@ -4378,6 +4385,12 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       logger.error("[test-submit error after headers sent]:", error);
       return;
     }
+    if (isTransientDbError(error))
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please try again.",
+      });
     if (error?.code === "REVISION_UNAVAILABLE")
       return res.status(409).json({
         success: false,

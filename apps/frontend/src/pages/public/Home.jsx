@@ -135,9 +135,17 @@ function Home() {
   );
 
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768);
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    // Only an actual change in the Tailwind md breakpoint affects rendering.
+    // Avoid dispatching a React update for every pixel of a resize.
+    const media = window.matchMedia("(max-width: 767px)");
+    const update = (event) => setIsMobile(event.matches);
+    update(media);
+    if (media.addEventListener) {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    media.addListener?.(update);
+    return () => media.removeListener?.(update);
   }, []);
 
   useEffect(() => {

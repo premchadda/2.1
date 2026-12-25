@@ -315,6 +315,61 @@ const questionSubjectLabel = (q) => {
   return raw ? String(raw) : "General";
 };
 
+// Index positive finite saved timer values once per rollup. Keep the existing
+// exact-key preference, first normalized matching key, and single General
+// fallback rather than changing recorded timing precedence.
+function indexSectionTimers(sectionTimers) {
+  if (!sectionTimers || typeof sectionTimers !== "object") return () => 0;
+  const entries = Object.entries(sectionTimers);
+  const normalized = new Map();
+  for (const [key, value] of entries) {
+    const target = String(key).trim().toLowerCase();
+    const num = Number(value);
+    if (Number.isFinite(num) && num > 0 && !normalized.has(target)) {
+      normalized.set(target, num);
+    }
+  }
+  const onlyValue = entries.length === 1 ? Number(entries[0][1]) : 0;
+  return (label) => {
+    if (!label) return 0;
+    const direct = Number(sectionTimers[label]);
+    if (Number.isFinite(direct) && direct > 0) return direct;
+    const target = String(label).trim().toLowerCase();
+    if (normalized.has(target)) return normalized.get(target);
+    return target === "general" && Number.isFinite(onlyValue) && onlyValue > 0
+      ? onlyValue
+      : 0;
+  };
+}
+
+// Every row is created from every prefix of a question's path. Index the
+// immediate parent once instead of scanning all rows for every leaf/parent.
+// Map child arrays preserve insertion order and therefore the exact order of
+// recorded-time addition (including fractional values).
+function indexRollupHierarchy(list) {
+  const childrenByParent = new Map();
+  const ancestorPaths = new Set();
+  const rowsByDepth = [];
+  for (const row of list) {
+    (rowsByDepth[row.depth] ??= []).push(row);
+    const separator = row.path.lastIndexOf(" / ");
+    if (separator < 0) continue;
+    const parent = row.path.slice(0, separator);
+    // Subject/path composite keys can theoretically collide; include every
+    // ancestor string even if an intermediate row is absent.
+    let ancestor = parent;
+    while (!ancestorPaths.has(ancestor)) {
+      ancestorPaths.add(ancestor);
+      const previous = ancestor.lastIndexOf(" / ");
+      if (previous < 0) break;
+      ancestor = ancestor.slice(0, previous);
+    }
+    if (!childrenByParent.has(parent)) childrenByParent.set(parent, []);
+    childrenByParent.get(parent).push(row);
+  }
+  return { childrenByParent, ancestorPaths, rowsByDepth };
+}
+
 export const buildSectionPathRollup = (result) => {
   if (!result?.questions) return [];
   const rows = new Map();
@@ -358,37 +413,35 @@ export const buildSectionPathRollup = (result) => {
 
   const sectionTimers = result.sectionTimers || result.sectionTimings || {};
   const list = [...rows.values()];
-  const hasChildren = (pathKey) =>
-    list.some((r) => r.path.startsWith(pathKey + " / "));
+  const { childrenByParent, ancestorPaths, rowsByDepth } =
+    indexRollupHierarchy(list);
+  const hasChildren = (pathKey) => ancestorPaths.has(pathKey);
+  const timerFor = indexSectionTimers(sectionTimers);
 
   // Apply sectionTimers fallback to leaf rows first
   list.forEach((row) => {
     if (!hasChildren(row.path) && row.timeSpent === 0) {
       row.timeSpent =
-        lookupSectionTimer(sectionTimers, row.path) ||
-        lookupSectionTimer(sectionTimers, row.label) ||
+        timerFor(row.path) ||
+        timerFor(row.label) ||
         0;
     }
   });
 
   // Roll leaf fallback times up to parents whose timeSpent is still 0
-  const maxDepth = list.reduce((max, r) => Math.max(max, r.depth), 0);
-  for (let d = maxDepth - 1; d >= 0; d--) {
-    list
-      .filter((r) => r.depth === d && r.timeSpent === 0)
-      .forEach((parent) => {
-        const directChildren = list.filter(
-          (r) => r.depth === d + 1 && r.path.startsWith(parent.path + " / "),
-        );
-        parent.timeSpent =
-          directChildren.reduce(
-            (sum, c) => sum + (Number(c.timeSpent) || 0),
-            0,
-          ) ||
-          lookupSectionTimer(sectionTimers, parent.path) ||
-          lookupSectionTimer(sectionTimers, parent.label) ||
-          0;
-      });
+  for (let d = rowsByDepth.length - 2; d >= 0; d--) {
+    for (const parent of rowsByDepth[d] ?? []) {
+      if (parent.timeSpent !== 0) continue;
+      const directChildren = childrenByParent.get(parent.path) ?? [];
+      parent.timeSpent =
+        directChildren.reduce(
+          (sum, c) => sum + (Number(c.timeSpent) || 0),
+          0,
+        ) ||
+        timerFor(parent.path) ||
+        timerFor(parent.label) ||
+        0;
+    }
   }
 
   return list.map(finalizeRowMissingFields);
@@ -450,8 +503,9 @@ export const buildSectionSubjectRollup = (result) => {
 
   const sectionTimers = result.sectionTimers || result.sectionTimings || {};
   const list = [...rows.values()];
-  const hasChildren = (pathKey) =>
-    list.some((r) => r.path.startsWith(pathKey + " / "));
+  const { ancestorPaths } = indexRollupHierarchy(list);
+  const hasChildren = (pathKey) => ancestorPaths.has(pathKey);
+  const timerFor = indexSectionTimers(sectionTimers);
   const leafCountByPath = new Map();
   list.forEach((row) => {
     if (!hasChildren(row.path)) {
@@ -461,13 +515,13 @@ export const buildSectionSubjectRollup = (result) => {
 
   list.forEach((row) => {
     if (!hasChildren(row.path) && row.timeSpent === 0) {
-      const subjectTimer = lookupSectionTimer(sectionTimers, row.subject);
+      const subjectTimer = timerFor(row.subject);
       if (subjectTimer > 0) {
         row.timeSpent = subjectTimer;
       } else if (leafCountByPath.get(row.path) === 1) {
         row.timeSpent =
-          lookupSectionTimer(sectionTimers, row.path) ||
-          lookupSectionTimer(sectionTimers, row.label) ||
+          timerFor(row.path) ||
+          timerFor(row.label) ||
           0;
       }
     }

@@ -22,6 +22,29 @@ export const ROLES = {
 // Single-tier model: Historical second-tier values in old rows are treated
 // as plain non-admin until migration normalizes them.
 
+// Several app-level limiter skip predicates inspect the same credential before
+// protect/optionalAuth executes. Reuse ONLY signature verification within that
+// specific request; never cache admin decisions, session or entitlement state.
+// Token/secret changes and clock-boundary changes force a fresh verification.
+const requestJwtProof = new WeakMap();
+function verifyRequestJwt(req, token) {
+  const secret = process.env.JWT_SECRET;
+  const cached = requestJwtProof.get(req);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    cached?.token === token &&
+    cached.secret === secret &&
+    (cached.decoded.exp == null || cached.decoded.exp > now) &&
+    (cached.decoded.nbf == null || cached.decoded.nbf <= now)
+  ) {
+    return cached.decoded;
+  }
+  const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
+  if (decoded && typeof decoded === "object")
+    requestJwtProof.set(req, { token, secret, decoded });
+  return decoded;
+}
+
 // User cache (Redis-backed with local fallback for multi-node horizontal scaling)
 const localUserCache = new Map();
 const USER_CACHE_TTL = 60_000;
@@ -496,9 +519,7 @@ export const isUserAdminRequest = (req) => {
       (authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null) ||
       req.cookies?.token;
     if (token && process.env.JWT_SECRET) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-        algorithms: ["HS256"],
-      });
+      const decoded = verifyRequestJwt(req, token);
       const isValidTokenType =
         !decoded?.type || ["session", "web", "phone"].includes(decoded.type);
       const hasAdminClaim =
@@ -596,9 +617,7 @@ export const protect = async (req, res, next) => {
     // HS256 pinned at both ends (all signers use jsonwebtoken's HS256 default,
     // including generateToken()). Accepting any other `alg` would reopen
     // algorithm-confusion.
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-      algorithms: ["HS256"],
-    });
+    const decoded = verifyRequestJwt(req, token);
 
     // SECURITY FIX: Reject tokens that are not session/web tokens.
     // Prevents token type confusion (e.g., password-reset or email-verification
@@ -929,9 +948,7 @@ export const requireImageAuth = async (req, res, next) => {
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-      algorithms: ["HS256"],
-    });
+    const decoded = verifyRequestJwt(req, token);
     if (
       decoded.type &&
       !["session", "web", "phone", undefined, null].includes(decoded.type)
@@ -1080,9 +1097,7 @@ export const optionalAuth = async (req, res, next) => {
     }
 
     if (token && process.env.JWT_SECRET) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-        algorithms: ["HS256"],
-      });
+      const decoded = verifyRequestJwt(req, token);
 
       // SECURITY (audit 17-09-2026 item 2): mirror protect() — non-session
       // token types (password-reset, email-verification, 2fa-pending, refresh

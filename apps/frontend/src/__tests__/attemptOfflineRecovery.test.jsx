@@ -442,11 +442,15 @@ describe("Standard attempt recovery", () => {
       preloadedQuestionsPinned: true,
     });
     try {
-      expect(screen.getByLabelText("Loading Assessment")).toBeInTheDocument();
+      const loadingSkeleton = screen.getByLabelText("Loading Assessment");
+      expect(loadingSkeleton).toBeInTheDocument();
       expect(screen.queryByTestId("option-0")).not.toBeInTheDocument();
       expect(mocks.post).toHaveBeenCalledTimes(1);
       await act(async () => finishStart({ data: { data: prior() } }));
       const option = await screen.findByTestId("option-1");
+      // The decorative loading tree must unmount instead of reusing footer
+      // nodes as question content (observed layout shift in Chromium).
+      expect(loadingSkeleton).not.toBeInTheDocument();
       // Resume accepted; the scoped journal now records any subsequent input.
       fireEvent.click(option);
       expect(JSON.parse(localStorage.getItem(key))).toMatchObject({

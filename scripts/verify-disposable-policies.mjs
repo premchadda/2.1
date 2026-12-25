@@ -81,8 +81,10 @@ try {
   await denied("DELETE FROM attempt_answers WHERE id=$1",[answer]);
   await denied("INSERT INTO attempt_answers(attempt_id,question_id,selected_option) VALUES($1,$2,1)",[own,pro]);
   await denied("SELECT * FROM question_search_index WHERE question_id=$1",[free]);
+  await denied("SELECT public.question_fts_candidate_ids($1,'simple')",["नदी"]);
 
   await role("anon",owner);
+  await denied("SELECT public.question_fts_candidate_ids($1,'simple')",["नदी"]);
   await denied("SELECT metadata FROM attempts WHERE id=$1",[own]);
   await denied("UPDATE attempts SET time_spent=999 WHERE id=$1",[own]);
   await denied("DELETE FROM attempts WHERE id=$1",[own]);
@@ -95,6 +97,13 @@ try {
   await denied("INSERT INTO attempt_answers(attempt_id,question_id,selected_option) VALUES($1,$2,1)",[someoneElse,pro]);
   const match = await query("SELECT question_id FROM question_search_index WHERE to_tsvector('pg_catalog.simple'::regconfig,COALESCE(search_text,''::text)) @@ plainto_tsquery('pg_catalog.simple'::regconfig,$1) AND question_id=ANY($2::bigint[]) ORDER BY question_id",["नदी",[free,pro]]);
   assert.deepEqual(match.rows.map(row=>Number(row.question_id)),[free]);
+  // 206: the bounded definer returns exactly the caller's raw-index-policy
+  // eligible IDs in this narrow fixture, never the hidden Pro candidate.
+  const candidateIds=(await one("SELECT public.question_fts_candidate_ids($1,'simple') AS ids",["नदी"])).ids;
+  const visibleIds=await query("SELECT id FROM question_search_index WHERE to_tsvector('pg_catalog.simple'::regconfig,COALESCE(search_text,''::text)) @@ plainto_tsquery('pg_catalog.simple'::regconfig,$1)",["नदी"]);
+  assert.deepEqual(candidateIds.map(String).sort(),visibleIds.rows.map(r=>String(r.id)).sort());
+  assert.equal(candidateIds.length,1);
+  console.log("Migration 206 actual restricted candidate ACL/ID equality passed.");
   // RLS is a security barrier: the non-leakproof FTS operator may not be
   // pushed ahead of policy evaluation. Verify owner index capability, NOT
   // an unsupported restricted-role speed claim.
@@ -130,6 +139,8 @@ try {
   const service = await one("SELECT has_table_privilege('service_role','public.attempts','TRUNCATE') AS can_truncate, has_table_privilege('service_role','public.attempts','TRIGGER') AS can_trigger");
   assert.equal(service.can_truncate,true);
   assert.equal(service.can_trigger,true);
+  const candidateAcl=await query("SELECT rolname,has_function_privilege(rolname,'public.question_fts_candidate_ids(text,text)','EXECUTE') AS granted FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role','trstprep_app') ORDER BY rolname");
+  assert.deepEqual(candidateAcl.rows,[{rolname:"anon",granted:false},{rolname:"authenticated",granted:false},{rolname:"service_role",granted:false},{rolname:"trstprep_app",granted:true}]);
   console.log("Migration 205 direct adaptive reads and nonowner TRUNCATE/TRIGGER protection passed.");
 } finally {
   try {

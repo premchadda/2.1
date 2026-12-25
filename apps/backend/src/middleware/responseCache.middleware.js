@@ -103,7 +103,7 @@ export const responseCache = (
       const barrierKey = `${prefix}:${key}`;
 
       try {
-        const cached = await getCache(prefix, key);
+        const cached = await getCache(prefix, key, ttl);
         if (cached !== null) {
           res.set("X-Cache", "HIT");
           return res.json(cached);
@@ -116,7 +116,7 @@ export const responseCache = (
       if (barrier) {
         try {
           await awaitBarrier(barrier);
-          const cached = await getCache(prefix, key).catch(() => null);
+          const cached = await getCache(prefix, key, ttl).catch(() => null);
           if (cached !== null) {
             res.set("X-Cache", "HIT");
             return res.json(cached);
@@ -205,7 +205,7 @@ export const responseCache = (
     const barrierKey = `${namespace}:${key}`;
 
     try {
-      const cached = await getCache(namespace, key);
+      const cached = await getCache(namespace, key, ttlSeconds);
       if (cached !== null) {
         res.set("X-Cache", "HIT");
         return res.json(cached);
@@ -220,7 +220,9 @@ export const responseCache = (
     if (barrier) {
       try {
         await awaitBarrier(barrier);
-        const cached = await getCache(namespace, key).catch(() => null);
+        const cached = await getCache(namespace, key, ttlSeconds).catch(
+          () => null,
+        );
         if (cached !== null) {
           res.set("X-Cache", "HIT");
           return res.json(cached);

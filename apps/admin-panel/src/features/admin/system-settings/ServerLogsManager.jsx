@@ -1,3 +1,4 @@
+import { createLogBatcher, mergeLogRows } from "../../../shared/hooks/logBatching.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, {
   useState,
@@ -73,6 +74,7 @@ export default function ServerLogsManager() {
   const filteredLogsLenRef = useRef(0);
   const isVirtualizedRef = useRef(false);
   const eventSourceRef = useRef(null);
+  const logBatcherRef = useRef(null);
   const isAutoScrollingRef = useRef(autoScroll);
 
   useEffect(() => {
@@ -202,7 +204,7 @@ export default function ServerLogsManager() {
     try {
       const res = await api.get("/admin/logs?limit=1000");
       if (res.data?.success) {
-        setLogs(res.data.data || []);
+        setLogs((prev) => mergeLogRows(prev, res.data.data || [], MAX_DISPLAY_LOGS));
         if (res.data.stats) {
           setServerStats(res.data.stats);
         }
@@ -235,6 +237,12 @@ export default function ServerLogsManager() {
     const streamUrl = `${API_URL}/admin/logs/stream`;
 
     let es = null;
+    const batcher = createLogBatcher(
+      (rows) => setLogs((prev) => mergeLogRows(prev, rows, MAX_DISPLAY_LOGS)),
+      250,
+      MAX_DISPLAY_LOGS,
+    );
+    logBatcherRef.current = batcher;
     try {
       es = new EventSource(streamUrl, { withCredentials: true });
       eventSourceRef.current = es;
@@ -248,22 +256,13 @@ export default function ServerLogsManager() {
           const payload = JSON.parse(event.data);
           if (payload.type === "init") {
             if (Array.isArray(payload.logs)) {
-              setLogs((prev) => {
-                const map = new Map();
-                prev.forEach((l) => map.set(l.id, l));
-                payload.logs.forEach((l) => map.set(l.id, l));
-                return Array.from(map.values()).slice(-MAX_DISPLAY_LOGS);
-              });
+              setLogs((prev) => mergeLogRows(prev, payload.logs, MAX_DISPLAY_LOGS));
             }
             if (payload.stats) setServerStats(payload.stats);
           } else if (payload.type === "log" && payload.data) {
-            setLogs((prev) => {
-              const updated = [...prev, payload.data];
-              if (updated.length > MAX_DISPLAY_LOGS) {
-                return updated.slice(updated.length - MAX_DISPLAY_LOGS);
-              }
-              return updated;
-            });
+            batcher.push(payload.data);
+          } else if (payload.type === "gap") {
+            toast(`Live terminal skipped ${payload.skipped} older logs while catching up.`);
           } else if (payload.type === "ping") {
             if (payload.stats) setServerStats(payload.stats);
           }
@@ -286,6 +285,8 @@ export default function ServerLogsManager() {
         es.close();
         eventSourceRef.current = null;
       }
+      batcher.flush();
+      if (logBatcherRef.current === batcher) logBatcherRef.current = null;
     };
   }, [isStreaming]);
 
@@ -477,6 +478,7 @@ export default function ServerLogsManager() {
 
   // Clear in-memory local view
   const handleClearLocal = () => {
+    logBatcherRef.current?.clear();
     setLogs([]);
     toast.success("Local terminal console cleared");
   };
@@ -493,6 +495,7 @@ export default function ServerLogsManager() {
     try {
       setIsClearingServer(true);
       await api.delete("/admin/logs");
+      logBatcherRef.current?.clear();
       setLogs([]);
       toast.success("Server log buffer cleared");
     } catch (err) {

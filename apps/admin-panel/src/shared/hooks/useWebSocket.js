@@ -28,6 +28,7 @@ const SOCKET_URL = (() => {
 // Shared socket instance — prevents React StrictMode from creating duplicates
 let sharedSocket = null;
 let consumerCount = 0;
+const pendingListeners = [];
 
 export const clearWebSocket = () => {
   try {
@@ -65,6 +66,9 @@ export const useWebSocket = (enabled = true) => {
         reconnectionDelayMax: 15000,
         timeout: 20000,
       });
+      for (const [event, listener] of pendingListeners.splice(0)) {
+        sharedSocket.on(event, listener);
+      }
     }
 
     const socket = sharedSocket;
@@ -124,18 +128,18 @@ export const useWebSocket = (enabled = true) => {
     };
   }, [enabled]);
 
-  const emit = useCallback((event, data) => {
-    sharedSocket?.emit(event, data);
+  const emit = useCallback((event, ...args) => {
+    sharedSocket?.emit(event, ...args);
   }, []);
 
   const on = useCallback((event, callback) => {
     // Queue listener if socket not yet connected (fixes race before connection)
     if (!sharedSocket) {
-      const timer = setTimeout(() => {
-        if (sharedSocket) sharedSocket.on(event, callback);
-      }, 100);
+      const registration = [event, callback];
+      pendingListeners.push(registration);
       return () => {
-        clearTimeout(timer);
+        const index = pendingListeners.indexOf(registration);
+        if (index >= 0) pendingListeners.splice(index, 1);
         sharedSocket?.off(event, callback);
       };
     }

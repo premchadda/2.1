@@ -1,5 +1,6 @@
+import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
 import { adminAPI } from "../../../shared/lib/dataService";
@@ -67,7 +68,6 @@ export default function UserActivityLog() {
     mediaUploads: 0,
   });
 
-  const pollingRef = useRef(null);
   const navigate = useNavigate();
 
   const fetchActivities = useCallback(
@@ -182,16 +182,8 @@ export default function UserActivityLog() {
 
   // Live polling effect
   useEffect(() => {
-    if (isLivePolling) {
-      pollingRef.current = setInterval(() => {
-        fetchActivities(false);
-      }, 15000);
-    } else if (pollingRef.current) {
-      clearInterval(pollingRef.current);
-    }
-    return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
-    };
+    if (!isLivePolling) return;
+    return startVisiblePolling(() => fetchActivities(false), 15000);
   }, [isLivePolling, fetchActivities]);
 
   const toggleLivePolling = () => {

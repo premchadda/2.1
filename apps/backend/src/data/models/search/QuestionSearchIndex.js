@@ -1,52 +1,12 @@
-import {
-  liveQuestionTestSql,
-  proQuestionTestSql,
-  visibleQuestionPlacementSql,
-} from "../../../modules/tests/questionPlacements.js";
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
 
-const searchColumns = `qsi.id, qsi.question_id, qsi.difficulty,
-  qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type, qsi.language,
-  qsi.is_indexed, qsi.last_indexed_at, qsi.created_at, qsi.updated_at,
-  q.question_text, q.question_text_hi`;
-
-// Discoverable learner content must also be available in the practice
-// catalog. Authorization follows canonical placement history.
-const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
-  AND q.is_active = true
-  AND q.is_deleted IS NOT TRUE
-  ${
-    isAdmin === true
-      ? ""
-      : `
-    AND (q.is_practice IS TRUE OR q.tags @> ARRAY['practice']::text[]
-         OR LOWER(COALESCE(q.category, '')) = 'practice')
-    AND ${visibleQuestionPlacementSql("q.id")}
-    AND NOT ${liveQuestionTestSql("q.id")}
-    ${
-      canAccessPro === true
-        ? ""
-        : `
-      AND NOT (COALESCE(q.tags, ARRAY[]::text[]) @> ARRAY['pro']::text[])
-      AND LOWER(COALESCE(q.source_config->>'isPro', 'false')) <> 'true'
-      AND NOT ${proQuestionTestSql("q.id")}
-      AND NOT EXISTS (
-        SELECT 1 FROM study_materials sm
-        WHERE sm.id = q.study_material_id AND sm.is_pro IS TRUE
-      )
-    `
-    }
-  `
-  }
-`;
-
-// Literal configurations are intentionally allowlisted (never interpolated
-// from a request) so the planner can match each expression GIN index.
-const FTS_DICTIONARIES = Object.freeze(["english", "simple", "hindi"]);
-const isMissingHindiConfiguration = (dictionary, error) =>
-  dictionary === "hindi" &&
-  ["42704", "22023"].includes(String(error?.code)) &&
-  /text search configuration/i.test(String(error?.message || ""));
+import {
+  searchColumns,
+  questionAccessSql,
+  FTS_DICTIONARIES,
+  isMissingHindiConfiguration,
+  buildTextSearchQuery,
+} from "./questionSearchTextQuery.js";
 
 // The canonical schema stores options as text[], while older indexers also
 // handled JSON objects. to_jsonb accepts both shapes without using a JSON
@@ -135,63 +95,28 @@ class QuestionSearchIndex {
   static async searchByText(queryText, options = {}) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    const {
-      difficulty,
-      topicId,
-      subject,
-      language,
-      limit = 20,
-      offset = 0,
-    } = options;
-    const filters = [];
-    const params = [queryText];
-    for (const [column, value] of [
-      ["difficulty", difficulty],
-      ["topic_id", topicId],
-      ["subject", subject],
-      ["language", language],
-    ]) {
-      if (value) {
-        params.push(value);
-        filters.push(` AND qsi.${column} = $${params.length}`);
-      }
-    }
+    const { offset = 0 } = options;
     const dictionaries = /\p{Script=Devanagari}/u.test(queryText)
       ? FTS_DICTIONARIES.filter((dict) => dict !== "english")
       : FTS_DICTIONARIES;
-    const filterSql = filters.join("");
     for (const dict of dictionaries) {
-      const config =
-        dict === "hindi"
-          ? "'hindi'::regconfig"
-          : `'pg_catalog.${dict}'::regconfig`;
-      const vector = `to_tsvector(${config}, COALESCE(qsi.search_text, ''))`;
-      const query = `plainto_tsquery(${config}, $1)`;
-      const from = `
-        FROM question_search_index qsi
-        JOIN questions q ON q.id = qsi.question_id
-        WHERE ${vector} @@ ${query}
-          ${questionAccessSql(options)}
-          ${filterSql}
-      `;
-      const sql = `SELECT ${searchColumns}, q.difficulty AS q_difficulty,
-        ts_rank(${vector}, ${query}) AS rank
-        ${from}
-        ORDER BY rank DESC, qsi.id ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+      const { sql, probe, params, pageParams } = buildTextSearchQuery(
+        dict,
+        queryText,
+        options,
+        process.env.QUESTION_SEARCH_CANDIDATES_ENABLED === "true",
+      );
       try {
         // pool.query applies the request identity via the primary-pool wrapper.
         // Each pass is independent, so an optional missing dictionary cannot
         // abort a multi-statement transaction and poison later queries.
-        const result = await pool.query(sql, [...params, limit, offset]);
+        const result = await pool.query(sql, pageParams);
         if (result.rows.length > 0) return result.rows;
         if (Number(offset) > 0) {
           // An empty later page must not select a different dictionary from
           // page 1. If this dictionary had any visible matches, it owns all
           // pages even when the offset is past the end.
-          const { rows } = await pool.query(
-            `SELECT EXISTS(SELECT 1 ${from}) AS has_match`,
-            params,
-          );
+          const { rows } = await pool.query(probe, params);
           if (rows[0]?.has_match === true) return [];
         }
       } catch (error) {

@@ -324,12 +324,72 @@ export const listTestRevisions = async (client, testId) => {
   return rows;
 };
 
-export const getTestRevision = async (client, testId, revisionId) => {
+/**
+ * Pinned adaptive revisions can be large. Optional bounded server-only reuse
+ * avoids retransmitting the full immutable snapshot each question. Every
+ * hit still reads the exact visible revision row under the caller's existing
+ * RLS identity and verifies xmin; never return cached content for a missing,
+ * inaccessible or replaced revision. Share the established 4 MiB / 8-entry
+ * / 120s prepared-snapshot budget rather than adding unbounded RAM.
+ */
+export const getTestRevision = async (
+  client,
+  testId,
+  revisionId,
+  { usePreparedSnapshot = false } = {},
+) => {
+  if (!usePreparedSnapshot) {
+    const { rows } = await client.query(
+      "SELECT * FROM test_revisions WHERE id = $1 AND test_id = $2",
+      [revisionId, testId],
+    );
+    return rows[0] || null;
+  }
+  const key = "pinned:" + String(testId) + ":" + String(revisionId);
+  let cached = preparedSnapshots.get(key);
+  if (cached && cached.expiresAt <= Date.now()) {
+    discardPreparedSnapshot(key);
+    cached = null;
+  }
+  // The cache key is merely a lookup hint; PostgreSQL checks RLS on every
+  // request and computes the version within the same statement snapshot.
   const { rows } = await client.query(
-    "SELECT * FROM test_revisions WHERE id = $1 AND test_id = $2",
-    [revisionId, testId],
+    cached
+      ? `SELECT id,test_id,version_number,status,created_at,xmin::text AS snapshot_version,
+              CASE WHEN xmin::text=$3 THEN NULL ELSE snapshot END AS snapshot
+         FROM test_revisions WHERE id = $1 AND test_id = $2`
+      : `SELECT id,test_id,version_number,status,created_at,xmin::text AS snapshot_version,snapshot
+         FROM test_revisions WHERE id = $1 AND test_id = $2`,
+    cached ? [revisionId, testId, cached.version] : [revisionId, testId],
   );
-  return rows[0] || null;
+  const row = rows[0];
+  if (
+    !row ||
+    String(row.id) !== String(revisionId) ||
+    String(row.test_id) !== String(testId) ||
+    !["published", "superseded"].includes(row.status)
+  ) {
+    discardPreparedSnapshot(key);
+    return row || null;
+  }
+  if (
+    cached &&
+    String(row.snapshot_version) === cached.version &&
+    row.snapshot === null
+  ) {
+    return { ...row, snapshot: JSON.parse(cached.serialized) };
+  }
+  discardPreparedSnapshot(key);
+  // Skip expensive serialization of very large adaptive pools before the
+  // existing byte cap. Oversized revisions still return their original
+  // DB payload, never a truncated or stale snapshot.
+  if (
+    Array.isArray(row.snapshot?.placements) &&
+    row.snapshot.placements.length > 2000
+  )
+    return row;
+  rememberPreparedSnapshot(key, row);
+  return row;
 };
 
 /**

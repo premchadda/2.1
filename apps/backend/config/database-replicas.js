@@ -230,8 +230,15 @@ export const applyIdentityGucs = async (client) => {
 
 const queryWithIdentity = (pool, rawQuery, args) => {
   const last = args[args.length - 1];
-  if (typeof last === "function" || !getRequestIdentity()) {
-    return rawQuery(...args);
+  if (!getRequestIdentity()) return rawQuery(...args);
+  // Callback-style calls used to bypass identity entirely. Preserve the
+  // driver callback contract while using the same transaction-scoped path.
+  if (typeof last === "function") {
+    queryWithIdentity(pool, rawQuery, args.slice(0, -1)).then(
+      (result) => last(null, result),
+      (error) => last(error),
+    );
+    return;
   }
   // Dedicated client + transaction so SET LOCAL cannot leak across requests.
   // Wire floor in pg@8.23.1 (default pipeline=false) is 4 sequential RTTs:
@@ -266,7 +273,14 @@ const queryWithIdentity = (pool, rawQuery, args) => {
         }
         throw err;
       }
-      await client.query("COMMIT");
+      try {
+        await client.query("COMMIT");
+      } catch (commitErr) {
+        // The transaction result can be uncertain after a transport error.
+        // Do not return that client to the pool for another identity.
+        releaseErr = commitErr;
+        throw commitErr;
+      }
       return result;
     } finally {
       if (releaseErr) client.release(releaseErr);

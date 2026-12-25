@@ -118,7 +118,9 @@ function assertSafeZipBuffer(buffer) {
 
   let offset = cdOffset;
   let totalUncompressed = 0;
-  for (let i = 0; i < totalEntries && offset + 46 <= cdOffset + cdSize; i++) {
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > cdOffset + cdSize)
+      throw new Error("Truncated ZIP central directory");
     if (buffer.readUInt32LE(offset) !== 0x02014b50) {
       throw new Error("Invalid ZIP central directory entry");
     }
@@ -134,6 +136,8 @@ function assertSafeZipBuffer(buffer) {
       );
     }
     offset += 46 + fileNameLen + extraLen + commentLen;
+    if (offset > cdOffset + cdSize)
+      throw new Error("Truncated ZIP central directory entry");
   }
 }
 
@@ -159,6 +163,24 @@ export function safeReadWorkbook(XLSX, buffer) {
       `Spreadsheet exceeds maximum worksheet limit (${MAX_SPREADSHEET_SHEETS})`,
     );
   }
+  // SheetJS preserves the original extent in !fullref when sheetRows
+  // limits parsing. Reject an oversized extent instead of silently importing
+  // only the first 50k rows. Bound width as well: sparse malicious worksheet
+  // dimensions must not drive sheet_to_json across millions of blank cells.
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    const extent = sheet?.["!fullref"] || sheet?.["!ref"];
+    if (!extent) continue;
+    const range = XLSX.utils.decode_range(extent);
+    if (range.e.r - range.s.r + 1 > MAX_SPREADSHEET_ROWS + 1)
+      throw new Error(
+        `Spreadsheet exceeds maximum row limit (${MAX_SPREADSHEET_ROWS})`,
+      );
+    if (range.e.c - range.s.c + 1 > MAX_CSV_COLUMNS)
+      throw new Error(
+        `Spreadsheet exceeds maximum column limit (${MAX_CSV_COLUMNS})`,
+      );
+  }
   return workbook;
 }
 
@@ -181,63 +203,141 @@ export async function parseExcelData(buffer, _filename) {
 
   return data.map((row) => ({
     id: row.id || row.ID || row.external_id || row.externalQuestionId || null,
-    question: row.question || row.Question || row.question_text || "",
-    option_1: row.option_1 || row.Option1 || row.option_a || row.A || "",
-    option_2: row.option_2 || row.Option2 || row.option_b || row.B || "",
-    option_3: row.option_3 || row.Option3 || row.option_c || row.C || "",
-    option_4: row.option_4 || row.Option4 || row.option_d || row.D || "",
+    question: String(row.question ?? row.Question ?? row.question_text ?? ""),
+    option_1: row.option_1 ?? row.Option1 ?? row.option_a ?? row.A ?? "",
+    option_2: row.option_2 ?? row.Option2 ?? row.option_b ?? row.B ?? "",
+    option_3: row.option_3 ?? row.Option3 ?? row.option_c ?? row.C ?? "",
+    option_4: row.option_4 ?? row.Option4 ?? row.option_d ?? row.D ?? "",
     answer: row.answer || row.Answer || row.correct || "",
-    solution_text: row.explanation || row.solution || row.solution_text || "",
+    solution_text: String(
+      row.explanation ?? row.solution ?? row.solution_text ?? "",
+    ),
     difficulty: row.difficulty || row.Difficulty || "medium",
-    marks: row.marks || row.Marks || 1,
-    negative_marks: row.negative_marks ?? row.negativeMarks ?? 0.5,
+    marks: legacyPositiveMarks(row.marks ?? row.Marks),
+    negative_marks: finiteNegativeMarks(
+      row.negative_marks ?? row.negativeMarks,
+    ),
   }));
 }
 
-/**
- * Splits a CSV line respecting quoted values and escaped quotes (RFC 4180).
- */
-export function parseCSVLine(line = "") {
-  const result = [];
-  let current = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === "," && !inQuotes) {
-      result.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
+const MAX_CSV_COLUMNS = 256;
+const legacyPositiveMarks = (value) => {
+  const number = parseFloat(value);
+  return Number.isFinite(number) && number !== 0 ? number : 1;
+};
+const finiteNegativeMarks = (value) => {
+  const number = parseFloat(value);
+  return Number.isFinite(number) ? number : 0.5;
+};
 
 /**
- * Parse CSV buffer into raw row objects (for bulk upload).
- * Returns array of objects keyed by header names.
+ * Scan records rather than splitting physical lines: commas, CRLF and escaped
+ * quote pairs may occur inside a quoted question or Hindi explanation. Ordinary
+ * unquoted fields use slices instead of per-character string concatenation.
+ * Keep the original importer convention of trimming field edges.
  */
-export function parseCSVBuffer(buffer) {
-  const content = buffer.toString("utf-8");
-  const lines = content.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return [];
-  const headers = parseCSVLine(lines[0]).map((h) => h.replace(/^"|"$/g, ""));
-  return lines.slice(1).map((line) => {
-    const values = parseCSVLine(line).map((v) => v.replace(/^"|"$/g, ""));
+function* scanCSVRecords(input) {
+  if (typeof input !== "string") return;
+  if (Buffer.byteLength(input, "utf8") > MAX_SPREADSHEET_BYTES)
+    throw new Error("CSV exceeds 25 MB limit");
+  const offset = input.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let row = [];
+  let start = offset;
+  let pieces = null;
+  let quoted = false;
+  let sawQuote = false;
+  let records = 0;
+  const finishField = (end) => {
+    const tail = input.slice(start, end);
+    const value = pieces ? (pieces.push(tail), pieces.join("")) : tail;
+    row.push(value.trim());
+    if (row.length > MAX_CSV_COLUMNS)
+      throw new Error("CSV exceeds maximum column limit (256)");
+    pieces = null;
+    sawQuote = false;
+  };
+  for (let i = offset; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 34) {
+      if (quoted && input.charCodeAt(i + 1) === 34) {
+        (pieces ||= []).push(input.slice(start, i), '"');
+        start = i + 2;
+        i++;
+      } else if (quoted) {
+        (pieces ||= []).push(input.slice(start, i));
+        quoted = false;
+        start = i + 1;
+      } else if (!sawQuote && !input.slice(start, i).trim()) {
+        quoted = true;
+        sawQuote = true;
+        start = i + 1;
+      } else {
+        throw new Error("Malformed CSV quoting");
+      }
+    } else if (!quoted && (code === 44 || code === 10 || code === 13)) {
+      finishField(i);
+      if (code !== 44) {
+        if (row.length > 1 || row[0] !== "") {
+          if (++records > MAX_SPREADSHEET_ROWS + 1)
+            throw new Error("CSV exceeds maximum row limit (50000)");
+          yield row;
+        }
+        row = [];
+        if (code === 13 && input.charCodeAt(i + 1) === 10) i++;
+      }
+      start = i + 1;
+    } else if (!quoted && sawQuote && code !== 32 && code !== 9) {
+      throw new Error("Unexpected data after quoted CSV field");
+    }
+  }
+  if (quoted) throw new Error("Unclosed quoted CSV field");
+  finishField(input.length);
+  if (row.length > 1 || row[0] !== "") {
+    if (++records > MAX_SPREADSHEET_ROWS + 1)
+      throw new Error("CSV exceeds maximum row limit (50000)");
+    yield row;
+  }
+}
+
+export function parseCSVLine(line = "") {
+  return scanCSVRecords(line).next().value ?? [""];
+}
+
+function* csvObjects(input, lowerHeaders = false) {
+  let headers;
+  for (const values of scanCSVRecords(input)) {
+    if (!headers) {
+      headers = lowerHeaders
+        ? values.map((name) => name.toLowerCase())
+        : values;
+      if (
+        headers.some((key) =>
+          ["__proto__", "constructor", "prototype"].includes(key),
+        )
+      )
+        throw new Error("Unsafe CSV column name");
+      if (new Set(headers).size !== headers.length)
+        throw new Error("Duplicate CSV column name");
+      continue;
+    }
+    // Ignore blank physical lines but reject excess data columns instead of
+    // silently discarding shifted content. Missing optional values remain "".
+    if (values.length > headers.length)
+      throw new Error("CSV row has more fields than header");
     const row = {};
-    headers.forEach((h, i) => {
-      row[h] = values[i] || "";
-    });
-    return row;
-  });
+    for (let i = 0; i < headers.length; i++) {
+      const key = headers[i];
+      row[key] = values[i] || "";
+    }
+    yield row;
+  }
+}
+
+/** Parse CSV buffer into raw row objects for bulk upload. */
+export function parseCSVBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length > MAX_SPREADSHEET_BYTES)
+    throw new Error("Invalid or oversized CSV buffer");
+  return Array.from(csvObjects(buffer.toString("utf-8")));
 }
 
 /**
@@ -325,21 +425,8 @@ export async function parseSpreadsheetBuffer(buffer) {
  * Parse CSV string into question objects.
  */
 export function parseCSVData(csvString) {
-  const lines = csvString.split(/\r?\n/).filter((line) => line.trim());
-  if (lines.length < 2) return [];
-
-  const headers = parseCSVLine(lines[0]).map((h) =>
-    h.toLowerCase().replace(/^"|"$/g, ""),
-  );
   const questions = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseCSVLine(lines[i]).map((v) => v.replace(/^"|"$/g, ""));
-    const row = {};
-    headers.forEach((h, idx) => {
-      row[h] = values[idx] || "";
-    });
-
+  for (const row of csvObjects(csvString, true)) {
     questions.push({
       id: row.id || row.external_id || row.externalquestionid || null,
       question: row.question || row.question_text || "",
@@ -350,8 +437,8 @@ export function parseCSVData(csvString) {
       answer: row.answer || row.correct || "",
       solution_text: row.explanation || row.solution || "",
       difficulty: row.difficulty || "medium",
-      marks: parseFloat(row.marks) || 1,
-      negative_marks: parseFloat(row.negative_marks) ?? 0.5,
+      marks: legacyPositiveMarks(row.marks),
+      negative_marks: finiteNegativeMarks(row.negative_marks),
     });
   }
 

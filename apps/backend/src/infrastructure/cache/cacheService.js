@@ -173,17 +173,24 @@ const serializeCachedValue = (value) => {
   return JSON.stringify(value);
 };
 
-const withCacheTimeout = (promise, fallback) => {
-  if (promise && typeof promise.catch === "function") {
-    promise.catch(() => {});
+const withCacheTimeout = async (promise, fallback) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), CACHE_IO_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    // Long-lived timers for successful fast Redis operations inflate the
+    // active timer count during bursts. Promise.race already installs a
+    // rejection handler on the losing operation.
+    clearTimeout(timer);
   }
-  return Promise.race([
-    promise,
-    new Promise((resolve) =>
-      setTimeout(() => resolve(fallback), CACHE_IO_TIMEOUT_MS),
-    ),
-  ]);
 };
+
+const CACHE_READ_TIMEOUT = Symbol("cache-read-timeout");
 
 export const getCache = async (namespace, key, ttlSeconds = 300) => {
   const cacheKey = toNamespacedKey(namespace, key);
@@ -201,64 +208,71 @@ export const getCache = async (namespace, key, ttlSeconds = 300) => {
     const redis = getRedisClient();
     if (redis) {
       try {
-        let timedOut = false;
-        const timeoutPromise = new Promise((resolve) =>
-          setTimeout(() => {
-            timedOut = true;
-            resolve(null);
-          }, CACHE_IO_TIMEOUT_MS),
-        );
+        const startedAt = Date.now();
         let value = null;
-        let remainSec = -1;
+        let ttl = null;
+        let precisionMs = false;
         if (typeof redis.pipeline === "function") {
-          const pipePromise = redis
-            .pipeline()
-            .get(cacheKey)
-            .ttl(cacheKey)
-            .exec()
-            .catch(() => null);
-          const results = await Promise.race([pipePromise, timeoutPromise]);
-          if (timedOut) {
+          const pipe = redis.pipeline().get(cacheKey);
+          precisionMs = typeof pipe.pttl === "function";
+          const pending = precisionMs
+            ? pipe.pttl(cacheKey)
+            : pipe.ttl(cacheKey);
+          const results = await withCacheTimeout(
+            pending.exec(),
+            CACHE_READ_TIMEOUT,
+          );
+          if (results === CACHE_READ_TIMEOUT || !Array.isArray(results)) {
             recordRedisFailure();
             return null;
           }
-          recordRedisSuccess();
-          if (Array.isArray(results)) {
-            const [getErr, getVal] = results[0] || [];
-            const [ttlErr, ttlVal] = results[1] || [];
-            if (!getErr) value = getVal;
-            if (!ttlErr && Number.isFinite(ttlVal)) remainSec = ttlVal;
-          }
+          const [getErr, getVal] = results[0] || [];
+          const [ttlErr, ttlVal] = results[1] || [];
+          if (getErr) throw getErr;
+          value = getVal;
+          if (!ttlErr && Number.isFinite(ttlVal)) ttl = ttlVal;
         } else {
-          const redisPromise = redis.get(cacheKey).catch(() => null);
-          value = await Promise.race([redisPromise, timeoutPromise]);
-          if (timedOut) {
+          value = await withCacheTimeout(
+            redis.get(cacheKey),
+            CACHE_READ_TIMEOUT,
+          );
+          if (value === CACHE_READ_TIMEOUT) {
             recordRedisFailure();
             return null;
           }
-          recordRedisSuccess();
-          if (parseCachedValue(value) !== null) {
+          if (value !== null) {
             try {
-              const ttlResult = await withCacheTimeout(
-                redis.ttl(cacheKey).catch(() => -1),
-                -1,
-              );
-              if (Number.isFinite(ttlResult)) remainSec = ttlResult;
+              precisionMs = typeof redis.pttl === "function";
+              const pending = precisionMs
+                ? redis.pttl(cacheKey)
+                : redis.ttl(cacheKey);
+              const result = await withCacheTimeout(pending, null);
+              if (Number.isFinite(result)) ttl = result;
             } catch {
-              // TTL probe failure must never block the cache hit.
+              // Return the hit without warming L1 when expiry is unknown.
             }
           }
         }
+        recordRedisSuccess();
         const parsed = parseCachedValue(value);
+        if (ttl === -2) return null; // expired while GET/PTTL was in flight
         if (parsed !== null) {
-          // Warm L1 with the entry's remaining Redis TTL (capped at the
-          // caller's ttlSeconds) so L1 never outlives L2. Falls back to
-          // ttlSeconds when TTL is unknown/unavailable.
-          let warmMs = ttlSeconds * 1000;
-          if (Number.isFinite(remainSec) && remainSec > 0) {
-            warmMs = Math.min(remainSec, ttlSeconds) * 1000;
-          }
-          setMemoryCache(cacheKey, parsed, warmMs);
+          // Cap L1 by the actual L2 lifetime AND the caller's TTL. TTL zero
+          // means less than a second remains; do not incorrectly extend it
+          // to 300s. A second-resolution fallback reserves a full second
+          // for rounding. Missing TTL information must not extend staleness.
+          const capMs = ttlSeconds * 1000;
+          const warmMs =
+            ttl === -1
+              ? capMs
+              : Number.isFinite(ttl) && ttl >= 0
+                ? Math.min(
+                    capMs,
+                    (precisionMs ? ttl : Math.max(0, ttl - 1) * 1000) -
+                      (Date.now() - startedAt),
+                  )
+                : 0;
+          if (warmMs > 0) setMemoryCache(cacheKey, parsed, warmMs);
           return parsed;
         }
       } catch {
@@ -310,38 +324,44 @@ export const deleteCacheByPrefix = async (
 ) => {
   const namespacedPrefix = `${toNamespacedKey(namespace, prefix)}${subPrefix}`;
 
+  const purgeLocal = () => {
+    let count = 0;
+    for (const key of localCache.keys()) {
+      if (key.startsWith(namespacedPrefix)) {
+        localCache.delete(key);
+        count++;
+      }
+    }
+    return count;
+  };
+  // Local invalidation must never depend on the network. Purge immediately
+  // and again after the scan to clear any L1 entries restored while it ran.
+  let localDeleted = purgeLocal();
   let redisDeleted = 0;
-  if (isRedisReady()) {
-    const redis = getRedisClient();
-    let cursor = "0";
-    const keys = [];
-    do {
-      const [newCursor, foundKeys] = await redis.scan(
-        cursor,
-        "MATCH",
-        `${namespacedPrefix}*`,
-        "COUNT",
-        100,
-      );
-      cursor = newCursor;
-      keys.push(...foundKeys);
-    } while (cursor !== "0");
-    if (keys.length > 0) {
-      await redis.del(...keys);
-      redisDeleted = keys.length;
+  try {
+    if (isRedisReady()) {
+      const redis = getRedisClient();
+      let cursor = "0";
+      do {
+        const [newCursor, foundKeys] = await redis.scan(
+          cursor,
+          "MATCH",
+          `${namespacedPrefix}*`,
+          "COUNT",
+          100,
+        );
+        cursor = newCursor;
+        // Avoid collecting an unbounded array of matching cache keys or
+        // passing a huge argument list to a single DEL.
+        for (let i = 0; i < foundKeys.length; i += 100) {
+          redisDeleted += await redis.del(...foundKeys.slice(i, i + 100));
+        }
+      } while (cursor !== "0");
+    } else {
+      logMemoryFallbackWarningIfNeeded();
     }
-  } else {
-    logMemoryFallbackWarningIfNeeded();
-  }
-
-  // CAC-01 FIX: Always purge L1 local memory cache alongside L2 Redis.
-  // Returning early on Redis ready caused stale L1 reads to persist indefinitely.
-  let localDeleted = 0;
-  for (const key of localCache.keys()) {
-    if (key.startsWith(namespacedPrefix)) {
-      localCache.delete(key);
-      localDeleted += 1;
-    }
+  } finally {
+    localDeleted += purgeLocal();
   }
   return redisDeleted + localDeleted;
 };
@@ -352,7 +372,7 @@ export const cacheWithFallback = async (
   ttlSeconds,
   resolver,
 ) => {
-  const cached = await getCache(namespace, key);
+  const cached = await getCache(namespace, key, ttlSeconds);
   if (cached !== null) {
     return {
       value: cached,

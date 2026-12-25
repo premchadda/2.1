@@ -153,3 +153,52 @@ describe("buildSectionSubjectRollup", () => {
     expect(paperGrammar.total).toBe(2);
   });
 });
+
+describe("indexed rollup preserves recorded timing precedence and row order", () => {
+  it("uses exact timer before normalized key, first finite positive normalized value and parent recorded time", () => {
+    const input = {
+      questions: [
+        q("Paper / Part A / Leaf 1", 0, 0, { timeTaken: 0, subject: "Math" }),
+        q("Paper / Part A / Leaf 1", 1, 0, {
+          timeTaken: 0,
+          subject: "English",
+        }),
+        q("Paper / Part A / Leaf 2", null, 0, {
+          timeTaken: 0,
+          subject: "Math",
+        }),
+        q("Paper / Part B", 0, 0, { timeTaken: 1.25, subject: "Math" }),
+      ],
+      sectionTimers: {
+        " paper / part a / leaf 1 ": 7,
+        "Paper / Part A / Leaf 1": 5,
+        "leaf 2": -1,
+        " LEAF 2 ": 3,
+        "Leaf 2 ": 11,
+        Math: 6,
+      },
+      score: 3.5,
+      attemptId: 501,
+    };
+    const path = buildSectionPathRollup(input);
+    expect(path.map((row) => [row.path, row.timeSpent])).toEqual([
+      ["Paper", 1.25],
+      ["Paper / Part A", 8],
+      ["Paper / Part A / Leaf 1", 5],
+      ["Paper / Part A / Leaf 2", 3],
+      ["Paper / Part B", 1.25],
+    ]);
+    expect(path[0]).toMatchObject({ correct: 2, wrong: 1, unattempted: 1 });
+    const subject = buildSectionSubjectRollup(input);
+    expect(
+      subject
+        .filter((row) => row.path.endsWith("Leaf 1"))
+        .map((row) => [row.subject, row.timeSpent]),
+    ).toEqual([
+      ["Math", 6],
+      ["English", 0],
+    ]);
+    expect(input.score).toBe(3.5);
+    expect(input.attemptId).toBe(501);
+  });
+});

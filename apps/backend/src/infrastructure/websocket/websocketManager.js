@@ -16,10 +16,12 @@ import { eventBus } from "../events/eventBus.js";
 import jwt from "jsonwebtoken";
 import { getRedisClient } from "../cache/redisClient.js";
 import logger from "../logger/logger.js";
+import { authorizeLiveRoom } from "./liveRoomAccess.js";
 
 let io = null;
 let redisPubClient = null;
 let redisSubClient = null;
+let stopParticipantFlush = null;
 
 // Rate limiting configuration for socket events
 const SOCKET_RATE_LIMIT = {
@@ -41,8 +43,11 @@ const parseCookies = (cookieHeader = "") => {
       if (separatorIndex === -1) return cookies;
 
       const key = entry.slice(0, separatorIndex).trim();
-      const value = decodeURIComponent(entry.slice(separatorIndex + 1));
-      cookies[key] = value;
+      try {
+        cookies[key] = decodeURIComponent(entry.slice(separatorIndex + 1));
+      } catch {
+        // A malformed cookie is not an authentication credential.
+      }
       return cookies;
     }, {});
 };
@@ -66,6 +71,14 @@ const normalizeTestRoom = (testId) => {
   return normalized ? `test:${normalized}` : null;
 };
 
+const SOCKET_LIMIT_LUA = `
+  local count = redis.call("INCR", KEYS[1])
+  if count == 1 or redis.call("PTTL", KEYS[1]) < 0 then
+    redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  end
+  return count
+`;
+
 // Rate limiter middleware for socket events (Redis-backed when available)
 const createSocketRateLimiter = (eventName, maxPerMinute) => {
   return async (socketId) => {
@@ -75,11 +88,14 @@ const createSocketRateLimiter = (eventName, maxPerMinute) => {
     const redisClient = getRedisClient();
     if (redisClient && redisClient.status === "ready") {
       try {
-        const count = await redisClient.incr(key);
-        if (count === 1) {
-          await redisClient.pexpire(key, windowMs);
+        if (typeof redisClient.consumeSocketLimit !== "function") {
+          redisClient.defineCommand("consumeSocketLimit", {
+            numberOfKeys: 1,
+            lua: SOCKET_LIMIT_LUA,
+          });
         }
-        return count <= maxPerMinute;
+        const count = await redisClient.consumeSocketLimit(key, windowMs);
+        return Number(count) <= maxPerMinute;
       } catch {
         // Fall through to in-memory on Redis error
       }
@@ -170,6 +186,7 @@ export const initWebSocket = async (server) => {
     pingTimeout: 20000, // 20 seconds
     maxHttpBufferSize: 1e6, // 1MB max message size
     transports: ["websocket", "polling"],
+    perMessageDeflate: false,
   });
 
   // Attach Redis adapter for multi-instance pub/sub if available
@@ -197,13 +214,17 @@ export const initWebSocket = async (server) => {
         "[WebSocket] Redis adapter unavailable, using in-memory adapter:",
         err.message,
       );
+      redisPubClient?.disconnect();
+      redisSubClient?.disconnect();
+      redisPubClient = null;
+      redisSubClient = null;
     }
   }
 
   // Authentication middleware — require a valid token. Reject expired/invalid
   // tokens instead of silently downgrading to guest (which would let revoked
   // sessions keep an open socket).
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = resolveSocketToken(socket);
 
     if (!token) {
@@ -222,8 +243,21 @@ export const initWebSocket = async (server) => {
       // Fail closed on sessionless tokens (same rule as protect()): without a
       // sessionId there is no server-side session row to revoke, so a stolen
       // token would survive logout/password reset for its full JWT lifetime.
-      if (!decoded.sessionId) {
+      if (!decoded.sessionId || !Number.isSafeInteger(Number(decoded.id)) || Number(decoded.id) <= 0) {
         return next(new Error("A valid device session is required"));
+      }
+      // Verify ownership and revocation *before* Socket.IO emits connect.
+      // This avoids an authorization gap and the race where early client
+      // events arrived while connection handlers were not yet registered.
+      const { pool } = await import("../database/postgres-helpers.js");
+      const session = await runWithRequestIdentity({ userId: decoded.id }, () =>
+        pool.query(
+          "SELECT is_active FROM user_sessions WHERE session_id = $1 AND user_id = $2",
+          [String(decoded.sessionId), Number(decoded.id)],
+        ),
+      );
+      if (session.rows[0]?.is_active !== true) {
+        return next(new Error("Session has been revoked"));
       }
       socket.isAuthenticated = true;
       socket.userId = decoded.id;
@@ -244,76 +278,91 @@ export const initWebSocket = async (server) => {
     }
   });
 
-  // Server-wide 1 Hz dirty-room coalescer for live-test:participant_count
-  // (turns O(N^2) join bursts into O(N) bounded broadcasts).
+  // A dirty-room flush is bounded and counts members on ALL Redis adapter
+  // replicas, not just the local room map. Never broadcast a known-partial
+  // count on adapter failure. Do not run overlapping flushes.
+  const serverIO = io;
+  const usesRedisAdapter = Boolean(redisPubClient && redisSubClient);
+  const localParticipantCount = (room) =>
+    serverIO.sockets.adapter.rooms.get(room)?.size || 0;
+  // Redis adapter v8's deprecated allSockets() delegates to its local-only
+  // base adapter. Use an explicit server-side ACK carrying only each
+  // replica's integer count (no socket metadata, tokens or O(N) ID lists).
+  const countEvent = "trstprep:participant-count";
+  serverIO.on(countEvent, (room, reply) => {
+    const allowedRoom = typeof room === "string" &&
+      /^(test:|live-leaderboard:)\d+$/.test(room);
+    reply?.(allowedRoom ? localParticipantCount(room) : 0);
+  });
+  const clusterParticipantCount = async (room) => {
+    const local = localParticipantCount(room);
+    if (!usesRedisAdapter) return local;
+    const siblings = await serverIO.serverSideEmitWithAck(countEvent, room);
+    if (!siblings.every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw new Error("Invalid remote participant count");
+    }
+    return local + siblings.reduce((sum, n) => sum + n, 0);
+  };
   const dirtyParticipantRooms = new Map();
   let participantFlushTimer = null;
-  const flushParticipantCounts = () => {
+  let flushing = false;
+  let closing = false;
+  const scheduleFlush = () => {
+    if (closing || flushing || participantFlushTimer || !dirtyParticipantRooms.size) return;
+    participantFlushTimer = setTimeout(flushParticipantCounts, 1000);
+    participantFlushTimer.unref?.();
+  };
+  const flushParticipantCounts = async () => {
     participantFlushTimer = null;
-    for (const [room, meta] of dirtyParticipantRooms.entries()) {
-      const count = io.sockets.adapter.rooms.get(room)?.size || 0;
-      io.to(room).volatile.emit("live-test:participant_count", {
-        testId: meta.testId,
-        count,
-        isLive: meta.forceLive ? true : count > 0,
-      });
-    }
+    if (closing) return;
+    flushing = true;
+    const batch = [...dirtyParticipantRooms];
     dirtyParticipantRooms.clear();
+    try {
+      await Promise.all(batch.map(async ([room, meta]) => {
+        try {
+          const count = await clusterParticipantCount(room);
+          // A fresh dirty mark gets its own next flush; emit this snapshot
+          // even during a sustained join/leave burst to avoid starvation.
+          if (closing) return;
+          serverIO.to(room).volatile.emit("live-test:participant_count", {
+            testId: meta.testId,
+            count,
+            isLive: meta.forceLive ? true : count > 0,
+          });
+        } catch {
+          if (!closing && !dirtyParticipantRooms.has(room)) {
+            dirtyParticipantRooms.set(room, meta);
+          }
+        }
+      }));
+    } finally {
+      flushing = false;
+      scheduleFlush();
+    }
   };
   const scheduleParticipantCount = (room, testId, forceLive = false) => {
-    if (!room) return;
+    if (!room || closing) return;
     dirtyParticipantRooms.set(room, { testId, forceLive });
-    if (!participantFlushTimer) {
-      participantFlushTimer = setTimeout(flushParticipantCounts, 1000);
-      participantFlushTimer.unref?.();
-    }
+    scheduleFlush();
   };
+  stopParticipantFlush = () => {
+    closing = true;
+    clearTimeout(participantFlushTimer);
+    dirtyParticipantRooms.clear();
+  };
+  const joinRateLimiter = createSocketRateLimiter(
+    "live-tests:join",
+    SOCKET_RATE_LIMIT.maxEventsPerMinute,
+  );
 
-  io.on("connection", async (socket) => {
+  io.on("connection", (socket) => {
     logger.info(`[WebSocket] Connected: ${socket.id} (User: ${socket.userId})`);
-
-    // Validate the session is still active in the DB (catches revoked sessions
-    // where the JWT hasn't expired yet but the user has been logged out).
-    if (socket.sessionId) {
-      try {
-        const { pool } = await import("../database/postgres-helpers.js");
-        const sessionResult = await runWithRequestIdentity(
-          { userId: socket.userId },
-          () =>
-            pool.query(
-              "SELECT is_active FROM user_sessions WHERE session_id = $1",
-              [socket.sessionId],
-            ),
-        );
-        if (
-          sessionResult.rows.length === 0 ||
-          !sessionResult.rows[0].is_active
-        ) {
-          logger.info(
-            `[WebSocket] Disconnecting revoked session: ${socket.sessionId}`,
-          );
-          socket.emit("auth:revoked", { message: "Session has been revoked" });
-          return socket.disconnect(true);
-        }
-      } catch (sessionErr) {
-        // If the user_sessions table is missing, allow the connection (dev mode).
-        if (sessionErr.code !== "42P01") {
-          logger.error("[WebSocket] Session check failed:", sessionErr.message);
-        }
-      }
-    }
 
     // Auto-join user-specific room if authenticated
     if (socket.isAuthenticated && socket.userId) {
       socket.join(`user:${socket.userId}`);
     }
-
-    // Handle client reconnection
-    socket.on("reconnect_attempt", (attemptNumber) => {
-      logger.info(
-        `[WebSocket] Reconnection attempt ${attemptNumber} for socket ${socket.id}`,
-      );
-    });
 
     // Authentication challenge-response for privileged operations
     socket.on("auth:verify", (data, callback) => {
@@ -331,6 +380,7 @@ export const initWebSocket = async (server) => {
     // Leaderboard viewers use the same session resolver as the HTTP rankings
     // route. Keep these rooms separate from the legacy test-id event rooms.
     let leaderboardView = null;
+    const joinedLiveRooms = new Map();
     const leaveLeaderboardView = async (view) => {
       if (!view?.room) return;
       await socket.leave(view.room);
@@ -348,11 +398,7 @@ export const initWebSocket = async (server) => {
         leaderboardView = view;
       }
 
-      const rateLimiter = createSocketRateLimiter(
-        "live-tests:join",
-        SOCKET_RATE_LIMIT.maxEventsPerMinute,
-      );
-      if (!(await rateLimiter(socket.id))) {
+      if (!(await joinRateLimiter(socket.id))) {
         if (view && leaderboardView === view) leaderboardView = previous;
         return acknowledge?.({
           success: false,
@@ -379,28 +425,12 @@ export const initWebSocket = async (server) => {
         try {
           if (previous?.room) await leaveLeaderboardView(previous);
           if (!view || leaderboardView !== view || socket.disconnected) return;
-          const { default: liveMockService } =
-            await import("../../modules/live/liveMock.service.js");
-          const session = await liveMockService.getById(testId);
+          const session = await authorizeLiveRoom(testId, socket.userId);
           if (leaderboardView !== view || socket.disconnected) return;
           if (!session?.id) {
             return acknowledge?.({ success: false, message: "Invalid test" });
           }
-
-          const { pool } = await import("../database/postgres-helpers.js");
-          const access = await pool.query(
-            `SELECT EXISTS (
-                SELECT 1 FROM live_test_registrations
-                WHERE live_test_id = $1 AND user_id = $2
-              ) OR max_participants IS NULL OR (
-                SELECT COUNT(*) FROM live_test_registrations
-                WHERE live_test_id = $1
-              ) < max_participants AS allowed
-              FROM live_tests WHERE id = $1`,
-            [session.id, socket.userId],
-          );
-          if (leaderboardView !== view || socket.disconnected) return;
-          if (!access.rows[0]?.allowed) {
+          if (!session.allowed) {
             return acknowledge?.({
               success: false,
               message: "Not registered for this live test",
@@ -435,121 +465,24 @@ export const initWebSocket = async (server) => {
         return;
       }
 
-      // Slug support: non-numeric testIds are SEO slugs — resolve to the live
-      // test id first (deny when unresolvable instead of joining a slug room
-      // no publisher ever emits to).
-      let numericId = Number(testId);
-      let roomTestId = testId;
-      if (!Number.isInteger(numericId) || numericId <= 0) {
-        try {
-          const { pool: slugPool } =
-            await import("../database/postgres-helpers.js");
-          const slug = String(testId).trim();
-          let resolved = null;
-          try {
-            const lt = await slugPool.query(
-              `SELECT id FROM live_tests WHERE slug = $1 OR code = $1 LIMIT 1`,
-              [slug],
-            );
-            if (lt.rows[0]?.id) resolved = Number(lt.rows[0].id);
-          } catch {
-            /* column may not exist — fall through to tests lookup */
-          }
-          if (resolved == null) {
-            try {
-              const t = await slugPool.query(
-                `SELECT id FROM tests WHERE slug = $1 LIMIT 1`,
-                [slug],
-              );
-              if (t.rows[0]?.id) resolved = Number(t.rows[0].id);
-            } catch {
-              /* tests.slug may not exist */
-            }
-          }
-          if (
-            resolved == null ||
-            !Number.isInteger(resolved) ||
-            resolved <= 0
-          ) {
-            return acknowledge?.({
-              success: false,
-              // Distinct from "Not registered": the slug itself is invalid.
-              message: "Invalid test",
-            });
-          }
-          numericId = resolved;
-          roomTestId = resolved;
-        } catch {
-          return acknowledge?.({
-            success: false,
-            message: "Not registered for this live test",
-          });
-        }
-      }
-      // Verify registration/enrollment before joining (fail-closed: deny on
-      // lookup failure, except the live_test_registrations absence
-      // fall-through above where the optional table provably does not exist).
       try {
-        const { pool } = await import("../database/postgres-helpers.js");
-        let allowed = false;
-        if (Number.isInteger(numericId) && numericId > 0) {
-          try {
-            const reg = await pool.query(
-              `SELECT 1 FROM live_test_registrations WHERE live_test_id = $1 AND user_id = $2 LIMIT 1`,
-              [numericId, socket.userId],
-            );
-            if (reg.rows.length > 0) allowed = true;
-          } catch {
-            /* optional table may not exist — fall through to capacity check */
-          }
-          if (!allowed) {
-            try {
-              const lt = await pool.query(
-                `SELECT max_participants, (SELECT COUNT(*)::int FROM live_test_registrations WHERE live_test_id = $1) AS registered FROM live_tests WHERE id = $1 LIMIT 1`,
-                [numericId],
-              );
-              const row = lt.rows[0];
-              if (
-                row &&
-                (row.max_participants == null ||
-                  row.registered < row.max_participants)
-              )
-                allowed = true;
-            } catch {
-              // Fail-closed: an unreadable capacity row must not grant entry.
-              // (The only allow-open path is the live_test_registrations
-              // absence fall-through above, where the optional table provably
-              // does not exist yet.)
-              allowed = false;
-            }
-          }
-        } else {
-          allowed = true;
-        }
-        if (!allowed) {
-          return acknowledge?.({
-            success: false,
-            message: "Not registered for this live test",
-          });
-        }
-      } catch {
-        // Fail-closed: verification errors deny entry (acknowledge Not
-        // registered) rather than silently admitting an unverified socket.
-        return acknowledge?.({
-          success: false,
-          message: "Not registered for this live test",
+        const session = await authorizeLiveRoom(testId, socket.userId);
+        if (socket.disconnected) return;
+        if (!session?.id) return acknowledge?.({ success: false, message: "Invalid test" });
+        if (!session.allowed) return acknowledge?.({
+          success: false, message: "Not registered for this live test",
         });
+        const resolvedRoom = normalizeTestRoom(session.id);
+        await socket.join(resolvedRoom);
+        if (socket.disconnected) return;
+        joinedLiveRooms.set(String(testId).trim(), resolvedRoom);
+        joinedLiveRooms.set(String(session.id), resolvedRoom);
+        const participantCount = io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
+        scheduleParticipantCount(resolvedRoom, session.id, true);
+        acknowledge?.({ success: true, room: resolvedRoom, participantCount });
+      } catch {
+        acknowledge?.({ success: false, message: "Not registered for this live test" });
       }
-
-      const resolvedRoom = normalizeTestRoom(roomTestId) || roomName;
-      socket.join(resolvedRoom);
-
-      // Emit coalesced participant count update (1 Hz dirty-room flush)
-      const participantCount =
-        io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
-      scheduleParticipantCount(resolvedRoom, roomTestId, true);
-
-      acknowledge?.({ success: true, room: resolvedRoom, participantCount });
     });
 
     // Leave live test room
@@ -586,63 +519,17 @@ export const initWebSocket = async (server) => {
         return acknowledge?.({ success: true });
       }
 
-      // Resolve slug→numeric exactly like join, so leave targets the numeric
-      // room actually joined (otherwise a slug leave would miss the room).
-      let roomTestId = testId;
-      const asNumber = Number(testId);
-      if (!Number.isInteger(asNumber) || asNumber <= 0) {
-        try {
-          const { pool: leavePool } =
-            await import("../database/postgres-helpers.js");
-          const slug = String(testId).trim();
-          let resolved = null;
-          try {
-            const lt = await leavePool.query(
-              `SELECT id FROM live_tests WHERE slug = $1 OR code = $1 LIMIT 1`,
-              [slug],
-            );
-            if (lt.rows[0]?.id) resolved = Number(lt.rows[0].id);
-          } catch {
-            /* column may not exist — fall through to tests lookup */
-          }
-          if (resolved == null) {
-            try {
-              const t = await leavePool.query(
-                `SELECT id FROM tests WHERE slug = $1 LIMIT 1`,
-                [slug],
-              );
-              if (t.rows[0]?.id) resolved = Number(t.rows[0].id);
-            } catch {
-              /* tests.slug may not exist */
-            }
-          }
-          if (
-            resolved == null ||
-            !Number.isInteger(resolved) ||
-            resolved <= 0
-          ) {
-            return acknowledge?.({
-              success: false,
-              message: "Invalid test",
-            });
-          }
-          roomTestId = resolved;
-        } catch {
-          return acknowledge?.({
-            success: false,
-            message: "Invalid test",
-          });
+      // Leave the actual authorized membership without repeating a DB lookup:
+      // a test may be closed/deleted since the socket joined.
+      const resolvedRoom = joinedLiveRooms.get(String(testId).trim()) || roomName;
+      if (socket.rooms.has(resolvedRoom)) {
+        await socket.leave(resolvedRoom);
+        for (const [alias, room] of joinedLiveRooms) {
+          if (room === resolvedRoom) joinedLiveRooms.delete(alias);
         }
+        scheduleParticipantCount(resolvedRoom, Number(resolvedRoom.slice(5)), false);
       }
-
-      const resolvedRoom = normalizeTestRoom(roomTestId) || roomName;
-      socket.leave(resolvedRoom);
-
-      // Emit coalesced participant count update (1 Hz dirty-room flush)
-      const participantCount =
-        io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
-      scheduleParticipantCount(resolvedRoom, roomTestId, false);
-
+      const participantCount = io.sockets.adapter.rooms.get(resolvedRoom)?.size || 0;
       acknowledge?.({ success: true, room: resolvedRoom, participantCount });
     });
 
@@ -774,25 +661,20 @@ export const initWebSocket = async (server) => {
       acknowledge?.({ success: true });
     });
 
-    // Handle disconnection with cleanup
+    // Socket.IO removes all rooms before "disconnect"; snapshot memberships
+    // in "disconnecting" so other viewers receive corrected counts.
+    socket.on("disconnecting", () => {
+      for (const room of socket.rooms) {
+        if (room.startsWith("test:") || room.startsWith("live-leaderboard:")) {
+          scheduleParticipantCount(room, Number(room.split(":").at(-1)), false);
+        }
+      }
+    });
     socket.on("disconnect", (reason) => {
       logger.info(`[WebSocket] Disconnected: ${socket.id} (Reason: ${reason})`);
-
-      const view = leaderboardView;
       leaderboardView = null;
-      if (view?.room) {
-        void leaveLeaderboardView(view).catch(() => {});
-      }
-
-      // Clean up rate limit tracking
+      joinedLiveRooms.clear();
       socketEventCounts.delete(socket.id);
-
-      // Leave all rooms
-      socket.rooms.forEach((room) => {
-        if (room !== socket.id) {
-          socket.leave(room);
-        }
-      });
     });
 
     // Handle connection errors
@@ -1134,17 +1016,20 @@ export const closeWebSocket = async () => {
         /* ignore */
       }
     }
-    try {
-      const { messageBroker } = await import("../events/messageBroker.js");
-      for (const evt of WS_BRIDGE_EVENTS) {
+    stopParticipantFlush?.();
+    stopParticipantFlush = null;
+    if (io) {
+      const closing = io;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        const done = () => { clearTimeout(timer); resolve(); };
         try {
-          await messageBroker.unsubscribe?.(evt);
+          closing.close(done);
         } catch {
-          /* broker may not support per-event unsubscribe */
+          done();
         }
-      }
-    } catch {
-      /* broker unavailable */
+      });
+      io = null;
     }
     if (redisPubClient) {
       await redisPubClient.quit().catch(() => {});
@@ -1153,18 +1038,6 @@ export const closeWebSocket = async () => {
     if (redisSubClient) {
       await redisSubClient.quit().catch(() => {});
       redisSubClient = null;
-    }
-    if (io) {
-      const closing = io;
-      io = null;
-      await new Promise((resolve) => {
-        try {
-          closing.close(() => resolve());
-        } catch {
-          resolve();
-        }
-        setTimeout(resolve, 5000);
-      });
     }
     socketEventCounts.clear();
   } catch (err) {

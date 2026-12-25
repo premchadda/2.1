@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import { setTimeout as sleep } from "timers/promises";
 import { randomUUID } from "crypto";
 import { parseNumericId } from "../../shared/utils/db-utils.js";
+import { isTransientDbError } from "../../shared/utils/db-errors.js";
 import {
   ENTITY_PREFIXES,
   PUBLIC_ID_PATTERNS,
@@ -61,6 +62,7 @@ const SENSITIVE_USER_COLUMNS = [
 
 // Column cache per table - populated once per table at startup
 const tableColumnsCache = new Map();
+const selectColumnLoads = new Map();
 
 // Helper to stringify JSONB values (objects and arrays) for PostgreSQL
 const stringifyJsonbValue = (value) => {
@@ -729,8 +731,9 @@ class PostgresHelpers {
    *     password/refresh-token/otp secrets are never returned by generic reads.
    * - CRITICAL FALLBACK: if the catalog lookup throws OR resolves to zero usable
    *   columns (e.g. views/CTEs/functions not present in information_schema, or a
-   *   table whose only columns are sensitive), we return `*` so behavior is
-   *   unchanged and nothing breaks. This method NEVER throws.
+   *   table whose only columns are sensitive), ordinary tables retain
+   *   the legacy fallback. For users, fail closed instead of returning
+   *   credential columns during a catalog failure.
    */
   async getSelectColumns(table, columns) {
     if (columns) {
@@ -744,19 +747,37 @@ class PostgresHelpers {
     try {
       // Resolve (and cache) the real column list for this table from the catalog.
       if (!tableColumnsCache.has(table)) {
-        const colResult = await this.pool.query(
-          `SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
-          [table],
-        );
-        tableColumnsCache.set(
-          table,
-          new Set(colResult.rows.map((r) => r.column_name)),
-        );
+        // information_schema is global schema data, not learner data:
+        // coalesce cold metadata lookups without sharing business rows.
+        let pending = selectColumnLoads.get(table);
+        if (!pending) {
+          pending = this.pool
+            .query(
+              `SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND table_schema = 'public'`,
+              [table],
+            )
+            .then((result) => {
+              const cols = new Set(result.rows.map((r) => r.column_name));
+              if (cols.size) tableColumnsCache.set(table, cols);
+            });
+          selectColumnLoads.set(table, pending);
+        }
+        try {
+          await pending;
+        } finally {
+          if (selectColumnLoads.get(table) === pending)
+            selectColumnLoads.delete(table);
+        }
       }
 
       const cols = tableColumnsCache.get(table);
-      // FALLBACK: catalog returned nothing (view/cte/function/unknown) -> SELECT *.
+      // For ordinary unknown tables the legacy fallback is retained.
       if (!cols || cols.size === 0) {
+        if (table === "users")
+          throw Object.assign(
+            new Error("User lookup temporarily unavailable"),
+            { code: "DATABASE_BUSY", statusCode: 503 },
+          );
         return "*";
       }
 
@@ -770,14 +791,25 @@ class PostgresHelpers {
         return allowed.map((c) => quoteIdentifier(c)).join(", ");
       }
     } catch (error) {
-      // Never throw from getSelectColumns — degrade safely to SELECT *.
+      if (isTransientDbError(error)) throw error;
+      if (table === "users")
+        throw Object.assign(
+          new Error("User lookup temporarily unavailable", { cause: error }),
+          { code: "DATABASE_BUSY", statusCode: 503 },
+        );
+      // Unknown non-user table shape retains the legacy fallback.
       logger.error(
         `[DB] getSelectColumns fallback to * for "${table}":`,
         error.message,
       );
     }
 
-    // FALLBACK: nothing usable resolved -> SELECT * (unchanged behavior).
+    if (table === "users")
+      throw Object.assign(new Error("User lookup temporarily unavailable"), {
+        code: "DATABASE_BUSY",
+        statusCode: 503,
+      });
+    // FALLBACK: nothing usable resolved -> SELECT * for non-user tables.
     return "*";
   }
 
@@ -1053,6 +1085,9 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
+      // An overloaded/unavailable database is not evidence that a user or
+      // assessment no longer exists. Let callers return a retryable error.
+      if (isTransientDbError(error)) throw error;
       logger.error(`DB FindById Error (${collection}):`, error.message);
       return null;
     }
@@ -1316,6 +1351,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
+      if (isTransientDbError(error)) throw error;
       logger.error(`DB findByPublicId Error (${collection}):`, error.message);
       return null;
     }
@@ -1344,6 +1380,7 @@ class PostgresHelpers {
       );
       return this.toCamel(result.rows[0]);
     } catch (error) {
+      if (isTransientDbError(error)) throw error;
       logger.error(
         `DB findByPublicIdReadOnly Error (${collection}):`,
         error.message,

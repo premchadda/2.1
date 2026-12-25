@@ -249,19 +249,28 @@ export const stageMatchesExam = (stage, examRefs) => {
 const MEMBERSHIP_IDS = Symbol("membership ids");
 
 const createCategoryRefs = (legacy = []) => {
-  const refs = new Set(legacy.flatMap((value) => [String(value), normalizeKey(value)]));
+  const refs = new Set(
+    legacy.flatMap((value) => [String(value), normalizeKey(value)]),
+  );
   refs[MEMBERSHIP_IDS] = new Set();
   return refs;
 };
 
 export const getAssessmentCategoryRoot = (kind, flatCategories = []) => {
-  const roots = flatCategories.filter((cat) =>
-    !(cat.parentId ?? cat.parent_id) &&
-    cat.isActive !== false && cat.is_active !== false,
+  const roots = flatCategories.filter(
+    (cat) =>
+      !(cat.parentId ?? cat.parent_id) &&
+      cat.isActive !== false &&
+      cat.is_active !== false,
   );
-  return roots.find((cat) => getQuestionCategoryId(cat.slug) === kind) ??
-    roots.find((cat) => !cat.slug && getQuestionCategoryId(cat.name ?? cat.label) === kind) ??
-    null;
+  return (
+    roots.find((cat) => getQuestionCategoryId(cat.slug) === kind) ??
+    roots.find(
+      (cat) =>
+        !cat.slug && getQuestionCategoryId(cat.name ?? cat.label) === kind,
+    ) ??
+    null
+  );
 };
 
 const addCategoryBranch = (refs, seed, flatCategories) => {
@@ -277,7 +286,13 @@ const addCategoryBranch = (refs, seed, flatCategories) => {
     const id = getEntityId(category);
     if (id == null || refs[MEMBERSHIP_IDS].has(String(id))) continue;
     refs[MEMBERSHIP_IDS].add(String(id));
-    for (const value of [id, category.slug, category.name, category.label, category.categoryId]) {
+    for (const value of [
+      id,
+      category.slug,
+      category.name,
+      category.label,
+      category.categoryId,
+    ]) {
       if (value == null || value === "") continue;
       refs.add(String(value));
       refs.add(normalizeKey(value));
@@ -294,11 +309,19 @@ export const buildTestCategoryRefs = (kind, flatCategories = []) =>
     flatCategories,
   );
 
-export const buildCategorySelectionRefs = (selectionId, flatCategories = []) => {
+export const buildCategorySelectionRefs = (
+  selectionId,
+  flatCategories = [],
+) => {
   if (selectionId == null || selectionId === "") return createCategoryRefs();
-  const seed = flatCategories.find((cat) => idsEqual(getEntityId(cat), selectionId)) ??
+  const seed =
+    flatCategories.find((cat) => idsEqual(getEntityId(cat), selectionId)) ??
     flatCategories.find((cat) => idsEqual(cat.slug, selectionId));
-  const refs = addCategoryBranch(createCategoryRefs([selectionId]), seed, flatCategories);
+  const refs = addCategoryBranch(
+    createCategoryRefs([selectionId]),
+    seed,
+    flatCategories,
+  );
   if (!seed) refs[MEMBERSHIP_IDS].add(String(selectionId));
   return refs;
 };
@@ -313,6 +336,125 @@ export const recordMatchesTestCategory = (record, refs) => {
   }
   return valueMatchesRefs(getTestCategoryValues(record), refs);
 };
+
+/**
+ * Tab badge counts scan each record once. Explicit persisted category IDs
+ * retain their canonical branch membership; legacy aliases may match more than
+ * one tab, exactly like recordMatchesTestCategory. Live flags remain inclusive.
+ */
+export function countQuestionCategoryTabs(
+  tests,
+  questions,
+  flatCategories,
+  kinds,
+) {
+  const legacyIndex = new Map();
+  const canonicalIndex = new Map();
+  const add = (map, key, bit) => map.set(key, (map.get(key) || 0) | bit);
+  const liveIndex = kinds.indexOf("live-tests");
+  const liveBit = liveIndex >= 0 ? 1 << liveIndex : 0;
+  kinds.forEach((kind, index) => {
+    const refs = buildTestCategoryRefs(kind, flatCategories);
+    const bit = 1 << index;
+    for (const ref of refs) add(legacyIndex, ref, bit);
+    for (const id of refs[MEMBERSHIP_IDS] || []) add(canonicalIndex, id, bit);
+  });
+  const matchingMask = (record) => {
+    const savedId = getCanonicalTestCategoryId(record);
+    let mask = record.isLive ? liveBit : 0;
+    if (savedId != null && savedId !== "") {
+      return mask | (canonicalIndex.get(String(savedId)) || 0);
+    }
+    for (const value of getTestCategoryValues(record)) {
+      mask |=
+        (legacyIndex.get(normalizeKey(value)) || 0) |
+        (legacyIndex.get(String(value)) || 0);
+    }
+    return mask;
+  };
+  const sums = kinds.map(() => 0);
+  for (const test of tests) {
+    const mask = matchingMask(test);
+    const raw =
+      test.totalQuestions ||
+      test.total_questions ||
+      test.linked_question_count ||
+      test.questions ||
+      0;
+    const count = Array.isArray(raw) ? raw.length : Number(raw);
+    for (let index = 0; index < kinds.length; index++) {
+      if (mask & (1 << index))
+        sums[index] += Number.isFinite(count) && count > 0 ? count : 0;
+    }
+  }
+  const fallback = kinds.map(() => 0);
+  if (sums.some((count) => count === 0)) {
+    for (const question of questions) {
+      const mask = matchingMask(question);
+      for (let index = 0; index < kinds.length; index++) {
+        if (sums[index] === 0 && mask & (1 << index)) fallback[index]++;
+      }
+    }
+  }
+  return Object.fromEntries(
+    kinds.map((kind, index) => [kind, sums[index] || fallback[index]]),
+  );
+}
+
+// First-match semantics mirror idsEqual, including legacy padded numerics.
+const legacyIdKey = (value) => {
+  if (value === null || value === undefined || value === "") return value;
+  const trimmed = String(value).trim();
+  return /^-?\d+$/.test(trimmed)
+    ? `number:${Number(trimmed)}`
+    : `text:${trimmed}`;
+};
+
+export function indexFirstByEntityId(items, getId) {
+  const byId = new Map();
+  for (const item of items) {
+    const key = legacyIdKey(getId(item));
+    if (!byId.has(key)) byId.set(key, item);
+  }
+  return (id) => byId.get(legacyIdKey(id));
+}
+
+/**
+ * When the API provides an authoritative positive count, keep it. For tests
+ * with no reported count (including legacy imported rows), count every loaded
+ * linked question exactly once. This fixes the old fallback which stopped
+ * accumulating after the first question because totalCount was no longer zero.
+ */
+export function buildTestQuestionStats(tests, questions) {
+  const stats = new Map();
+  const authoritative = new Set();
+  for (const test of tests) {
+    const id = String(getTestId(test) ?? "");
+    if (!id) continue;
+    const reported = Number(
+      test.totalQuestions ??
+        test.total_questions ??
+        test.linked_question_count ??
+        test.questionsCount ??
+        test.questions_count ??
+        test.question_count ??
+        0,
+    );
+    const totalCount = Number.isFinite(reported) && reported > 0 ? reported : 0;
+    if (totalCount > 0) authoritative.add(id);
+    else authoritative.delete(id);
+    stats.set(id, { totalCount, activeCount: totalCount });
+  }
+  for (const question of questions) {
+    const id = String(getTestIdFromQuestion(question) ?? "");
+    if (!id || authoritative.has(id)) continue;
+    if (!stats.has(id)) stats.set(id, { totalCount: 0, activeCount: 0 });
+    const stat = stats.get(id);
+    stat.totalCount++;
+    if (question.status === "active") stat.activeCount++;
+  }
+  return stats;
+}
 
 export const categoryLinksSeries = (category, seriesId) =>
   coerceArray(

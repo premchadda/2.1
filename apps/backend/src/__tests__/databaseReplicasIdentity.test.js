@@ -41,13 +41,42 @@ describe("database-replicas identity & RTT safety", () => {
     expect(rawConnect).not.toHaveBeenCalled();
   });
 
-  test("callback-style query bypasses identity wrapper", async () => {
+  test("callback-style queries apply identity before SQL and report result through callback", async () => {
     const { pool, rawConnect } = makePool(true);
-    const cb = jest.fn();
-    await runWithRequestIdentity({ userId: 5, isAdmin: false }, async () => {
-      await pool.query("SELECT 1", cb);
+    const client = makeClient();
+    const query = client.query;
+    rawConnect.mockResolvedValue(client);
+    await runWithRequestIdentity(
+      { userId: 5, isAdmin: false },
+      () =>
+        new Promise((resolve, reject) => {
+          pool.query("SELECT 1", (error, result) => {
+            if (error) reject(error);
+            else resolve(result);
+          });
+        }),
+    );
+    expect(rawConnect).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      "BEGIN",
+      expect.stringContaining("set_config('app.current_user_id'"),
+      "SELECT 1",
+      "COMMIT",
+    ]);
+  });
+
+  test("failed COMMIT evicts the uncertain transaction client", async () => {
+    const { pool, rawConnect } = makePool(false);
+    const error = new Error("connection lost at COMMIT");
+    const client = makeClient(async (sql) => {
+      if (sql === "COMMIT") throw error;
+      return { rows: [] };
     });
-    expect(rawConnect).not.toHaveBeenCalled();
+    rawConnect.mockResolvedValue(client);
+    await expect(
+      runWithRequestIdentity({ userId: 5 }, () => pool.query("SELECT 1")),
+    ).rejects.toBe(error);
+    expect(client.release).toHaveBeenCalledWith(error);
   });
 
   test("single-query identity executes BEGIN -> transaction-local set_config -> query -> COMMIT", async () => {

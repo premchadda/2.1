@@ -213,7 +213,11 @@ try {
   const queue = queues.getQueue("notifications");
   const completed = await deadline("notification worker retries then completes", async () => {
     const job = await queue.getJob(options.jobId);
-    return (await job?.getState()) === "completed" ? job : null;
+    // getState can observe completion after the first getJob snapshot. Take
+    // a fresh snapshot for attemptsMade rather than asserting stale job data.
+    return (await job?.getState()) === "completed"
+      ? queue.getJob(options.jobId)
+      : null;
   });
   assert.equal(completed.attemptsMade, 2);
   assert.equal(handled.length, 2, "same outbox ID deduplicated");

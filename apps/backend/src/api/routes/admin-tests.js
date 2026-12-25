@@ -7,6 +7,7 @@ import {
   testQuestionSectionId,
   flagQuestionsOrphanedByTest,
 } from "../../modules/tests/questionPlacements.js";
+import { cloneTestPlacements } from "../../modules/tests/cloneTestPlacements.js";
 import { getTestCategoryScopeError } from "../../modules/tests/categoryScope.js";
 import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import {
@@ -2049,24 +2050,7 @@ router.post("/tests/:id/duplicate", async (req, res) => {
          ORDER BY placement_order, q.id`,
         [sourceTestId],
       );
-      for (const placement of placements) {
-        const sectionId =
-          sectionIds.get(placement.placement_section_id) ?? null;
-        await client.query(
-          `INSERT INTO test_questions
-             (test_id, question_id, section_id, question_number, order_index, marks, negative_marks)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [
-            newTestId,
-            placement.id,
-            sectionId,
-            placement.placement_number,
-            placement.placement_order,
-            placement.placement_marks,
-            placement.placement_negative_marks,
-          ],
-        );
-      }
+      await cloneTestPlacements(client, newTestId, placements, sectionIds);
 
       return { newTestId, newTitle };
     });

@@ -1,3 +1,4 @@
+import { useSeriesPagination } from "./components/useSeriesPagination.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   useEffect,
@@ -65,6 +66,7 @@ import {
   getSeriesExamId,
   getSeriesExamCategoryId,
   buildTestCategoryPayloadFields,
+  indexFirstByEntityId,
 } from "./components/questionHelpers.js";
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import ExamHierarchyFilters from "./components/ExamHierarchyFilters";
@@ -1547,6 +1549,16 @@ function TestsManager() {
     flatTestCategories,
   ]);
 
+  const seriesPagination = useSeriesPagination(
+    filteredSeriesList,
+    JSON.stringify([
+      activeTestCategory,
+      activeExamCategoryId,
+      activeExamId,
+      activeStageId,
+    ]),
+  );
+
   const seriesTests = useMemo(() => {
     if (!selectedSeries) return [];
     const seriesId = String(getSeriesId(selectedSeries) || "");
@@ -1716,6 +1728,10 @@ function TestsManager() {
 
   // Stats further scoped by exam category / exam / stage / selected series.
   // This is what the user sees in the four top cards.
+  const lookupSeries = useMemo(
+    () => indexFirstByEntityId(seriesList, getSeriesId),
+    [seriesList],
+  );
   const filteredScopeStats = useMemo(() => {
     const scopedTests = tests.filter((test) => {
       // tab
@@ -1734,9 +1750,7 @@ function TestsManager() {
         if (!valueMatchesRefs([testCat], activeExamCategoryRefs)) {
           // Fallback: derive from the linked series
           const seriesId = String(getTestSeriesId(test) || "");
-          const linkedSeries = seriesList.find((s) =>
-            idsEqual(getSeriesId(s), seriesId),
-          );
+          const linkedSeries = lookupSeries(seriesId);
           if (
             !linkedSeries ||
             !valueMatchesRefs(
@@ -1752,9 +1766,7 @@ function TestsManager() {
         const testExam = test.examId || test.exam_id;
         if (!valueMatchesRefs([testExam], activeExamRefs)) {
           const seriesId = String(getTestSeriesId(test) || "");
-          const linkedSeries = seriesList.find((s) =>
-            idsEqual(getSeriesId(s), seriesId),
-          );
+          const linkedSeries = lookupSeries(seriesId);
           if (
             !linkedSeries ||
             !valueMatchesRefs([getSeriesExamId(linkedSeries)], activeExamRefs)
@@ -1848,6 +1860,7 @@ function TestsManager() {
   }, [
     tests,
     seriesList,
+    lookupSeries,
     testsBySeriesId,
     flatTestCategories,
     activeTestCategory,
@@ -3327,7 +3340,7 @@ function TestsManager() {
             }
           />
         ) : (
-          filteredSeriesList.map((series) => {
+          seriesPagination.rows.map((series) => {
             const seriesId = getSeriesId(series);
             const seriesStats = seriesLinkedTestsStatsMap.get(
               String(seriesId || ""),
@@ -3413,6 +3426,17 @@ function TestsManager() {
           })
         )}
       </div>
+
+      {filteredSeriesList.length > Math.min(20, seriesPagination.limit) && (
+        <Pagination
+          page={seriesPagination.page}
+          limit={seriesPagination.limit}
+          total={seriesPagination.total}
+          onPageChange={seriesPagination.onPageChange}
+          onLimitChange={seriesPagination.onLimitChange}
+          className="mt-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900"
+        />
+      )}
 
       {selectedSeries &&
         typeof document !== "undefined" &&

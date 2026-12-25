@@ -73,9 +73,13 @@ const toggle = (name) =>
 
 const mobile = async () =>
   within(
-    await screen.findByRole("navigation", {
-      name: "Mobile workspace shortcuts",
-    }),
+    // The shortcuts component is lazy-loaded; wait for its actual accessible
+    // navigation mount rather than assuming module import finishes in 1s.
+    await screen.findByRole(
+      "navigation",
+      { name: "Mobile workspace shortcuts" },
+      { timeout: 5000 },
+    ),
   );
 
 const url = () => screen.getByTestId("fixture-url").textContent;
@@ -130,7 +134,7 @@ describe("Admin workspace navigation", () => {
       "href",
       "/admin?workspace=content-builder",
     );
-  });
+  }, 15000);
 
   it("restores the last URL and filters per mode, including after remount and Back", () => {
     const first = mount("/admin/exam-info/ssc-cgl?year=2026#pattern");

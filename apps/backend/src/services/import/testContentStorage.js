@@ -57,6 +57,31 @@ function rememberVerified(key, raw, etag = null) {
   cacheBytes += bytes;
 }
 
+// Bound the full provider transfer, including streaming body consumption;
+// an SDK send deadline alone may resolve as soon as response headers arrive.
+async function readS3Body(client, command) {
+  const signal = AbortSignal.timeout(15000);
+  const response = await client.send(command, { abortSignal: signal });
+  const body = response.Body;
+  if (signal.aborted) {
+    body?.destroy?.();
+    throw signal.reason;
+  }
+  let onAbort;
+  const deadline = new Promise((_, reject) => {
+    onAbort = () => {
+      body?.destroy?.();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([body.transformToString("utf8"), deadline]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function readVersionedRaw(id, digest) {
   if (useSupabase()) {
     // No fallback to an unversioned object: the digest is part of the pin.
@@ -72,13 +97,13 @@ async function readVersionedRaw(id, digest) {
   if (isS3Mode()) {
     const { GetObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
-    const response = await client.send(
+    return readS3Body(
+      client,
       new GetObjectCommand({
         Bucket: process.env.S3_BUCKET,
         Key: `tests/versions/${id}/${digest}.json`,
       }),
     );
-    return response.Body.transformToString("utf8");
   }
   return fs.readFile(path.join(PRIVATE_DIR, id, `${digest}.json`), "utf8");
 }
@@ -176,6 +201,7 @@ async function saveVersionedTestContent(testId, content) {
         Body: raw,
         ContentType: "application/json",
       }),
+      { abortSignal: AbortSignal.timeout(60000) },
     );
   } else {
     const dir = path.join(PRIVATE_DIR, id);
@@ -354,7 +380,12 @@ async function getS3Client() {
   const region = process.env.AWS_REGION || "auto";
   const forcePathStyle = false;
   const accessKeyId = process.env.AWS_ACCESS_KEY_ID || "";
-  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${accessKeyId}`;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  const sessionToken = process.env.AWS_SESSION_TOKEN;
+  const credentialHash = digestOf(
+    JSON.stringify([accessKeyId, secretAccessKey, sessionToken]),
+  );
+  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${credentialHash}`;
   const cached = s3ClientCache.get(cacheKey);
   if (cached) return cached;
 
@@ -365,8 +396,15 @@ async function getS3Client() {
   const clientConfig = {
     region,
     credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      accessKeyId,
+      secretAccessKey,
+      ...(sessionToken ? { sessionToken } : {}),
+    },
+    requestHandler: {
+      connectionTimeout: 5000,
+      requestTimeout: 60000,
+      throwOnRequestTimeout: true,
+      socketTimeout: 60000,
     },
   };
   if (endpoint) {
@@ -401,6 +439,7 @@ async function saveTestContent(testId, content) {
         Body: json,
         ContentType: "application/json",
       }),
+      { abortSignal: AbortSignal.timeout(60000) },
     );
     return key;
   }
@@ -417,13 +456,13 @@ async function readTestContent(testId) {
     const { GetObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
     const key = s3KeyFor(testId);
-    const response = await client.send(
+    const body = await readS3Body(
+      client,
       new GetObjectCommand({
         Bucket: process.env.S3_BUCKET,
         Key: key,
       }),
     );
-    const body = await response.Body.transformToString("utf8");
     return JSON.parse(body);
   }
 
@@ -445,13 +484,13 @@ async function readTestContentByPath(contentPath, expectedTestId) {
   if (isS3Mode() && contentPath.startsWith("tests/")) {
     const { GetObjectCommand } = await import("@aws-sdk/client-s3");
     const client = await getS3Client();
-    const response = await client.send(
+    const body = await readS3Body(
+      client,
       new GetObjectCommand({
         Bucket: process.env.S3_BUCKET,
         Key: contentPath,
       }),
     );
-    const body = await response.Body.transformToString("utf8");
     return JSON.parse(body);
   }
 
@@ -478,6 +517,7 @@ async function deleteTestContent(testId) {
           Bucket: process.env.S3_BUCKET,
           Key: s3KeyFor(testId),
         }),
+        { abortSignal: AbortSignal.timeout(60000) },
       );
       return true;
     } catch {
@@ -513,6 +553,7 @@ async function testContentExists(testId) {
           Bucket: process.env.S3_BUCKET,
           Key: s3KeyFor(testId),
         }),
+        { abortSignal: AbortSignal.timeout(60000) },
       );
       return true;
     } catch {
@@ -566,6 +607,7 @@ async function listTestContent() {
             ? { ContinuationToken: continuationToken }
             : {}),
         }),
+        { abortSignal: AbortSignal.timeout(60000) },
       );
       for (const obj of response.Contents || []) {
         const key = obj?.Key;
