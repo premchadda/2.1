@@ -16,6 +16,7 @@ import PassagePanel from "../../shared/components/PassagePanel";
 import QuestionDirections from "../../shared/components/QuestionDirections";
 import { renderClozeBlanks } from "@trstprep/shared-config";
 import { formatTime } from "../../shared/lib/format.js";
+import ExamCountdown from "./components/ExamCountdown.jsx";
 import {
   getErrorStatus,
   getErrorDetails,
@@ -71,7 +72,8 @@ const LiveTestInterface = () => {
   const [answers, setAnswers] = useState({});
   const answersRef = useRef({});
   const answerVersionsRef = useRef({});
-  const [timeLeft, setTimeLeft] = useState(0);
+  const [endTimeMs, setEndTimeMs] = useState(null);
+  const [isExpired, setIsExpired] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [liveRank, setLiveRank] = useState(null);
@@ -228,6 +230,9 @@ const LiveTestInterface = () => {
     setAttemptId(null);
     setIsSubmitted(false);
     setAutoSubmitFailed(false);
+    setEndTimeMs(null);
+    setIsExpired(false);
+    endTimeRef.current = 0;
     pendingSavesRef.current.clear();
     setPendingSavesCount(0);
     setSaveWarning(false);
@@ -301,14 +306,14 @@ const LiveTestInterface = () => {
               ? serverNowMs + Math.max(0, startData.remainingSeconds) * 1000
               : serverNowMs + durationSeconds * 1000;
           // Anchor the deadline once (compensated for server clock skew);
-          // the countdown effect derives timeLeft from this instead of
-          // decrementing, so tab throttling cannot slow it.
-          endTimeRef.current = Number.isFinite(parsedDeadlineMs)
+          // ExamCountdown owns the 1 Hz display tick in a memoized leaf so the
+          // root interface never re-renders once per second.
+          const deadlineMs = Number.isFinite(parsedDeadlineMs)
             ? parsedDeadlineMs - clockOffsetMs
             : Date.now() + durationSeconds * 1000;
-          setTimeLeft(
-            Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
-          );
+          endTimeRef.current = deadlineMs;
+          setEndTimeMs(deadlineMs);
+          setIsExpired(deadlineMs <= Date.now());
         }
         if (startData?.attemptId) {
           setAttemptId(startData.attemptId);
@@ -357,49 +362,36 @@ const LiveTestInterface = () => {
   }, [liveTestId, navigate]);
 
   useEffect(() => {
-    if (!test || isSubmitted) return;
+    if (!test || isSubmitted || loadError || !endTimeMs) return undefined;
 
-    // Absolute-deadline countdown. Browsers clamp setInterval in background tabs
-    // (often to once per minute), so decrementing a counter made the clock run
-    // ~60x slow and auto-submit never fired at the real deadline. Deriving
-    // timeLeft from a fixed deadline keeps it accurate regardless of throttling.
-    const syncRemaining = () => {
-      if (!endTimeRef.current) return;
-      const remaining = Math.max(
-        0,
-        Math.ceil((endTimeRef.current - Date.now()) / 1000),
-      );
-      setTimeLeft(remaining);
+    const triggerIfExpired = () => {
+      if (Date.now() < endTimeMs) return false;
+      setIsExpired(true);
+      if (!expiredAutoSubmitStartedRef.current) {
+        expiredAutoSubmitStartedRef.current = true;
+        void handleSubmit(true);
+      }
+      return true;
     };
 
-    syncRemaining();
-    const timer = setInterval(syncRemaining, 1000);
+    if (triggerIfExpired()) return undefined;
+
+    // Single-shot expiry timer + visibilitychange resync avoid 1 Hz root
+    // re-renders while still firing reliably after background-tab throttling.
+    const delayMs = Math.max(0, endTimeMs - Date.now());
+    const timeoutId = setTimeout(triggerIfExpired, delayMs);
     const handleVisibility = () => {
       if (!document.hidden) {
-        syncRemaining();
+        triggerIfExpired();
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      clearInterval(timer);
+      clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [test, isSubmitted]);
-
-  useEffect(() => {
-    if (
-      timeLeft <= 0 &&
-      endTimeRef.current > 0 &&
-      test &&
-      !isSubmitted &&
-      !loadError &&
-      !expiredAutoSubmitStartedRef.current
-    ) {
-      expiredAutoSubmitStartedRef.current = true;
-      void handleSubmit(true);
-    }
-  }, [timeLeft, test, isSubmitted, loadError, handleSubmit]);
+  }, [endTimeMs, test, isSubmitted, loadError, handleSubmit]);
 
   useEffect(() => {
     if (!test || isSubmitted) return;
@@ -432,16 +424,11 @@ const LiveTestInterface = () => {
 
   // Refs to share active state values dynamically with the Telemetry singleton without triggering re-renders
   const currentQuestionRef = useRef(currentQuestion);
-  const timeLeftRef = useRef(timeLeft);
   const testRef = useRef(test);
 
   useEffect(() => {
     currentQuestionRef.current = currentQuestion;
   }, [currentQuestion]);
-
-  useEffect(() => {
-    timeLeftRef.current = timeLeft;
-  }, [timeLeft]);
 
   useEffect(() => {
     testRef.current = test;
@@ -459,7 +446,10 @@ const LiveTestInterface = () => {
         const questionsList = testRef.current?.questions || [];
         return questionsList[qIdx]?.id || questionsList[qIdx]?._id || null;
       },
-      getTimeLeft: () => timeLeftRef.current,
+      getTimeLeft: () =>
+        endTimeRef.current
+          ? Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000))
+          : 0,
       onViolation: (type, e) => {
         if (type === "tab_switch") {
           tabSwitchCountRef.current += 1;
@@ -912,13 +902,16 @@ const LiveTestInterface = () => {
           )}
         </div>
         <div className="test-header-right">
-          <div className={`test-timer ${timeLeft < 300 ? "warning" : ""}`}>
-            <div className="test-timer-icon">⏱</div>
-            <div>
-              <div className="test-timer-label">Time Left</div>
-              <div className="test-timer-value">{formatTime(timeLeft)}</div>
-            </div>
-          </div>
+          <ExamCountdown
+            endTimeMs={endTimeMs}
+            formatTime={formatTime}
+            className="test-timer"
+          >
+            <span className="test-timer-icon" aria-hidden="true">
+              ⏱
+            </span>
+            <span className="test-timer-label">Time Left</span>
+          </ExamCountdown>
           <button
             className="test-btn-submit focus:outline-none focus:ring-2 focus:ring-emerald-500"
             onClick={requestSubmitConfirmation}
@@ -950,7 +943,7 @@ const LiveTestInterface = () => {
         </div>
       )}
 
-      {!isSubmitted && timeLeft <= 0 && autoSubmitFailed && (
+      {!isSubmitted && isExpired && autoSubmitFailed && (
         <div
           role="alert"
           className="bg-rose-950/90 border-b border-rose-700 text-rose-100 px-4 py-2.5 flex items-center justify-between gap-3 text-sm"

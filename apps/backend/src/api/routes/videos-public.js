@@ -4,6 +4,7 @@ import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
+import { readQuery } from "../../../config/database-replicas.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
@@ -23,7 +24,7 @@ router.get("/", optionalAuth, async (req, res) => {
     // Prefer real subject_videos before legacy videos / study_materials stubs
     let subjectVideoRows = [];
     try {
-      const subjectVideoRes = await pool.query(
+      const subjectVideoRes = await readQuery(
         `SELECT
            sv.id, sv.study_material_id, sv.chapter_id, sv.topic_id, sv.title, sv.slug, sv.description,
            sv.video_url, sv.thumbnail, sv.duration, sv.order_index, sv.is_pro, sv.is_active,
@@ -119,7 +120,7 @@ router.get("/:id", optionalAuth, async (req, res) => {
 
     // Prefer resolving directly against subject_videos (by slug, integer id, or public_id)
     let video = null;
-    const subjectVideoRows = await pool.query(
+    const subjectVideoRows = await readQuery(
       `SELECT 
          sv.id, sv.study_material_id, sv.chapter_id, sv.topic_id, sv.title, sv.slug, sv.description, 
          sv.video_url, sv.thumbnail, sv.duration, sv.order_index, sv.is_pro, sv.is_active, 

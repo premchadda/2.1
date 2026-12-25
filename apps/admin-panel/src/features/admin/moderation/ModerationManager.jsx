@@ -41,6 +41,10 @@ import toast from "react-hot-toast";
 import { adminAPI } from "../../../shared/lib/dataService";
 import SearchInput from "../../../shared/components/ui/SearchInput";
 import { copyToClipboard } from "../../../shared/utils/clipboard";
+import VirtualList from "../../../shared/components/VirtualList";
+
+const VIRTUALIZE_THRESHOLD = 50;
+const SAVED_ROW_HEIGHT = 58;
 
 const STATUS_COLORS = {
   open: "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-800",
@@ -982,91 +986,231 @@ export default function ModerationManager() {
           ) : savedViewMode === "table" ? (
             /* Table View */
             <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 text-[10px] font-bold uppercase text-gray-400">
-                    <tr>
-                      <th className="px-4 py-3">Type</th>
-                      <th className="px-4 py-3">Content / Question</th>
-                      <th className="px-4 py-3">Subject & Chapter</th>
-                      <th className="px-4 py-3">Saved By</th>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-medium">
-                    {filteredSavedItems.map((item) => {
-                      const typeCfg =
-                        ITEM_TYPE_CONFIG[item.itemType] ||
-                        ITEM_TYPE_CONFIG.question;
-                      const textSnippet = extractCleanText(
-                        item.questionText || item.title,
-                      );
-
-                      return (
-                        <tr
-                          key={item.id}
-                          onClick={() => setInspectingSavedItem(item)}
-                          className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
+              {filteredSavedItems.length > VIRTUALIZE_THRESHOLD ? (
+                <div className="overflow-x-auto">
+                  <div
+                    className="min-w-[820px] text-left text-xs"
+                    role="table"
+                    aria-label="Saved items"
+                  >
+                    <div
+                      role="rowgroup"
+                      className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 text-[10px] font-bold uppercase text-gray-400"
+                    >
+                      <div
+                        role="row"
+                        className="grid grid-cols-[110px_minmax(220px,1.8fr)_minmax(150px,1fr)_minmax(150px,1fr)_100px_72px] items-center"
+                      >
+                        <div role="columnheader" className="px-4 py-3">
+                          Type
+                        </div>
+                        <div role="columnheader" className="px-4 py-3">
+                          Content / Question
+                        </div>
+                        <div role="columnheader" className="px-4 py-3">
+                          Subject & Chapter
+                        </div>
+                        <div role="columnheader" className="px-4 py-3">
+                          Saved By
+                        </div>
+                        <div role="columnheader" className="px-4 py-3">
+                          Date
+                        </div>
+                        <div
+                          role="columnheader"
+                          className="px-4 py-3 text-right"
                         >
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${typeCfg.bg} ${typeCfg.text} ${typeCfg.border}`}
-                            >
-                              {typeCfg.label}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 max-w-sm">
-                            <p className="font-bold text-gray-900 dark:text-white truncate">
-                              {textSnippet || `Item #${item.itemId}`}
-                            </p>
-                            {item.difficulty && (
-                              <span className="text-[9px] text-gray-400 uppercase font-bold">
-                                {item.difficulty}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <p className="font-bold text-gray-800 dark:text-gray-200">
-                              {item.subject || "General"}
-                            </p>
-                            <p className="text-[10px] text-gray-400 truncate max-w-[120px]">
-                              {item.chapter || item.topic || "—"}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <p className="font-bold text-gray-800 dark:text-gray-200">
-                              {item.userName || "Student"}
-                            </p>
-                            <p className="text-[10px] text-gray-400">
-                              {item.userEmail || ""}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap text-[10px] text-gray-400">
-                            {item.createdAt
-                              ? new Date(item.createdAt).toLocaleDateString(
-                                  "en-IN",
-                                )
-                              : "—"}
-                          </td>
-                          <td
-                            className="px-4 py-3 whitespace-nowrap text-right"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
+                          Action
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      role="rowgroup"
+                      style={{
+                        height: Math.min(
+                          filteredSavedItems.length * SAVED_ROW_HEIGHT,
+                          600,
+                        ),
+                      }}
+                    >
+                      <VirtualList
+                        items={filteredSavedItems}
+                        itemHeight={SAVED_ROW_HEIGHT}
+                        overscanCount={6}
+                        renderItem={(item) => {
+                          const typeCfg =
+                            ITEM_TYPE_CONFIG[item.itemType] ||
+                            ITEM_TYPE_CONFIG.question;
+                          const textSnippet = extractCleanText(
+                            item.questionText || item.title,
+                          );
+
+                          return (
+                            <div
+                              key={item.id}
+                              role="row"
                               onClick={() => setInspectingSavedItem(item)}
-                              className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
-                              title="Inspect Details"
+                              className="h-full grid grid-cols-[110px_minmax(220px,1.8fr)_minmax(150px,1fr)_minmax(150px,1fr)_100px_72px] items-center border-b border-gray-100 dark:border-gray-800 font-medium hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
                             >
-                              <Eye className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              <div
+                                role="cell"
+                                className="px-4 py-3 whitespace-nowrap"
+                              >
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${typeCfg.bg} ${typeCfg.text} ${typeCfg.border}`}
+                                >
+                                  {typeCfg.label}
+                                </span>
+                              </div>
+                              <div role="cell" className="px-4 py-3 min-w-0">
+                                <p className="font-bold text-gray-900 dark:text-white truncate">
+                                  {textSnippet || `Item #${item.itemId}`}
+                                </p>
+                                {item.difficulty && (
+                                  <span className="text-[9px] text-gray-400 uppercase font-bold">
+                                    {item.difficulty}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                role="cell"
+                                className="px-4 py-3 whitespace-nowrap min-w-0"
+                              >
+                                <p className="font-bold text-gray-800 dark:text-gray-200 truncate">
+                                  {item.subject || "General"}
+                                </p>
+                                <p className="text-[10px] text-gray-400 truncate max-w-[120px]">
+                                  {item.chapter || item.topic || "—"}
+                                </p>
+                              </div>
+                              <div
+                                role="cell"
+                                className="px-4 py-3 whitespace-nowrap min-w-0"
+                              >
+                                <p className="font-bold text-gray-800 dark:text-gray-200 truncate">
+                                  {item.userName || "Student"}
+                                </p>
+                                <p className="text-[10px] text-gray-400 truncate">
+                                  {item.userEmail || ""}
+                                </p>
+                              </div>
+                              <div
+                                role="cell"
+                                className="px-4 py-3 whitespace-nowrap text-[10px] text-gray-400"
+                              >
+                                {item.createdAt
+                                  ? new Date(item.createdAt).toLocaleDateString(
+                                      "en-IN",
+                                    )
+                                  : "—"}
+                              </div>
+                              <div
+                                role="cell"
+                                className="px-4 py-3 whitespace-nowrap text-right"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  onClick={() => setInspectingSavedItem(item)}
+                                  className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
+                                  title="Inspect Details"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 text-[10px] font-bold uppercase text-gray-400">
+                      <tr>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Content / Question</th>
+                        <th className="px-4 py-3">Subject & Chapter</th>
+                        <th className="px-4 py-3">Saved By</th>
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800 font-medium">
+                      {filteredSavedItems.map((item) => {
+                        const typeCfg =
+                          ITEM_TYPE_CONFIG[item.itemType] ||
+                          ITEM_TYPE_CONFIG.question;
+                        const textSnippet = extractCleanText(
+                          item.questionText || item.title,
+                        );
+
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => setInspectingSavedItem(item)}
+                            className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
+                          >
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${typeCfg.bg} ${typeCfg.text} ${typeCfg.border}`}
+                              >
+                                {typeCfg.label}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 max-w-sm">
+                              <p className="font-bold text-gray-900 dark:text-white truncate">
+                                {textSnippet || `Item #${item.itemId}`}
+                              </p>
+                              {item.difficulty && (
+                                <span className="text-[9px] text-gray-400 uppercase font-bold">
+                                  {item.difficulty}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <p className="font-bold text-gray-800 dark:text-gray-200">
+                                {item.subject || "General"}
+                              </p>
+                              <p className="text-[10px] text-gray-400 truncate max-w-[120px]">
+                                {item.chapter || item.topic || "—"}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <p className="font-bold text-gray-800 dark:text-gray-200">
+                                {item.userName || "Student"}
+                              </p>
+                              <p className="text-[10px] text-gray-400">
+                                {item.userEmail || ""}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap text-[10px] text-gray-400">
+                              {item.createdAt
+                                ? new Date(item.createdAt).toLocaleDateString(
+                                    "en-IN",
+                                  )
+                                : "—"}
+                            </td>
+                            <td
+                              className="px-4 py-3 whitespace-nowrap text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                onClick={() => setInspectingSavedItem(item)}
+                                className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
+                                title="Inspect Details"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           ) : (
             /* Charts Analytics View */

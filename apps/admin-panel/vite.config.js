@@ -46,7 +46,10 @@ export default defineConfig(({ mode }) => {
         // injectRegister: null below.
         registerType: "prompt",
         injectRegister: null,
-        includeAssets: ["favicon.svg"],
+        // Icons are already precached once via workbox.globPatterns below;
+        // disabling plugin-added entries avoids duplicate SW precache URLs.
+        includeAssets: [],
+        includeManifestIcons: false,
         manifest: {
           id: "/admin",
           name: "Trstprep Admin Dashboard",
@@ -254,13 +257,6 @@ export default defineConfig(({ mode }) => {
               normalized.includes("/react-is/")
             ) {
               return "vendor";
-            }
-            if (
-              normalized.includes("/recharts/") ||
-              normalized.includes("/d3-") ||
-              normalized.includes("/victory-vendor/")
-            ) {
-              return "charts";
             }
             if (normalized.includes("/katex/")) return "katex";
             if (

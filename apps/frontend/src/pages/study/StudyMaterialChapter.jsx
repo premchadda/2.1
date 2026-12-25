@@ -450,15 +450,18 @@ export default function StudyMaterialChapter() {
   }, [chapter?._id, chapter?.id, subject?.title, forumNear]);
 
   // #20 FIX: initialize bookmark state from server when chapter changes
+  const isNumericChapterParam = /^[1-9]\d*$/.test(String(chapterId || ""));
+  const bookmarkItemId = isNumericChapterParam
+    ? String(chapterId)
+    : chapter?._id || chapter?.id || chapterId;
   useEffect(() => {
     const controller = new AbortController();
-    const itemId = chapter?._id || chapter?.id || chapterId;
     setIsBookmarked(false);
-    if (!itemId || !currentUser) return;
+    if (!bookmarkItemId || !currentUser) return;
     const check = async () => {
       try {
         const res = await apiClient.get(
-          `/api/bookmarks/check/chapter/${encodeURIComponent(itemId)}`,
+          `/api/bookmarks/check/chapter/${encodeURIComponent(bookmarkItemId)}`,
           { signal: controller.signal },
         );
         if (controller.signal.aborted) return;
@@ -469,7 +472,7 @@ export default function StudyMaterialChapter() {
     };
     check();
     return () => controller.abort();
-  }, [chapter?._id, chapter?.id, chapterId, currentUser]);
+  }, [bookmarkItemId, currentUser]);
 
   useEffect(() => {
     const controller = new AbortController();

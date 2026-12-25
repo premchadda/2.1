@@ -38,10 +38,12 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import Breadcrumb from "../../../shared/components/common/Breadcrumb";
+import VirtualList from "../../../shared/components/VirtualList";
 import { apiClient as api } from "../../../shared/lib/dataService";
 import { API_URL } from "../../../shared/lib/apiBase";
 
 const MAX_DISPLAY_LOGS = 10000;
+const VIRTUALIZE_THRESHOLD = 200;
 
 export default function ServerLogsManager() {
   const [logs, setLogs] = useState([]);
@@ -65,6 +67,9 @@ export default function ServerLogsManager() {
 
   const terminalEndRef = useRef(null);
   const terminalContainerRef = useRef(null);
+  const virtualListRef = useRef(null);
+  const filteredLogsLenRef = useRef(0);
+  const isVirtualizedRef = useRef(false);
   const eventSourceRef = useRef(null);
   const isAutoScrollingRef = useRef(autoScroll);
 
@@ -145,6 +150,15 @@ export default function ServerLogsManager() {
 
   // Scroll to bottom when autoScroll is enabled
   const scrollToBottom = useCallback((smooth = true) => {
+    if (isVirtualizedRef.current && virtualListRef.current) {
+      if (filteredLogsLenRef.current > 0) {
+        virtualListRef.current.scrollToItem(
+          filteredLogsLenRef.current - 1,
+          "end",
+        );
+      }
+      return;
+    }
     if (terminalEndRef.current) {
       terminalEndRef.current.scrollIntoView({
         behavior: smooth ? "smooth" : "auto",
@@ -159,6 +173,21 @@ export default function ServerLogsManager() {
     const { scrollTop, scrollHeight, clientHeight } =
       terminalContainerRef.current;
     const isAtBottom = scrollHeight - scrollTop - clientHeight < 60;
+    if (isAtBottom !== isAutoScrollingRef.current) {
+      setAutoScroll(isAtBottom);
+    }
+  };
+
+  // VirtualList manages its own inner scroll element, so capture scroll events
+  const handleScrollCapture = (e) => {
+    const el = e.target;
+    if (
+      !el ||
+      typeof el.scrollTop !== "number" ||
+      el.closest?.("[data-log-row]")
+    )
+      return;
+    const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     if (isAtBottom !== isAutoScrollingRef.current) {
       setAutoScroll(isAtBottom);
     }
@@ -306,6 +335,125 @@ export default function ServerLogsManager() {
       return true;
     });
   }, [logs, selectedLevel, searchQuery]);
+
+  const shouldVirtualize = filteredLogs.length > VIRTUALIZE_THRESHOLD;
+  filteredLogsLenRef.current = filteredLogs.length;
+  isVirtualizedRef.current = shouldVirtualize;
+
+  // Keep react-window cached row heights in sync when logs or expansions change
+  useEffect(() => {
+    if (shouldVirtualize && virtualListRef.current) {
+      virtualListRef.current.resetAfterIndex(0);
+    }
+  }, [shouldVirtualize, filteredLogs, expandedLogIds]);
+
+  const getLogRowHeight = useCallback(
+    (index) => {
+      const log = filteredLogs[index];
+      if (!log) return 32;
+      const msgLines = Math.max(1, Math.ceil((log.message?.length || 0) / 95));
+      let height = msgLines * 18 + 14;
+      if (expandedLogIds.has(log.id)) {
+        const metaLines = log.meta
+          ? JSON.stringify(log.meta, null, 2).split("\n").length + 2
+          : 0;
+        const detailLines = log.details
+          ? (typeof log.details === "string"
+              ? log.details
+              : JSON.stringify(log.details, null, 2)
+            ).split("\n").length + 2
+          : 0;
+        height += Math.min(360, (metaLines + detailLines) * 16 + 32);
+      }
+      return height;
+    },
+    [filteredLogs, expandedLogIds],
+  );
+
+  // Shared row renderer used by both normal flow (<=200) and VirtualList (>200)
+  const renderLogRow = (log, isVirtualized = false) => {
+    if (!log) return null;
+    const styles = getLevelStyle(log.level, log.source);
+    const isExpanded = expandedLogIds.has(log.id);
+    const hasMetaOrDetails =
+      (log.meta && Object.keys(log.meta).length > 0) || log.details;
+
+    return (
+      <div
+        key={isVirtualized ? undefined : log.id}
+        data-log-row={isVirtualized ? "true" : undefined}
+        className={`${isVirtualized ? "h-full overflow-y-auto mx-2 sm:mx-3 " : ""}group rounded px-2 py-1 transition-colors hover:bg-slate-800/60 border border-transparent ${
+          log.level === "error" ? "bg-red-950/20 hover:border-red-900/40" : ""
+        }`}
+      >
+        <div
+          onClick={() => hasMetaOrDetails && toggleExpand(log.id)}
+          className={`flex items-start gap-2 ${hasMetaOrDetails ? "cursor-pointer" : ""}`}
+        >
+          {/* Timestamp */}
+          <span className="text-slate-500 shrink-0 select-none text-[11px]">
+            {formatTime(log.timestamp)}
+          </span>
+
+          {/* Level Badge */}
+          <span
+            className={`px-1.5 py-0.2 text-[10px] uppercase font-bold rounded shrink-0 ${styles.badge}`}
+          >
+            {log.source === "http" ? "HTTP" : log.level}
+          </span>
+
+          {/* Source tag */}
+          <span className="text-slate-400 shrink-0 text-[11px] opacity-75">
+            [{log.source || "app"}]
+          </span>
+
+          {/* Log Message */}
+          <span className={`flex-1 break-all ${styles.text}`}>
+            {log.message}
+          </span>
+
+          {/* Expand icon if details exist */}
+          {hasMetaOrDetails && (
+            <span className="shrink-0 text-slate-500 group-hover:text-slate-300">
+              {isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </span>
+          )}
+        </div>
+
+        {/* Expanded JSON Inspector */}
+        {isExpanded && hasMetaOrDetails && (
+          <div className="mt-1.5 ml-6 p-2.5 rounded bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 overflow-x-auto space-y-1">
+            {log.meta && (
+              <div>
+                <div className="text-slate-400 font-semibold mb-1 text-[10px] uppercase">
+                  Metadata:
+                </div>
+                <pre className="text-emerald-400 leading-tight">
+                  {JSON.stringify(log.meta, null, 2)}
+                </pre>
+              </div>
+            )}
+            {log.details && (
+              <div>
+                <div className="text-slate-400 font-semibold mb-1 text-[10px] uppercase">
+                  Details / Stack:
+                </div>
+                <pre className="text-amber-300 leading-tight">
+                  {typeof log.details === "string"
+                    ? log.details
+                    : JSON.stringify(log.details, null, 2)}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // Count by level
   const counts = useMemo(() => {
@@ -982,8 +1130,9 @@ export default function ServerLogsManager() {
         {/* Terminal Log Stream Scroll Area — responsive height / fullscreen flex */}
         <div
           ref={terminalContainerRef}
-          onScroll={handleScroll}
-          className={`overflow-y-auto p-2 sm:p-3 font-mono text-[11px] sm:text-xs text-slate-300 space-y-0.5 sm:space-y-1 select-text scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent ${
+          onScroll={shouldVirtualize ? undefined : handleScroll}
+          onScrollCapture={shouldVirtualize ? handleScrollCapture : undefined}
+          className={`${shouldVirtualize ? "overflow-hidden" : "overflow-y-auto p-2 sm:p-3 space-y-0.5 sm:space-y-1"} font-mono text-[11px] sm:text-xs text-slate-300 select-text scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent ${
             isFullscreen
               ? "flex-1 min-h-0"
               : "h-[380px] sm:h-[480px] lg:h-[560px]"
@@ -993,7 +1142,7 @@ export default function ServerLogsManager() {
           }}
         >
           {filteredLogs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-slate-500 space-y-2">
+            <div className="flex flex-col items-center justify-center h-full text-slate-500 space-y-2 p-2 sm:p-3">
               <Terminal className="w-10 h-10 text-slate-600 animate-pulse" />
               <p>
                 No log entries match your current filter or stream is waiting
@@ -1008,92 +1157,20 @@ export default function ServerLogsManager() {
                 </button>
               )}
             </div>
+          ) : shouldVirtualize ? (
+            <div className="h-full w-full">
+              <VirtualList
+                ref={virtualListRef}
+                items={filteredLogs}
+                itemHeight={getLogRowHeight}
+                overscanCount={10}
+                renderItem={(log) => renderLogRow(log, true)}
+              />
+            </div>
           ) : (
-            filteredLogs.map((log) => {
-              const styles = getLevelStyle(log.level, log.source);
-              const isExpanded = expandedLogIds.has(log.id);
-              const hasMetaOrDetails =
-                (log.meta && Object.keys(log.meta).length > 0) || log.details;
-
-              return (
-                <div
-                  key={log.id}
-                  className={`group rounded px-2 py-1 transition-colors hover:bg-slate-800/60 border border-transparent ${
-                    log.level === "error"
-                      ? "bg-red-950/20 hover:border-red-900/40"
-                      : ""
-                  }`}
-                >
-                  <div
-                    onClick={() => hasMetaOrDetails && toggleExpand(log.id)}
-                    className={`flex items-start gap-2 ${hasMetaOrDetails ? "cursor-pointer" : ""}`}
-                  >
-                    {/* Timestamp */}
-                    <span className="text-slate-500 shrink-0 select-none text-[11px]">
-                      {formatTime(log.timestamp)}
-                    </span>
-
-                    {/* Level Badge */}
-                    <span
-                      className={`px-1.5 py-0.2 text-[10px] uppercase font-bold rounded shrink-0 ${styles.badge}`}
-                    >
-                      {log.source === "http" ? "HTTP" : log.level}
-                    </span>
-
-                    {/* Source tag */}
-                    <span className="text-slate-400 shrink-0 text-[11px] opacity-75">
-                      [{log.source || "app"}]
-                    </span>
-
-                    {/* Log Message */}
-                    <span className={`flex-1 break-all ${styles.text}`}>
-                      {log.message}
-                    </span>
-
-                    {/* Expand icon if details exist */}
-                    {hasMetaOrDetails && (
-                      <span className="shrink-0 text-slate-500 group-hover:text-slate-300">
-                        {isExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        )}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Expanded JSON Inspector */}
-                  {isExpanded && hasMetaOrDetails && (
-                    <div className="mt-1.5 ml-6 p-2.5 rounded bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 overflow-x-auto space-y-1">
-                      {log.meta && (
-                        <div>
-                          <div className="text-slate-400 font-semibold mb-1 text-[10px] uppercase">
-                            Metadata:
-                          </div>
-                          <pre className="text-emerald-400 leading-tight">
-                            {JSON.stringify(log.meta, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                      {log.details && (
-                        <div>
-                          <div className="text-slate-400 font-semibold mb-1 text-[10px] uppercase">
-                            Details / Stack:
-                          </div>
-                          <pre className="text-amber-300 leading-tight">
-                            {typeof log.details === "string"
-                              ? log.details
-                              : JSON.stringify(log.details, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })
+            filteredLogs.map((log) => renderLogRow(log, false))
           )}
-          <div ref={terminalEndRef} />
+          {!shouldVirtualize && <div ref={terminalEndRef} />}
         </div>
 
         {/* Bottom bar — bash ~ • 99 logs — full-screen bottom dock */}

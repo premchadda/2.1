@@ -285,33 +285,6 @@ function Home() {
   // triggers zero React re-renders. Previously it re-rendered this entire page
   // 10x/second whenever the cursor moved over it.
 
-  // Prefetch /test-series for instant catalog nav. This used to append the
-  // prefetch link during the first render, competing with the hero's own
-  // critical resources on a cold load; defer it to idle time instead.
-  useEffect(() => {
-    let idleId = null;
-    let timeoutId = null;
-    let link = null;
-    const prefetch = () => {
-      link = document.createElement("link");
-      link.rel = "prefetch";
-      link.href = "/test-series";
-      document.head.appendChild(link);
-    };
-    if (typeof window.requestIdleCallback === "function") {
-      idleId = window.requestIdleCallback(prefetch, { timeout: 3000 });
-    } else {
-      timeoutId = setTimeout(prefetch, 1000);
-    }
-    return () => {
-      if (idleId !== null && window.cancelIdleCallback) {
-        window.cancelIdleCallback(idleId);
-      }
-      if (timeoutId !== null) clearTimeout(timeoutId);
-      link?.remove();
-    };
-  }, []);
-
   const categoryMap = useMemo(() => {
     const map = {};
     examCategories.forEach((cat) => {

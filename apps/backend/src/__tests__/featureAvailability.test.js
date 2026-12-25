@@ -31,6 +31,10 @@ jest.unstable_mockModule("../infrastructure/logger/logger.js", () => ({
   },
 }));
 
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  readQuery: jest.fn(),
+}));
+
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({

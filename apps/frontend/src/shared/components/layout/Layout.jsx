@@ -1,5 +1,5 @@
 import { useLocation, Outlet } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Navbar from "./Navbar";
 import Sidebar from "./Sidebar";
 import LeftSidebar from "./LeftSidebar";
@@ -194,7 +194,21 @@ function Layout() {
          `}
       >
         <PageTransition className="min-h-screen bg-[#F5F7FB] dark:bg-slate-950 dot-matrix-surface">
-          <Outlet />
+          <Suspense
+            fallback={
+              <div
+                className="min-h-[60vh] flex items-center justify-center"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading page content"
+              >
+                <div className="spinner" aria-hidden="true" />
+                <span className="sr-only">Loading...</span>
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </PageTransition>
       </main>
 

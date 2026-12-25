@@ -155,9 +155,6 @@ importers:
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
-      workbox-window:
-        specifier: ^7.4.1
-        version: 7.4.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -213,6 +210,9 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(@vitest/coverage-v8@4.1.12)(happy-dom@20.14.6)(jsdom@27.4.0(supports-color@8.1.1))(vite@6.4.6(@types/node@26.6.12)(jiti@1.21.7)(terser@5.50.0)(yaml@2.9.1))
+      workbox-window:
+        specifier: ^7.4.1
+        version: 7.4.1
     optionalDependencies:
       '@esbuild/linux-x64':
         specifier: ^0.25.12
@@ -461,9 +461,6 @@ importers:
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
-      workbox-window:
-        specifier: ^7.4.1
-        version: 7.4.1
     devDependencies:
       '@anomaly/tear':
         specifier: 0.4.0
@@ -527,7 +524,7 @@ importers:
         version: 8.5.35
       rollup-plugin-visualizer:
         specifier: ^7.3.0
-        version: 7.3.0(rollup@4.71.1)
+        version: 7.3.0(rollup@4.62.5)
       sharp:
         specifier: ^0.35.6
         version: 0.35.6(@types/node@26.6.12)
@@ -546,6 +543,9 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(@vitest/coverage-v8@4.1.12)(happy-dom@20.14.6)(jsdom@27.4.0(supports-color@8.1.1))(vite@6.4.6(@types/node@26.6.12)(jiti@1.21.7)(terser@5.50.0)(yaml@2.9.1))
+      workbox-window:
+        specifier: ^7.4.1
+        version: 7.4.1
     optionalDependencies:
       '@esbuild/linux-x64':
         specifier: ^0.25.12
@@ -12832,14 +12832,14 @@ snapshots:
 
   rfdc@1.4.1: {}
 
-  rollup-plugin-visualizer@7.3.0(rollup@4.71.1):
+  rollup-plugin-visualizer@7.3.0(rollup@4.62.5):
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       open: 11.0.4
       picomatch: 4.0.7
       yargs: 18.2.1
     optionalDependencies:
-      rollup: 4.71.1
+      rollup: 4.62.5
 
   rollup@4.62.5:
     dependencies:

@@ -8,6 +8,7 @@ import {
   Menu,
   RotateCcw,
 } from "lucide-react";
+import ExamCountdown from "./ExamCountdown";
 
 export default function TestTimerHeader({
   test,
@@ -16,7 +17,9 @@ export default function TestTimerHeader({
   testId,
   location,
   navigate,
-  timeLeft,
+  timeLeft = 0,
+  endTimeMs = null,
+  frozenRemainingSec,
   isPaused,
   handleResume,
   handlePause,
@@ -33,6 +36,10 @@ export default function TestTimerHeader({
   reattemptMode = false,
   toggleReattemptMode,
 }) {
+  const effectiveFrozenSec =
+    frozenRemainingSec !== undefined ? frozenRemainingSec : timeLeft;
+  const timerPaused = Boolean(isPaused || showPauseModal);
+
   return (
     <>
       {/* Header */}
@@ -75,14 +82,11 @@ export default function TestTimerHeader({
           <div className="flex items-center justify-end gap-1.5 sm:gap-2 flex-shrink-0">
             {/* Timer + Embedded Pause Button */}
             {!reviewMode && (
-              <div
-                aria-live="polite"
-                aria-atomic="true"
-                className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border font-mono font-bold text-xs sm:text-sm transition-colors shadow-2xs ${
-                  timeLeft < 300
-                    ? "bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 animate-pulse"
-                    : "bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
-                }`}
+              <ExamCountdown
+                endTimeMs={endTimeMs}
+                isPaused={timerPaused}
+                frozenRemainingSec={effectiveFrozenSec}
+                formatTime={formatTime}
               >
                 <button
                   type="button"
@@ -98,10 +102,7 @@ export default function TestTimerHeader({
                   )}
                 </button>
                 <div className="h-3.5 w-px bg-indigo-200 dark:bg-indigo-800" />
-                <span className="tabular-nums tracking-tight font-mono">
-                  {formatTime(timeLeft)}
-                </span>
-              </div>
+              </ExamCountdown>
             )}
 
             {/* Reattempt Mode Toggle Button in Review Mode */}
@@ -206,7 +207,7 @@ export default function TestTimerHeader({
                   Time Remaining
                 </span>
                 <span className="font-bold text-gray-900 dark:text-gray-100">
-                  {formatTime(timeLeft)}
+                  {formatTime(effectiveFrozenSec ?? 0)}
                 </span>
               </div>
               <div className="flex justify-between text-xs">
@@ -243,7 +244,9 @@ TestTimerHeader.propTypes = {
   testId: PropTypes.oneOfType([PropTypes.string, PropTypes.number]),
   location: PropTypes.object.isRequired,
   navigate: PropTypes.func.isRequired,
-  timeLeft: PropTypes.number.isRequired,
+  timeLeft: PropTypes.number,
+  endTimeMs: PropTypes.number,
+  frozenRemainingSec: PropTypes.number,
   isPaused: PropTypes.bool,
   handleResume: PropTypes.func.isRequired,
   handlePause: PropTypes.func.isRequired,

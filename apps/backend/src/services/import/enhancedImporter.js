@@ -167,7 +167,8 @@ export function safeReadWorkbook(XLSX, buffer) {
  * Expects columns: question, option_1, option_2, option_3, option_4, answer, explanation
  */
 export async function parseExcelData(buffer, _filename) {
-  const XLSX = await import("xlsx-js-style");
+  const xlsxMod = await import("xlsx-js-style");
+  const XLSX = xlsxMod.default || xlsxMod;
   const workbook = safeReadWorkbook(XLSX, buffer);
   const sheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
@@ -307,7 +308,8 @@ export function extractQuestionsFromParsedJSON(data) {
  * Returns array of objects keyed by header names.
  */
 export async function parseSpreadsheetBuffer(buffer) {
-  const XLSX = await import("xlsx");
+  const xlsxMod = await import("xlsx-js-style");
+  const XLSX = xlsxMod.default || xlsxMod;
   const workbook = safeReadWorkbook(XLSX, buffer);
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });

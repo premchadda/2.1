@@ -9,40 +9,60 @@ const isPlainObject = (value) => {
   return prototype === Object.prototype || prototype === null;
 };
 
+const STRIPPED_KEYS = new Set([
+  "artifactHash",
+  "artifact_hash",
+  "preparedArtifact",
+  "sourcePlacementOrdinal",
+  "source_placement_ordinal",
+  "content_ordinal",
+  "contentOrdinal",
+  "artifactSnapshot",
+  "publicIdUuid",
+  "public_id_uuid",
+  "_publicId",
+  "_legacyId",
+]);
+
+const shouldStripKey = (key, childValue) =>
+  STRIPPED_KEYS.has(key) ||
+  (key === "publicId" && typeof childValue === "string");
+
 const transformPayload = (value, shouldUsePublicId) => {
   if (Array.isArray(value)) {
-    return value.map((item) => transformPayload(item, shouldUsePublicId));
+    let transformed = null;
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const nextItem = transformPayload(item, shouldUsePublicId);
+      if (nextItem !== item && !transformed) {
+        transformed = value.slice(0, i);
+      }
+      if (transformed) {
+        transformed.push(nextItem);
+      }
+    }
+    return transformed || value;
   }
 
   if (!isPlainObject(value)) {
     return value;
   }
 
-  const transformed = {};
+  const keys = Object.keys(value);
+  let transformed = null;
 
-  for (const [key, childValue] of Object.entries(value)) {
-    if (
-      [
-        "artifactHash",
-        "artifact_hash",
-        "preparedArtifact",
-        "sourcePlacementOrdinal",
-        "source_placement_ordinal",
-        "content_ordinal",
-        "contentOrdinal",
-        "artifactSnapshot",
-      ].includes(key)
-    )
-      continue;
-    if (key === "publicIdUuid" || key === "public_id_uuid") {
-      continue;
-    }
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const childValue = value[key];
 
-    if (key === "publicId" && typeof childValue === "string") {
-      continue;
-    }
-
-    if (key === "_publicId" || key === "_legacyId") {
+    if (shouldStripKey(key, childValue)) {
+      if (!transformed) {
+        transformed = {};
+        for (let j = 0; j < i; j++) {
+          const prevKey = keys[j];
+          transformed[prevKey] = value[prevKey];
+        }
+      }
       continue;
     }
 
@@ -54,7 +74,17 @@ const transformPayload = (value, shouldUsePublicId) => {
     }
     */
 
-    transformed[key] = transformPayload(childValue, shouldUsePublicId);
+    const nextValue = transformPayload(childValue, shouldUsePublicId);
+    if (nextValue !== childValue && !transformed) {
+      transformed = {};
+      for (let j = 0; j < i; j++) {
+        const prevKey = keys[j];
+        transformed[prevKey] = value[prevKey];
+      }
+    }
+    if (transformed) {
+      transformed[key] = nextValue;
+    }
   }
 
   if (
@@ -62,10 +92,13 @@ const transformPayload = (value, shouldUsePublicId) => {
     typeof value.publicId === "string" &&
     value.publicId.trim()
   ) {
+    if (!transformed) {
+      transformed = { ...value };
+    }
     transformed.id = value.publicId;
   }
 
-  return transformed;
+  return transformed || value;
 };
 
 export function publicIdResponseMiddleware(req, res, next) {

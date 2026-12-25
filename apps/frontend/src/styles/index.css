@@ -137,9 +137,12 @@ img, video {
 section, article, main, aside, header, footer, div {
     max-width: 100%;
 }
-img, video, iframe, canvas, svg {
+svg {
     max-width: 100%;
     height: auto;
+}
+iframe, canvas {
+    max-width: 100%;
 }
 pre, code {
     white-space: pre-wrap;

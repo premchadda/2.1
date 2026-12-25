@@ -39,6 +39,10 @@ import { toast } from "react-hot-toast";
 import SearchInput from "../../../shared/components/ui/SearchInput";
 import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 import { copyToClipboard } from "../../../shared/utils/clipboard";
+import VirtualList from "../../../shared/components/VirtualList";
+
+const VIRTUALIZE_THRESHOLD = 50;
+const REALTIME_ROW_HEIGHT = 56;
 
 const TYPE_COLORS = {
   test: "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 border-blue-200 dark:border-blue-800",
@@ -953,6 +957,162 @@ export default function LeaderboardResultsUnified() {
                 <p className="text-xs text-gray-400 mt-1">
                   Live rankings populate automatically as students submit tests.
                 </p>
+              </div>
+            ) : filteredRealtimeRankings.length > VIRTUALIZE_THRESHOLD ? (
+              <div className="overflow-x-auto">
+                <div
+                  className="min-w-[780px] text-left text-xs"
+                  role="table"
+                  aria-label="Live leaderboard rankings"
+                >
+                  <div
+                    role="rowgroup"
+                    className="bg-gray-50/75 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 text-[10px] font-bold uppercase text-gray-400"
+                  >
+                    <div
+                      role="row"
+                      className="grid grid-cols-[72px_minmax(220px,1.6fr)_96px_100px_88px_104px_104px] items-center"
+                    >
+                      <div role="columnheader" className="px-4 py-3">
+                        Rank
+                      </div>
+                      <div role="columnheader" className="px-4 py-3">
+                        Candidate
+                      </div>
+                      <div role="columnheader" className="px-4 py-3 text-right">
+                        Best Score
+                      </div>
+                      <div role="columnheader" className="px-4 py-3 text-right">
+                        Time Spent
+                      </div>
+                      <div role="columnheader" className="px-4 py-3 text-right">
+                        Attempts
+                      </div>
+                      <div role="columnheader" className="px-4 py-3 text-right">
+                        Percentile
+                      </div>
+                      <div role="columnheader" className="px-4 py-3 text-right">
+                        Submitted
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    role="rowgroup"
+                    style={{
+                      height: Math.min(
+                        filteredRealtimeRankings.length * REALTIME_ROW_HEIGHT,
+                        600,
+                      ),
+                    }}
+                  >
+                    <VirtualList
+                      items={filteredRealtimeRankings}
+                      itemHeight={REALTIME_ROW_HEIGHT}
+                      overscanCount={6}
+                      renderItem={(entry, index) => (
+                        <div
+                          key={entry.userId || index}
+                          role="row"
+                          onClick={() => setInspectingUser(entry)}
+                          className={`h-full grid grid-cols-[72px_minmax(220px,1.6fr)_96px_100px_88px_104px_104px] items-center border-b border-gray-100 dark:border-gray-800 font-medium hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors ${
+                            index === 0
+                              ? "bg-amber-50/20 dark:bg-amber-950/10"
+                              : ""
+                          }`}
+                        >
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap"
+                          >
+                            <span
+                              className={`inline-flex items-center justify-center font-black ${
+                                index === 0
+                                  ? "text-amber-500 text-sm"
+                                  : index === 1
+                                    ? "text-slate-400 text-sm"
+                                    : index === 2
+                                      ? "text-amber-700 text-sm"
+                                      : "text-gray-500 dark:text-gray-400 text-xs"
+                              }`}
+                            >
+                              {index === 0
+                                ? "🥇 #1"
+                                : index === 1
+                                  ? "🥈 #2"
+                                  : index === 2
+                                    ? "🥉 #3"
+                                    : `#${index + 1}`}
+                            </span>
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap min-w-0"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-500 to-purple-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                                {(entry.userName || "U")
+                                  .charAt(0)
+                                  .toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-bold text-gray-900 dark:text-white truncate">
+                                  {entry.userName || `User #${entry.userId}`}
+                                </p>
+                                <p className="text-[10px] text-gray-400 truncate">
+                                  {entry.userEmail || ""}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap text-right font-black text-gray-900 dark:text-white"
+                          >
+                            {entry.score ?? "—"}
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap text-right font-mono text-gray-600 dark:text-gray-300"
+                          >
+                            {formatTimeSpent(entry.timeSpent)}
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap text-right text-gray-600 dark:text-gray-400"
+                          >
+                            <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-800 rounded-md font-bold text-[10px]">
+                              {entry.totalAttempts || 1}x
+                            </span>
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap text-right"
+                          >
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                              {entry.percentile}%ile
+                            </span>
+                          </div>
+
+                          <div
+                            role="cell"
+                            className="px-4 py-3 whitespace-nowrap text-right text-[10px] text-gray-400"
+                          >
+                            {entry.lastAttempt
+                              ? new Date(entry.lastAttempt).toLocaleDateString(
+                                  "en-IN",
+                                )
+                              : "—"}
+                          </div>
+                        </div>
+                      )}
+                    />
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="overflow-x-auto">

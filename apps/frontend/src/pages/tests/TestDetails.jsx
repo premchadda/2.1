@@ -1032,6 +1032,7 @@ function TestDetailsContent() {
         let seriesData = null;
         let lookupId = seriesId;
         let allSeries = [];
+        let prefetchedRelated = null;
 
         if (isMyView || !lookupId || lookupId === "my") {
           // Resolve series for 'my' route or examSlug
@@ -1092,6 +1093,10 @@ function TestDetailsContent() {
             ? matched.slug || matched._id || matched.id
             : lookupId;
         } else {
+          prefetchedRelated = getTestSeries().then(
+            (data) => ({ data }),
+            (error) => ({ error }),
+          );
           seriesData = await getTestSeriesById(lookupId);
         }
 
@@ -1109,7 +1114,12 @@ function TestDetailsContent() {
         const catalog = Promise.all([getTestsBySeriesId(sid), categoriesReady]);
         const relatedRequest = allSeries.length
           ? Promise.resolve(allSeries)
-          : getTestSeries();
+          : prefetchedRelated
+            ? prefetchedRelated.then((res) => {
+                if (res.error) throw res.error;
+                return res.data;
+              })
+            : getTestSeries();
         void loadOptional(
           relatedRequest,
           (relatedSeries) => {

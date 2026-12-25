@@ -346,19 +346,39 @@ async function readPrivate(id) {
   return data;
 }
 
+const MAX_S3_CLIENTS = 8;
+const s3ClientCache = new Map();
+
 async function getS3Client() {
+  const endpoint = process.env.S3_ENDPOINT || "";
+  const region = process.env.AWS_REGION || "auto";
+  const forcePathStyle = false;
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID || "";
+  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${accessKeyId}`;
+  const cached = s3ClientCache.get(cacheKey);
+  if (cached) return cached;
+
   const { S3Client } = await import("@aws-sdk/client-s3");
+  const existing = s3ClientCache.get(cacheKey);
+  if (existing) return existing;
+
   const clientConfig = {
-    region: process.env.AWS_REGION || "auto",
+    region,
     credentials: {
       accessKeyId: process.env.AWS_ACCESS_KEY_ID,
       secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
     },
   };
-  if (process.env.S3_ENDPOINT) {
-    clientConfig.endpoint = process.env.S3_ENDPOINT;
+  if (endpoint) {
+    clientConfig.endpoint = endpoint;
   }
-  return new S3Client(clientConfig);
+  const client = new S3Client(clientConfig);
+  if (s3ClientCache.size >= MAX_S3_CLIENTS) {
+    const oldestKey = s3ClientCache.keys().next().value;
+    s3ClientCache.delete(oldestKey);
+  }
+  s3ClientCache.set(cacheKey, client);
+  return client;
 }
 
 async function saveTestContent(testId, content) {

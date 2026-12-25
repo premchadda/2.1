@@ -625,7 +625,17 @@ export class IndexedDBAttemptVault {
       try {
         const tx = this.db.transaction("syncQueue", "readonly");
         const store = tx.objectStore("syncQueue");
-        const req = store.getAll();
+        const hasAttemptIndex =
+          Boolean(attemptId) && store.indexNames?.contains("attemptId");
+        const req = hasAttemptIndex
+          ? store
+              .index("attemptId")
+              .getAll(
+                typeof IDBKeyRange !== "undefined"
+                  ? IDBKeyRange.only(String(attemptId))
+                  : String(attemptId),
+              )
+          : store.getAll();
         req.onsuccess = () => {
           const all = req.result || [];
           resolve(

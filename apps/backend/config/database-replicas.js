@@ -234,8 +234,17 @@ const queryWithIdentity = (pool, rawQuery, args) => {
     return rawQuery(...args);
   }
   // Dedicated client + transaction so SET LOCAL cannot leak across requests.
+  // Wire floor in pg@8.23.1 (default pipeline=false) is 4 sequential RTTs:
+  // BEGIN -> parameterized IDENTITY_GUC_SQL -> query -> COMMIT.
+  // - Extended protocol forbids multi-statement prepared queries (SQLSTATE 42601).
+  // - Simple multi-statement cannot safely bind DB_ENCRYPTION_KEY (app.pgcrypto_key).
+  // - Queuing without await still sends 1 query per ReadyForQuery (0 RTT saved).
+  // - Enabling client.pipeline is unsafe on Supavisor transaction pooling and
+  //   changes abort/error semantics (pipelined COMMIT silently becomes ROLLBACK).
+  // - Skipping COMMIT is invalid: set_config(..., true) requires a transaction.
   return (async () => {
     const client = await pool.connect();
+    let releaseErr;
     try {
       await client.query("BEGIN");
       let result;
@@ -250,15 +259,18 @@ const queryWithIdentity = (pool, rawQuery, args) => {
       } catch (err) {
         try {
           await client.query("ROLLBACK");
-        } catch {
-          // Connection already broken; release() below still runs.
+        } catch (rollbackErr) {
+          // Connection broken or left in aborted tx; evict it from the pool
+          // without masking the original error.
+          releaseErr = rollbackErr;
         }
         throw err;
       }
       await client.query("COMMIT");
       return result;
     } finally {
-      client.release();
+      if (releaseErr) client.release(releaseErr);
+      else client.release();
     }
   })();
 };
@@ -283,7 +295,11 @@ const wrapClientForIdentity = (client) => {
       try {
         await applyIdentityGucs(client);
       } catch (err) {
-        await rawQuery("ROLLBACK");
+        try {
+          await rawQuery("ROLLBACK");
+        } catch {
+          // Preserve the original identity setup error if connection dropped.
+        }
         throw err;
       }
       return res;

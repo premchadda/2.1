@@ -11,11 +11,16 @@ import express from "express";
 import http from "http";
 
 const mockQuery = jest.fn();
+const mockReadQuery = jest.fn();
 const mockSessionQuery = jest.fn();
 const mockRelease = jest.fn();
 const mockFindById = jest.fn();
 const mockFind = jest.fn();
 let authUser = null;
+
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  readQuery: (...args) => mockReadQuery(...args),
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -96,6 +101,7 @@ describe("GET /api/videos/:id Pro entitlement", () => {
     jest.clearAllMocks();
     authUser = null;
     mockQuery.mockResolvedValue({ rows: [proVideoRow] });
+    mockReadQuery.mockResolvedValue({ rows: [proVideoRow] });
   });
 
   const getVideo = (id = 7) => fetch(`${baseUrl}/${id}`);
@@ -140,7 +146,7 @@ describe("GET /api/videos/:id Pro entitlement", () => {
   });
 
   it("keeps free videos playable for guests", async () => {
-    mockQuery.mockResolvedValue({ rows: [freeVideoRow] });
+    mockReadQuery.mockResolvedValue({ rows: [freeVideoRow] });
     const res = await getVideo(8);
     const body = await res.json();
     expect(body.data.isPro).toBe(false);
@@ -288,7 +294,7 @@ describe("GET /api/videos/:id Pro entitlement", () => {
   });
 
   it("returns 404 for inactive videos", async () => {
-    mockQuery.mockResolvedValue({
+    mockReadQuery.mockResolvedValue({
       rows: [{ ...proVideoRow, is_active: false }],
     });
     const res = await getVideo();

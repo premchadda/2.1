@@ -445,7 +445,7 @@
 }
 
 .animate-spin-slow {
-    animation: spinSlow 3s linear infinite;
+    animation: spinSlow 30s linear infinite;
 }
 
 /* ----- Wave Animation for Buttons ----- */
@@ -790,7 +790,18 @@
     .pwa-sparkle,
     .pwa-glow,
     .pwa-overlay-enter,
-    .pwa-bar {
+    .pwa-bar,
+    .animate-shine,
+    .animate-shine::after,
+    .animate-morph,
+    .animate-float,
+    .animate-bounce-subtle,
+    .animate-pulse,
+    .animate-marquee-left,
+    .animate-pulse-ring,
+    .animate-spin-slow,
+    .animate-attention,
+    .spinner {
         animation: none !important;
     }
 }

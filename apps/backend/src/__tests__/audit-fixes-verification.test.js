@@ -16,6 +16,10 @@ const mockUpdateById = jest.fn();
 const mockFind = jest.fn();
 const mockInsertOne = jest.fn();
 
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  readQuery: (...args) => mockQuery(...args),
+}));
+
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({

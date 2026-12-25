@@ -90,6 +90,32 @@ const configureResilientProxy = (proxy) => {
   });
 };
 
+function stripLegacyKatexFonts() {
+  const legacyFontFile = /(?:^|\/)KaTeX_[^/]+\.(?:woff|ttf)$/;
+  const legacyFontSrc =
+    /,\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g;
+  return {
+    name: "strip-legacy-katex-fonts",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      for (const [fileName, asset] of Object.entries(bundle)) {
+        if (asset.type === "asset" && legacyFontFile.test(fileName)) {
+          delete bundle[fileName];
+          continue;
+        }
+        if (
+          asset.type === "asset" &&
+          fileName.endsWith(".css") &&
+          typeof asset.source === "string" &&
+          asset.source.includes("KaTeX_")
+        ) {
+          asset.source = asset.source.replace(legacyFontSrc, "");
+        }
+      }
+    },
+  };
+}
+
 function suppressProxyErrors() {
   return {
     name: "suppress-proxy-errors",
@@ -154,6 +180,7 @@ export default defineConfig(({ mode }) => {
     define: { "import.meta.env.VITE_SITE_URL": JSON.stringify(siteOrigin) },
     plugins: [
       discoveryAssetsPlugin(siteOrigin),
+      stripLegacyKatexFonts(),
       suppressProxyErrors(),
       react(),
       ...(mode === "analyze"
@@ -164,7 +191,10 @@ export default defineConfig(({ mode }) => {
         registerType: "prompt",
         // Native registration and update prompts are owned by usePwaUpdate.js.
         injectRegister: null,
-        includeAssets: ["favicon.svg"],
+        // Icons are already precached once via workbox.globPatterns below;
+        // disabling plugin-added entries avoids duplicate SW precache URLs.
+        includeAssets: [],
+        includeManifestIcons: false,
         manifest: {
           id: "/",
           name: "Trstprep - Exam Prep Platform",

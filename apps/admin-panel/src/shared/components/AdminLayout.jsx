@@ -1045,18 +1045,30 @@ export default function AdminLayout() {
               })}
             </nav>
           )}
-          <PageTransition key={`${location.pathname}-${refreshKey}`}>
-            <Outlet
-              key={refreshKey}
-              context={{
-                refreshKey,
-                isRefreshing,
-                isContentBuilder: workspaceMode === CONTENT_BUILDER,
-                canViewItem,
-                triggerRefresh: handlePageRefresh,
-              }}
-            />
-          </PageTransition>
+          <Suspense
+            fallback={
+              <div
+                className="flex items-center justify-center min-h-[50vh] p-6"
+                role="status"
+                aria-label="Loading page"
+              >
+                <div className="w-8 h-8 rounded-full border-2 border-indigo-200 dark:border-indigo-900 border-t-indigo-600 dark:border-t-indigo-400 animate-spin" />
+              </div>
+            }
+          >
+            <PageTransition key={`${location.pathname}-${refreshKey}`}>
+              <Outlet
+                key={refreshKey}
+                context={{
+                  refreshKey,
+                  isRefreshing,
+                  isContentBuilder: workspaceMode === CONTENT_BUILDER,
+                  canViewItem,
+                  triggerRefresh: handlePageRefresh,
+                }}
+              />
+            </PageTransition>
+          </Suspense>
         </main>
       </div>
 

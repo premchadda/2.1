@@ -25,7 +25,7 @@
       "destination": "/security.txt"
     },
     {
-      "source": "/((?!assets(?:/|$)|icons(?:/|$)|api(?:/|$)|socket\\.io(?:/|$)|uploads(?:/|$)|storage(?:/|$)|\\.well-known(?:/|$)|sw\\.js$|registerSW\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|favicon\\.svg$|robots\\.txt$|sitemap\\.xml$|security\\.txt$).*)",
+      "source": "/((?!assets(?:/|$)|icons(?:/|$)|api(?:/|$)|socket\\.io(?:/|$)|uploads(?:/|$)|storage(?:/|$)|\\.well-known(?:/|$)|sw\\.js$|registerSW\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|favicon\\.svg$|og-image\\.png$|robots\\.txt$|sitemap\\.xml$|security\\.txt$).*)",
       "destination": "/index.html"
     }
   ],
@@ -101,7 +101,7 @@
         },
         {
           "key": "Cross-Origin-Opener-Policy",
-          "value": "same-origin"
+          "value": "same-origin-allow-popups"
         },
         {
           "key": "Cross-Origin-Resource-Policy",
@@ -113,7 +113,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'sha256-E6k8tAxtjrEhhqj5FXTavcRgKwkT/8ApBrXBuP+NFww=' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://trstprep-v-1.onrender.com https://ylcvaxqsxqygafkpmrtf.supabase.co/storage/v1/object/public/ https://lh3.googleusercontent.com https://images.unsplash.com https://*.ytimg.com; connect-src 'self' https://trstprep-v-1.onrender.com wss://trstprep-v-1.onrender.com https://api.razorpay.com https://accounts.google.com; object-src 'none'; frame-src 'self' https://accounts.google.com https://api.razorpay.com https://*.youtube.com https://*.youtube-nocookie.com https://drive.google.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self';"
+          "value": "default-src 'self'; script-src 'self' 'sha256-CChjx9HdM3gET/BkP/O6Wt7faGJX1bhSAZrGCesXNpE=' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://trstprep-v-1.onrender.com https://ylcvaxqsxqygafkpmrtf.supabase.co/storage/v1/object/public/ https://lh3.googleusercontent.com https://images.unsplash.com https://*.ytimg.com; connect-src 'self' https://trstprep-v-1.onrender.com wss://trstprep-v-1.onrender.com https://api.razorpay.com https://accounts.google.com; object-src 'none'; frame-src 'self' https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com https://*.youtube.com https://*.youtube-nocookie.com https://drive.google.com; frame-ancestors 'none'; form-action 'self'; base-uri 'self';"
         }
       ]
     }

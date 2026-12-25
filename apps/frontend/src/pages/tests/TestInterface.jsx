@@ -592,18 +592,28 @@ function TestInterfaceContent() {
     }
     return new Set([0]);
   });
-  const [timeLeft, setTimeLeft] = useState(() => {
+  const initialTimeLeftRef = useRef(null);
+  if (initialTimeLeftRef.current === null) {
     if (!reviewMode && preloadedTest?.duration) {
-      if (preloadedAttemptData?.timeSpent > 0) {
-        return Math.max(
-          0,
-          (preloadedTest.duration || 60) * 60 - preloadedAttemptData.timeSpent,
-        );
-      }
-      return (Number(preloadedTest.duration) || 60) * 60;
+      initialTimeLeftRef.current =
+        preloadedAttemptData?.timeSpent > 0
+          ? Math.max(
+              0,
+              (preloadedTest.duration || 60) * 60 -
+                preloadedAttemptData.timeSpent,
+            )
+          : (Number(preloadedTest.duration) || 60) * 60;
+    } else {
+      initialTimeLeftRef.current = 0;
     }
-    return 0;
-  });
+  }
+  const [frozenTimeLeft, setFrozenTimeLeft] = useState(
+    () => initialTimeLeftRef.current,
+  );
+  const [timerEndTimeMs, setTimerEndTimeMs] = useState(null);
+  const [isTimeExpired, setIsTimeExpired] = useState(false);
+  const [sectionClockTick, setSectionClockTick] = useState(0);
+  const timeLeftRef = useRef(initialTimeLeftRef.current);
   const [showPalette, setShowPalette] = useState(false);
   const [reviewFilter, setReviewFilter] = useState(() =>
     normalizeInitialReviewFilter(selectedReview.initialFilter),
@@ -1168,7 +1178,10 @@ function TestInterfaceContent() {
             setVisitedQuestions(
               new Set(finalQuestions.map((_, index) => index)),
             );
-            setTimeLeft(0);
+            timeLeftRef.current = 0;
+            setFrozenTimeLeft(0);
+            setTimerEndTimeMs(null);
+            setIsTimeExpired(false);
             questionStartTimeRef.current = null;
             return;
           }
@@ -1267,7 +1280,9 @@ function TestInterfaceContent() {
           if (finalQuestions.length === 0) {
             throw new Error("No questions found for this attempt");
           }
-          setTimeLeft((testData.duration || 60) * 60);
+          const initialTestSec = (testData.duration || 60) * 60;
+          timeLeftRef.current = initialTestSec;
+          setFrozenTimeLeft(initialTestSec);
 
           const {
             sectionalTimerEnabled: useSectionalTimer,
@@ -1347,7 +1362,10 @@ function TestInterfaceContent() {
             endTimeRef.current = Date.now() + remainingFromEndMs;
             pausedRemainingMsRef.current = remainingFromEndMs;
             serverDeadlineAnchoredRef.current = true;
-            setTimeLeft(Math.ceil(remainingFromEndMs / 1000));
+            const remainingSec = Math.ceil(remainingFromEndMs / 1000);
+            timeLeftRef.current = remainingSec;
+            setFrozenTimeLeft(remainingSec);
+            setIsTimeExpired(remainingFromEndMs <= 0);
           } else if (attemptData.timeSpent > 0) {
             const calculatedLeft = Math.max(
               0,
@@ -1357,7 +1375,9 @@ function TestInterfaceContent() {
             endTimeRef.current = Date.now() + calculatedLeft * 1000;
             pausedRemainingMsRef.current = calculatedLeft * 1000;
             serverDeadlineAnchoredRef.current = true;
-            setTimeLeft(calculatedLeft);
+            timeLeftRef.current = calculatedLeft;
+            setFrozenTimeLeft(calculatedLeft);
+            setIsTimeExpired(calculatedLeft <= 0);
           }
           const serverAnswers = {};
           const validIndex = (index) =>
@@ -1579,41 +1599,84 @@ function TestInterfaceContent() {
   ]);
 
   // Timer
-  // Uses an absolute deadline so background tab throttling / coalescing
-  // never causes the countdown to drift longer than the configured duration.
-  // timeLeft is derived from Date.now() each tick rather than decrementing
-  // a mutable counter, so it stays accurate even when the tab is hidden.
+  // Uses an absolute deadline anchored in endTimeRef so background tab
+  // throttling never causes drift. The 1 Hz display tick lives inside the
+  // memoized <ExamCountdown> leaf; this root effect only arms a single-shot
+  // setTimeout for exact expiry (no 1 Hz root re-renders!).
   const endTimeRef = useRef(Date.now() + (test?.duration || 60) * 60 * 1000);
+
+  const getRemainingSeconds = useCallback(() => {
+    if (reviewMode) return 0;
+    if (pausedRemainingMsRef.current != null) {
+      return Math.max(0, Math.ceil(pausedRemainingMsRef.current / 1000));
+    }
+    if (endTimeRef.current > 0) {
+      const sec = Math.max(
+        0,
+        Math.ceil((endTimeRef.current - Date.now()) / 1000),
+      );
+      timeLeftRef.current = sec;
+      return sec;
+    }
+    return Math.max(0, timeLeftRef.current || 0);
+  }, [reviewMode]);
 
   useEffect(() => {
     if (reviewMode || loading || !test || isPaused || showPauseModal) return;
 
     // Only a real pause suspends the timer; preserve server-anchored deadline
-    // and exact remaining milliseconds instead of overwriting from integer timeLeft.
+    // and exact remaining milliseconds instead of overwriting from integer seconds.
     if (pausedRemainingMsRef.current != null) {
       endTimeRef.current = Date.now() + pausedRemainingMsRef.current;
       pausedRemainingMsRef.current = null;
     } else if (!serverDeadlineAnchoredRef.current) {
-      endTimeRef.current = Date.now() + timeLeft * 1000;
+      endTimeRef.current = Date.now() + Math.max(0, timeLeftRef.current) * 1000;
       serverDeadlineAnchoredRef.current = true;
     }
 
-    const tick = () => {
+    setTimerEndTimeMs(endTimeRef.current);
+
+    const MAX_TIMEOUT_MS = 2_147_483_647;
+    let expiryTimerId = null;
+
+    const scheduleExpiry = () => {
+      if (expiryTimerId) {
+        clearTimeout(expiryTimerId);
+        expiryTimerId = null;
+      }
       const remaining = Math.max(0, endTimeRef.current - Date.now());
-      setTimeLeft(Math.ceil(remaining / 1000));
+      timeLeftRef.current = Math.ceil(remaining / 1000);
+      if (remaining <= 0) {
+        setFrozenTimeLeft(0);
+        setIsTimeExpired(true);
+        return;
+      }
+      setIsTimeExpired(false);
+      expiryTimerId = setTimeout(
+        scheduleExpiry,
+        Math.min(remaining, MAX_TIMEOUT_MS),
+      );
     };
 
-    tick(); // initial render
-    const interval = setInterval(tick, 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        scheduleExpiry();
+      }
+    };
 
-    return () => clearInterval(interval);
+    scheduleExpiry();
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      if (expiryTimerId) clearTimeout(expiryTimerId);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [reviewMode, loading, test, isPaused, showPauseModal]);
 
-  // Auto-submit once the clock hits zero (cheap guard effect; runs on each tick
-  // but does no work unless time has actually elapsed).
+  // Auto-submit once the deadline hits zero.
   useEffect(() => {
     if (
-      timeLeft <= 0 &&
+      isTimeExpired &&
       !reviewMode &&
       !loading &&
       test &&
@@ -1627,7 +1690,7 @@ function TestInterfaceContent() {
       handleSubmit();
     }
   }, [
-    timeLeft,
+    isTimeExpired,
     reviewMode,
     loading,
     test,
@@ -1637,6 +1700,31 @@ function TestInterfaceContent() {
     isSubmitting,
     handleSubmit,
   ]);
+
+  // Tick only when sectional timers are active so SectionTabs badges and
+  // section-expiry transitions stay live without adding 1 Hz renders to
+  // standard mock tests.
+  const hasActiveSectionTimers =
+    !reviewMode &&
+    !loading &&
+    Boolean(test) &&
+    !isPaused &&
+    !showPauseModal &&
+    !showSubmitSummary &&
+    !isSubmitting &&
+    (Boolean(test?.sectionalTimerEnabled) ||
+      Object.keys(test?.sectionTimeLimits || {}).length > 0 ||
+      serverSectionsRef.current.some(
+        (s) => s?.key && s.key !== "overall" && s.expiresLocallyAt !== null,
+      ));
+
+  useEffect(() => {
+    if (!hasActiveSectionTimers) return;
+    const interval = setInterval(() => {
+      setSectionClockTick((tick) => tick + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [hasActiveSectionTimers]);
 
   // Monitor section time limits (via ref so dependencies stay complete without TDZ)
   const sectionMonitorHandlersRef = useRef({});
@@ -1693,7 +1781,8 @@ function TestInterfaceContent() {
       }
     }
   }, [
-    timeLeft,
+    sectionClockTick,
+    isTimeExpired,
     currentSection,
     sections,
     allowBackwardNavigation,
@@ -1723,7 +1812,7 @@ function TestInterfaceContent() {
     autosaveStateRef.current = {
       answers,
       markedForReview,
-      timeLeft,
+      getRemainingSeconds,
       test,
       questions,
       testId,
@@ -1774,7 +1863,10 @@ function TestInterfaceContent() {
         ),
         timeSpent: Math.max(
           0,
-          (state.test.duration || 60) * 60 - state.timeLeft,
+          (state.test.duration || 60) * 60 -
+            (state.getRemainingSeconds
+              ? state.getRemainingSeconds()
+              : timeLeftRef.current),
         ),
         markedForReview: snapshot.markedForReview,
         currentSection: state.currentSection,
@@ -1896,7 +1988,7 @@ function TestInterfaceContent() {
     !reviewMode &&
     !!attemptId &&
     !isSubmitting &&
-    timeLeft > 0 &&
+    !isTimeExpired &&
     !loading &&
     !isPaused;
   useEffect(() => {
@@ -1907,10 +1999,6 @@ function TestInterfaceContent() {
     const interval = setInterval(autosave, 30000);
     const handleVisibility = () => {
       if (document.visibilityState === "hidden") autosave();
-      else if (endTimeRef.current)
-        setTimeLeft(
-          Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000)),
-        );
     };
     const handleBeforeUnload = () => {
       try {
@@ -2062,22 +2150,24 @@ function TestInterfaceContent() {
             entry.timeSpent > 0 || entry.visits > 0 || idx === currentQuestion,
         );
 
+      const currentRemainingSec = getRemainingSeconds();
       await apiClient.post("/api/attempt/pause", {
         attemptId,
-        remainingTime: timeLeft,
+        remainingTime: currentRemainingSec,
         currentQuestionIndex: currentQuestion,
         questionTimers: allQuestionTimers,
         sectionTimers: computeSectionTimers(),
       });
 
-      pausedRemainingMsRef.current = Math.max(
-        0,
-        endTimeRef.current - Date.now(),
-      );
+      const frozenMs = Math.max(0, endTimeRef.current - Date.now());
+      const frozenSec = Math.ceil(frozenMs / 1000);
+      pausedRemainingMsRef.current = frozenMs;
+      timeLeftRef.current = frozenSec;
+      setFrozenTimeLeft(frozenSec);
       questionStartTimeRef.current = null;
       setIsPaused(true);
       setShowPauseModal(true);
-      await logAntiCheatEvent("pause", { timeLeft });
+      await logAntiCheatEvent("pause", { timeLeft: frozenSec });
     } catch (err) {
       toast.error(
         err?.details?.message ||
@@ -2089,7 +2179,7 @@ function TestInterfaceContent() {
     reviewMode,
     attemptId,
     showSubmitSummary,
-    timeLeft,
+    getRemainingSeconds,
     currentQuestion,
     questions,
     questionTimers,
@@ -2137,8 +2227,10 @@ function TestInterfaceContent() {
         Number(data.remainingTime) >= 0
       ) {
         const restoredRemaining = Math.max(0, Number(data.remainingTime));
-        setTimeLeft(restoredRemaining);
         pausedRemainingMsRef.current = restoredRemaining * 1000;
+        timeLeftRef.current = restoredRemaining;
+        setFrozenTimeLeft(restoredRemaining);
+        setIsTimeExpired(restoredRemaining <= 0);
       }
 
       // Reset the start time reference BEFORE computing section timers,
@@ -2218,16 +2310,11 @@ function TestInterfaceContent() {
 
   // Refs to share active state values dynamically with the Telemetry singleton without triggering re-renders
   const currentQuestionRef = useRef(currentQuestion);
-  const timeLeftRef = useRef(timeLeft);
   const questionsRef = useRef(questions);
 
   useEffect(() => {
     currentQuestionRef.current = currentQuestion;
   }, [currentQuestion]);
-
-  useEffect(() => {
-    timeLeftRef.current = timeLeft;
-  }, [timeLeft]);
 
   useEffect(() => {
     questionsRef.current = questions;
@@ -2246,7 +2333,7 @@ function TestInterfaceContent() {
         const qList = questionsRef.current;
         return qList[qIdx]?.id || qList[qIdx]?._id || null;
       },
-      getTimeLeft: () => timeLeftRef.current,
+      getTimeLeft: () => getRemainingSeconds(),
       onViolation: (type, e) => {
         if (type === "tab_switch") {
           tabSwitchCountRef.current += 1;
@@ -2905,7 +2992,7 @@ function TestInterfaceContent() {
             0,
             Math.ceil((authoritative.expiresLocallyAt - Date.now()) / 1000),
           ),
-          Math.max(0, timeLeft),
+          getRemainingSeconds(),
         );
       }
     }
@@ -2916,7 +3003,7 @@ function TestInterfaceContent() {
       spentMs += Math.max(0, Date.now() - questionStartTimeRef.current);
     }
     const remaining = Math.max(0, limit - Math.floor(spentMs / 1000));
-    return Math.min(remaining, Math.max(0, timeLeft));
+    return Math.min(remaining, getRemainingSeconds());
   };
 
   const getSectionTimeColor = (remaining) => {
@@ -3086,13 +3173,13 @@ function TestInterfaceContent() {
   async function handleSubmit() {
     if (submitGuardRef.current) return;
     if (autosaveSessionRef.current?.conflict) {
-      const message =
-        timeLeft === 0
-          ? "Time expired, but a save conflict prevented auto-submit. Reload the test to resolve it."
-          : "Reload the test before submitting so you don't overwrite a newer save.";
+      const expiredNow = isTimeExpired || getRemainingSeconds() <= 0;
+      const message = expiredNow
+        ? "Time expired, but a save conflict prevented auto-submit. Reload the test to resolve it."
+        : "Reload the test before submitting so you don't overwrite a newer save.";
       setSubmitFailure({ message, diagnostic: "Save conflict" });
       toast.error(message);
-      if (timeLeft <= 0) setAutoSubmitFailed(true);
+      if (expiredNow) setAutoSubmitFailed(true);
       return;
     }
     submitGuardRef.current = true;
@@ -3773,7 +3860,9 @@ function TestInterfaceContent() {
           testId={testId}
           location={location}
           navigate={navigate}
-          timeLeft={timeLeft}
+          timeLeft={frozenTimeLeft}
+          endTimeMs={timerEndTimeMs}
+          frozenRemainingSec={frozenTimeLeft}
           isPaused={isPaused}
           handleResume={handleResume}
           handlePause={handlePause}
@@ -3794,7 +3883,7 @@ function TestInterfaceContent() {
         {/* Main Question Area */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-gray-50 dark:bg-gray-900">
           {!reviewMode &&
-            timeLeft <= 0 &&
+            isTimeExpired &&
             autoSubmitFailed &&
             !isSubmitting && (
               <div

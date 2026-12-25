@@ -215,7 +215,9 @@ function SystemHealthMonitor() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => refreshHealth(), 30000);
+    const interval = setInterval(() => {
+      if (!document.hidden) refreshHealth();
+    }, 30000);
     return () => clearInterval(interval);
   }, [autoRefresh, refreshHealth]);
 

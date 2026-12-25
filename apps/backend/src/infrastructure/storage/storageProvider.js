@@ -172,6 +172,9 @@ const uploadLocal = async (file, scope = {}) => {
   };
 };
 
+const MAX_S3_CLIENTS = 8;
+const s3ClientCache = new Map();
+
 const getS3Client = () => {
   if (
     !process.env.S3_BUCKET ||
@@ -183,19 +186,33 @@ const getS3Client = () => {
     );
   }
 
+  const endpoint = process.env.S3_ENDPOINT || "";
+  const region = getS3Region();
+  const forcePathStyle = false;
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${accessKeyId}`;
+  const cached = s3ClientCache.get(cacheKey);
+  if (cached) return cached;
+
   const clientConfig = {
-    region: getS3Region(),
+    region,
     credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      accessKeyId,
       secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
     },
   };
 
-  if (process.env.S3_ENDPOINT) {
-    clientConfig.endpoint = process.env.S3_ENDPOINT;
+  if (endpoint) {
+    clientConfig.endpoint = endpoint;
   }
 
-  return new S3Client(clientConfig);
+  const client = new S3Client(clientConfig);
+  if (s3ClientCache.size >= MAX_S3_CLIENTS) {
+    const oldestKey = s3ClientCache.keys().next().value;
+    s3ClientCache.delete(oldestKey);
+  }
+  s3ClientCache.set(cacheKey, client);
+  return client;
 };
 
 const toS3PublicUrl = (bucket, storageKey) => {
